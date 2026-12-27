@@ -7,6 +7,7 @@ import { savedReplyText } from "./agent-image-links.js";
 import type { ChatTurn, ConverseDeps } from "./converse.js";
 import type { ChatopsSurface } from "./chatops/catalog.js";
 import { archiveTurns, insertTurn } from "./chatops/conversation.js";
+import { RUN_ONCE_UNKNOWN } from "./sprout-trigger.js";
 import { HISTORY_BYTE_BUDGET, SUMMARY_MAX_CHARS, SUMMARY_TURN_CHARS, formatSummaryBlock, summarize } from "./chatops/compact.js";
 import { MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY } from "./main-conversation.js";
 
@@ -61,7 +62,7 @@ function cardLine(it: Record<string, unknown>): string | undefined {
   const state = it.state === "confirmed" ? "started"
     : it.state !== "done" ? it.state
     : it.kind === "delegate" ? "finished"
-    : result === SPROUT_UNKNOWN ? "unknown"
+    : result === SPROUT_UNKNOWN || result === RUN_ONCE_UNKNOWN ? "unknown"
     : it.kind === "sprout" && plan?.action === "check" ? (it.failed ? "failed" : "checked")
     : it.kind === "sprout" && it.jobId === undefined ? "didn't start"
     : runEndState(result);

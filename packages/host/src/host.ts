@@ -25,7 +25,7 @@ import {
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
-import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, routeSynced, type HomeMirror } from "./chat.js";
+import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, canRunSproutOnce, routeSynced, type HomeMirror } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
 import { createBotHeld } from "./bot-held.js";
 import { buildChatReact } from "./chat-react.js";
@@ -518,6 +518,7 @@ export async function createHost(deps: HostDeps) {
     runTodo: runTodoNow,
     extend: (name, until) => handlers.routines.extend(name, until),
     pause: (name, req) => handlers.routines.pause(name, req),
+    runOnce: (name, req, actor) => handlers.routines.runOnce(name, req, { surface: bot, ...(actor !== undefined ? { actor } : {}) }),
     replace: (draft, prior) => {
       const problem = describeRoutineError(draft, cliModels);
       if (problem) throw new Error(problem);
@@ -720,6 +721,8 @@ export async function createHost(deps: HostDeps) {
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
+    // A sprout run at a set time (#1762).
+    sproutOnce: (clientId, mountId) => (canRunSproutOnce(attachments, clientId, threads.pinnedOf(mountId)) ? () => loadRoutineStates(routineStateFile(dir)) : undefined),
     homeDms: () => reachableHomeDms(dir),
     todoAhead: (r) => pendingTodoCount(db, r),
     backgroundWork: { stateFile: routineStateFile(dir), running: liveSprouts, threadsOf: (k) => threadsOfChat?.(k) ?? [] },

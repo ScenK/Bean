@@ -8,6 +8,7 @@ import { newId, userLiveFor, userTargets, withoutPending, type AgentCursor, type
 import { cardRecord, COORDINATION_WORDS, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
+import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
 import { isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
 
@@ -384,7 +385,7 @@ function dmDisplay(it: ChatItem, content: string): string | undefined {
 }
 
 const CARD_LINE = /^\[card: (.+) — ([^\]]+)\]$/;
-const CARD_DONE = new Set(["finished", "saved", "sent", "archived", "checked", "started", "set", "cleared", "paused", "resumed"]);
+const CARD_DONE = new Set(["finished", "saved", "sent", "archived", "checked", "started", "scheduled", "set", "cleared", "paused", "resumed"]);
 const CARD_NOT_DONE = new Set(["failed", "needs attention", "interrupted", "didn't start", "cancelled", "dismissed", "expired"]);
 
 /** What a bound chat's Discord thread shows for a desk item (#1578): only a card's line — waiting on the
@@ -425,7 +426,7 @@ function doneState(result: string | undefined, started: boolean): CardRecordStat
 /** How a settled sprout/todo card ended — its history record and its header status share it. */
 export function sproutOutcome(it: Extract<ChatItem, { kind: "sprout" | "todo" }>): CardRecordState {
   if (it.kind === "todo") return doneState(it.result, true);
-  return it.result === SPROUT_UNKNOWN ? "unknown"
+  return it.result === SPROUT_UNKNOWN || it.result === RUN_ONCE_UNKNOWN ? "unknown"
     : it.plan.action === "check" ? (it.failed ? "failed" : "checked")
     : doneState(it.result, it.jobId !== undefined);
 }

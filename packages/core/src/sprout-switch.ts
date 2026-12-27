@@ -1,6 +1,8 @@
 import type { ActionTool } from "./converse.js";
-import { describeCoordinationErrors } from "./coordination-types.js";
-import { draftNames, hasEnded, isoInstant, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
+import { coordinationOf, describeCoordinationErrors } from "./coordination-types.js";
+import { draftNames, hasEnded, isoInstant, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine, type RoutineState } from "./routine-store.js";
+import { sproutResultsTo, type SproutRunPlan } from "./sprout-trigger.js";
+import { whenText, type RunHold } from "./standing.js";
 
 /** A live (non-archived) sprout by the name the owner gave: exact, else a unique case-insensitive
  * match (phones capitalize the first letter). Archived reads as gone. */
@@ -161,6 +163,31 @@ export function parseRunOnceRequest(v: unknown, now: Date): SproutRunOnceRequest
 
 /** Whether a sprout can be started once at a set time: it has steps, and neither a watch nor a queue decides what it runs. */
 export const canRunOnce = (r: Routine): boolean => !r.watch && !r.todoDriven && r.steps.length > 0;
+
+/** The card for "run the X sprout at <at>" (#1762), its wording on this machine's clock and zone, or why there's
+ * none. `at` was checked by `parseRunOnceRequest`; `state` = the sprout's runtime state, `hold` = what holds it now. */
+export function planSproutOnce(r: Routine, at: string, home: string, now: Date, state?: RoutineState, hold?: RunHold): { plan: SproutRunPlan } | { problem: string } {
+  if (!canRunOnce(r)) {
+    const why = r.watch ? "runs when it finds something new" : r.todoDriven ? "works through its queue" : "has no steps";
+    return { problem: `Only ordinary sprouts can run at a set time, and ${r.name} ${why}. Nothing was scheduled.` };
+  }
+  const replaces = state?.runOnce?.at;
+  const paused = r.cron !== undefined && state?.pausedUntil !== undefined && Date.parse(state.pausedUntil) > now.getTime() ? state.pausedUntil : undefined;
+  const when = `${whenText(new Date(at))} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
+  const then = [...new Set(coordinationOf(r).then.map((e) => e.target))];
+  const notes = [
+    ...(replaces !== undefined ? [`Replaces the run set for ${whenText(new Date(replaces))}`] : []),
+    ...(paused !== undefined ? [`Paused until ${pauseLabel(paused)}. This run still happens.`] : []),
+    ...(hold ? [`On hold now: ${hold.text}. If it's still on hold then, this run is skipped.`] : []),
+  ];
+  return {
+    plan: {
+      routine: r.name, action: "run", actionLine: `Runs once ${when}`, resultsTo: sproutResultsTo(r, "run", home),
+      paused: !r.enabled, queuesNew: false, ...(then.length > 0 ? { thenTargets: then } : {}),
+      once: { at, ...(replaces !== undefined ? { replaces } : {}), when }, ...(notes.length > 0 ? { notes } : {}),
+    },
+  };
+}
 
 /** Why a one-time run didn't start (#1760). Never carries a signal or group name. */
 export type RunOnceSkipReason = "running" | "held" | "late" | "changed" | "failed";

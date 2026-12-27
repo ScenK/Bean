@@ -1249,6 +1249,54 @@ describe("propose_sprout_run", () => {
     const unoffered = await conv({ latestUserText: "run it", deps: depsReturning("hm", [{ name: "propose_sprout_run", args: { routine: "pr-digest" } }]) });
     expect(unoffered.proposedSproutRun).toBeUndefined();
   });
+
+  it("takes a set time only where offered, with the same text every turn (#1762)", async () => {
+    specs.length = 0;
+    const later = { deps: capture, sproutCatalog: catalog, sproutOnceAvailable: true };
+    await conv({ latestUserText: "run it at 10", ...later, now: () => new Date(2026, 11, 25) });
+    await conv({ latestUserText: "and now?", ...later, now: () => new Date(2027, 0, 1) });
+    await conv({ latestUserText: "run it at 10", deps: capture, sproutCatalog: catalog });
+    expect(JSON.stringify(specs[0])).toBe(JSON.stringify(specs[1]));
+    const props = (s: ToolSpec) => Object.keys((s.parameters as { properties: object }).properties);
+    expect(props(specs[0]!)).toEqual(["routine", "at"]);
+    expect(props(specs[2]!)).toEqual(["routine"]);
+    expect(specs[0]!.description).toMatch(/ask for it, and never leave `at` out.*Sprouts window/s);
+    expect(specs[2]!.description).toMatch(/can't run one at a later time from here.*don't call this tool/s);
+  });
+
+  it("a set time that's refused never becomes a run-now card, whatever the model retries (#1762)", async () => {
+    const now = () => new Date("2026-12-25T12:00:00Z");
+    const run = async (args: object[], sproutOnceAvailable: boolean) => {
+      const errors: string[] = [];
+      let round = 0;
+      const deps: ConverseDeps = {
+        model: "m",
+        chat: async ({ messages, tools }) => {
+          errors.push(...messages.filter((m) => m.role === "tool").slice(-1).map((m) => String(m.content)));
+          const a = tools.length > 0 ? args[round++] : undefined;
+          return { content: a ? "" : "here's why", toolCalls: a ? [{ name: "propose_sprout_run", args: a }] : [] };
+        },
+      };
+      return { res: await conv({ latestUserText: "run it at 10", deps, sproutCatalog: catalog, sproutOnceAvailable, now }), errors };
+    };
+    const retry = { routine: "pr-digest" };
+    const good = "2026-12-25T22:00:00-05:00";
+    for (const [at, offered, why] of [
+      [good, false, /only in Bean's Home chat/], ["2026-12-25T06:00:00Z", true, /in the future/], ["2028-01-01T00:00:00Z", true, /a year out/],
+      ["2026-12-25T22:00", true, /with its offset/], ["later", true, /with its offset/], ["", true, /with its offset/], [null, true, /with its offset/],
+    ] as const) {
+      const { res, errors } = await run([{ ...retry, at }, retry], offered);
+      expect(res.proposedSproutRun, String(at)).toBeUndefined();
+      expect(res.reply).toBe("here's why");
+      expect(errors[0]).toMatch(why);
+    }
+    expect((await run([{ ...retry, at: good }], true)).res.proposedSproutRun).toEqual({ routine: "pr-digest", at: "2026-12-26T03:00:00.000Z" });
+    for (const [at, proposed] of [[good, { routine: "pr-digest", at: "2026-12-26T03:00:00.000Z" }], ["later", undefined]] as const) {
+      const both = depsReturning("hm", [{ name: "propose_sprout_run", args: retry }, { name: "propose_sprout_run", args: { ...retry, at } }]);
+      expect((await conv({ latestUserText: "run it at 10", deps: both, sproutCatalog: catalog, sproutOnceAvailable: true, now })).proposedSproutRun).toEqual(proposed);
+    }
+    expect((await run([{ routine: "nope", at: good }], true)).res.proposedSproutRun).toBeUndefined();
+  });
 });
 
 describe("propose_send", () => {

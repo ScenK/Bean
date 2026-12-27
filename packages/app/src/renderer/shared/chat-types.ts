@@ -174,7 +174,7 @@ export type ChatItem =
   // triggers exactly that. `result` = the outcome line once the tap settles. `jobId` = an admitted
   // run's dispatch (#921): kept through saves, so a restored card still learns how it ended.
   // `failed`: a check that errored or never answered (its history record says failed, not checked).
-  | { kind: "sprout"; id: string; plan: SproutRunPlan; state: "pending" | "running" | "done" | "dismissed" | "expired"; result?: string; jobId?: string; failed?: boolean }
+  | { kind: "sprout"; id: string; plan: SproutRunPlan; state: "pending" | "sending" | "scheduled" | "running" | "done" | "dismissed" | "expired"; result?: string; jobId?: string; failed?: boolean }
   // A propose_send card: main holds the body and rows (`card.id`); Send hands back the picked option.
   | { kind: "send"; id: string; card: SendCard; state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired" }
   // A propose_routine card (#982): main holds the draft (`card.id`); Save / Open in editor hand back the id.

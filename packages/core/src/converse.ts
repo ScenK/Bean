@@ -17,6 +17,7 @@ import type { Destination, SendCard } from "./destinations.js";
 import { parseProposedGroupPause, parseProposedSignal, type CoordinationCard, type CoordinationProposal } from "./coordination-cards.js";
 import type { RoutineDraftCard } from "./chatops/routine-proposals.js";
 import type { CliModels } from "./cli-models.js";
+import { parseRunOnceRequest } from "./sprout-switch.js";
 import type { SproutRunPlan } from "./sprout-trigger.js";
 import type { RunHold } from "./standing.js";
 import { seedsData, type MindItem } from "./mind-store.js";
@@ -198,7 +199,11 @@ export interface ProposedTodo {
   held?: RunHold;
 }
 /** A sprout the model asked to run or check; the host decides the action (planSproutRun). */
-export interface ProposedSproutRun { routine: string; }
+export interface ProposedSproutRun {
+  routine: string;
+  /** Run it once at this ISO instant instead of now (#1762); only where `sproutOnceAvailable`. */
+  at?: string;
+}
 /** propose_send: the destination exactly as the user named it (resolved by the surface, never an
  * id from the model) and the message to post. */
 export interface ProposedSend { destination: string; text: string; }
@@ -622,13 +627,21 @@ const sproutLine = (e: SproutCatalogEntry): string => {
 
 // Enum-gated like propose_todo. Built from definitions only (no queue counts, no run state), so
 // it's byte-identical every turn while the sprouts are unchanged (prompt prefix caching).
-function proposeSproutRunTool(sprouts: SproutCatalogEntry[]): ToolSpec {
+// `once` = it also takes a set time (#1762).
+function proposeSproutRunTool(sprouts: SproutCatalogEntry[], once: boolean): ToolSpec {
   return {
     name: "propose_sprout_run",
     description:
       "Run or check one of the user's sprouts right now — use when the user asks to run, start, " +
       "trigger or check a sprout. Bean decides whether it runs the sprout's steps or checks its " +
       "source, and the user confirms a card before anything starts. " +
+      (once
+        ? "To run one once at a later time, pass `at`, only for a time the user gave: if they want it later but the time is " +
+          "missing or unclear, ask for it, and never leave `at` out to run it now instead. A sprout holds one such run, so a new time " +
+          "replaces the pending one. To cancel it, point the user to the Sprouts window. A history line saying a sprout card is " +
+          "scheduled is neither pending nor running: propose again when asked. "
+        : "It can't run one at a later time from here: if the user asks for that, don't call this tool, and say a set time " +
+          "works only in Bean's Home chat (on an up-to-date app) or the owner's own DM with Bean. ") +
       "The user calls these sprouts; this tool's name and `routine` argument are internal — always say sprout. " +
       "Asked what heavy work you can do, list these sprouts and say which take a task. " +
       "History lines like [card: sprout \"<name>\" — <state>] are Bean's own record of the cards in this chat " +
@@ -647,6 +660,7 @@ function proposeSproutRunTool(sprouts: SproutCatalogEntry[]): ToolSpec {
       type: "object",
       properties: {
         routine: { type: "string", enum: sprouts.map((e) => e.name), description: "which sprout" },
+        ...(once ? { at: { type: "string", description: "only to run it once later: ISO 8601 with timezone offset, e.g. 2026-07-07T15:00:00-04:00" } } : {}),
       },
       required: ["routine"],
     },
@@ -1012,6 +1026,8 @@ export interface ConverseInput {
   todoRoutines?: string[];
   /** Offer propose_sprout_run over these sprouts (desktop; headless chatops owner). Empty/absent = not offered. */
   sproutCatalog?: SproutCatalogEntry[];
+  /** Let propose_sprout_run take a set time (default false): the owner's typed turn in Home or their own 1:1 DM only. */
+  sproutOnceAvailable?: boolean;
   /** Offer the built-in public web search (config `webSearch`). Per chat, not per turn: it
    * changes the leading system message, which must stay byte-stable for prompt caching. */
   webSearch?: boolean;
@@ -1120,6 +1136,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     models = [],
     todoRoutines = [],
     sproutCatalog = [],
+    sproutOnceAvailable = false,
     webSearch = false,
     speaker,
     ownerIds,
@@ -1245,7 +1262,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     ...(skillAuthoringAvailable ? [proposeSkillTool()] : []),
     ...(noteArchiveAvailable ? [PROPOSE_NOTE_ARCHIVE] : []),
     ...(todoRoutines.length > 0 ? [proposeTodoTool(todoRoutines)] : []),
-    ...(sproutCatalog.length > 0 ? [proposeSproutRunTool(sproutCatalog)] : []),
+    ...(sproutCatalog.length > 0 ? [proposeSproutRunTool(sproutCatalog, sproutOnceAvailable)] : []),
     ...(routineAuthoring ? [proposeRoutineTool(routineAuthoring, actions.some((a) => a.spec.name === "set_sprout_enabled"))] : []),
     ...(sendAvailable ? [PROPOSE_SEND] : []),
     ...(coordinationAvailable ? [PROPOSE_SIGNAL, PROPOSE_GROUP_PAUSE] : []),
@@ -1261,6 +1278,8 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   const stopped = (): ConverseResult => ({ reply: "", model: deps.model, stopped: true });
   // A failed turn says whether an action tool already ran, so the shell can tell a safe retry.
   let actionsRan = false;
+  // A set time was refused: no sprout card this turn, or a retry without `at` would offer to run it now.
+  let onceRefused = false;
   const ran = (): { actionsRan?: true } => (actionsRan ? { actionsRan: true } : {});
   let content = "";
   // Every confirm card comes with a sentence of speech: the model's own, else CARD_LEAD.
@@ -1343,10 +1362,21 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
         return card({ proposedTodo: { routine: args.routine, text } });
       }
     }
-    const sproutCall = toolCalls.find((c) => c.name === "propose_sprout_run");
+    // One with a set time is judged first: a second call without it must not offer to run now.
+    const sproutCalls = toolCalls.filter((c) => c.name === "propose_sprout_run");
+    const sproutCall = sproutCalls.find((c) => (c.args as { at?: unknown } | undefined)?.at !== undefined) ?? sproutCalls[0];
+    let sproutProblem = "unknown sprout.";
     if (sproutCall) {
-      const routine = (sproutCall.args as { routine?: unknown } | undefined)?.routine;
-      if (typeof routine === "string" && sproutCatalog.some((e) => e.name === routine)) {
+      const { routine, at } = (sproutCall.args ?? {}) as { routine?: unknown; at?: unknown };
+      if (at !== undefined || onceRefused) {
+        const once = !sproutOnceAvailable ? { problem: "a set time isn't available here, only in Bean's Home chat (on an up-to-date app) or the owner's own DM with Bean" }
+          : onceRefused ? { problem: "a set time was just refused, so this turn proposes no run" } : parseRunOnceRequest({ at }, now());
+        if ("at" in once && typeof routine === "string" && sproutCatalog.some((e) => e.name === routine)) {
+          return card({ proposedSproutRun: { routine, at: once.at } });
+        }
+        onceRefused = true;
+        if ("problem" in once) sproutProblem = `${once.problem}. Nothing was scheduled or started: tell the user why.`;
+      } else if (typeof routine === "string" && sproutCatalog.some((e) => e.name === routine)) {
         return card({ proposedSproutRun: { routine } });
       }
     }
@@ -1487,7 +1517,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     }
 
     if (sproutCall) {
-      reject(sproutCall, "unknown sprout.");
+      reject(sproutCall, sproutProblem);
       continue;
     }
 
