@@ -185,7 +185,8 @@ function parseHistory(raw: unknown): HandoffItem[] {
 /** The live spawn on the login shell's resolved PATH (Finder-launched Electron gets launchd's —
  * safety-packaged-app-path-detection). claude reads further turns on stdin (`pipe`); codex,
  * opencode and agy spawn per turn with stdin `ignore` (opencode blocks forever on an open pipe), which is
- * why delegate-tasks' resolvedPathSpawnFn can't be reused for claude. */
+ * why delegate-tasks' resolvedPathSpawnFn can't be reused for claude. claude also gets its artifact tools,
+ * which `-p` leaves off; only here, never in delegates, sprouts or bot sessions (project-live-sessions). */
 export function liveSpawnFn(agent: LiveCli, resolvedPath: string | undefined): LiveSessionSpawnFn {
   const stdin = agent === "claude" ? "pipe" : "ignore";
   return (command, args, cwd) =>
@@ -193,7 +194,8 @@ export function liveSpawnFn(agent: LiveCli, resolvedPath: string | undefined): L
       cwd,
       stdio: [stdin, "pipe", "pipe"],
       detached: true,
-      env: spawnEnv({ ...(resolvedPath ? { PATH: resolvedPath } : {}), ...BEAN_GIT_IDENTITY, PWD: cwd }),
+      env: spawnEnv({ ...(resolvedPath ? { PATH: resolvedPath } : {}), ...BEAN_GIT_IDENTITY, PWD: cwd,
+        ...(agent === "claude" ? { CLAUDE_CODE_ARTIFACT: "1" } : {}) }),
     });
 }
 

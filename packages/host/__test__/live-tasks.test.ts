@@ -609,7 +609,7 @@ describe("createLiveTasks interrupt (Stop / Esc Esc)", () => {
 });
 
 describe("liveSpawnFn", () => {
-  const probe = "const fs=require('fs');process.stdout.write(JSON.stringify({pipe:!fs.fstatSync(0).isCharacterDevice(),path:process.env.PATH,pwd:process.env.PWD}))";
+  const probe = "const fs=require('fs');process.stdout.write(JSON.stringify({pipe:!fs.fstatSync(0).isCharacterDevice(),path:process.env.PATH,pwd:process.env.PWD,artifact:process.env.CLAUDE_CODE_ARTIFACT}))";
   const run = async (agent: "claude" | "codex" | "opencode") => {
     const cwd = realpathSync(tmp());
     const child = liveSpawnFn(agent, "/opt/bean-test/bin:/usr/bin:/bin")(process.execPath, ["-e", probe], cwd);
@@ -617,19 +617,21 @@ describe("liveSpawnFn", () => {
     let out = "";
     child.stdout?.on("data", (d) => { out += String(d); });
     await new Promise((resolve) => child.on("close", resolve));
-    return { ...JSON.parse(out) as { pipe: boolean; path: string; pwd: string }, cwd };
+    return { ...JSON.parse(out) as { pipe: boolean; path: string; pwd: string; artifact?: string }, cwd };
   };
 
-  it("claude gets a stdin pipe; codex and opencode get stdin ignored; all get the resolved PATH and PWD", async () => {
+  it("claude gets a stdin pipe; codex and opencode get stdin ignored; all get the resolved PATH and PWD; only claude gets artifacts", async () => {
     const claude = await run("claude");
     expect(claude.pipe).toBe(true);
     expect(claude.path).toBe("/opt/bean-test/bin:/usr/bin:/bin");
     expect(claude.pwd).toBe(claude.cwd);
+    expect(claude.artifact).toBe("1");
     for (const agent of ["codex", "opencode"] as const) {
       const r = await run(agent);
       expect(r.pipe).toBe(false);
       expect(r.path).toBe("/opt/bean-test/bin:/usr/bin:/bin");
       expect(r.pwd).toBe(r.cwd);
+      expect(r.artifact).toBeUndefined();
     }
   });
 });

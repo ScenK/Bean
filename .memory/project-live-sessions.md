@@ -15,6 +15,10 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   owner-only launch + `restricted` steering by default; war-room (`open`) widens it to the
   channel — the same audience that already has a permission-bypassed shell (codex live sessions
   already exposed browser/computer tools there). Web pages are a new prompt-injection source.
+- **Artifacts:** `claude -p` starts without its claude.ai artifact tools. The host's `liveSpawnFn` turns them on with
+  `CLAUDE_CODE_ARTIFACT=1`, for claude in desktop chats (and threads linked to one) only. Keep it out of delegates, sprouts
+  and bot-started sessions: they read untrusted text with permissions bypassed, and an artifact leaves the machine.
+  The variable is undocumented (works on 2.1.354); if the tools vanish after a CLI update, check it first.
 - `chatops/live-sessions.ts` `LiveSessionRegistry` binds channelId → session. While bound,
   `bot.onMessage` routes the channel's messages straight to the session (bypassing
   `converse()` entirely) until someone says `stop` or the 30-minute idle timeout fires.
