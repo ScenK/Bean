@@ -7968,14 +7968,14 @@ describe("holds, signal and group cards (#1673)", () => {
     requires: [{ mode: "blockIf", key: "deploy", is: "busy" }], then: [{ id: "a", target: "after", action: "start" }],
   };
   const drain: Routine = { ...ship, name: "drain", todoDriven: true };
-  function setup(call: { name: string; args: object }, content = "On it.") {
+  function setup(call: { name: string; args: object }, content = "On it.", shipExtra: Partial<Routine> = {}) {
     const dir = mkdtempSync(join(tmpdir(), "bean-hold-"));
     const file = dbFile(dir);
     const triggered: unknown[][] = [];
     const notices: string[] = [];
     const offered: string[][] = [];
     const h = { call: call as { name: string; args: object } | undefined };
-    const routines = async (): Promise<Routine[]> => [ship, drain];
+    const routines = async (): Promise<Routine[]> => [{ ...ship, ...shipExtra }, drain];
     const made = makeDeps({
       chat: async ({ tools }) => {
         const names = (tools ?? []).map((t) => t.name);
@@ -8061,8 +8061,8 @@ describe("holds, signal and group cards (#1673)", () => {
   describe("a run at a set time (#1762)", () => {
     const at = new Date(Date.now() + 3_600_000).toISOString();
     const pending = new Date(Date.now() + 7_200_000).toISOString();
-    const once = (name = "ship") => {
-      const t = setup({ name: "propose_sprout_run", args: { routine: name, at } });
+    const once = (name = "ship", shipExtra: Partial<Routine> = {}) => {
+      const t = setup({ name: "propose_sprout_run", args: { routine: name, at } }, undefined, shipExtra);
       const asked: unknown[][] = [];
       const answer: { r: Awaited<ReturnType<NonNullable<NonNullable<TeamsBotDeps["routines"]>["runOnce"]>>> } = { r: { status: "scheduled", name, at } };
       t.deps.routines!.runOnce = async (...a) => { asked.push(a); return answer.r; };
@@ -8117,6 +8117,13 @@ describe("holds, signal and group cards (#1673)", () => {
       await once("drain").bot.onMessage(dm, own);
       expect(own.cards).toEqual([]);
       expect(own.posted.join()).toContain("Only ordinary sprouts can run at a set time, and drain works through its queue");
+    });
+
+    test("a time by which the sprout will be archived gets the end date, not a card (#1766)", async () => {
+      const own = fx();
+      await once("ship", { until: new Date(Date.parse(at) - 7 * 86_400_000).toISOString() }).bot.onMessage(dm, own);
+      expect(own.cards).toEqual([]);
+      expect(own.posted.join()).toMatch(/ship ended .+ and will be archived by then, so it needs a later end date first\. Nothing was scheduled\./);
     });
   });
 

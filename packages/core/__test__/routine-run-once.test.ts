@@ -120,7 +120,7 @@ describe("a pending one-time run (#1760)", () => {
     ["now a watch", "changed", { cron: undefined, watch: { kind: "command", command: "x" }, enabled: false }, {}],
     ["now todo-driven", "changed", { todoDriven: true }, {}],
     ["now without steps", "changed", { steps: [] }, {}],
-    ["archived", "changed", { enabled: false, until: "2025-01-01" }, {}],
+    ["archived", "archived", { enabled: false, until: "2025-01-01" }, {}],
     ["refused by the host", "failed", {}, { runOnce: undefined }],
   ])("%s: cleared, not started, one notice", async (_n, reason, def, over) => {
     const t = rig(def, "runOnce" in over ? {} : over);
@@ -155,6 +155,13 @@ describe("a pending one-time run (#1760)", () => {
     await late.sched.tick();
     expect(late.runs).not.toHaveBeenCalled();
     expect(late.skipped).toEqual([{ name: "s", at: iso(22), reason: "late" }]);
+  });
+
+  it("late and archived: says archived, since Run now would be refused", async () => {
+    const t = rig({ enabled: false, until: "2025-01-01" });
+    t.w.clock = d(23);
+    await t.sched.tick();
+    expect(t.skipped).toEqual([{ name: "s", at: iso(22), reason: "archived" }]);
   });
 
   it("a host without the lease neither starts nor clears it, also when the lease goes mid-tick", async () => {
@@ -198,6 +205,7 @@ it("runOnceSkipText says when and why; another day carries its date; a changed s
   const skip = (reason: RunOnceSkip["reason"]): string => runOnceSkipText({ name: "X", at: iso(22), reason }, d(22, 1));
   expect(skip("running")).toBe("I didn't run **X** at 10:00 PM because it was already running. Use **Run now** in the Sprouts window to start it.");
   expect(skip("changed")).toBe("I didn't run **X** at 10:00 PM because it changed and can't be started this way any more.");
+  expect(skip("archived")).toBe("I didn't run **X** at 10:00 PM because it has ended and is archived.");
   expect(runOnceSkipText({ name: "X", at: iso(22), reason: "late" }, d(8, 0, 13))).toContain("on Jul 12 at 10:00 PM because I was closed or asleep at that time.");
 });
 

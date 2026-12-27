@@ -600,6 +600,17 @@ describe("chat handler sprout runs", () => {
       expect(res.sproutRun).toBeUndefined();
       expect(res.reply).toBe("not here");
     }
+    // Its end date (#1766): before it nothing changes, in the 7 days after it a note, once archived no card.
+    const DAY = 86_400_000;
+    const until = (ms: number): string => new Date(Date.parse(at) + ms).toISOString();
+    expect((await run({ ...live, until: until(DAY) }, "typed")).sproutRun).toEqual(sproutRun);
+    for (const enabled of [true, false]) {
+      const noted = await run({ ...live, enabled, until: until(-60_000) }, "typed");
+      expect(noted.sproutRun!.notes).toContainEqual(expect.stringMatching(/^Ends .+, \d{4}\. This run still happens\.$/));
+      const gone = await run({ ...live, enabled, until: until(-7 * DAY) }, "typed");
+      expect(gone.sproutRun).toBeUndefined();
+      expect(gone.reply).toMatch(/^daily ended .+, \d{4} and will be archived by then, so it needs a later end date first\. Nothing was scheduled\.$/);
+    }
     const refused = await run({ ...watch, name: "daily" }, "typed");
     expect(refused.sproutRun).toBeUndefined();
     expect(refused.reply).toMatch(/^Only ordinary sprouts can run at a set time/);

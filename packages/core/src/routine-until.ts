@@ -44,6 +44,13 @@ export function isArchived(r: Pick<Routine, "enabled" | "until">, now: Date): bo
   return !r.enabled && end !== undefined && end + GRACE_MS < now.getTime();
 }
 
+/** Whether a sprout will be archived at a future `at`, on or off today: the scheduler switches it off when its
+ * `until` passes. The boundary itself counts, since a run due then only starts moments later. */
+export function archivedBy(r: Pick<Routine, "until">, at: Date): boolean {
+  const end = untilTime(r.until);
+  return end !== undefined && end + GRACE_MS <= at.getTime();
+}
+
 /** Past its `until` (on = expired, off = ended): nothing new is admitted, claimed or handed off. */
 export function hasEnded(r: Pick<Routine, "until">, now: Date): boolean {
   const end = untilTime(r.until);

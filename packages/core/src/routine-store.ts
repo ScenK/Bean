@@ -150,7 +150,7 @@ export interface Routine {
   sinks: RoutineSinks;
 }
 
-export { ARCHIVE_GRACE_DAYS, endedView, endReason, hasEnded, isArchived, isExpired, untilLabel, untilTime } from "./routine-until.js";
+export { ARCHIVE_GRACE_DAYS, archivedBy, endedView, endReason, hasEnded, isArchived, isExpired, untilLabel, untilTime } from "./routine-until.js";
 
 export type RunStatus = "ok" | "failed" | "needs-attention";
 

@@ -1,4 +1,4 @@
-import { canRunOnce, coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, parseRunOnceRequest, resumeOnProblem, sproutStanding } from "@bean/core";
+import { canRunOnce, coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, parseRunOnceRequest, resumeOnProblem, runOnceEndProblem, sproutStanding } from "@bean/core";
 import type {
   CoordinationProblem, GroupHold, GuardRefusal, HeldCronSlot, SignalEntry, SignalRejection, SproutStanding,
   SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, SproutRunOnceResult, RunOnce, RunOnceOrigin, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
@@ -274,13 +274,17 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       try {
         const canonical = findLiveSprout(await deps.loadRoutines(), name, new Date())?.name ?? name;
         return await lane(canonical, async (): Promise<SproutRunOnceResult> => {
-          const cur = findLiveSprout(await deps.loadRoutines(), canonical, new Date());
+          const all = await deps.loadRoutines();
+          // An archived sprout's pending run can still be cancelled.
+          const cur = "cancel" in req ? all.find((r) => r.name === canonical) : findLiveSprout(all, canonical, new Date());
           if (!cur) return { status: "refused", reason: "missing" };
           if (deps.held && !deps.held()) return standby;
           if ("cancel" in req) {
             return await set(cur.name, undefined, req.cancel) ? { status: "cancelled", name: cur.name, at: req.cancel } : { status: "refused", reason: "changed" };
           }
           if (!canRunOnce(cur)) return { status: "refused", reason: "unsupported" };
+          const endProblem = runOnceEndProblem(cur, req.at, new Date());
+          if (endProblem) return { status: "refused", reason: "invalid", detail: endProblem };
           return await set(cur.name, { at: req.at, origin }, req.replaces) ? { status: "scheduled", name: cur.name, at: req.at } : { status: "refused", reason: "changed" };
         });
       } catch (err) {

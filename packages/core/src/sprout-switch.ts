@@ -1,6 +1,6 @@
 import type { ActionTool } from "./converse.js";
 import { coordinationOf, describeCoordinationErrors } from "./coordination-types.js";
-import { draftNames, hasEnded, isoInstant, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine, type RoutineState } from "./routine-store.js";
+import { archivedBy, draftNames, hasEnded, isoInstant, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine, type RoutineState } from "./routine-store.js";
 import { sproutResultsTo, type SproutRunPlan } from "./sprout-trigger.js";
 import { whenText, type RunHold } from "./standing.js";
 
@@ -164,6 +164,10 @@ export function parseRunOnceRequest(v: unknown, now: Date): SproutRunOnceRequest
 /** Whether a sprout can be started once at a set time: it has steps, and neither a watch nor a queue decides what it runs. */
 export const canRunOnce = (r: Routine): boolean => !r.watch && !r.todoDriven && r.steps.length > 0;
 
+/** Why a one-time run can't be set for `at` (#1766): the sprout will be archived by then. */
+export const runOnceEndProblem = (r: Routine, at: string, now: Date): string | undefined =>
+  archivedBy(r, new Date(at)) ? `${r.name} ${hasEnded(r, now) ? "ended" : "ends"} ${untilLabel(r.until)} and will be archived by then, so it needs a later end date first` : undefined;
+
 /** The card for "run the X sprout at <at>" (#1762), its wording on this machine's clock and zone, or why there's
  * none. `at` was checked by `parseRunOnceRequest`; `state` = the sprout's runtime state, `hold` = what holds it now. */
 export function planSproutOnce(r: Routine, at: string, home: string, now: Date, state?: RoutineState, hold?: RunHold): { plan: SproutRunPlan } | { problem: string } {
@@ -171,6 +175,8 @@ export function planSproutOnce(r: Routine, at: string, home: string, now: Date, 
     const why = r.watch ? "runs when it finds something new" : r.todoDriven ? "works through its queue" : "has no steps";
     return { problem: `Only ordinary sprouts can run at a set time, and ${r.name} ${why}. Nothing was scheduled.` };
   }
+  const endProblem = runOnceEndProblem(r, at, now);
+  if (endProblem) return { problem: `${endProblem}. Nothing was scheduled.` };
   const replaces = state?.runOnce?.at;
   const paused = r.cron !== undefined && state?.pausedUntil !== undefined && Date.parse(state.pausedUntil) > now.getTime() ? state.pausedUntil : undefined;
   const when = `${whenText(new Date(at))} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
@@ -178,6 +184,7 @@ export function planSproutOnce(r: Routine, at: string, home: string, now: Date, 
   const notes = [
     ...(replaces !== undefined ? [`Replaces the run set for ${whenText(new Date(replaces))}`] : []),
     ...(paused !== undefined ? [`Paused until ${pauseLabel(paused)}. This run still happens.`] : []),
+    ...(hasEnded(r, new Date(at)) ? [`${hasEnded(r, now) ? "Ended" : "Ends"} ${untilLabel(r.until)}. This run still happens.`] : []),
     ...(hold ? [`On hold now: ${hold.text}. If it's still on hold then, this run is skipped.`] : []),
   ];
   return {
@@ -190,13 +197,14 @@ export function planSproutOnce(r: Routine, at: string, home: string, now: Date, 
 }
 
 /** Why a one-time run didn't start (#1760). Never carries a signal or group name. */
-export type RunOnceSkipReason = "running" | "held" | "late" | "changed" | "failed";
+export type RunOnceSkipReason = "running" | "held" | "late" | "archived" | "changed" | "failed";
 export interface RunOnceSkip { name: string; at: string; reason: RunOnceSkipReason }
 
 const RUN_ONCE_SKIP_TEXT: Record<RunOnceSkipReason, string> = {
   running: "it was already running",
   held: "it was on hold",
   late: "I was closed or asleep at that time",
+  archived: "it has ended and is archived",
   changed: "it changed and can't be started this way any more",
   failed: "it couldn't be started",
 };
@@ -206,7 +214,7 @@ export function runOnceSkipText(s: RunOnceSkip, now: Date): string {
   const at = new Date(s.at);
   const day = at.toDateString() === now.toDateString() ? "" : `on ${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} `;
   return `I didn't run **${s.name}** ${day}at ${slotTime(at)} because ${RUN_ONCE_SKIP_TEXT[s.reason]}.` +
-    (s.reason === "changed" ? "" : " Use **Run now** in the Sprouts window to start it.");
+    (s.reason === "changed" || s.reason === "archived" ? "" : " Use **Run now** in the Sprouts window to start it.");
 }
 
 /** Why the scheduler host refused an extension (#1236) — a fixed set the bots word themselves. */
