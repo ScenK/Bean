@@ -11,7 +11,7 @@ to `terminalOpenLink`, paths to `chatOpenPath`. The printed text is untrusted mo
   the host's `liveProjectOf(mount)` (`host/src/live-tasks.ts` `projectOf`) (kept past the session, cleared on release;
   the chat's sessions share one pinned project, so it's the last one used, #1451).
 - **Dashboard reports (#1771):** a click on a local `file:///` link in a digest goes to `dashboardOpenPath`: the same
-  validation and dispatch, no mount, no project (relative = refused). Bound to `pathOpen`, never in `REMOTE_OPS`; on a
+  validation and dispatch, only from the Dashboard window (`isDashboardClient`), no project (relative = refused). Bound to `pathOpen`, never in `REMOTE_OPS`; on a
   remote core the panel says the file is on the other machine and sends nothing.
 - **In-chat preview (`chatPreviewFile`, core channel + `REMOTE_OPS`):** plain click on a local `file:///` `<a href>`
   opens `FilePreview` (native `<dialog>`); Cmd+click still routes to `chatOpenPath`. The host refuses Bean's secret
