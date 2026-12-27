@@ -24,12 +24,12 @@ import { destinationLabel, matchDestination, type Destination, type DestinationK
 import type { OutboxMessage } from "../outbox.js";
 import { plantSeedTool, resolveSeedTool, snoozeLine, snoozeSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
 import { muteEventTool, mutedLine, type ScheduleEvent } from "../pulse-schedule.js";
-import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult } from "../sprout-switch.js";
+import { findLiveSprout, planSproutOnce, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
 import type { CoordinationAnswer, CoordinationCard, CoordinationCards } from "../coordination-cards.js";
-import type { SproutRunFacts, SproutExtendClient, SproutPauseClient, SproutReplaceClient, SproutTriggerClient } from "./sprout-bridge.js";
-import { homeDestination, planSproutRun, sproutCheckText, type HomeDms, type SproutRunBlock } from "../sprout-trigger.js";
+import type { SproutRunFacts, SproutExtendClient, SproutOnceClient, SproutPauseClient, SproutReplaceClient, SproutTriggerClient } from "./sprout-bridge.js";
+import { homeDestination, planSproutRun, runOnceResultText, sproutCheckText, type HomeDms, type SproutRunBlock } from "../sprout-trigger.js";
 import { CARD_LEAD, cardRecord, COORDINATION_CHANGED, COORDINATION_WORDS, type CardRecordKind, type CardRecordState } from "../card-record.js";
 import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
 import type { SendProposalStore } from "./send-proposals.js";
@@ -409,6 +409,8 @@ export interface TeamsBotDeps {
     extend?: SproutExtendClient;
     /** A dated pause / skip / resume from the owner's 1:1 (#1565), committed like `extend` (`parentSproutPause`). Absent = refused, "pause it from Home". */
     pause?: SproutPauseClient;
+    /** A sprout run at a set time from the owner's 1:1 (#1762), committed like `pause` (`parentSproutOnce`). Absent = never offered. */
+    runOnce?: SproutOnceClient;
     /** Saves a draft with coordination fields (or replacing a sprout that has them) through the
      * scheduler host's lane, only while the saved definition is still the card's (`parentSproutReplace`);
      * resolves with why not. Absent = such a draft isn't saved from here. */
@@ -1376,9 +1378,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const routine = at.sproutRoutines.find((r) => r.name === name);
       if (!routine) return true; // converse already refused names outside the catalog
       const { pending, seeded, held } = await sprouts.facts(routine);
-      const out = planSproutRun(routine, pending, seeded, homeDestination(at.persona.name, await deps.routines?.homeDms?.()), held);
-      if ("blocked" in out) {
-        await fx.post(SPROUT_BLOCKED[out.blocked](name));
+      const home = homeDestination(at.persona.name, await deps.routines?.homeDms?.());
+      const when = result.proposedSproutRun.at;
+      const out = when !== undefined
+        ? planSproutOnce(routine, when, home, new Date(), (await deps.routines?.loadStates?.())?.[name], held)
+        : planSproutRun(routine, pending, seeded, home, held);
+      if (!("plan" in out)) {
+        await fx.post("problem" in out ? out.problem : SPROUT_BLOCKED[out.blocked](name));
         return true;
       }
       if (at.direct !== true) {
@@ -2293,6 +2299,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }
     let result: string;
     let state: CardRecordState = "didn't start";
+    if (plan.once) {
+      const { at, replaces } = plan.once;
+      const r = await deps.routines?.runOnce?.(plan.routine, { at, ...(replaces !== undefined ? { replaces } : {}) }, action.fromId ? { actor: action.fromId } : {})
+        ?? { status: "refused" as const, reason: "unavailable" as const };
+      recordCard(pending.conversationId, "sprout", r.status === "scheduled" || r.status === "unknown" ? r.status : state, plan.routine);
+      await settle(runOnceResultText(plan, r));
+      return;
+    }
     const forced: [jobId?: undefined, force?: true] = pending.force ? [undefined, true] : [];
     try {
       const t = await sprouts.trigger(plan.routine, plan.action, { ...(pending.channel ? { channel: pending.channel } : {}), ...(action.fromId ? { actor: action.fromId } : {}) }, ...forced);
@@ -3662,6 +3676,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const notesTool = ownerDm ? listNotesTool(deps.loadNotes, projects) : undefined;
         const result = await converse({
           ...converseBase,
+          sproutOnceAvailable: ownerDm && deps.routines?.runOnce !== undefined,
           coordinationAvailable: ownerDm && deps.coordination !== undefined && deps.cards.coordinationCard !== undefined,
           seeds,
           ...(schedule ? { schedule } : {}),

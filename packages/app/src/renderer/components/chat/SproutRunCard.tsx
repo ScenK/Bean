@@ -15,7 +15,7 @@ export function SproutRunCard({
   onDismiss,
 }: {
   plan: SproutRunPlan;
-  state: "pending" | "running" | "done" | "dismissed" | "expired";
+  state: "pending" | "sending" | "scheduled" | "running" | "done" | "dismissed" | "expired";
   result?: string;
   /** How a `done` card ended (`sproutOutcome`). */
   outcome?: CardRecordState;
@@ -27,6 +27,8 @@ export function SproutRunCard({
   const check = plan.action === "check";
   const ended = state === "done" ? outcomeStatus(outcome ?? "unknown", result) : undefined;
   const status = state === "pending" ? null
+    : state === "sending" ? cardStatus("Scheduling", "running")
+    : state === "scheduled" ? cardStatus("Scheduled", "done", result)
     : state === "running" ? cardStatus(check ? "Checking" : "Running", "running")
     : ended ? ended.status
     : cardStatus(state === "dismissed" ? "Cancelled" : "Expired");
@@ -36,15 +38,17 @@ export function SproutRunCard({
       {state === "pending" ? (
         <>
           <div class="bean-delegate-task">{plan.actionLine}</div>
+          {plan.notes?.map((note) => <div key={note} class="bean-delegate-ask" role="note">{note}</div>)}
           {plan.held ? <div class="bean-delegate-ask" role="note">{`On hold: ${plan.held.text}`}</div> : null}
           {plan.thenTargets ? <div class="bean-delegate-ask">{`Then hands off to: ${plan.thenTargets.join(", ")}`}</div> : null}
           <div class="bean-delegate-ask">{`Results go to ${plan.resultsTo}`}</div>
           <div class="bean-card-actions">
-            <button type="button" class="bean-btn" onClick={onTrigger}>{plan.held?.canForce && canForce ? runAnywayLabel(plan) : check ? "Check now" : "Run"}</button>
+            <button type="button" class="bean-btn" onClick={onTrigger}>{plan.once ? "Schedule" : plan.held?.canForce && canForce ? runAnywayLabel(plan) : check ? "Check now" : "Run"}</button>
             <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
           </div>
         </>
-      ) : ended?.detail ? <div class="bean-delegate-ask">{ended.detail}</div> : null}
+      ) : state === "scheduled" ? <div class="bean-delegate-ask">{result}</div>
+        : ended?.detail ? <div class="bean-delegate-ask">{ended.detail}</div> : null}
     </div>
   );
 }

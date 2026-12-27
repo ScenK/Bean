@@ -30,7 +30,7 @@ import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
 import { isTextDocument } from "@bean/core/text-document";
-import { sproutCheckText } from "@bean/core/sprout-trigger";
+import { RUN_ONCE_UNKNOWN, runOnceResultText, sproutCheckText } from "@bean/core/sprout-trigger";
 import { CARD_LEAD, COORDINATION_CHANGED } from "@bean/core/card-record";
 import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
 import { beanEfforts } from "@bean/core/models";
@@ -3082,8 +3082,21 @@ export function ChatSession({
     if (!item || item.state !== "pending") return;
     const settle = (result: string, failed = false): void =>
       setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "done" as const, result, ...(failed ? { failed } : {}) } : it)));
-    setCard("sprout", id, "running");
     const { plan } = item;
+    if (plan.once) {
+      const { at, replaces } = plan.once;
+      setCard("sprout", id, "sending");
+      try {
+        const res = await window.bean.routinesRunOnce(plan.routine, { at, ...(replaces !== undefined ? { replaces } : {}) });
+        const result = runOnceResultText(plan, res);
+        if (res.status !== "scheduled") return settle(result, true);
+        setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "scheduled" as const, result } : it)));
+      } catch (err) {
+        settle(isConnectionLost(err) ? RUN_ONCE_UNKNOWN : `Not scheduled: ${err instanceof Error ? err.message : String(err)}`, true);
+      }
+      return;
+    }
+    setCard("sprout", id, "running");
     const force = plan.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
     // Held since the card was made: it goes back to waiting, now saying so and offering the one run past it.
     const hold = (held: NonNullable<typeof plan.held>): void =>

@@ -203,6 +203,11 @@ signal; never retried or caught up. `enabled` and `pausedUntil` neither stop it 
 asking chat — bots through `withDispatch`; desktop as a Home post, **not** a desktop dispatch (no card holds the job, so
 `applySproutEnd` would drop it). Panel (#1761): `runOnceText` (core-zone) in the row and header, beside the pause, never
 instead of it; the dot doesn't change. Cancel sends the time shown and needs `support("routinesRunOnce") === "yes"`.
+Chat (#1762): `propose_sprout_run` takes `at` only on the owner's typed turn in Home (`canRunSproutOnce`; a remote shell must
+announce `sproutRunOnce`, an older one would draw a plain Run card) and in their own DM. **A refused `at` blocks every sprout
+card for the rest of that turn**, else the model's retry without it offers to run now. `planSproutOnce` words the card on the core's
+clock (`plan.once`, `plan.notes`; never `held`, so no Run anyway). Tap: desktop `routinesRunOnce`; bots `parentSproutOnce` → bridge
+`once`, whose answer lost after sending is `unknown`, never "not scheduled". Cancelling stays in the Sprouts window.
 **Parallel groups (#416/#417).** `alongside: true` joins a step to the one above (group ≤4, rules in
 `describeGroupErrors`; turns on graph mode). The runner starts every member at once on ONE frozen
 prior block (the group's own earlier attempts left out) and one feedback string, awaits all, and

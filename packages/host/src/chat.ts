@@ -1,8 +1,8 @@
 import {
   converse, checkDocuments, documentMarker, isArchived, setSproutEnabledTool, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
-  checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, listNotesTool, loadNotes, searchChatsTool, searchMemoriesTool, threadDispatches, type SproutRunBlock,
+  checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, planSproutOnce, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, listNotesTool, loadNotes, searchChatsTool, searchMemoriesTool, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
-  type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
+  type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type RoutineState, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard, type CoordinationCards, type SproutRunFacts,
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
@@ -62,6 +62,9 @@ export interface ChatHandlerDeps {
     running: () => { name: string; runs: number }[] | undefined;
     threadsOf: (mountId: string) => string[];
   };
+  /** Enables propose_sprout_run's set time (#1762) for a chat (Home, whose client shows such a card; else undefined):
+   * the sprouts' runtime states, for the card's pending run and pause. Used on typed turns only. */
+  sproutOnce?: (clientId: ClientId, mountId: string) => (() => Promise<Record<string, RoutineState>>) | undefined;
   /** A routine's pending todos: a todo card's "N ahead in queue" (#923). */
   todoAhead?: (routine: string) => number;
   /** Enables propose_send: matches the spoken destination and keeps the proposal for the Send tap
@@ -371,6 +374,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     let schedule: ScheduleEvent[] | undefined;
     try { schedule = await deps.schedule?.(mountId); } catch { /* none this turn */ }
     const coordination = clientId !== undefined && mountId !== undefined && !channelSafe ? deps.coordination?.(clientId) : undefined;
+    const sproutStates = req.source === "typed" && clientId !== undefined && mountId !== undefined && !channelSafe ? deps.sproutOnce?.(clientId, mountId) : undefined;
     const result = await converse({
       cacheKey: "converse-desktop",
       history,
@@ -402,6 +406,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       liveSessionHost: "desktop",
       todoRoutines,
       sproutCatalog: deps.sproutFacts ? routines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })) : [],
+      sproutOnceAvailable: sproutStates !== undefined,
       webSearch: deps.webSearch?.() ?? false,
       sendAvailable: deps.proposeSend !== undefined && mountId !== undefined,
       coordinationAvailable: coordination !== undefined,
@@ -429,7 +434,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       result.routineDraft = await drafts.propose(result.proposedRoutine, mountId);
       delete result.proposedRoutine;
     }
-    if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, await deps.homeDms?.()));
+    if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, await deps.homeDms?.()), sproutStates);
     if (result.proposedTodo && deps.todoAhead) {
       try { result.proposedTodo = { ...result.proposedTodo, ahead: deps.todoAhead(result.proposedTodo.routine) }; } catch { /* the card just omits it */ }
       const target = routines.find((r) => r.name === result.proposedTodo!.routine);
@@ -495,17 +500,26 @@ const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
   empty: (name) => `${name}'s queue is empty — queue a todo first.`,
 };
 
+/** Whether a chat may set a sprout run for a time (#1762): Home, in a local window or a remote shell that shows
+ * such a card as one (an older shell would show it as a plain Run). */
+export const canRunSproutOnce = (
+  attachments: { isClient: (c: ClientId) => boolean; hasFeature: (c: ClientId, f: "sproutRunOnce") => boolean }, clientId: ClientId, thread: string | undefined,
+): boolean => thread === HOME_THREAD_ID && (!attachments.isClient(clientId) || attachments.hasFeature(clientId, "sproutRunOnce"));
+
 /** Freezes the run-vs-check decision onto the card, or swaps the card for a fixed reply. */
 async function planSproutCard(
   result: ConverseResult, routines: Routine[], facts: NonNullable<ChatHandlerDeps["sproutFacts"]>, home: string,
+  states?: () => Promise<Record<string, RoutineState>>,
 ): Promise<void> {
-  const name = result.proposedSproutRun!.routine;
+  const { routine: name, at } = result.proposedSproutRun!;
   delete result.proposedSproutRun;
   const routine = routines.find((r) => r.name === name);
   if (!routine) return; // converse already refused names outside the catalog
   const { pending, seeded, held } = await facts(routine);
-  const out = planSproutRun(routine, pending, seeded, home, held);
+  const out = at !== undefined ? planSproutOnce(routine, at, home, new Date(), (await states?.())?.[name], held)
+    : planSproutRun(routine, pending, seeded, home, held);
   if ("plan" in out) result.sproutRun = out.plan;
+  else if ("problem" in out) result.reply = out.problem;
   else result.reply = SPROUT_BLOCKED[out.blocked](name);
 }
 

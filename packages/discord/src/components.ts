@@ -281,7 +281,7 @@ function sproutRunCard({ proposalId, plan, result }: SproutRunCardInput): object
   const fields = [
     ...sproutRunLines(plan).map((line) => ({ name: "Note", value: clampField(line) })),
     { name: "Results go to", value: clampField(plan.resultsTo) },
-    ...(plan.paused ? [{ name: "On demand", value: "Runs once now — no schedule" }] : []),
+    ...(plan.paused ? [{ name: "On demand", value: plan.once ? "Runs once — no schedule" : "Runs once now — no schedule" }] : []),
     ...(result !== undefined ? [{ name: "Result", value: clampField(result) }] : []),
   ];
   return {

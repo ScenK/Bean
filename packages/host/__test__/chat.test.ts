@@ -2,9 +2,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, test, vi } from "vitest";
-import { buildChatHandler, buildModelsHandler, buildModelMemoryHandlers, type ChatHandlerDeps } from "../src/chat.js";
+import { buildChatHandler, buildModelsHandler, buildModelMemoryHandlers, canRunSproutOnce, type ChatHandlerDeps } from "../src/chat.js";
 import { buildMemoryHandlers } from "../src/memory.js";
-import { formatSummaryBlock, type ChatTurn, type Project, type Skill, type Persona, type Memory } from "@bean/core";
+import { formatSummaryBlock, HOME_THREAD_ID, type ChatTurn, type Project, type Skill, type Persona, type Memory } from "@bean/core";
 
 test("chat handler wires skills/projects/persona into converse", async () => {
   const skills: Skill[] = [{ name: "review-code", description: "r", body: "BODY", target: "chat" }];
@@ -567,6 +567,50 @@ describe("chat handler sprout runs", () => {
     await handler({ history: [], message: "run it" });
     expect(spec).toContain("just-ended");
     expect(spec).not.toContain("old-watch");
+  });
+
+  it("takes a set time on a typed Home turn only, and spells it out on the card (#1762)", async () => {
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const pending = new Date(Date.now() + 7_200_000).toISOString();
+    const pausedUntil = new Date(Date.now() + 86_400_000).toISOString();
+    const run = async (routine: Routine, source: "typed" | "loopback", home = true) => {
+      const handler = buildChatHandler({
+        loadSkills: async () => [] as Skill[], loadProjects: async () => [] as Project[],
+        loadPersona: async () => ({ name: "Bean", tags: [] }) as unknown as Persona,
+        converse: async ({ tools, messages }) => (tools.some((t) => t.name === "propose_sprout_run") && !messages.some((m) => m.role === "tool")
+          ? { content: "Here you go", toolCalls: [{ name: "propose_sprout_run", args: { routine: routine.name, at } }] } : { content: "not here", toolCalls: [] }),
+        getModel: () => "m",
+        projectSkillsDir: "/b/ps", skillsDir: "/b/s", projectsFile: "/b/p.json", personaFile: "/b/pe.json", projectPersonaFile: "/b/pp.json",
+        loadMemories: async () => [], dbFile: "/b/bean.db", loadRoutines: async () => [routine],
+        sproutFacts: async () => ({ pending: 0, seeded: true, held: { text: "deploy = busy", canForce: true } }),
+        sproutOnce: () => (home ? async () => ({ daily: { history: [], pausedUntil, runOnce: { at: pending, origin: { surface: "desktop" as const } } } }) : undefined),
+      });
+      return handler({ history: [], message: "run it at 10", source }, 1, "m1");
+    };
+    const live = { ...daily, enabled: true };
+    const { sproutRun } = await run(live, "typed");
+    expect(sproutRun).toMatchObject({ action: "run", resultsTo: "this chat", once: { at, replaces: pending } });
+    expect(sproutRun!.actionLine).toBe(`Runs once ${sproutRun!.once!.when}`);
+    expect(sproutRun!.once!.when).toContain(`(${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
+    expect(sproutRun!.notes).toEqual([
+      expect.stringMatching(/^Replaces the run set for /), expect.stringMatching(/^Paused until .+\. This run still happens\.$/), expect.stringMatching(/^On hold now: deploy = busy\. .*skipped\.$/),
+    ]);
+    expect(sproutRun).not.toHaveProperty("held");
+    for (const res of [await run(live, "loopback"), await run(live, "typed", false)]) {
+      expect(res.sproutRun).toBeUndefined();
+      expect(res.reply).toBe("not here");
+    }
+    const refused = await run({ ...watch, name: "daily" }, "typed");
+    expect(refused.sproutRun).toBeUndefined();
+    expect(refused.reply).toMatch(/^Only ordinary sprouts can run at a set time/);
+  });
+
+  it("a set time is offered in Home only, and to a remote shell only once it announced it (#1762)", () => {
+    const shell = (features: string[]) => ({ isClient: (c: number) => c < 0, hasFeature: (_: number, f: string) => features.includes(f) });
+    expect(canRunSproutOnce(shell([]), 1, HOME_THREAD_ID)).toBe(true);
+    expect(canRunSproutOnce(shell(["sproutRunOnce"]), -1, HOME_THREAD_ID)).toBe(true);
+    expect(canRunSproutOnce(shell(["coordinationCards"]), -1, HOME_THREAD_ID)).toBe(false);
+    expect(canRunSproutOnce(shell([]), 1, "task-chat")).toBe(false);
   });
 
   it("isn't offered without sproutFacts", async () => {

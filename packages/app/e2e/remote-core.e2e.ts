@@ -439,7 +439,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
 
     // #1541: the shell announced it keeps note links; Persona, memories and Notes are edited on the core.
     const attaches = (await readFile(`${log}.attach`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { features?: string[] });
-    expect(attaches.at(-1)!.features).toEqual(expect.arrayContaining(["noteLink", "coordinationCards"]));
+    expect(attaches.at(-1)!.features).toEqual(expect.arrayContaining(["noteLink", "coordinationCards", "sproutRunOnce"]));
     const persona = await open("persona");
     await expect(persona.locator(".bean-persona-name")).toHaveText("Pip");
     const memory = persona.locator('[data-memory-id="m1"] .bean-memory-input');

@@ -6,7 +6,7 @@ import { getHeldSlot, handoffProblems, listGroupHolds, listHandoffsForSprout, li
 import { coordinationCatalogProblems, coordinationOf, type GroupHold, type HandoffEdge, type SignalEntry, type SproutStanding, type StandingKind } from "./coordination-types.js";
 import { quoteFence } from "./prompt.js";
 import { isCoordinated, loadRoutineStates, type Routine, type RoutineState } from "./routine-store.js";
-import { deriveConnections, groupOf, sameGroup, signalValue, sproutStanding } from "./standing.js";
+import { deriveConnections, groupOf, sameGroup, signalValue, sproutStanding, whenText } from "./standing.js";
 import { listOpenTodos } from "./todo-store.js";
 import { watchSourceKey } from "./watch.js";
 import { isWatchSeeded } from "./watch-store.js";
@@ -131,9 +131,11 @@ export function sproutAwareness(r: Routine, snap: StandingSnapshot, view: Awaren
   const into = all.filter((e) => e.to === r.name).map(({ from, to: _, ...e }) => ({ sprout: from, ...e }));
   const out = all.filter((e) => e.from === r.name).map(({ to, from: _, ...e }) => ({ sprout: to, ...e }));
   const checks = (es: typeof into) => es.filter((e) => e.checks).map(({ sprout, on }) => ({ sprout, on }));
+  const once = snap.states[r.name]?.runOnce?.at;
   const lastChecked = snap.states[r.name]?.lastPoll;
   return {
     ...standing,
+    ...(once !== undefined ? { runsOnceAt: whenText(new Date(once)) } : {}),
     ...capped("pausedGroup", pausedGroups(snap, r), 1),
     ...capped("signals", activeSignals(snap, new Set([...c.requires, ...c.writes].map((x) => x.key))), MAX_SIGNALS),
     ...capped("startedBy", into.filter((e) => !e.checks), MAX_EDGES),

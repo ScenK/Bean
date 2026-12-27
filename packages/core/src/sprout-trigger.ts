@@ -4,6 +4,7 @@
 import type { Routine, RunStatus } from "./routine-store.js";
 import type { TriggerResult } from "./routine-scheduler.js";
 import { coordinationOf } from "./coordination-types.js";
+import type { SproutRunOnceResult } from "./sprout-switch.js";
 import type { RunHold } from "./standing.js";
 
 /** What triggering a saved sprout means right now. A watch drains through its queue, so with
@@ -50,6 +51,11 @@ export interface SproutRunPlan {
   todoDriven?: true;
   /** The sprouts this run may hand off to (start, check or queue in) when it ends. Names the wiring: owner only. */
   thenTargets?: string[];
+  /** A run at a set time instead of now (#1762): a tap schedules exactly this. `replaces` = the pending time it
+   * was shown to replace; `when` = its time and zone in words, the core's own. */
+  once?: { at: string; replaces?: string; when: string };
+  /** What else a set-time card says (its replaced time, a pause, a hold). A hold's names signals: owner only. */
+  notes?: string[];
 }
 
 /** The button that runs a held sprout once. */
@@ -62,7 +68,7 @@ export type SproutRunBlock = "off" | "review" | "empty";
 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
 
-function resultsTo(r: Routine, action: "run" | "check", home: string): string {
+export function sproutResultsTo(r: Routine, action: "run" | "check", home: string): string {
   const out: string[] = [...new Set((r.sinks.chatops ?? []).map((s) => (s.transport === "teams" ? "Teams" : "Discord")))];
   if (r.sinks.note) out.push("a note");
   if (r.sinks.notify) out.push("a desktop notification");
@@ -88,12 +94,30 @@ export function planSproutRun(r: Routine, pendingCount: number, seeded: boolean,
     : r.todoDriven ? `Works through ${plural(pendingCount, "queued todo")}` : "Runs its steps once now";
   return {
     plan: {
-      routine: r.name, action, actionLine, resultsTo: resultsTo(r, action, home),
+      routine: r.name, action, actionLine, resultsTo: sproutResultsTo(r, action, home),
       paused: !r.enabled, queuesNew: Boolean(w && r.steps.length > 0),
       ...(held ? { held } : {}), ...(action === "run" && r.todoDriven ? { todoDriven: true as const } : {}), ...(then.length > 0 ? { thenTargets: then } : {}),
     },
   };
 }
+
+/** What a tap on a set-time card came to, in words; every refusal starts nothing. */
+export function runOnceResultText(plan: Pick<SproutRunPlan, "routine" | "once">, r: SproutRunOnceResult | { status: "unknown" }): string {
+  if (r.status === "scheduled") return `Scheduled for ${plan.once?.when ?? r.at}`;
+  if (r.status === "unknown") return RUN_ONCE_UNKNOWN;
+  const why = r.status === "cancelled" ? "it was cancelled" : {
+    missing: `there's no sprout named "${plan.routine}" anymore`,
+    invalid: "that time has passed or isn't allowed",
+    standby: "another Bean process runs the sprouts for this data directory",
+    failed: "it couldn't be saved",
+    unavailable: "Bean's sprout scheduler isn't reachable",
+    unsupported: `${plan.routine} can't run at a set time any more`,
+    changed: "its pending run changed since this card",
+  }[r.reason];
+  return `Not scheduled: ${why}. Ask me again if you still want it.`;
+}
+/** The answer to a tap was lost: it may have gone through, so the card isn't offered again. */
+export const RUN_ONCE_UNKNOWN = "May have been scheduled, check Sprouts";
 
 /** A check's result as one short line: "3 new — queued", "nothing new", or the error. */
 export function sproutCheckText(result: { newItems: number; error?: string }, queuesNew: boolean): string {

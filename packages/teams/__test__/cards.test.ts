@@ -373,6 +373,22 @@ test("signal and group cards show everything they do, then only the outcome (#16
   expect(buttons(sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "x", canForce: false } } }))).toEqual(["Run", "Cancel"]);
 });
 
+test("a set-time sprout card spells out its time and offers Schedule (#1762)", () => {
+  const buttons = (c: object): string[] => ((c as { actions: { title: string }[] }).actions).map((a) => a.title);
+  const when = "Fri, Dec 25, 10:00 PM (America/Toronto)";
+  const plan = {
+    routine: "ship", action: "run" as const, actionLine: `Runs once ${when}`, resultsTo: "this chat", paused: true, queuesNew: false,
+    once: { at: "2026-12-26T03:00:00.000Z", when }, notes: ["Replaces the run set for Sat, Dec 26, 9:00 AM"],
+  };
+  const open = sproutRunCard({ proposalId: "p", plan });
+  expect(buttons(open)).toEqual(["Schedule", "Cancel"]);
+  for (const text of [plan.actionLine, plan.notes[0]!]) expect(JSON.stringify(open)).toContain(text);
+  expect(JSON.stringify(open)).not.toMatch(/once now/);
+  const done = sproutRunCard({ proposalId: "p", plan, result: `Scheduled for ${when}` });
+  expect(buttons(done)).toEqual([]);
+  expect(JSON.stringify(done)).toContain(`Scheduled for ${when}`);
+});
+
 test("failed cards have no actions, say what didn't happen, and keep the draft (#1723)", () => {
   const change = { fromTitle: "Trip", fromVersion: 3, added: ["renew passport"], removed: ["old line"] };
   const failed = { by: "bob", savedBy: "bob", startedBy: "bob", queuedBy: "bob", outcome: "failed" as const };
