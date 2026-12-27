@@ -59,7 +59,8 @@ contextBridge.exposeInMainWorld("bean", {
   terminalStop: (mountId: string, tabId?: string): Promise<void> => ipcRenderer.invoke(IPC.terminalStop, mountId, tabId),
   terminalRunning: (mountId: string, tabId?: string): Promise<string[]> => ipcRenderer.invoke(IPC.terminalRunning, mountId, tabId),
   terminalOpenLink: (url: string, mountId: string): void => ipcRenderer.send(IPC.terminalOpenLink, url, mountId),
-  chatOpenPath: (raw: string, mountId: string): void => ipcRenderer.send(IPC.chatOpenPath, raw, mountId),
+  chatOpenPath: (raw: string, mountId: string, inEditor?: boolean): void => ipcRenderer.send(IPC.chatOpenPath, raw, mountId, inEditor),
+  dashboardOpenPath: (raw: string): void => ipcRenderer.send(IPC.dashboardOpenPath, raw),
   chatPreviewFile: (raw: string, mountId: string): Promise<import("./channels.js").ChatFilePreview> =>
     ipcRenderer.invoke(IPC.chatPreviewFile, raw, mountId),
   onTerminalEvent: (cb: (e: TerminalEvent) => void) =>

@@ -461,10 +461,9 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     const href = chats.tryKey(e.sender.id, mountId) === undefined ? undefined : terminalLink(url);
     if (href) deps.shell.openExternal(href).catch((err: unknown) => console.error("terminal link failed:", err));
   });
-  // Cmd+click on a path in the chat log (#779): validated and resolved here, never by the renderer.
-  ipcMain.on(IPC.chatOpenPath, (e, raw: unknown, mountId: unknown) => {
-    const key = chats.tryKey(e.sender.id, mountId);
-    const abs = key === undefined ? undefined : chatPathTarget(raw, host.liveProjectOf(key), homedir());
+  // Clicked local paths (#779, #1771): validated and resolved here, never by the renderer.
+  const openLocal = (raw: unknown, project: string | undefined, inEditor = false): void => {
+    const abs = chatPathTarget(raw, project, homedir());
     if (!abs) return;
     void openChatPath(abs, {
       realpath,
@@ -472,10 +471,17 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
       editorApp: deps.getEditorApp(),
       terminalApp: deps.getTerminalApp(),
       openDir: deps.shell.openPath,
+      openDefault: deps.shell.openPath,
       reveal: deps.shell.reveal,
       openInEditor: (app, p) => execFileAsync("/usr/bin/open", ["-a", app, p]),
-    });
+    }, inEditor);
+  };
+  ipcMain.on(IPC.chatOpenPath, (e, raw: unknown, mountId: unknown, inEditor?: unknown) => {
+    const key = chats.tryKey(e.sender.id, mountId);
+    if (key !== undefined) openLocal(raw, host.liveProjectOf(key), inEditor === true);
   });
+  // A report has no project, so a relative path is refused.
+  ipcMain.on(IPC.dashboardOpenPath, (_e, raw: unknown) => openLocal(raw, undefined));
   ipcMain.handle(IPC.chatPreviewFile, (e, raw: unknown, mountId: unknown) => host.chat.previewFile(e.sender.id, mountId, raw));
   ipcMain.handle(IPC.availableClis, () => host.availableClis());
   ipcMain.handle(IPC.detectedClis, () => host.detectedClis());
