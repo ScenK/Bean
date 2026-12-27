@@ -16,9 +16,10 @@ import { dropRouteLine, gateVerdict, lastLine, parseVerdict, routeLabel, type St
 import { coordinationOf } from "./coordination-types.js";
 import { failedBehindSignals, judgeBatch, judgeSignalLines, signalContract, splitSignalLines, type RunSignals } from "./signal-writes.js";
 import { RETRO_SKILL, retroSession, type RetroDeps } from "./retro.js";
-import { isDoneEnd, isQuietEnd, stepGroups, stepLanes } from "./routine-graph.js";
+import { isDoneEnd, isQuietEnd, stepGroups, stepLanes, stepName } from "./routine-graph.js";
 import { MAX_ANSWERS, answerReceipt, answerStepIndex, answersBlock, isAnswerStep } from "./sprout-answers.js";
 import { stepsHash, type RetrySeed } from "./retry-last.js";
+import type { LegOutlineStep, LegRun } from "./work-store.js";
 
 /** The mark on an answer a run handed back once without reaching its step (#1135). */
 const ANSWER_RETURNED = "returned: the run ended before it reached the answer step";
@@ -134,7 +135,7 @@ export interface RoutineRunnerDeps {
   todos?: {
     /** Atomically takes the routine's next pending todo (pending → running); undefined = none. */
     claim: (routine: string) => Promise<TodoItem | undefined>;
-    setStatus: (id: string, status: TodoStatus, resultSummary?: string) => Promise<void>;
+    setStatus: (id: string, status: TodoStatus, resultSummary?: string, leg?: LegRun) => Promise<void>;
     /** A plain run's answers (#1135): atomically takes up to `limit` pending ones. Absent = none. */
     claimAnswers?: (routine: string, limit: number) => Promise<TodoItem[]>;
     /** Hands a claimed answer back to the queue, marked with `note`. Absent = it fails instead. */
@@ -184,7 +185,8 @@ export interface StepResult {
 /** `ending`: the sprout ends with this delivery — `done` (a route reached it, `record.done`) or
  * `expired` (the scheduler's "Nothing by <date>" notice, never recorded). Chat sinks get it as chat
  * context, and "only post when a run needs me" doesn't mute it: it asks the owner something. */
-export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; quiet?: true; member?: string }[] }
+/** `outline`: a plain run's steps for its work (a task's go out with its status). */
+export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; outline?: LegOutlineStep[]; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; quiet?: true; member?: string }[] }
 
 /** Ends a done run's delivery (#980): the recommended next step, with the archive grace spelled out. */
 export const DONE_FOOTER = `Want me to keep watching? Otherwise I'll file this away in ${ARCHIVE_GRACE_DAYS === 7 ? "a week" : `${ARCHIVE_GRACE_DAYS} days`}.`;
@@ -266,6 +268,12 @@ function stepLabel(steps: RoutineStep[], i: number): string {
   const text = !st ? "" : st.id ?? st.skill ?? (st.kind === "command" ? st.command : st.instruction);
   return `step ${i + 1}${text ? ` (${text.length > 60 ? `${text.slice(0, 59)}…` : text})` : ""}`;
 }
+
+/** What a work keeps of the steps, in the order they ran. */
+const outlineOf = (steps: RoutineStep[], results: StepResult[]): LegOutlineStep[] => results.map((r) => ({
+  who: r.cli ?? r.kind, label: steps[r.index] ? stepName(steps[r.index]!) : `step ${r.index + 1}`, ok: r.ok,
+  ...(r.verdict ? { verdict: r.verdict } : {}), ...(r.round ? { round: r.round } : {}),
+}));
 
 /** Rejects with STOPPED_BY_YOU as soon as `signal` aborts — a late result is dropped. */
 function untilAborted<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -897,7 +905,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     if (item.createdBy && !memberTodoEligible(routine)) {
       const why = `refused: this sprout ${MEMBER_TODO_REFUSAL}`;
       results.push({ index: 0, kind: routine.steps[0]?.kind ?? "chat", ok: false, output: labelPrefix + why, todo: item.text, todoId: item.id });
-      await setStatus(item.id, "failed", why);
+      await setStatus(item.id, "failed", why, { runId: id, summary: why });
       worst("failed");
       return;
     }
@@ -922,8 +930,8 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     if (outcome.stoppedAt !== undefined) stoppedAt = outcome.stoppedAt;
     const summary = (outcome.stoppedAt !== undefined ? STOPPED_BY_YOU
       : outcome.attention ? `needs attention: ${outcome.attention}`
-      : outcome.quiet !== undefined ? `nothing new: ${outcome.quiet}` : rawOutput).slice(0, SUMMARY_CAP);
-    await setStatus(item.id, outcome.status === "ok" ? "done" : "failed", summary);
+      : outcome.quiet !== undefined ? `nothing new: ${outcome.quiet}` : rawOutput);
+    await setStatus(item.id, outcome.status === "ok" ? "done" : "failed", summary.slice(0, SUMMARY_CAP), { runId: id, outline: outlineOf(routine.steps, scoped), summary });
     worst(outcome.status);
     if (outcome.attention) attention.push(`${labelPrefix}${outcome.attention}`);
   };
@@ -1009,12 +1017,13 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     ...(r.chose ? { chose: r.chose } : {}), ok: r.ok, summary: r.summary ?? r.output.slice(0, SUMMARY_CAP),
     ...(r.reusedFrom ? { reusedFrom: r.reusedFrom } : {}),
   }));
+  const outline = routine.todoDriven && deps.todos ? {} : { outline: outlineOf(routine.steps, results) };
   if (stoppedAt !== undefined) {
     // A fixed line, not a model digest: nothing to summarize for a run the user cut short.
     const digest = `${STOPPED_BY_YOU} at ${stepLabel(routine.steps, stoppedAt)}`;
     return {
       record: { id, startedAt, finishedAt: now().toISOString(), status: "failed", digest, steps: stepsOf(), stopped: true, stepsHash: hash },
-      digest, results, stopped: true, ...(todoIds.length ? { todoIds } : {}),
+      digest, results, stopped: true, ...outline, ...(todoIds.length ? { todoIds } : {}),
     };
   }
 
@@ -1026,6 +1035,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
       ...(r.todoId !== undefined && memberOf.has(r.todoId) ? { member: memberOf.get(r.todoId)! } : {}),
     }]));
   const reported = {
+    ...outline,
     ...(signals.signals.length + signals.rejected.length > 0 ? { signals } : {}),
     ...(memberOf.size > 0 ? { members: [...new Set(memberOf.values())] } : {}), ...(chain ? { chain } : {}), ...(routes.length > 0 ? { routes } : {}),
   };

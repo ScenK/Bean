@@ -197,7 +197,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       console.error("bean: interrupted-dispatch recovery failed", err);
     }
     try {
-      const n = await recoverInterruptedTodos(db);
+      const n = await recoverInterruptedTodos(db, undefined, host.liveRunIds());
       if (n > 0) console.warn(`bean: marked ${n} interrupted todo(s) as failed`);
     } catch (err) {
       console.error("bean: interrupted-todo recovery failed", err);

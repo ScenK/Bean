@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb, transaction } from "./db.js";
 import { closeTodoDispatches, openDispatch, type DispatchSurface } from "./dispatch-store.js";
-import { cancelTodoLeg, interruptTodoLegs, queueTodoLeg, requeueTodoLeg, settleTodoLeg, startTodoLeg } from "./work-store.js";
+import { cancelTodoLeg, interruptLegs, queueTodoLeg, requeueTodoLeg, settleTodoLeg, startTodoLeg, todoRunReplaced, type LegRun } from "./work-store.js";
 
 export type TodoStatus = "pending" | "running" | "done" | "failed";
 
@@ -128,9 +128,11 @@ export async function listAllTodos(file: string): Promise<TodoItem[]> {
   return rows.map(toItem);
 }
 
+/** `run` = what the run that took it tells its leg. A result from a run the todo was queued again after
+ * goes to that run's own leg only (#1778). */
 export async function updateTodoStatus(
   file: string, id: string, status: TodoStatus, resultSummary?: string,
-  now: () => Date = () => new Date(),
+  now: () => Date = () => new Date(), run: LegRun = {},
 ): Promise<void> {
   const finished = status === "done" || status === "failed";
   const db = openDb(file);
@@ -138,12 +140,13 @@ export async function updateTodoStatus(
   // whichever run took it — never a finished todo whose dispatch a restart then calls interrupted.
   // Its work's leg settles the same way.
   transaction(db, () => {
+    if (finished && run.runId !== undefined && todoRunReplaced(db, id, run.runId)) return settleTodoLeg(db, id, status, resultSummary, now, run);
     db.prepare("UPDATE todos SET status = ?, finished_at = ?, result_summary = ? WHERE id = ?")
       .run(status, finished ? now().toISOString() : null, resultSummary ?? null, id);
     if (finished) {
       const runStatus = status === "done" ? "ok" : resultSummary?.startsWith("needs attention:") ? "needs-attention" : "failed";
       closeTodoDispatches(file, id, runStatus, resultSummary, now);
-      settleTodoLeg(db, id, status, resultSummary, now);
+      settleTodoLeg(db, id, status, resultSummary, now, run);
     }
   });
 }
@@ -281,13 +284,15 @@ export async function retryTodo(file: string, id: string, project?: string): Pro
 }
 
 /** Startup recovery: anything still `running` was interrupted by a quit/crash mid-run.
- * Marked failed ("interrupted") — visible and retryable, never silently lost. */
-export async function recoverInterruptedTodos(file: string, now: () => Date = () => new Date()): Promise<number> {
+ * Marked failed ("interrupted") — visible and retryable, never silently lost. Every leg still running
+ * goes with them. `live` = this process's own runs, which are left alone. */
+export async function recoverInterruptedTodos(file: string, now: () => Date = () => new Date(), live: readonly string[] = []): Promise<number> {
   const db = openDb(file);
   return transaction(db, () => {
-    const changed = db.prepare("UPDATE todos SET status = 'failed', finished_at = ?, result_summary = 'interrupted' WHERE status = 'running'")
-      .run(now().toISOString());
-    interruptTodoLegs(db, now);
+    const changed = db.prepare("UPDATE todos SET status = 'failed', finished_at = ?, result_summary = 'interrupted' WHERE status = 'running' " +
+      "AND NOT EXISTS (SELECT 1 FROM work_entries e WHERE e.todo_id = todos.id AND e.status = 'running' AND e.run_id IN (SELECT value FROM json_each(?)))")
+      .run(now().toISOString(), JSON.stringify(live));
+    interruptLegs(db, live, now);
     return Number(changed.changes);
   });
 }

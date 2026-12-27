@@ -16,7 +16,8 @@ import { recordStepAttempt } from "./step-attempts.js";
 import type { RetrySeed } from "./retry-last.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
-import { sproutWorkProject } from "./work-store.js";
+import { markTodoRun, openRunLeg, settleRunLeg, sproutWorkProject, type LegRun } from "./work-store.js";
+import { openDb } from "./db.js";
 import {
   chatSinkProblem, DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkPolicyProblems, usesGates,
   type Routine, type RoutineChatopsSink, type SinkPolicyContext,
@@ -25,7 +26,7 @@ import { loadChatopsOwners } from "./chatops/catalog.js";
 import { listDestinations } from "./destinations.js";
 import { todoDispatchOrigins } from "./dispatch-store.js";
 import { routineRunId, type RunOrigin } from "./routine-scheduler.js";
-import { namedStepId, stepGroups } from "./routine-graph.js";
+import { stepGroups, stepName } from "./routine-graph.js";
 import {
   hasSeedsSection, runRoutine, withImageLines,
   type CommandStepRequest, type DelegateStepRequest, type DelegateStepResult, type RoutineRunnerDeps, type RoutineRunResult,
@@ -84,6 +85,8 @@ export interface RoutineHost {
   /** `todo` (already claimed): run just that todo, as its own bubble/record/digest. `signal` =
    * the run's Stop (see RoutineRunnerDeps.signal). */
   runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed) => Promise<RoutineRunResult>;
+  /** The ids of the runs going on in this process: a recovery leaves their work alone. */
+  liveRunIds: () => string[];
   /** Resolves with the chat sinks' body when `brief` is set (computed even with no chat sink). */
   deliverDigest: (routine: Routine, result: RoutineRunResult, brief?: boolean, origin?: RunOrigin) => Promise<string | undefined>;
   /** Sinks that won't be delivered (sinkPolicyProblems: unknown/wrong-platform/DM destination, a
@@ -132,12 +135,20 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     },
   };
 
+  const liveRuns = new Set<string>();
+  /** A work that can't be written never stops the run it is about. */
+  const track = <T>(what: string, write: () => T): T | undefined => {
+    try {
+      return write();
+    } catch (err) {
+      console.error(`bean: couldn't ${what}`, err);
+      return undefined;
+    }
+  };
+
   const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed): Promise<RoutineRunResult> => {
     const id = routineRunId(routine.name, todo?.id);
-    const steps = routine.steps.map((st) => {
-      const text = st.kind === "command" ? st.command : st.instruction;
-      return namedStepId(st) ?? (st.skill || (text.length > 60 ? `${text.slice(0, 59)}…` : text));
-    });
+    const steps = routine.steps.map(stepName);
     deps.onStatus?.({ type: "start", id, name: todo?.text ?? routine.name, routine: routine.name, detail: todo ? `Sprout: ${routine.name}` : routine.description ?? "", steps, startedAt: Date.now() });
     let result: RoutineRunResult | undefined;
     const groups = stepGroups(routine.steps);
@@ -159,12 +170,34 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     // A continued session must find its workspace where the earlier step left it.
     const hold: RoutineHold | undefined = usesGates(routine.steps) || routine.steps.some((st) => st.continues !== undefined)
       ? { scratch: new Set() } : undefined;
-    const setStatus = (todoId: string, status: TodoStatus, resultSummary?: string): Promise<void> =>
-      updateTodoStatus(dbFile(dir), todoId, status, resultSummary);
+    const file = dbFile(dir);
+    const runId = randomUUID();
+    liveRuns.add(runId);
+    const unsettled = new Set<string>();
+    const took = (t: TodoItem | undefined): void => {
+      if (!t) return;
+      unsettled.add(t.id);
+      track(`name the run of task ${t.id}`, () => markTodoRun(openDb(file), t.id, runId));
+    };
+    const setStatus = async (todoId: string, status: TodoStatus, resultSummary?: string, run?: LegRun): Promise<void> => {
+      await updateTodoStatus(file, todoId, status, resultSummary, undefined, { runId, ...run });
+      unsettled.delete(todoId);
+    };
+    let leg: string | undefined; // a plain run's own; a task has one since it was queued
+    const settleRun = (status: Parameters<typeof settleRunLeg>[2], run: LegRun): void => {
+      const legId = leg;
+      if (legId !== undefined) track(`settle the work of sprout "${routine.name}"`, () => settleRunLeg(openDb(file), legId, status, run));
+    };
+    took(todo);
     try {
+      if (!routine.todoDriven) {
+        const project = await sproutWorkProject(dir, routine.name);
+        leg = track(`open the work of sprout "${routine.name}"`, () => openRunLeg(openDb(file), { routine: routine.name, runId, ...(project ? { project } : {}) }));
+      }
       // Inside the try: a claimed todo must end done/failed even when the skills can't load.
       const skills = await deps.loadSkills();
       result = await runRoutine(routine, {
+        newId: () => runId,
         onStep: (info) => {
           const g = groupOf(info.index);
           if (g) {
@@ -201,9 +234,18 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
         },
         // The scheduler's lane-admitted claim when it gives one (#980: stops at the deadline).
         todos: {
-          claim: claim ?? (async (r) => claimTodo(dbFile(dir), r, await sproutWorkProject(dir, r))), setStatus,
-          claimAnswers: (r, limit) => claimAnswers(dbFile(dir), r, limit),
-          release: (id, note) => releaseTodo(dbFile(dir), id, note),
+          claim: async (r) => {
+            const t = await (claim ? claim(r) : claimTodo(file, r, await sproutWorkProject(dir, r)));
+            took(t);
+            return t;
+          },
+          setStatus,
+          claimAnswers: async (r, limit) => {
+            const answers = await claimAnswers(file, r, limit);
+            answers.forEach(took);
+            return answers;
+          },
+          release: async (id, note) => { await releaseTodo(file, id, note); unsettled.delete(id); },
         },
         ...(signal ? { signal } : {}),
       }, todo, retry);
@@ -211,13 +253,16 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       if (routine.steps.some((st) => st.kind === "chat" && st.skill === RETRO_SKILL)) {
         result = withProposalFooter(result, listSkillProposals(dbFile(dir)).length);
       }
+      const { record, outline } = result;
+      settleRun(record.quiet !== undefined ? "quiet" : result.stopped ? "stopped" : record.status, { summary: record.digest, ...(outline ? { outline } : {}) });
       return result;
     } catch (err) {
-      if (todo && !result) {
-        await setStatus(todo.id, "failed", (err instanceof Error ? err.message : String(err)).slice(0, 200)).catch(() => {});
-      }
+      const summary = err instanceof Error ? err.message : String(err);
+      for (const id of unsettled) await setStatus(id, "failed", summary.slice(0, 200), { summary }).catch(() => {});
+      settleRun("failed", { summary });
       throw err;
     } finally {
+      liveRuns.delete(runId);
       for (const p of hold?.scratch ?? []) rmSync(p, { recursive: true, force: true });
       const status = result?.record.status;
       // A Stop holds only this run: say what's still queued and how to hold it too.
@@ -352,5 +397,5 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     return [...sinkPolicyProblems(routine, await sinkContext()), ...notify];
   };
 
-  return { runOneRoutine, deliverDigest, sinkProblems };
+  return { runOneRoutine, liveRunIds: () => [...liveRuns], deliverDigest, sinkProblems };
 }

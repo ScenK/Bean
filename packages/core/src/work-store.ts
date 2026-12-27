@@ -48,7 +48,11 @@ export interface LegPayload {
   /** Why the leg needs the owner, even when its run went well (a refused handoff). */
   problem?: string;
   notKept?: { name: string; reason: string }[];
+  /** On a quiet leg: nothing is wrong any more, so it uses up its sprout's failure as an ok leg would. */
+  clears?: true;
 }
+/** What a run tells about the leg it settles. */
+export interface LegRun { runId?: string; summary?: string; outline?: LegOutlineStep[] }
 export interface QuestionSettlement { by: "desk" | "ticket"; at: string; choices?: number[]; note?: string }
 export interface QuestionPayload {
   title: string;
@@ -110,7 +114,7 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
   const broughtBack = undone && undone.action !== "sent-back" ? undone.answers : undefined;
   const outstanding = entries.filter((e, i) => i > from || e.id === broughtBack
     || (e.kind === "leg" && (e.finishedAt === undefined || e.finishedAt > last!.startedAt)));
-  const legs = outstanding.filter((e) => e.kind === "leg").filter((l) => l.status !== "quiet");
+  const legs = outstanding.filter((e) => e.kind === "leg").filter((l) => l.status !== "quiet" || l.payload.clears);
   const live = legs.some(isLive);
   // Only reopening follows a closing verdict, so a send-back stays in force until the work closes.
   const sentBack = verdicts.some((v) => v.payload.action === "sent-back");
@@ -127,7 +131,7 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
       leg = settled;
     }
     if (isStuck(leg)) { results.push({ result: "stuck", entry: leg }); continue; }
-    let result: Result = leg.payload.asks ?? "close";
+    let result: Result = leg.status === "quiet" ? "close" : leg.payload.asks ?? "close";
     if (result === "close") {
       if (leg.payload.handoff === "pending" || leg.payload.handoff === "sent") result = "pass";
       else if (sentBack) result = "accept";
@@ -284,10 +288,11 @@ export function startLeg(db: DatabaseSync, id: string, start: { runId?: string; 
 
 /** Ends a leg and merges `payload` into what it holds. Settling again (a late result, a handoff that is
  * decided after the run) keeps the first `finished_at`, so it can't outlive a verdict given in between;
- * a new status drops the old one's `problem`.
+ * a new status drops the old one's `problem`. `runId` names the run that ended it.
  * False = no such leg. */
-export function settleLeg(db: DatabaseSync, id: string, status: SettledLegStatus, payload: LegPayload = {}, now: () => Date = () => new Date()): boolean {
+export function settleLeg(db: DatabaseSync, id: string, status: SettledLegStatus, end: LegPayload & LegRun = {}, now: () => Date = () => new Date()): boolean {
   const at = now().toISOString();
+  const { runId, ...payload } = end;
   const patch: LegPayload = {
     ...payload,
     ...(payload.summary !== undefined ? { summary: payload.summary.slice(0, LEG_SUMMARY_MAX) } : {}),
@@ -295,8 +300,8 @@ export function settleLeg(db: DatabaseSync, id: string, status: SettledLegStatus
     ...(payload.outline ? { outline: payload.outline.slice(-LEG_OUTLINE_MAX) } : {}),
   };
   const row = db.prepare(
-    "UPDATE work_entries SET status = ?, finished_at = COALESCE(finished_at, ?), payload = json_patch(CASE WHEN status = ? THEN payload ELSE json_remove(payload, '$.problem') END, ?) WHERE id = ? AND kind = 'leg' RETURNING work_id",
-  ).get(status, at, status, JSON.stringify(patch), id) as { work_id: string } | undefined;
+    "UPDATE work_entries SET status = ?, run_id = COALESCE(?, run_id), finished_at = COALESCE(finished_at, ?), payload = json_patch(CASE WHEN status = ? THEN payload ELSE json_remove(payload, '$.problem') END, ?) WHERE id = ? AND kind = 'leg' RETURNING work_id",
+  ).get(status, runId ?? null, at, status, JSON.stringify(patch), id) as { work_id: string } | undefined;
   if (row) recompute(db, row.work_id, at);
   return row !== undefined;
 }
@@ -379,9 +384,27 @@ export function requeueTodoLeg(db: DatabaseSync, todoId: string, now: () => Date
   for (const r of rows) recompute(db, r.work_id, now().toISOString());
 }
 
-/** Ends a finished todo's leg with the todo's own result. A `queued` one too: an older build may have run it. */
-export function settleTodoLeg(db: DatabaseSync, todoId: string, status: "done" | "failed", resultSummary: string | undefined, now: () => Date = () => new Date()): void {
-  for (const l of liveTodoLegs(db, todoId)) settleLeg(db, l.id, todoLegStatus(status, resultSummary), {}, now);
+/** Names the run that took a claimed todo, so a result that comes after a recovery finds its own leg. */
+export function markTodoRun(db: DatabaseSync, todoId: string, runId: string): void {
+  db.prepare(
+    `UPDATE work_entries SET run_id = ? WHERE todo_id = ? AND kind = 'leg'
+     AND (status = 'running' OR rowid = (SELECT MAX(rowid) FROM work_entries WHERE todo_id = ? AND kind = 'leg'))`,
+  ).run(runId, todoId, todoId);
+}
+
+/** The todo was queued again after `runId` took it: that run's result is no longer the todo's. */
+export function todoRunReplaced(db: DatabaseSync, todoId: string, runId: string): boolean {
+  const legs = db.prepare("SELECT run_id FROM work_entries WHERE todo_id = ? AND kind = 'leg' ORDER BY rowid").all(todoId) as { run_id: string | null }[];
+  return legs.at(-1)?.run_id !== runId && legs.some((l) => l.run_id === runId);
+}
+
+/** Ends a finished todo's leg with the todo's own result: the leg of `run.runId`, also when a recovery
+ * interrupted it, else the live one. A `queued` one too: an older build may have run it. */
+export function settleTodoLeg(
+  db: DatabaseSync, todoId: string, status: "done" | "failed", resultSummary: string | undefined, now: () => Date = () => new Date(), run: LegRun = {},
+): void {
+  const own = db.prepare("SELECT id FROM work_entries WHERE todo_id = ? AND run_id = ? AND kind = 'leg'").all(todoId, run.runId ?? null) as { id: string }[];
+  for (const l of own.length > 0 ? own : liveTodoLegs(db, todoId)) settleLeg(db, l.id, todoLegStatus(status, resultSummary), run, now);
 }
 
 /** The summary is where a todo keeps why it failed. */
@@ -397,10 +420,52 @@ export function cancelTodoLeg(db: DatabaseSync, todoId: string, reason: string, 
   for (const l of liveTodoLegs(db, todoId)) if (l.status === "queued") settleLeg(db, l.id, "cancelled", { problem: reason }, now);
 }
 
-/** Startup recovery: no task's leg is still running, also when its todo was deleted mid-run. */
-export function interruptTodoLegs(db: DatabaseSync, now: () => Date = () => new Date()): void {
-  const legs = db.prepare("SELECT id FROM work_entries WHERE kind = 'leg' AND status = 'running' AND todo_id IS NOT NULL").all() as { id: string }[];
+/** Startup recovery: no leg is still running, also when its todo was deleted mid-run, but for the runs
+ * in `live`: this process's own, started by hand before it held the lease. */
+export function interruptLegs(db: DatabaseSync, live: readonly string[] = [], now: () => Date = () => new Date()): void {
+  const legs = db.prepare(
+    "SELECT id FROM work_entries WHERE kind = 'leg' AND status = 'running' AND (run_id IS NULL OR run_id NOT IN (SELECT value FROM json_each(?)))",
+  ).all(JSON.stringify(live)) as { id: string }[];
   for (const l of legs) settleLeg(db, l.id, "interrupted", {}, now);
+}
+
+// A plain sprout's runs (#1778): no task, so the run itself gets the leg.
+
+/** Opens the `running` leg of a run without a task: on the work this sprout's last failure left Stuck,
+ * so repeats stay one work, else on a new one. Titled after the newest run. Returns the leg's id. */
+export function openRunLeg(db: DatabaseSync, run: { routine: string; runId: string; project?: string }, now: () => Date = () => new Date()): string {
+  const { routine, runId, project } = run;
+  const title = `${routine} · ${now().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`;
+  return transaction(db, () => {
+    const stuck = (db.prepare(
+      `SELECT id FROM works WHERE routine = ? AND origin = 'sprout' AND state <> 'closed' AND ask = 'stuck'
+         AND NOT EXISTS (SELECT 1 FROM work_refs WHERE work_id = works.id)
+         AND NOT EXISTS (SELECT 1 FROM work_entries WHERE work_id = works.id AND todo_id IS NOT NULL)
+       ORDER BY rowid DESC`,
+    ).all(routine) as { id: string }[]).find(({ id }) => {
+      const entries = entriesOf(db, id);
+      const asking = deriveState(entries).entryId; // absent = the owner reopened it: not this run's to close
+      return asking !== undefined && entries.find((e) => e.id === asking)?.routine === routine;
+    });
+    if (stuck) db.prepare("UPDATE works SET title = ? WHERE id = ?").run(title, stuck.id);
+    const workId = stuck?.id ?? bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id;
+    return openLeg(db, workId, { routine, runId, status: "running" }, now);
+  });
+}
+
+/** Ends a plain run's leg, also one a recovery interrupted. A quiet run leaves no work of its own, and
+ * clears the failure it was opened on. */
+export function settleRunLeg(db: DatabaseSync, id: string, status: SettledLegStatus, run: LegRun, now: () => Date = () => new Date()): void {
+  transaction(db, () => {
+    settleLeg(db, id, status, { ...run, ...(status === "quiet" ? { clears: true as const } : {}) }, now);
+    if (status !== "quiet") return;
+    const alone = db.prepare(
+      "SELECT work_id FROM work_entries e WHERE id = ? AND NOT EXISTS (SELECT 1 FROM work_entries o WHERE o.work_id = e.work_id AND o.id <> e.id)",
+    ).get(id) as { work_id: string } | undefined;
+    if (!alone) return;
+    db.prepare("DELETE FROM work_entries WHERE id = ?").run(id);
+    db.prepare("DELETE FROM works WHERE id = ?").run(alone.work_id);
+  });
 }
 
 /** Catches legs up with todos an older build changed on this file: gone = cancelled, finished = its result. */
