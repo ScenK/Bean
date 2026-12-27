@@ -36,6 +36,8 @@ export interface HeldSlotDeps {
   delete: (routine: string) => void;
 }
 
+type EnqueueResult = "queued" | "deduped" | "capped" | "gone";
+
 /** The handoff outbox (`handoff_events` in bean.db). Every write checks the scheduler lease itself. */
 export interface HandoffDeps {
   /** Fails starts and checks that were left half-done, except `excludeIds` (still going here). False = the lease isn't ours. */
@@ -47,7 +49,7 @@ export interface HandoffDeps {
   /** The reserved check happened: the lead is delivered, its followers deduped. */
   settleCheckSuccess: (leadId: string, leadReason: string, followerIds: readonly string[], now: Date) => void;
   /** Queues the handoff's task on its target and settles it, at once. */
-  queue: (e: HandoffRow, now: Date) => "queued" | "deduped" | "capped" | "gone";
+  queue: (e: HandoffRow, now: Date) => EnqueueResult | Promise<EnqueueResult>;
   settle: (ids: string[], status: "held" | "delivered" | "deduped" | "refused" | "failed", reason: string | undefined, now: Date) => void;
 }
 
@@ -1120,7 +1122,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   function queueOn(outbox: HandoffDeps, e: HandoffRow): Promise<boolean> {
     return withSprout(e.target, async () => {
       const v = await judgeHandoff(e, await deps.loadRoutines());
-      if ("go" in v) return outbox.queue(e, now()) === "queued";
+      if ("go" in v) return (await outbox.queue(e, now())) === "queued";
       if (e.status !== v.status || e.reason !== v.reason) outbox.settle([e.id], v.status, v.reason, now());
       return false;
     });

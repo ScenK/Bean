@@ -16,6 +16,7 @@ import { recordStepAttempt } from "./step-attempts.js";
 import type { RetrySeed } from "./retry-last.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
+import { sproutWorkProject } from "./work-store.js";
 import {
   chatSinkProblem, DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkPolicyProblems, usesGates,
   type Routine, type RoutineChatopsSink, type SinkPolicyContext,
@@ -200,7 +201,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
         },
         // The scheduler's lane-admitted claim when it gives one (#980: stops at the deadline).
         todos: {
-          claim: claim ?? ((r) => claimTodo(dbFile(dir), r)), setStatus,
+          claim: claim ?? (async (r) => claimTodo(dbFile(dir), r, await sproutWorkProject(dir, r))), setStatus,
           claimAnswers: (r, limit) => claimAnswers(dbFile(dir), r, limit),
           release: (id, note) => releaseTodo(dbFile(dir), id, note),
         },

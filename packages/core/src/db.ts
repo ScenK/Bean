@@ -681,6 +681,19 @@ CREATE INDEX IF NOT EXISTS work_files_work ON work_files(work_id);
 
 const cache = new Map<string, DatabaseSync>();
 
+/** Runs `fn` in one write transaction: all of it is saved, or nothing when it throws. */
+export function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const out = fn();
+    db.exec("COMMIT");
+    return out;
+  } catch (err) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 /** Opens (or returns the cached handle for) the bean.db at `file`, creating its schema on
  * first open. A brand-new file also triggers a one-time import of the legacy stores that used
  * to live alongside it (memory.json, notes/*.md, notes/.history/*.md) — afterward those files

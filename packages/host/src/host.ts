@@ -12,7 +12,7 @@ import {
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
   applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
   deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
-  listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
+  listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, sproutWorkProject, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, deliverOwnerNotice, dispatchNotice, runOnceSkipText, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
@@ -868,7 +868,7 @@ export async function createHost(deps: HostDeps) {
         }
         if (task.status !== "pending") return { jobId: again.id, outcome: "running" as const };
       }
-      const q = again ? { jobId: again.id, ahead: 0 } : queueTodoDispatch(db, { ...todo, ...(mode === "run" ? { front: true } : {}) }, {
+      const q = again ? { jobId: again.id, ahead: 0 } : queueTodoDispatch(db, { ...todo, project: await sproutWorkProject(dir, todo.routine), ...(mode === "run" ? { front: true } : {}) }, {
         surface: "desktop", conversation: origin.channel, ...(origin.keepBrief === false ? { keepBrief: false } : {}),
       });
       if (mode === "queue") return { jobId: q.jobId, outcome: "queued" as const, ahead: q.ahead };
@@ -1028,7 +1028,12 @@ export async function createHost(deps: HostDeps) {
     todos: buildTodoHandlers({
       dbFile: db,
       loadRoutines: () => loadRoutines(routinesPath),
-      addTodo, listTodos, listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo,
+      addTodo: async (file, routine, text) => addTodo(file, routine, text, undefined, undefined, undefined, await sproutWorkProject(dir, routine)),
+      retryTodo: async (file, id) => {
+        const todo = getTodo(file, id);
+        return retryTodo(file, id, todo && await sproutWorkProject(dir, todo.routine));
+      },
+      listTodos, listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos,
       withSprout: routineScheduler.withSprout,
     }),
     destinations: buildDestinationHandlers({

@@ -1,11 +1,14 @@
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { sharedBotDeps } from "../src/chatops/bot-deps.js";
 import { mirrorReplyText } from "../src/chatops/quote-block.js";
 import { BEAN_GIT_IDENTITY } from "../src/agent-rules.js";
-import { configFile, loadConfig, outboxDir } from "../src/config.js";
+import { configFile, dbFile, loadConfig, outboxDir, routinesDir } from "../src/config.js";
+import { closeDb, openDb } from "../src/db.js";
+import { saveRoutine } from "../src/routine-store.js";
+import { listWorks } from "../src/work-store.js";
 
 test("discord and teams get the same keys; only the surface tag differs", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bean-bot-deps-"));
@@ -86,4 +89,24 @@ test("an owner-DM exchange is enqueued, silent, to the other bot's owner DM only
   teams.onOwnerExchange!("hi", "");
   await new Promise((r) => setTimeout(r, 50));
   expect(files()).toHaveLength(3);
+});
+
+test("a task queued from chat gets a work with its sprout's project; an answer to a plain sprout gets none (#1777)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-bot-deps-work-"));
+  try {
+    const steps = [{ kind: "delegate" as const, instruction: "x", project: "/w/bean" }];
+    await saveRoutine(routinesDir(dir), { name: "drain", enabled: true, cron: "0 9 * * *", todoDriven: true, steps, sinks: {} });
+    await saveRoutine(routinesDir(dir), { name: "plain", enabled: true, cron: "0 9 * * *", steps, sinks: {} });
+    writeFileSync(join(dir, "projects.json"), JSON.stringify([{ name: "Bean", path: "/w/bean" }]));
+    writeFileSync(configFile(dir), JSON.stringify({ openaiApiKey: "sk-test" }));
+    const deps = sharedBotDeps({ dir, builtinDir: dir, surface: "discord", config: await loadConfig(configFile(dir), dir) });
+    await deps.queueTodo!("drain", "one");
+    await deps.queueTodoDispatch!({ routine: "drain", text: "two", answer: true }, {});
+    await deps.queueTodoDispatch!({ routine: "plain", text: "yes", answer: true }, {});
+    const works = listWorks(openDb(dbFile(dir))).items;
+    expect(works.map((w) => [w.title, w.project]).sort()).toEqual([["one", "Bean"], ["two", "Bean"]]);
+  } finally {
+    closeDb(dbFile(dir));
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

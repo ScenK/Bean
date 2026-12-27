@@ -21,7 +21,8 @@ import { loadRoutines, loadRoutineStates, saveRoutine, saveRoutineStates, type R
 import { sweepBoardOut } from "./signal-writes.js";
 import { loadLayeredSkills } from "./skill-library.js";
 import { listStepAttempts, pruneStepAttempts } from "./step-attempts.js";
-import { addTodo, claimTodo, claimTodoById, dropPendingTodos, listTodos, recoverInterruptedTodos } from "./todo-store.js";
+import { addTodo, claimTodo, claimTodoById, dropPendingTodos, getTodo, listTodos, recoverInterruptedTodos } from "./todo-store.js";
+import { sproutWorkProject } from "./work-store.js";
 import { pollWatch, type WatchItem } from "./watch.js";
 import { execWatchCommand, fetchText } from "./watch-io.js";
 import { isWatchSeeded, markNewItems, seedWatch, unseenIds } from "./watch-store.js";
@@ -119,6 +120,10 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
   });
   const watchPoll = { fetchText, exec: execWatchCommand(deps.path, dir) };
   const poll = (w: RoutineWatch): Promise<WatchItem[]> => pollWatch(w, watchPoll); // previews: signals dropped
+  const todoProject = async (id: string): Promise<string | undefined> => {
+    const todo = getTodo(db, id);
+    return todo && sproutWorkProject(dir, todo.routine);
+  };
   const scheduler = createRoutineScheduler({
     canSchedule: deps.canSchedule,
     loadRoutines: () => loadRoutines(routinesDir(dir)),
@@ -135,8 +140,8 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     pruneAttempts: (r, keep) => pruneStepAttempts(db, r, keep),
     stepAttempts: (runId) => listStepAttempts(db, runId),
     hasPendingTodos: async (r) => (await listTodos(db, r)).some((t) => t.status === "pending"),
-    claimTodo: (r) => claimTodo(db, r),
-    claimTodoById: (id) => claimTodoById(db, id),
+    claimTodo: async (r) => claimTodo(db, r, await sproutWorkProject(dir, r)),
+    claimTodoById: async (id) => claimTodoById(db, id, await todoProject(id)),
     pollWatch: (w, onWrites) => pollWatch(w, watchPoll, onWrites),
     commitSignals: (routine, runId, signals, handoffs = []) => {
       const saved = commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs }, new Date());
@@ -158,7 +163,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       claim: (id, now) => claimHandoff(db, deps.leaseHolder(), id, now),
       claimChecks: (leadId, followerIds, now) => claimChecks(db, deps.leaseHolder(), leadId, followerIds, now),
       settleCheckSuccess: (leadId, reason, followerIds, now) => settleCheckSuccess(db, deps.leaseHolder(), leadId, reason, followerIds, now),
-      queue: (e, now) => enqueueHandoffTodo(db, deps.leaseHolder(), e, now),
+      queue: async (e, now) => enqueueHandoffTodo(db, deps.leaseHolder(), e, now, await sproutWorkProject(dir, e.target)),
       settle: (ids, status, reason, now) => settleHandoffs(db, deps.leaseHolder(), ids, status, reason, now),
     },
     watchSeen: {
@@ -167,7 +172,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       unseen: (r, ids) => unseenIds(db, r, ids),
       markNew: (r, ids) => markNewItems(db, r, ids),
     },
-    addTodo: async (r, text) => { await addTodo(db, r, text); },
+    addTodo: async (r, text) => { await addTodo(db, r, text, undefined, undefined, undefined, await sproutWorkProject(dir, r)); },
     saveRoutine: (r) => saveRoutine(routinesDir(dir), r),
     // The dropped todos' chat receipts were just closed: hand them off now.
     dropPendingTodos: async (r) => { await dropPendingTodos(db, r); void sweep(); },

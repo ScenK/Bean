@@ -4,6 +4,12 @@
 // so an entry can share the one that changes its todo or run.
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { STOPPED_BY_YOU } from "./command-step.js";
+import { projectsFile, routinesDir } from "./config.js";
+import { transaction } from "./db.js";
+import { loadProjects } from "./project-registry.js";
+import { loadRoutines } from "./routine-store.js";
+import { projectForFolder } from "./usage-sections.js";
 
 export type WorkState = "moving" | "waiting" | "closed";
 export type WorkAsk = "decide" | "stuck" | "accept" | "read";
@@ -207,6 +213,8 @@ export interface WorkBinding {
   parent?: { ref: string; title: string; url?: string };
   routine?: string;
   project?: string;
+  /** Without a ref: the closed work this one picks up again. */
+  follows?: string;
 }
 
 /** The open work for `ref`, or a new one. A ref whose last work closed gets a new work that follows it. */
@@ -224,7 +232,7 @@ export function bindWork(db: DatabaseSync, b: WorkBinding, now: () => Date = () 
   }
   const follows = b.ref
     ? (db.prepare("SELECT w.id FROM works w JOIN work_refs r ON r.work_id = w.id WHERE r.ref = ? ORDER BY w.rowid DESC LIMIT 1").get(b.ref) as { id: string } | undefined)?.id
-    : undefined;
+    : b.follows;
   const id = randomUUID();
   db.prepare(
     "INSERT INTO works (id, title, project, state, parent_id, follows_id, origin, routine, created_at, updated_at) VALUES (?, ?, ?, 'moving', ?, ?, 'sprout', ?, ?, ?)",
@@ -328,6 +336,105 @@ export function addVerdict(db: DatabaseSync, workId: string, verdict: VerdictPay
   return id;
 }
 
+// A sprout's queued tasks (#1777): each has a leg from the moment it is queued. todo-store and the
+// handoff outbox call these inside the transaction that changes the todo.
+
+type LegTodo = { id: string; routine: string; text: string };
+export const TASK_TITLE_MAX = 120;
+
+function liveTodoLegs(db: DatabaseSync, todoId: string): { id: string; status: "queued" | "running" }[] {
+  return db.prepare("SELECT id, status FROM work_entries WHERE todo_id = ? AND kind = 'leg' AND status IN ('queued', 'running') ORDER BY rowid")
+    .all(todoId) as { id: string; status: "queued" | "running" }[];
+}
+
+/** Adds a `queued` leg for a todo: on the work of its last leg (a new work that follows it, once that
+ * closed), else on a new work titled with the first line of its text. */
+export function queueTodoLeg(db: DatabaseSync, todo: LegTodo, project?: string, now: () => Date = () => new Date()): void {
+  const last = db.prepare("SELECT work_id FROM work_entries WHERE todo_id = ? AND kind = 'leg' ORDER BY rowid DESC LIMIT 1").get(todo.id) as { work_id: string } | undefined;
+  let work = last && workRow(db, last.work_id);
+  if (!work) {
+    const title = [...todo.text.trim().split("\n", 1)[0]!.trim()].slice(0, TASK_TITLE_MAX).join("");
+    work = bindWork(db, { title, routine: todo.routine, ...(project ? { project } : {}) }, now);
+  } else if (work.state === "closed") {
+    const ref = db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1").get(work.id) as { ref: string; url: string | null } | undefined;
+    const again = work.project ?? project;
+    work = bindWork(db, {
+      title: work.title, routine: todo.routine, follows: work.id, ...(again ? { project: again } : {}),
+      ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
+    }, now);
+  }
+  openLeg(db, work.id, { routine: todo.routine, todoId: todo.id }, now);
+}
+
+/** A claimed todo's queued leg runs. False = it has none. */
+export function startTodoLeg(db: DatabaseSync, todoId: string, now: () => Date = () => new Date()): boolean {
+  const legs = liveTodoLegs(db, todoId);
+  for (const l of legs) startLeg(db, l.id, {}, now);
+  return legs.length > 0;
+}
+
+/** A claimed todo went back to the queue, and its running leg with it. */
+export function requeueTodoLeg(db: DatabaseSync, todoId: string, now: () => Date = () => new Date()): void {
+  const rows = db.prepare("UPDATE work_entries SET status = 'queued' WHERE todo_id = ? AND kind = 'leg' AND status = 'running' RETURNING work_id").all(todoId) as { work_id: string }[];
+  for (const r of rows) recompute(db, r.work_id, now().toISOString());
+}
+
+/** Ends a finished todo's leg with the todo's own result. A `queued` one too: an older build may have run it. */
+export function settleTodoLeg(db: DatabaseSync, todoId: string, status: "done" | "failed", resultSummary: string | undefined, now: () => Date = () => new Date()): void {
+  for (const l of liveTodoLegs(db, todoId)) settleLeg(db, l.id, todoLegStatus(status, resultSummary), {}, now);
+}
+
+/** The summary is where a todo keeps why it failed. */
+function todoLegStatus(status: "done" | "failed", resultSummary: string | undefined): SettledLegStatus {
+  if (status === "done") return "ok";
+  if (resultSummary === STOPPED_BY_YOU) return "stopped";
+  if (resultSummary === "interrupted") return "interrupted";
+  return resultSummary?.startsWith("needs attention:") ? "needs-attention" : "failed";
+}
+
+/** A todo left the queue unrun. A running leg stays: its run still settles it. */
+export function cancelTodoLeg(db: DatabaseSync, todoId: string, reason: string, now: () => Date = () => new Date()): void {
+  for (const l of liveTodoLegs(db, todoId)) if (l.status === "queued") settleLeg(db, l.id, "cancelled", { problem: reason }, now);
+}
+
+/** Startup recovery: no task's leg is still running, also when its todo was deleted mid-run. */
+export function interruptTodoLegs(db: DatabaseSync, now: () => Date = () => new Date()): void {
+  const legs = db.prepare("SELECT id FROM work_entries WHERE kind = 'leg' AND status = 'running' AND todo_id IS NOT NULL").all() as { id: string }[];
+  for (const l of legs) settleLeg(db, l.id, "interrupted", {}, now);
+}
+
+/** Catches legs up with todos an older build changed on this file: gone = cancelled, finished = its result. */
+function repairTodoLegs(db: DatabaseSync, now: Date): void {
+  const stale = db.prepare(
+    `SELECT e.id, t.status, t.finished_at, t.result_summary FROM work_entries e LEFT JOIN todos t ON t.id = e.todo_id
+     WHERE e.kind = 'leg' AND e.todo_id IS NOT NULL
+       AND ((e.status = 'queued' AND t.id IS NULL) OR (e.status IN ('queued', 'running') AND t.status IN ('done', 'failed')))`,
+  );
+  if (stale.all().length === 0) return;
+  const repair = (): void => {
+    // Read again: another process may have moved them before this one got the write lock.
+    for (const s of stale.all() as { id: string; status: "done" | "failed" | null; finished_at: string | null; result_summary: string | null }[]) {
+      if (s.status === null) settleLeg(db, s.id, "cancelled", { problem: "Its task is no longer in the queue" }, () => now);
+      else settleLeg(db, s.id, todoLegStatus(s.status, s.result_summary ?? undefined), {}, () => (s.finished_at ? new Date(s.finished_at) : now));
+    }
+  };
+  if (db.isTransaction) repair();
+  else transaction(db, repair);
+}
+
+/** The project of a sprout's work: that of its first step folder inside a registered one, by name.
+ * Never throws: an unreadable file means no project, not a task that can't be queued. */
+export async function sproutWorkProject(dir: string, routine: string): Promise<string | undefined> {
+  try {
+    const [routines, projects] = await Promise.all([loadRoutines(routinesDir(dir)), loadProjects(projectsFile(dir))]);
+    const folders = (routines.find((r) => r.name === routine)?.steps ?? []).flatMap((s) => (s.kind !== "chat" && s.project ? [s.project] : []));
+    return folders.map((f) => projectForFolder(f, projects)).find((p) => p !== undefined)?.name;
+  } catch (err) {
+    console.error(`bean: finding the project of sprout "${routine}" failed`, err);
+    return undefined;
+  }
+}
+
 /** A work as shown: with the stall applied, and what asks for the owner. */
 export type WorkView = Work & Pick<DerivedState, "entryId" | "reason">;
 
@@ -343,6 +450,7 @@ function groupBy<T>(items: T[], keyOf: (item: T) => string | undefined): Map<str
 
 /** Every open work with the 48-hour stall applied. */
 function openWorks(db: DatabaseSync, now: Date): Map<string, WorkView> {
+  repairTodoLegs(db, now);
   const works = (db.prepare("SELECT * FROM works WHERE state <> 'closed'").all() as unknown as WorkRow[]).map(toWork);
   const entries = groupBy(
     (db.prepare("SELECT * FROM work_entries WHERE work_id IN (SELECT id FROM works WHERE state <> 'closed') ORDER BY rowid").all() as unknown as EntryRow[]).map(toEntry),

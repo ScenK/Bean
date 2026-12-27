@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { groupProblem, SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type CoordinationProblem, type GroupHold, type HandoffEvent, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
-import { openDb } from "./db.js";
+import { openDb, transaction } from "./db.js";
+import { queueTodoLeg } from "./work-store.js";
 import { HANDOFF_HOLD_MS, HANDOFF_MAX_PER_HOUR, HOP_CAP_REASON, RATE_CAP_REASON, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { SIGNAL_NOTE_MAX, type RunSignals, type SignalMutation } from "./signal-writes.js";
 import { groupKey, settledHold, signalValue } from "./standing.js";
@@ -41,15 +42,7 @@ const fromRow = (r: Row): SignalEntry => ({
 /** Runs `fn` in one write transaction; a throw rolls it back. */
 function transact<T>(file: string, fn: (db: DatabaseSync) => T): T {
   const db = openDb(file);
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const out = fn(db);
-    db.exec("COMMIT");
-    return out;
-  } catch (err) {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    throw err;
-  }
+  return transaction(db, () => fn(db));
 }
 
 const holdsLease = (db: DatabaseSync, holder: string, now: Date): boolean =>
@@ -439,10 +432,10 @@ function overHourlyCap(db: DatabaseSync, id: string, source: string, edgeId: str
   return true;
 }
 
-/** Queues a `then: queue` handoff's task on its target and settles the handoff, in one transaction.
+/** Queues a `then: queue` handoff's task on its target, with its work's leg, and settles the handoff, in one transaction.
  * "deduped" = the same author's todo with that key is still pending; it stands for both, on the longer
  * chain. "capped" and "gone" as in `claimHandoff`. */
-export function enqueueHandoffTodo(file: string, leaseHolder: string, e: HandoffRow, now: Date): "queued" | "deduped" | "capped" | "gone" {
+export function enqueueHandoffTodo(file: string, leaseHolder: string, e: HandoffRow, now: Date, project?: string): "queued" | "deduped" | "capped" | "gone" {
   return transact(file, (db) => {
     if (!holdsLease(db, leaseHolder, now) || e.task === undefined) return "gone";
     if (!db.prepare("SELECT 1 FROM handoff_events WHERE id = ? AND status IN ('pending', 'held')").get(e.id)) return "gone";
@@ -465,6 +458,7 @@ export function enqueueHandoffTodo(file: string, leaseHolder: string, e: Handoff
       `INSERT INTO todos (id, routine, text, status, created_at, ord, created_by, dedupe_key, source, correlation_id, hops)
        SELECT ?1, ?2, ?3, 'pending', ?4, COALESCE(MAX(ord), 0) + 1, ?5, ?6, ?7, ?8, ?9 FROM todos WHERE routine = ?2`,
     ).run(todoId, e.target, e.task, at, by, key, e.source, e.correlationId, e.hopCount);
+    queueTodoLeg(db, { id: todoId, routine: e.target, text: e.task }, project, () => now);
     settle("delivered", null, todoId);
     return "queued";
   });
