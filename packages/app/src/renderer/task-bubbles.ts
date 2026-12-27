@@ -258,7 +258,8 @@ export function createTaskBubbles(
     if (job && opensRun(job)) {
       dismiss(id);
       render();
-      onOpenRun(job.runStartedAt ? { routine: job.name, startedAt: job.runStartedAt } : { routine: job.name });
+      const routine = job.routine ?? job.name; // `name` may be a queued task's text
+      onOpenRun(job.runStartedAt ? { routine, startedAt: job.runStartedAt } : { routine });
       return;
     }
     if (job && opensChat(job)) {
