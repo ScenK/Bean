@@ -193,9 +193,9 @@ export function flattenRuns(states: Record<string, RoutineStateView>): DashRun[]
   return runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
-/** A failed step is the only thing in a run that can actually need a decision; everything
- * else resolved without you and collapses to one line. A step's latest attempt decides: a failure
- * that a later attempt of the same step (same todo) got past — a group member retried on a loop —
+/** A failed step is the only thing in a run that gets a NEEDS YOU card (a run with no steps at all:
+ * isCutOff); everything else resolved without you and collapses to one line. A step's latest
+ * attempt decides: a failure that a later attempt of the same step (same todo) got past — a group member retried on a loop —
  * resolved, and nothing in an `ok` run needs you. */
 export function splitSteps(run: DashRun | undefined): { needs: DashStep[]; resolved: DashStep[] } {
   const steps: DashStep[] = (run?.steps ?? []).map(parseStep);
@@ -203,6 +203,11 @@ export function splitSteps(run: DashRun | undefined): { needs: DashStep[]; resol
     !(s.id !== undefined && steps.slice(k + 1).some((t) => t.id === s.id && t.todo === s.todo && t.ok));
   return { needs: steps.filter(needsYou), resolved: steps.filter((s, k) => !needsYou(s, k)) };
 }
+
+/** A run that failed before it recorded any step — Bean quit or crashed under it. It counts as one
+ * thing that needs you though no step can say so; one the user stopped doesn't. */
+export const isCutOff = (run: Pick<RunRecord, "status" | "steps" | "stopped">): boolean =>
+  run.status === "failed" && run.steps.length === 0 && !run.stopped;
 
 /** Runs you haven't marked reviewed — the rail's unread dot. Reviewing is per run rather than
  * a single "seen up to here" timestamp, because the panel marks one day at a time: a timestamp
@@ -230,7 +235,7 @@ export interface RunBucket {
    * run's displayed ordinal is its chronological place in the day, so the first run of the day
    * is still RUN 1, it just sits at the bottom. */
   runs: DashRun[];
-  /** Failed steps across the whole bucket — what the day still needs from you. */
+  /** Failed steps plus cut-off runs across the whole bucket — what the day still needs from you. */
   needs: number;
   /** Runs a gate stopped (status needs-attention). */
   attention: number;
@@ -277,7 +282,7 @@ export function groupRuns(runs: DashRun[]): DayGroup[] {
       day.buckets.push(bucket);
     }
     bucket.runs.push(run);
-    const failed = splitSteps(run).needs.length;
+    const failed = splitSteps(run).needs.length + (isCutOff(run) ? 1 : 0);
     bucket.needs += failed;
     if (run.status === "needs-attention") bucket.attention++;
     day.runCount++;
