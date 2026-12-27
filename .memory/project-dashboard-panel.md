@@ -19,10 +19,14 @@ and its tone is `--bean-accent-text` in the rail dot and health bar — distinct
 
 Mapping decisions worth keeping:
 
-- **A failed step is the only thing that can "need you."** `splitSteps()` in `runs.ts` turns
+- **A failed step is the only thing that gets a NEEDS YOU card.** `splitSteps()` in `runs.ts` turns
   failed steps into the numbered NEEDS YOU cards and collapses passing steps into the single
   RESOLVED line. There is no per-entry approval/dismissal state anywhere in Bean, so the design's
   "Dismiss" affordance was deliberately not built — it would have to lie or invent a store.
+- **A cut-off run counts, without a card (#1773).** Bean quitting mid-run leaves `failed` with no steps
+  (`sweepInterrupted`); `isCutOff()` gives it the failed dot, +1 on the badge and +1 in "needs your call".
+  Its digest already says what happened, so no card or Retry, and the cards' "n OF total" skips it.
+  A run the user stopped (`stopped`) doesn't count.
 - **Per-step timestamps don't exist**, only run start/finish, so the spine's time column reads
   `step N` for step rows. Adding real step times means changing `RunRecord` in core.
 - **Reviewing is per run, scoped to the day on screen** (`localStorage`, per

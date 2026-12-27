@@ -7,7 +7,7 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import {
-  attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, pathName, reviewRuns, sessionSummary,
+  attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, isCutOff, pathName, reviewRuns, sessionSummary,
   splitSteps, stepLabel, stepPassed, stepText, unreadRuns,
   type DashRun, type DashStep, type RunBucket, stepAttempt,
 } from "./runs.js";
@@ -110,8 +110,7 @@ export function nextRunText(routine: Routine | undefined, state: RoutineStateVie
 
 // 4a "Night-shift ledger, panel form": rail of days on the left, one time spine on the right.
 // The unit of reading is a routine's whole day — a routine that fires several times a day is one
-// rail row whose runs the spine reads in order — and the only thing a run can genuinely ask of
-// you is a failed step, so failures become the numbered NEEDS YOU cards (numbered across the
+// rail row whose runs the spine reads in order. Failed steps become the numbered NEEDS YOU cards (numbered across the
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
 const STARTED = "Started — running in background";
 const QUEUED = "Queued again — it runs on the sprout's next pass.";
@@ -330,6 +329,8 @@ export function DashboardPanel() {
   const unreadHere = (bucket?.runs ?? []).filter((r) => unreadIds.has(r.id)).length;
   const needsTotal = runViews.reduce((n, v) => n + v.needs.length, 0);
   const attentionTotal = runViews.filter((v) => v.run.status === "needs-attention").length;
+  // Cut-off runs have no card, so they stay out of needsTotal, which numbers the cards.
+  const callTotal = needsTotal + attentionTotal + runViews.filter((v) => isCutOff(v.run)).length;
   const resolvedTotal = runViews.reduce((n, v) => n + v.resolved.length, 0);
   const isNewest = bucket !== undefined && buckets[0]?.key === bucket.key;
 
@@ -898,8 +899,8 @@ export function DashboardPanel() {
                 <h2 class="bean-dash-title">{dayLabel(bucket.date, now)} · {bucket.routine}</h2>
                 <div class="bean-dash-header-sub">
                   {plural(bucket.runs.length, "run")}{" · "}
-                  {needsTotal + attentionTotal > 0
-                    ? <b class="bean-dash-accent">{needsTotal + attentionTotal} need{needsTotal + attentionTotal === 1 ? "s" : ""} your call</b>
+                  {callTotal > 0
+                    ? <b class="bean-dash-accent">{callTotal} need{callTotal === 1 ? "s" : ""} your call</b>
                     : "nothing needs you"}
                   {" · "}{resolvedTotal} resolved without you
                 </div>

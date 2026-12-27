@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, reviewRuns, sessionSummary, splitSteps, stepAttempt, stepFullOutput, stepLabel, stepText, unreadRuns } from "../src/renderer/components/dashboard/runs.js";
+import type { DashRun } from "../src/renderer/components/dashboard/runs.js";
 import type { RoutineStep, RunRecord } from "@bean/core";
 import { stepFlow } from "@bean/core/routine-graph";
 import type { RoutineStateView } from "@bean/host";
@@ -202,6 +203,15 @@ describe("gated runs", () => {
     const [day] = groupRuns([{ routine: "dev", id: "dev@1", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "needs-attention", digest: "", steps }]);
     expect(day!.buckets[0]!.attention).toBe(1);
     expect(day!.buckets[0]!.needs).toBe(0);
+  });
+
+  test("groupRuns counts a run cut off before any step, but not one the user stopped", () => {
+    const cut = { routine: "dev", id: "dev@1", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "failed" as const, digest: "", steps: [] };
+    const needs = (run: DashRun) => { const [day] = groupRuns([run]); return [day!.needs, day!.buckets[0]!.needs]; };
+    expect(needs(cut)).toEqual([1, 1]);
+    expect(needs({ ...cut, stopped: true })).toEqual([0, 0]);
+    expect(needs({ ...cut, status: "ok" })).toEqual([0, 0]);
+    expect(splitSteps(cut).needs).toEqual([]);
   });
 
   // Local days, like groupRuns: a run a minute either side of local midnight lands in two buckets,
