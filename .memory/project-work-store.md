@@ -28,6 +28,7 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
 - Repeated failures share one work: a run joins its sprout's Stuck work only when that work has no ref and no task leg, and this sprout's
   own failure is what asks. Unlike the other writers these two open their own transaction. A quiet leg there carries `clears`, which `deriveState` counts as an ok leg; any other quiet leg changes nothing.
 - The host makes the run id and writes it on a task's leg when the task is taken (`markTodoRun`). That is how a result that comes after
-  a recovery finds its own leg. If the task was queued again meanwhile, the late result changes only that old leg, not the todo.
+  a recovery finds its own leg. One drain can take a retried task again under the same run id, so a running leg goes first, else the
+  newest: never settle every leg of a run id. If the task was queued again meanwhile, the late result changes only that old leg, not the todo.
 - Recovery (`recoverInterruptedTodos`) spares only the runs of its own process (`host.liveRunIds()`). Another core's live run by hand
   shows as interrupted until its result replaces that.

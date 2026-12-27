@@ -139,6 +139,21 @@ describe("a drain", () => {
     expect([outline.length, outline.at(-1)!.label]).toEqual([40, "c44"]);
   });
 
+  it("that takes a retried task again keeps the first try as it ended", async () => {
+    const [a] = [await addTodo(file, "q", "a"), await addTodo(file, "q", "b")];
+    const outputs = [["boom", 1], ["b done", 0], ["a done", 0]] as const;
+    let n = 0;
+    const h = host(async () => {
+      if (n === 1) await retryTodo(file, a.id); // while the same drain is on the next task
+      const [output, exitCode] = outputs[n++]!;
+      return { output, exitCode };
+    });
+    const { record } = await h.runOneRoutine(queue);
+    expect(n).toBe(3);
+    const legs = works().flatMap((w) => w.legs).filter((l) => l.todoId === a.id);
+    expect(legs.map((l) => [l.runId, l.status, l.payload.summary!.split("\n")[0]])).toEqual([[record.id, "failed", "boom"], [record.id, "ok", "a done"]]);
+  });
+
   it("that throws fails the task it had claimed", async () => {
     const t = await addTodo(file, "q", "a");
     const h = host(async () => ({ exitCode: 0, output: "" }), { onStatus: (e) => { if (e.type === "step") throw new Error("ui gone"); } });

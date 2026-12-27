@@ -403,8 +403,11 @@ export function todoRunReplaced(db: DatabaseSync, todoId: string, runId: string)
 export function settleTodoLeg(
   db: DatabaseSync, todoId: string, status: "done" | "failed", resultSummary: string | undefined, now: () => Date = () => new Date(), run: LegRun = {},
 ): void {
-  const own = db.prepare("SELECT id FROM work_entries WHERE todo_id = ? AND run_id = ? AND kind = 'leg'").all(todoId, run.runId ?? null) as { id: string }[];
-  for (const l of own.length > 0 ? own : liveTodoLegs(db, todoId)) settleLeg(db, l.id, todoLegStatus(status, resultSummary), run, now);
+  const own = db.prepare("SELECT id, status FROM work_entries WHERE todo_id = ? AND run_id = ? AND kind = 'leg' ORDER BY rowid")
+    .all(todoId, run.runId ?? null) as { id: string; status: LegStatus }[];
+  // One drain can take a task twice (failed, then retried): its first try is over and keeps its result.
+  const running = own.filter((l) => l.status === "running");
+  for (const l of running.length > 0 ? running : own.length > 0 ? own.slice(-1) : liveTodoLegs(db, todoId)) settleLeg(db, l.id, todoLegStatus(status, resultSummary), run, now);
 }
 
 /** The summary is where a todo keeps why it failed. */
