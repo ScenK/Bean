@@ -353,13 +353,15 @@ function liveTodoLegs(db: DatabaseSync, todoId: string): { id: string; status: "
 }
 
 /** Adds a `queued` leg for a todo: on the work of its last leg (a new work that follows it, once that
- * closed), else on a new work titled with the first line of its text. */
-export function queueTodoLeg(db: DatabaseSync, todo: LegTodo, project?: string, now: () => Date = () => new Date()): void {
+ * closed), else on the work of its `ticket`, else on a new work titled with the first line of its text. */
+export function queueTodoLeg(
+  db: DatabaseSync, todo: LegTodo, project?: string, now: () => Date = () => new Date(), ticket?: Pick<WorkBinding, "ref" | "title" | "url" | "parent">,
+): void {
   const last = db.prepare("SELECT work_id FROM work_entries WHERE todo_id = ? AND kind = 'leg' ORDER BY rowid DESC LIMIT 1").get(todo.id) as { work_id: string } | undefined;
   let work = last && workRow(db, last.work_id);
   if (!work) {
     const title = [...todo.text.trim().split("\n", 1)[0]!.trim()].slice(0, TASK_TITLE_MAX).join("");
-    work = bindWork(db, { title, routine: todo.routine, ...(project ? { project } : {}) }, now);
+    work = bindWork(db, { ...(ticket ?? { title }), routine: todo.routine, ...(project ? { project } : {}) }, now);
   } else if (work.state === "closed") {
     const ref = db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1").get(work.id) as { ref: string; url: string | null } | undefined;
     const again = work.project ?? project;

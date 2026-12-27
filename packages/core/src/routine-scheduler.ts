@@ -13,7 +13,7 @@ import { DONE_FOOTER, type RoutineRunResult } from "./routine-runner.js";
 import type { TodoItem } from "./todo-store.js";
 import { retryLastEligible, type RetrySeed } from "./retry-last.js";
 import type { StepAttempt } from "./step-attempts.js";
-import { watchDigest, watchSourceKey, watchTodoText } from "./watch.js";
+import { watchDigest, watchSourceKey } from "./watch.js";
 import type { WatchItem } from "./watch.js";
 import { inWatchWindow } from "./watch-window.js";
 
@@ -102,7 +102,9 @@ export interface RoutineSchedulerDeps {
   /** Absent = a blocked slot isn't recorded; it just stays due. */
   heldSlots?: HeldSlotDeps;
   watchSeen?: WatchSeenDeps;
-  addTodo?: (routine: string, text: string) => Promise<void>;
+  /** Queues a todo per item and marks them seen, all or nothing. `seed` = seeds the watch from that source
+   * with them instead (Queue existing). */
+  queueItems?: (routine: string, items: WatchItem[], seed?: string) => Promise<void>;
   saveRoutine?: (routine: Routine) => Promise<void>;
   /** A sprout that ended (`done` / expiry): drop its pending todos. Absent = they stay queued. */
   dropPendingTodos?: (routine: string) => Promise<void>;
@@ -892,7 +894,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
       let runId: string | undefined;
       const notifyBlocked = blocked !== undefined && notifyOnly && fresh.length > 0; // left unseen, so the first poll after the hold delivers them
-      // At-least-once: an item is marked seen only after its todo/digest is handed off, so a
+      // At-least-once: an item is marked seen with its todo, or after its digest is handed off, so a
       // crash or failed insert re-offers it next poll instead of silently dropping it.
       if (notifyOnly && fresh.length > 0 && !notifyBlocked) {
         runId = await fireNotify(routine, fresh, at, lost);
@@ -900,8 +902,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       } else if (!notifyOnly) {
         for (const item of fresh) {
           if (lost()) return { kind: "lost" }; // the rest stay unseen for the new holder
-          await deps.addTodo?.(routine.name, watchTodoText(item));
-          deps.watchSeen.markNew(routine.name, [item.id]);
+          await deps.queueItems?.(routine.name, [item]);
         }
       }
       // Refresh seen_at for everything still there, except what's held back above.
@@ -1687,12 +1688,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
           if (!cur?.watch || watchSourceKey(cur.watch) !== watchSourceKey(watch)
             || (expect && JSON.stringify(cur) !== JSON.stringify(expect))) throw new Error(`"${name}" changed while I was checking — try again`);
           if (expect && !mayFire()) throw new Error("this Bean isn't running sprouts right now — try again");
-          // Queue first, seed after: a crash or failed insert in between leaves the watch unseeded
-          // (still "needs review"), so the opted-in items are re-offered rather than lost.
-          if (queueExisting && cur.todoDriven && cur.steps.length > 0) {
-            for (const item of items) await deps.addTodo?.(name, watchTodoText(item));
-          }
-          seen.seed(name, watchSourceKey(watch), items.map((i) => i.id));
+          // Queued and seeded together: a crash or failed insert leaves nothing queued and the watch
+          // unseeded (still "needs review"), so the opted-in items are re-offered once, not lost or doubled.
+          if (queueExisting && cur.todoDriven && cur.steps.length > 0 && deps.queueItems) await deps.queueItems(name, items, watchSourceKey(watch));
+          else seen.seed(name, watchSourceKey(watch), items.map((i) => i.id));
           failures.delete(name);
           await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastPoll: at, pollError: undefined }));
           // Owner-only (desktop, Home, the owner's extension): turning it on approves an admin's draft (#1254).

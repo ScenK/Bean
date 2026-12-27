@@ -121,7 +121,7 @@ function setup(initial: Routine[], over: Partial<RoutineSchedulerDeps> = {}) {
       unseen: (_r, ids) => ids,
       markNew: () => [],
     },
-    addTodo: vi.fn(async () => {}),
+    queueItems: vi.fn(async () => {}),
     saveRoutine: vi.fn(async (r: Routine) => { routines = routines.map((x) => (x.name === r.name ? r : x)); }),
     dropPendingTodos: vi.fn(async () => { queue.length = 0; }),
     ...over,
@@ -343,7 +343,7 @@ describe("expiry (scheduler)", () => {
     t.setRoutines([{ ...w, enabled: false, until: "2026-12-09" }]);
     releasePoll();
     expect(await check).toEqual({ newItems: 0 });
-    expect(t.deps.addTodo).not.toHaveBeenCalled();
+    expect(t.deps.queueItems).not.toHaveBeenCalled();
   });
 
   it("only the lease holder expires; before until nothing happens", async () => {
@@ -421,7 +421,7 @@ describe("restore (enableWatch)", () => {
     expect(t.routine("w")).toMatchObject({ enabled: true, until: "2027-01-31" });
     expect(t.routine("w")?.needsOwnerApproval).toBeUndefined(); // the owner's enable approves it (#1254)
     expect(t.seeded).toEqual([["missed-1", "missed-2"]]);
-    expect(t.deps.addTodo).not.toHaveBeenCalled();
+    expect(t.deps.queueItems).not.toHaveBeenCalled();
   });
 
   it("refuses when the end date has passed (it would only expire again), or isn't a date", async () => {
@@ -443,7 +443,7 @@ describe("restore (enableWatch)", () => {
     t.setRoutines([watchQueue({ until: "2027-01-31" })]); // ended and restored meanwhile
     releasePoll();
     expect(await check).toEqual({ newItems: 0 });
-    expect(t.deps.addTodo).not.toHaveBeenCalled();
+    expect(t.deps.queueItems).not.toHaveBeenCalled();
   });
 
   it("a run admitted before a restore can't end the restored sprout: delivered as an ordinary run", async () => {

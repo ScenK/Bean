@@ -718,7 +718,7 @@ describe("then: check (#1739)", () => {
         unseen: (_r, ids) => ids.filter((i) => !s.seen.has(i)),
         markNew: (_r, ids) => ids.filter((i) => !s.seen.has(i) && s.seen.add(i)),
       },
-      addTodo: async (r, text) => { s.todos.push(text); t.w.pending.push(r); },
+      queueItems: async (r, items) => { for (const i of items) { s.todos.push(i.text); s.seen.add(i.id); t.w.pending.push(r); } },
       deliverDigest: async (r, res) => { if (r.name === "w") s.digests.push(res.digest); },
       alarm: () => { s.alarms++; },
       ...opts.over,

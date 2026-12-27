@@ -21,11 +21,11 @@ import { loadRoutines, loadRoutineStates, saveRoutine, saveRoutineStates, type R
 import { sweepBoardOut } from "./signal-writes.js";
 import { loadLayeredSkills } from "./skill-library.js";
 import { listStepAttempts, pruneStepAttempts } from "./step-attempts.js";
-import { addTodo, claimTodo, claimTodoById, dropPendingTodos, getTodo, listTodos, recoverInterruptedTodos } from "./todo-store.js";
+import { claimTodo, claimTodoById, dropPendingTodos, getTodo, listTodos, recoverInterruptedTodos } from "./todo-store.js";
 import { sproutWorkProject } from "./work-store.js";
 import { pollWatch, type WatchItem } from "./watch.js";
 import { execWatchCommand, fetchText } from "./watch-io.js";
-import { isWatchSeeded, markNewItems, seedWatch, unseenIds } from "./watch-store.js";
+import { isWatchSeeded, markNewItems, queueWatchItems, seedWatch, unseenIds } from "./watch-store.js";
 
 export interface RoutineWiringDeps {
   /** ~/.bean — routines, state, bean.db, outbox and run records all derive from it. */
@@ -172,7 +172,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       unseen: (r, ids) => unseenIds(db, r, ids),
       markNew: (r, ids) => markNewItems(db, r, ids),
     },
-    addTodo: async (r, text) => { await addTodo(db, r, text, undefined, undefined, undefined, await sproutWorkProject(dir, r)); },
+    queueItems: async (r, items, seed) => queueWatchItems(db, r, items, { seed, project: await sproutWorkProject(dir, r) }),
     saveRoutine: (r) => saveRoutine(routinesDir(dir), r),
     // The dropped todos' chat receipts were just closed: hand them off now.
     dropPendingTodos: async (r) => { await dropPendingTodos(db, r); void sweep(); },

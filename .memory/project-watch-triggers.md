@@ -3,7 +3,7 @@
 Routines fire on `cron` XOR `watch` (#173) XOR `triggered` (after another sprout, #1664). A watch is a deterministic poll — **no model per
 check**: `{kind:"feed", url}` (hand Atom/RSS parser in `core/watch.ts`, no XML dep) or
 `{kind:"command", command}` (`/bin/sh -c`, resolved login-shell PATH, 60 s / 1 MB, stdout =
-JSON lines or one array of `{id,text}`; `core/watch-io.ts`). `steps: []` = notify-only (digest
+JSON lines or one array of `{id,text,work?}`; `core/watch-io.ts`). `steps: []` = notify-only (digest
 built in the scheduler, one `RunRecord{steps:[]}` per fire); steps present ⇒ must be
 `todoDriven` and each new item is queued as a todo — **the queue is the due signal**, the poller
 never calls `runRoutine`.
@@ -33,8 +33,12 @@ Decisions worth keeping:
   drafted skills only under free names, and saves the routine **disabled**. Feed briefs skip the
   agent (`discoverFeedUrl`). Schedule briefs just open the manual editor. Builds live in the host
   (`host/src/routine-builder.ts`) so closing the window doesn't lose them.
-- **Hand-off is at-least-once**: an item is marked seen only after its todo insert / digest
-  delivery succeeded; a failed hand-off counts as a poll failure (status line + alarm) and the
+- **`work` on a command item (#1779)** = the ticket it is about: `{ref, title, url?, parent?: {ref, title, url?}}`
+  (`ref` 1-200 printable characters, `title` 1-200, `url` https; `null` = absent). Items with the same `ref` share one open
+  work, whatever sprout or item `id` they come from; `id` stays the only dedupe key. A malformed `work` is dropped
+  whole with one `console.warn` per check, and the item still runs. A notify-only watch ignores it.
+- **Hand-off is at-least-once**: a todo, its leg and the seen mark are one transaction (`queueWatchItems`; Queue
+  existing puts all its items and the seed in one), a digest's items are marked after delivery; a failed hand-off counts as a poll failure (status line + alarm) and the
   item is re-offered next poll. Results of a poll whose source was edited mid-flight are dropped.
 - **Accepted trust model (review round 1, not fixed):** the build agent runs on the same
   bypass-permissions delegate path as every other delegate, so the skill's "never write
