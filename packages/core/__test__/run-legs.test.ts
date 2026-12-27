@@ -9,7 +9,7 @@ import { createRoutineHost, type RoutineHostDeps } from "../src/routine-host.js"
 import { loadRoutineStates, saveRoutine, type Routine } from "../src/routine-store.js";
 import { createRoutineWiring } from "../src/routine-wiring.js";
 import { addTodo, claimTodo, getTodo, recoverInterruptedTodos, retryTodo } from "../src/todo-store.js";
-import { addVerdict, getWork, listWorks, openRunLeg, settleRunLeg, type WorkEntry, type WorkLeg } from "../src/work-store.js";
+import { addVerdict, getWork, listWorks, openRunLegs, settleRunLeg, type WorkEntry, type WorkLeg } from "../src/work-store.js";
 
 let dir: string;
 let file: string;
@@ -105,7 +105,7 @@ describe("a plain run", () => {
   it("a quiet run after a send-back asks to be accepted, not closed", () => {
     let clock = Date.parse("2026-12-27T12:00:00.000Z");
     const now = () => new Date((clock += 1000));
-    const start = () => openRunLeg(db, { routine: "p", runId: "r" }, now);
+    const start = () => openRunLegs(db, { routine: "p", runId: "r" }, now)[0]!;
     settleRunLeg(db, start(), "failed", {}, now);
     const running = start();
     addVerdict(db, works()[0]!.id, { action: "sent-back", to: "dev" }, now);
@@ -182,7 +182,7 @@ describe("recovery", () => {
     expect([legsOf(done.id), legsOf(cut.id), legsOf()]).toEqual([["ok"], ["interrupted"], ["interrupted"]]);
 
     await retryTodo(file, cut.id);
-    const newer = openRunLeg(db, { routine: "p", runId: "newer" });
+    const [newer] = openRunLegs(db, { routine: "p", runId: "newer" });
     task.finish("late");
     run.finish("late");
     await Promise.all([drain, single]);

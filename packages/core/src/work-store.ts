@@ -42,6 +42,7 @@ export interface LegOutlineStep { who: string; label: string; ok: boolean; verdi
 export interface LegPayload {
   /** The value in force; absent = the sprout declares nothing. */
   asks?: LegAsk;
+  /** What its run hands on: `pending` = not decided yet, `sent` = on its way, `none` = nothing (any more). */
   handoff?: "pending" | "sent" | "none";
   summary?: string;
   outline?: LegOutlineStep[];
@@ -52,7 +53,7 @@ export interface LegPayload {
   clears?: true;
 }
 /** What a run tells about the leg it settles. */
-export interface LegRun { runId?: string; summary?: string; outline?: LegOutlineStep[] }
+export interface LegRun { runId?: string; summary?: string; outline?: LegOutlineStep[]; handoff?: "pending" }
 export interface QuestionSettlement { by: "desk" | "ticket"; at: string; choices?: number[]; note?: string }
 export interface QuestionPayload {
   title: string;
@@ -94,7 +95,11 @@ export const LEG_SUMMARY_MAX = 2_000;
 export const LEG_OUTLINE_MAX = 40;
 
 const isLive = (l: WorkLeg): boolean => l.status === "queued" || l.status === "running";
-const isStuck = (l: WorkLeg): boolean => !isLive(l) && l.status !== "quiet" && (l.status !== "ok" || l.payload.problem !== undefined);
+const isStuck = (l: WorkLeg): boolean => !isLive(l) && ((l.status !== "ok" && l.status !== "quiet") || l.payload.problem !== undefined);
+/** Its run's handoff hasn't reached the next sprout's leg yet. */
+const handsOn = (l: WorkLeg): boolean => l.payload.handoff === "pending" || l.payload.handoff === "sent";
+/** A quiet leg changes nothing, unless it clears a failure or its run hands on. */
+const counts = (l: WorkLeg): boolean => l.status !== "quiet" || l.payload.clears === true || l.payload.problem !== undefined || handsOn(l);
 
 /** Strongest first. */
 const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "close"] as const;
@@ -114,7 +119,7 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
   const broughtBack = undone && undone.action !== "sent-back" ? undone.answers : undefined;
   const outstanding = entries.filter((e, i) => i > from || e.id === broughtBack
     || (e.kind === "leg" && (e.finishedAt === undefined || e.finishedAt > last!.startedAt)));
-  const legs = outstanding.filter((e) => e.kind === "leg").filter((l) => l.status !== "quiet" || l.payload.clears);
+  const legs = outstanding.filter((e) => e.kind === "leg").filter(counts);
   const live = legs.some(isLive);
   // Only reopening follows a closing verdict, so a send-back stays in force until the work closes.
   const sentBack = verdicts.some((v) => v.payload.action === "sent-back");
@@ -133,10 +138,10 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
     if (isStuck(leg)) { results.push({ result: "stuck", entry: leg }); continue; }
     let result: Result = leg.status === "quiet" ? "close" : leg.payload.asks ?? "close";
     if (result === "close") {
-      if (leg.payload.handoff === "pending" || leg.payload.handoff === "sent") result = "pass";
+      if (handsOn(leg)) result = "pass";
       else if (sentBack) result = "accept";
     }
-    if (result === "pass" && legs.indexOf(leg) < legs.findLastIndex((l) => l.routine !== routine)) continue;
+    if (result === "pass" && !handsOn(leg) && legs.indexOf(leg) < legs.findLastIndex((l) => l.routine !== routine)) continue;
     results.push({ result, entry: leg });
   }
 
@@ -345,6 +350,19 @@ export function addVerdict(db: DatabaseSync, workId: string, verdict: VerdictPay
 // handoff outbox call these inside the transaction that changes the todo.
 
 type LegTodo = { id: string; routine: string; text: string };
+/** The legs of a todo's last try: one per work it is about, all started at the same moment. */
+const LAST_TRY = "todo_id = ?1 AND kind = 'leg' AND started_at = (SELECT started_at FROM work_entries WHERE todo_id = ?1 AND kind = 'leg' ORDER BY rowid DESC LIMIT 1)";
+
+/** `work` while it is open; once it closed, the work that picks it up again. */
+function openOrFollow(db: DatabaseSync, work: Work, routine: string, project: string | undefined, now: () => Date): Work {
+  if (work.state !== "closed") return work;
+  const ref = db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1").get(work.id) as { ref: string; url: string | null } | undefined;
+  const again = work.project ?? project;
+  return bindWork(db, {
+    title: work.title, routine, follows: work.id, ...(again ? { project: again } : {}),
+    ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
+  }, now);
+}
 export const TASK_TITLE_MAX = 120;
 
 function liveTodoLegs(db: DatabaseSync, todoId: string): { id: string; status: "queued" | "running" }[] {
@@ -352,31 +370,32 @@ function liveTodoLegs(db: DatabaseSync, todoId: string): { id: string; status: "
     .all(todoId) as { id: string; status: "queued" | "running" }[];
 }
 
-/** Adds a `queued` leg for a todo: on the work of its last leg (a new work that follows it, once that
+/** Adds a `queued` leg for a todo: on each work of its last try (a new work that follows it, once that
  * closed), else on the work of its `ticket`, else on a new work titled with the first line of its text. */
 export function queueTodoLeg(
   db: DatabaseSync, todo: LegTodo, project?: string, now: () => Date = () => new Date(), ticket?: Pick<WorkBinding, "ref" | "title" | "url" | "parent">,
 ): void {
-  const last = db.prepare("SELECT work_id FROM work_entries WHERE todo_id = ? AND kind = 'leg' ORDER BY rowid DESC LIMIT 1").get(todo.id) as { work_id: string } | undefined;
-  let work = last && workRow(db, last.work_id);
-  if (!work) {
+  const last = db.prepare(`SELECT work_id FROM work_entries WHERE ${LAST_TRY} ORDER BY rowid`).all(todo.id) as { work_id: string }[];
+  const works = last.flatMap((l) => workRow(db, l.work_id) ?? []).map((w) => openOrFollow(db, w, todo.routine, project, now).id);
+  if (works.length === 0) {
     const title = [...todo.text.trim().split("\n", 1)[0]!.trim()].slice(0, TASK_TITLE_MAX).join("");
-    work = bindWork(db, { ...(ticket ?? { title }), routine: todo.routine, ...(project ? { project } : {}) }, now);
-  } else if (work.state === "closed") {
-    const ref = db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1").get(work.id) as { ref: string; url: string | null } | undefined;
-    const again = work.project ?? project;
-    work = bindWork(db, {
-      title: work.title, routine: todo.routine, follows: work.id, ...(again ? { project: again } : {}),
-      ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
-    }, now);
+    works.push(bindWork(db, { ...(ticket ?? { title }), routine: todo.routine, ...(project ? { project } : {}) }, now).id);
   }
-  openLeg(db, work.id, { routine: todo.routine, todoId: todo.id }, now);
+  joinTodo(db, todo, works, now);
+}
+
+/** A `queued` leg for the todo on each of `works` that has none waiting. */
+function joinTodo(db: DatabaseSync, todo: Pick<LegTodo, "id" | "routine">, works: readonly string[], now: () => Date): void {
+  const at = now();
+  const waiting = db.prepare("SELECT 1 FROM work_entries WHERE work_id = ? AND todo_id = ? AND kind = 'leg' AND status = 'queued'");
+  for (const id of new Set(works)) if (!waiting.get(id, todo.id)) openLeg(db, id, { routine: todo.routine, todoId: todo.id }, () => at);
 }
 
 /** A claimed todo's queued leg runs. False = it has none. */
 export function startTodoLeg(db: DatabaseSync, todoId: string, now: () => Date = () => new Date()): boolean {
   const legs = liveTodoLegs(db, todoId);
-  for (const l of legs) startLeg(db, l.id, {}, now);
+  const at = now(); // one moment for all: they are one try
+  for (const l of legs) startLeg(db, l.id, {}, () => at);
   return legs.length > 0;
 }
 
@@ -389,9 +408,8 @@ export function requeueTodoLeg(db: DatabaseSync, todoId: string, now: () => Date
 /** Names the run that took a claimed todo, so a result that comes after a recovery finds its own leg. */
 export function markTodoRun(db: DatabaseSync, todoId: string, runId: string): void {
   db.prepare(
-    `UPDATE work_entries SET run_id = ? WHERE todo_id = ? AND kind = 'leg'
-     AND (status = 'running' OR rowid = (SELECT MAX(rowid) FROM work_entries WHERE todo_id = ? AND kind = 'leg'))`,
-  ).run(runId, todoId, todoId);
+    `UPDATE work_entries SET run_id = ?2 WHERE (todo_id = ?1 AND kind = 'leg' AND status = 'running') OR (${LAST_TRY})`,
+  ).run(todoId, runId);
 }
 
 /** The todo was queued again after `runId` took it: that run's result is no longer the todo's. */
@@ -400,16 +418,16 @@ export function todoRunReplaced(db: DatabaseSync, todoId: string, runId: string)
   return legs.at(-1)?.run_id !== runId && legs.some((l) => l.run_id === runId);
 }
 
-/** Ends a finished todo's leg with the todo's own result: the leg of `run.runId`, also when a recovery
- * interrupted it, else the live one. A `queued` one too: an older build may have run it. */
+/** Ends a finished todo's legs with the todo's own result: those of `run.runId`, also when a recovery
+ * interrupted them, else the live ones. A `queued` one too: an older build may have run it. */
 export function settleTodoLeg(
   db: DatabaseSync, todoId: string, status: "done" | "failed", resultSummary: string | undefined, now: () => Date = () => new Date(), run: LegRun = {},
 ): void {
-  const own = db.prepare("SELECT id, status FROM work_entries WHERE todo_id = ? AND run_id = ? AND kind = 'leg' ORDER BY rowid")
-    .all(todoId, run.runId ?? null) as { id: string; status: LegStatus }[];
+  const own = db.prepare("SELECT id, status, started_at FROM work_entries WHERE todo_id = ? AND run_id = ? AND kind = 'leg' ORDER BY rowid")
+    .all(todoId, run.runId ?? null) as { id: string; status: LegStatus; started_at: string }[];
   // One drain can take a task twice (failed, then retried): its first try is over and keeps its result.
   const running = own.filter((l) => l.status === "running");
-  for (const l of running.length > 0 ? running : own.length > 0 ? own.slice(-1) : liveTodoLegs(db, todoId)) settleLeg(db, l.id, todoLegStatus(status, resultSummary), run, now);
+  for (const l of running.length > 0 ? running : own.length > 0 ? own.filter((o) => o.started_at === own.at(-1)!.started_at) : liveTodoLegs(db, todoId)) settleLeg(db, l.id, todoLegStatus(status, resultSummary), run, now);
 }
 
 /** The summary is where a todo keeps why it failed. */
@@ -425,21 +443,107 @@ export function cancelTodoLeg(db: DatabaseSync, todoId: string, reason: string, 
   for (const l of liveTodoLegs(db, todoId)) if (l.status === "queued") settleLeg(db, l.id, "cancelled", { problem: reason }, now);
 }
 
-/** Startup recovery: no leg is still running, also when its todo was deleted mid-run, but for the runs
- * in `live`: this process's own, started by hand before it held the lease. */
+/** Startup recovery: no leg is still running, also when its todo was deleted mid-run, nor waiting for its
+ * run to decide what it hands on, but for the runs in `live`: this process's own, started by hand before it held the lease. */
 export function interruptLegs(db: DatabaseSync, live: readonly string[] = [], now: () => Date = () => new Date()): void {
   const legs = db.prepare(
     "SELECT id FROM work_entries WHERE kind = 'leg' AND status = 'running' AND (run_id IS NULL OR run_id NOT IN (SELECT value FROM json_each(?)))",
   ).all(JSON.stringify(live)) as { id: string }[];
   for (const l of legs) settleLeg(db, l.id, "interrupted", {}, now);
+  loseHandoffs(db, db.prepare(
+    `SELECT id, status FROM work_entries WHERE ${UNDECIDED} AND (run_id IS NULL OR run_id NOT IN (SELECT value FROM json_each(?)))`,
+  ).all(JSON.stringify(live)) as SettledRow[], now);
+}
+
+// Handoffs (#1780): a leg waits as `pending` until its run decided its `then` edges, then as `sent` until
+// each handoff reached the next sprout's leg. The outbox calls these in the transaction that moves the handoff.
+
+type SettledRow = { id: string; status: LegStatus };
+const UNDECIDED = "kind = 'leg' AND status NOT IN ('queued', 'running') AND json_extract(payload, '$.handoff') = 'pending'";
+
+function markLeg(db: DatabaseSync, id: string, patch: Pick<LegPayload, "handoff" | "problem">, now: () => Date): void {
+  const row = db.prepare("UPDATE work_entries SET payload = json_patch(payload, ?) WHERE id = ? RETURNING work_id").get(JSON.stringify(patch), id) as { work_id: string } | undefined;
+  if (row) recompute(db, row.work_id, now().toISOString());
+}
+
+/** The run that would have decided ended without: what went well was never handed on. */
+function loseHandoffs(db: DatabaseSync, legs: readonly SettledRow[], now: () => Date): void {
+  for (const l of legs) markLeg(db, l.id, { handoff: "none", ...(l.status === "ok" ? { problem: "Couldn't hand this on: its run was cut off" } : {}) }, now);
+}
+
+/** `loseHandoffs` for a run that threw. */
+export function loseRunHandoffs(db: DatabaseSync, runId: string, now: () => Date = () => new Date()): void {
+  transaction(db, () => loseHandoffs(db, db.prepare(`SELECT id, status FROM work_entries WHERE run_id = ? AND ${UNDECIDED}`).all(runId) as SettledRow[], now));
+}
+
+/** The run's legs of these todos; absent = the run's own. */
+function runLegs(db: DatabaseSync, runId: string, todoIds: readonly string[] | undefined): SettledRow[] {
+  if (!todoIds) return db.prepare("SELECT id, status FROM work_entries WHERE run_id = ? AND kind = 'leg' AND todo_id IS NULL").all(runId) as SettledRow[];
+  // Its last try in this run: a drain can take a task twice.
+  const ofTodo = db.prepare(
+    `SELECT id, status FROM work_entries WHERE run_id = ?1 AND todo_id = ?2 AND kind = 'leg'
+       AND started_at = (SELECT started_at FROM work_entries WHERE run_id = ?1 AND todo_id = ?2 AND kind = 'leg' ORDER BY rowid DESC LIMIT 1)`,
+  );
+  return todoIds.flatMap((t) => ofTodo.all(runId, t) as SettledRow[]);
+}
+
+/** Handoff `eventId` was recorded: it carries the works of these legs. */
+export function sendLegs(db: DatabaseSync, eventId: string, runId: string, todoIds: readonly string[] | undefined, now: () => Date): void {
+  for (const l of runLegs(db, runId, todoIds)) {
+    db.prepare("INSERT OR IGNORE INTO handoff_legs (event_id, entry_id) VALUES (?, ?)").run(eventId, l.id);
+    markLeg(db, l.id, { handoff: "sent" }, now);
+  }
+}
+
+/** Handoff `eventId` arrived, or never will (`problem`). Call it after the target's legs are open. */
+export function endHandoff(db: DatabaseSync, eventId: string, now: () => Date, problem?: string): void {
+  const legs = db.prepare("DELETE FROM handoff_legs WHERE event_id = ? RETURNING entry_id").all(eventId) as { entry_id: string }[];
+  for (const l of legs) {
+    const more = db.prepare("SELECT 1 FROM handoff_legs WHERE entry_id = ?").get(l.entry_id) !== undefined;
+    markLeg(db, l.entry_id, { ...(more ? {} : { handoff: "none" as const }), ...(problem !== undefined ? { problem } : {}) }, now);
+  }
+}
+
+/** The works these handoffs still carry, each open: one that closed meanwhile is picked up by a new one. */
+function handedWorks(db: DatabaseSync, eventIds: readonly string[], routine: string, project: string | undefined, now: () => Date): string[] {
+  const rows = db.prepare(
+    "SELECT e.work_id FROM handoff_legs h JOIN work_entries e ON e.id = h.entry_id WHERE h.event_id IN (SELECT value FROM json_each(?)) GROUP BY e.work_id ORDER BY MIN(e.rowid)",
+  ).all(JSON.stringify(eventIds)) as { work_id: string }[];
+  return [...new Set(rows.flatMap((r) => workRow(db, r.work_id) ?? []).map((w) => openOrFollow(db, w, routine, project, now).id))];
+}
+
+/** A handoff's task gets a leg on each work it carries, beside those it has when it was `merged` into a waiting one. */
+export function handTodoOn(db: DatabaseSync, eventId: string, todo: LegTodo, merged: boolean, project: string | undefined, now: () => Date): void {
+  const works = handedWorks(db, [eventId], todo.routine, project, now);
+  if (works.length > 0) joinTodo(db, todo, works, now);
+  else if (!merged) queueTodoLeg(db, todo, project, now);
+  endHandoff(db, eventId, now);
+}
+
+/** A handoff that didn't leave with its run, and whose legs say so (`todoIds` absent = the run's own). */
+export interface MissedHandoff { todoIds?: string[]; problem: string }
+
+/** The run decided: its legs that hand nothing on stop waiting, and those that went well say what was `missed`. */
+export function decideRunHandoffs(db: DatabaseSync, runId: string, missed: readonly MissedHandoff[], now: () => Date = () => new Date()): void {
+  transaction(db, () => {
+    const problems = new Map<string, string[]>();
+    for (const m of missed) for (const l of runLegs(db, runId, m.todoIds)) {
+      if (l.status === "ok") problems.set(l.id, [...(problems.get(l.id) ?? []), m.problem]);
+    }
+    for (const [id, all] of problems) markLeg(db, id, { problem: all.join(" · ") }, now);
+    for (const l of db.prepare(`SELECT id FROM work_entries WHERE run_id = ? AND ${UNDECIDED}`).all(runId) as { id: string }[]) markLeg(db, l.id, { handoff: "none" }, now);
+  });
 }
 
 // A plain sprout's runs (#1778): no task, so the run itself gets the leg.
 
-/** Opens the `running` leg of a run without a task: on the work this sprout's last failure left Stuck,
- * so repeats stay one work, else on a new one. Titled after the newest run. Returns the leg's id. */
-export function openRunLeg(db: DatabaseSync, run: { routine: string; runId: string; project?: string }, now: () => Date = () => new Date()): string {
-  const { routine, runId, project } = run;
+/** Opens the `running` legs of a run without a task: on the works the `handoffs` that started it carry,
+ * and on the one this sprout's last failure left Stuck, so repeats stay one work, titled after the
+ * newest run. Else on a new one. Returns the legs' ids. */
+export function openRunLegs(
+  db: DatabaseSync, run: { routine: string; runId: string; project?: string; handoffs?: readonly string[] }, now: () => Date = () => new Date(),
+): string[] {
+  const { routine, runId, project, handoffs = [] } = run;
   const title = `${routine} · ${now().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`;
   return transaction(db, () => {
     const stuck = (db.prepare(
@@ -453,16 +557,19 @@ export function openRunLeg(db: DatabaseSync, run: { routine: string; runId: stri
       return asking !== undefined && entries.find((e) => e.id === asking)?.routine === routine;
     });
     if (stuck) db.prepare("UPDATE works SET title = ? WHERE id = ?").run(title, stuck.id);
-    const workId = stuck?.id ?? bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id;
-    return openLeg(db, workId, { routine, runId, status: "running" }, now);
+    const works = new Set([...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
+    if (works.size === 0) works.add(bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id);
+    const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running" }, now));
+    for (const id of handoffs) endHandoff(db, id, now);
+    return legs;
   });
 }
 
 /** Ends a plain run's leg, also one a recovery interrupted. A quiet run leaves no work of its own, and
- * clears the failure it was opened on. */
+ * clears its sprout's failure on the work it was opened on. */
 export function settleRunLeg(db: DatabaseSync, id: string, status: SettledLegStatus, run: LegRun, now: () => Date = () => new Date()): void {
   transaction(db, () => {
-    settleLeg(db, id, status, { ...run, ...(status === "quiet" ? { clears: true as const } : {}) }, now);
+    settleLeg(db, id, status, { ...run, ...(status === "quiet" && followsFailure(db, id) ? { clears: true as const } : {}) }, now);
     if (status !== "quiet") return;
     const alone = db.prepare(
       "SELECT work_id FROM work_entries e WHERE id = ? AND NOT EXISTS (SELECT 1 FROM work_entries o WHERE o.work_id = e.work_id AND o.id <> e.id)",
@@ -471,6 +578,15 @@ export function settleRunLeg(db: DatabaseSync, id: string, status: SettledLegSta
     db.prepare("DELETE FROM work_entries WHERE id = ?").run(id);
     db.prepare("DELETE FROM works WHERE id = ?").run(alone.work_id);
   });
+}
+
+/** The leg's sprout failed on this work, and nothing of it went well since. */
+function followsFailure(db: DatabaseSync, id: string): boolean {
+  const row = db.prepare("SELECT work_id FROM work_entries WHERE id = ?").get(id) as { work_id: string } | undefined;
+  const legs = row ? entriesOf(db, row.work_id).filter((e) => e.kind === "leg") : [];
+  const at = legs.findIndex((l) => l.id === id);
+  const last = legs.slice(0, Math.max(at, 0)).findLast((l) => l.routine === legs[at]!.routine && !isLive(l) && counts(l));
+  return last !== undefined && isStuck(last);
 }
 
 /** Catches legs up with todos an older build changed on this file: gone = cancelled, finished = its result. */
@@ -506,7 +622,10 @@ export async function sproutWorkProject(dir: string, routine: string): Promise<s
 }
 
 /** A work as shown: with the stall applied, and what asks for the owner. */
-export type WorkView = Work & Pick<DerivedState, "entryId" | "reason">;
+export type WorkView = Work & Pick<DerivedState, "entryId" | "reason"> & {
+  /** A handoff of this work waits: for which sprout, and why. */
+  onHold?: { target: string; reason: string };
+};
 
 function groupBy<T>(items: T[], keyOf: (item: T) => string | undefined): Map<string | undefined, T[]> {
   const groups = new Map<string | undefined, T[]>();
@@ -527,12 +646,16 @@ function openWorks(db: DatabaseSync, now: Date): Map<string, WorkView> {
     (e) => e.workId,
   );
   const children = groupBy(works, (w) => w.parentId);
+  const holds = new Map((db.prepare(
+    `SELECT e.work_id, h.target, h.reason FROM handoff_events h JOIN handoff_legs l ON l.event_id = h.id JOIN work_entries e ON e.id = l.entry_id
+     WHERE h.status = 'held' ORDER BY h.created_at DESC, h.rowid DESC`,
+  ).all() as { work_id: string; target: string; reason: string | null }[]).map((h) => [h.work_id, { target: h.target, reason: h.reason ?? "" }]));
   const views = new Map<string, WorkView>();
   const view = (w: Work): WorkView => {
     const known = views.get(w.id);
     if (known) return known;
     const { live, since = w.createdAt, entryId, reason } = deriveState(entries.get(w.id) ?? []);
-    const v: WorkView = { ...w, ...(entryId ? { entryId } : {}), ...(reason ? { reason } : {}) };
+    const v: WorkView = { ...w, ...(entryId ? { entryId } : {}), ...(reason ? { reason } : {}), ...(holds.has(w.id) ? { onHold: holds.get(w.id)! } : {}) };
     views.set(w.id, v);
     if (w.state === "moving" && !live && now.getTime() - Date.parse(since) >= WORK_STALL_MS
       && !(children.get(w.id) ?? []).some((c) => view(c).state === "moving")) {

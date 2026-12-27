@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  addTodo, claimChecks, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, MIXED_MEMBERS_REASON, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
+  addTodo, claimChecks, claimHandoff, claimSchedulerLease, claimTodo, endHandoffs, enqueueHandoffTodo, listTodos, MIXED_MEMBERS_REASON, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
   handoffHash, handoffProblems, HOP_CAP_REASON, listHandoffs, listSignalRejections, listSignals, RATE_CAP_REASON, recoverHandoffs, runRoutine,
   settleCheckSuccess, settleHandoffs, upsertHeldSlot,
   type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem, type WatchItem,
@@ -57,6 +57,7 @@ function rig(defs: Routine[], over: Partial<RoutineSchedulerDeps> = {}) {
       queue: (e, t) => enqueueHandoffTodo(file, "me", e, t),
       claimChecks: (lead, rest, t) => claimChecks(file, "me", lead, rest, t),
       settleCheckSuccess: (lead, why, rest, t) => settleCheckSuccess(file, "me", lead, why, rest, t),
+      end: (ids, t) => endHandoffs(file, ids, t),
       claim: (id, t) => claimHandoff(file, "me", id, t), settle: (ids, s, why, t) => settleHandoffs(file, "me", ids, s, why, t),
     },
     ...over,
@@ -146,7 +147,8 @@ describe("the runner's part", () => {
       model: "m", delegate: async () => "", tools: [], findSkill: () => undefined, now: () => at(0),
       todos: { claim: async () => todos.shift(), setStatus: async () => {} },
     });
-    expect(result.routes).toEqual([{ stepId: "judge", route: "ship", member: "mia" }, { stepId: "judge", route: "ship" }]);
+    expect(result.routes).toEqual([{ stepId: "judge", route: "ship", todoId: "t", member: "mia" }, { stepId: "judge", route: "ship", todoId: "u" }]);
+    expect(result.tasks).toEqual([{ id: "t", ok: false }, { id: "u", ok: true }]);
     expect(result.chain).toEqual({ correlationId: "long", hopCount: 3 });
     expect(result.members).toEqual(["mia"]);
   });

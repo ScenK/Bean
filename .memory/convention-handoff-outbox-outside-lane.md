@@ -39,4 +39,18 @@
 - The source may be off at delivery: a `done` run ends its sprout and still hands off.
 - Deleting a sprout goes through `forgetSproutCoordination`, in its lane.
 
-Related: [[convention-signals]], [[convention-blocks-are-state-not-runs]], [[safety-one-scheduler-per-data-dir]].
+## The works a handoff carries (#1780)
+
+- A leg of a sprout with `then` settles as `handoff: "pending"`: tasks are saved one by one, the edges only after the run. `commitRunOutcome`
+  makes it `sent` for the legs an edge hands on (`tasksOf`: the tasks that took its route, or went well and weren't quiet). `decideRunHandoffs`
+  makes the rest `none`; it runs after every run, needs no lease, and writes what was lost or kept back as `problem`.
+- `handoff_legs` holds what is **still on its way**: `endHandoff` deletes the rows and turns `sent` into `none`. So `sent` never outlives an
+  arrival, and `deriveState` keeps a `pending`/`sent` leg's work open even when another sprout's leg came later.
+- Open the target's legs **before** `endHandoff`, in one transaction, or the work closes in between. `queue` does both in `handTodoOn`; a `start`
+  of a plain sprout in `openRunLegs`, from the outbox ids in `RunOpts.handoffs` (merged ones too), so "delivered" alone doesn't end it.
+- A `check`, and a `start` of a task-driven sprout, add no leg and just end. Such a start refused with "nothing queued" is no problem.
+- Any new path to `refused`/`failed` must call `tellLegs`, or the work never shows as Stuck. Held is only read, from `handoff_events`.
+- A run that threw or crashed before deciding is found by its `pending` legs (`loseRunHandoffs`, `interruptLegs`).
+- A todo can have one leg per work. The legs of one try share `started_at` (`LAST_TRY`): settle, retry and name them together.
+
+Related: [[project-work-store]], [[convention-signals]], [[convention-blocks-are-state-not-runs]], [[safety-one-scheduler-per-data-dir]].

@@ -181,12 +181,13 @@ export interface StepResult {
 /** `signals`: what the run's completed steps reported, for the scheduler to commit (absent = nothing). */
 /** `members`: whose todos it took, the owner's aside. `chain`: the longest handoff chain
  * among the todos it took. `routes`: what each route step chose in its last round, per
- * todo (`quiet` = that todo ended quiet, `member` = whose it is). Both decide the run's handoffs. */
+ * todo (`quiet` = that todo ended quiet, `member` = whose it is). Both decide the run's handoffs.
+ * `tasks`: how each todo it took ended, quiet ones included; absent = it took none. */
 /** `ending`: the sprout ends with this delivery — `done` (a route reached it, `record.done`) or
  * `expired` (the scheduler's "Nothing by <date>" notice, never recorded). Chat sinks get it as chat
  * context, and "only post when a run needs me" doesn't mute it: it asks the owner something. */
 /** `outline`: a plain run's steps for its work (a task's go out with its status). */
-export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; outline?: LegOutlineStep[]; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; quiet?: true; member?: string }[] }
+export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; outline?: LegOutlineStep[]; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; todoId?: string; quiet?: true; member?: string }[]; tasks?: { id: string; ok: boolean; quiet?: true }[] }
 
 /** Ends a done run's delivery (#980): the recommended next step, with the archive grace spelled out. */
 export const DONE_FOOTER = `Want me to keep watching? Otherwise I'll file this away in ${ARCHIVE_GRACE_DAYS === 7 ? "a week" : `${ARCHIVE_GRACE_DAYS} days`}.`;
@@ -881,6 +882,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const attention: string[] = [];
   let stoppedAt: number | undefined; // the step the user's Stop landed on
   const todoIds: string[] = [];
+  const tasks: NonNullable<RoutineRunResult["tasks"]> = [];
   const memberOf = new Map<string, string>(); // todo id → the member who queued it
   let chain: HandoffLineage | undefined;
   let done = false; // a pass reached "done": claim nothing more, end the sprout after delivery
@@ -906,6 +908,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
       const why = `refused: this sprout ${MEMBER_TODO_REFUSAL}`;
       results.push({ index: 0, kind: routine.steps[0]?.kind ?? "chat", ok: false, output: labelPrefix + why, todo: item.text, todoId: item.id });
       await setStatus(item.id, "failed", why, { runId: id, summary: why });
+      tasks.push({ id: item.id, ok: false });
       worst("failed");
       return;
     }
@@ -921,6 +924,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     );
     results.push(...scoped);
     if (!item.createdBy) report(board); // a member's words may steer this run: it sets no signals
+    tasks.push({ id: item.id, ok: outcome.status === "ok", ...(outcome.quiet !== undefined ? { quiet: true as const } : {}) });
     if (outcome.quiet !== undefined) markQuiet(scoped, outcome.quiet, labelPrefix, item.id);
     if (outcome.done) done = true;
     const last = scoped[scoped.length - 1];
@@ -1023,7 +1027,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     const digest = `${STOPPED_BY_YOU} at ${stepLabel(routine.steps, stoppedAt)}`;
     return {
       record: { id, startedAt, finishedAt: now().toISOString(), status: "failed", digest, steps: stepsOf(), stopped: true, stepsHash: hash },
-      digest, results, stopped: true, ...outline, ...(todoIds.length ? { todoIds } : {}),
+      digest, results, stopped: true, ...outline, ...(todoIds.length ? { todoIds, tasks } : {}),
     };
   }
 
@@ -1031,13 +1035,14 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   for (const r of results) if (r.stepId) lastRound.set(`${r.todoId ?? ""}\n${r.stepId}`, r);
   const routes = [...lastRound.values()].flatMap((r) => (r.chose === undefined || r.reusedFrom ? []
     : [{
-      stepId: r.stepId!, route: r.chose, ...(quietResults.has(r) ? { quiet: true as const } : {}),
+      stepId: r.stepId!, route: r.chose, ...(r.todoId !== undefined ? { todoId: r.todoId } : {}), ...(quietResults.has(r) ? { quiet: true as const } : {}),
       ...(r.todoId !== undefined && memberOf.has(r.todoId) ? { member: memberOf.get(r.todoId)! } : {}),
     }]));
   const reported = {
     ...outline,
     ...(signals.signals.length + signals.rejected.length > 0 ? { signals } : {}),
     ...(memberOf.size > 0 ? { members: [...new Set(memberOf.values())] } : {}), ...(chain ? { chain } : {}), ...(routes.length > 0 ? { routes } : {}),
+    ...(tasks.length > 0 ? { tasks } : {}),
   };
   // Every pass went quiet: a fixed line per pass, no model digest, and `record.quiet` keeps sinks off.
   const delivered = results.filter((r) => !quietResults.has(r));

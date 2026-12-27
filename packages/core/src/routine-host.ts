@@ -7,6 +7,7 @@ import type { CommandStepOutcome } from "./command-step.js";
 import type { Memory } from "./memory/memory.js";
 import { DEFAULT_PERSONA, type Persona } from "./persona.js";
 import { chatBriefInput, composeChatBrief, finalStepOutput } from "./routine-chat-brief.js";
+import { coordinationOf } from "./coordination-types.js";
 import type { Skill } from "./types.js";
 import { dbFile, outboxDir, routinesDir, routineStateFile } from "./config.js";
 import { enqueueOutbox } from "./outbox.js";
@@ -16,7 +17,7 @@ import { recordStepAttempt } from "./step-attempts.js";
 import type { RetrySeed } from "./retry-last.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
-import { markTodoRun, openRunLeg, settleRunLeg, sproutWorkProject, type LegRun } from "./work-store.js";
+import { loseRunHandoffs, markTodoRun, openRunLegs, settleRunLeg, sproutWorkProject, type LegRun } from "./work-store.js";
 import { openDb } from "./db.js";
 import {
   chatSinkProblem, DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkPolicyProblems, usesGates,
@@ -83,8 +84,8 @@ export interface RoutineHostDeps {
 
 export interface RoutineHost {
   /** `todo` (already claimed): run just that todo, as its own bubble/record/digest. `signal` =
-   * the run's Stop (see RoutineRunnerDeps.signal). */
-  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed) => Promise<RoutineRunResult>;
+   * the run's Stop (see RoutineRunnerDeps.signal). `handoffs` = the outbox ids it stands for. */
+  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[]) => Promise<RoutineRunResult>;
   /** The ids of the runs going on in this process: a recovery leaves their work alone. */
   liveRunIds: () => string[];
   /** Resolves with the chat sinks' body when `brief` is set (computed even with no chat sink). */
@@ -146,7 +147,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     }
   };
 
-  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed): Promise<RoutineRunResult> => {
+  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[]): Promise<RoutineRunResult> => {
     const id = routineRunId(routine.name, todo?.id);
     const steps = routine.steps.map(stepName);
     deps.onStatus?.({ type: "start", id, name: todo?.text ?? routine.name, routine: routine.name, detail: todo ? `Sprout: ${routine.name}` : routine.description ?? "", steps, startedAt: Date.now() });
@@ -173,6 +174,8 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     const file = dbFile(dir);
     const runId = randomUUID();
     liveRuns.add(runId);
+    // The scheduler decides what the run hands on once it ends (`decideHandoffs`).
+    const handoff = coordinationOf(routine).then.length > 0 ? { handoff: "pending" as const } : {};
     const unsettled = new Set<string>();
     const took = (t: TodoItem | undefined): void => {
       if (!t) return;
@@ -180,19 +183,18 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       track(`name the run of task ${t.id}`, () => markTodoRun(openDb(file), t.id, runId));
     };
     const setStatus = async (todoId: string, status: TodoStatus, resultSummary?: string, run?: LegRun): Promise<void> => {
-      await updateTodoStatus(file, todoId, status, resultSummary, undefined, { runId, ...run });
+      await updateTodoStatus(file, todoId, status, resultSummary, undefined, { runId, ...handoff, ...run });
       unsettled.delete(todoId);
     };
-    let leg: string | undefined; // a plain run's own; a task has one since it was queued
+    let legs: string[] = []; // a plain run's own; a task has one since it was queued
     const settleRun = (status: Parameters<typeof settleRunLeg>[2], run: LegRun): void => {
-      const legId = leg;
-      if (legId !== undefined) track(`settle the work of sprout "${routine.name}"`, () => settleRunLeg(openDb(file), legId, status, run));
+      for (const leg of legs) track(`settle the work of sprout "${routine.name}"`, () => settleRunLeg(openDb(file), leg, status, { ...handoff, ...run }));
     };
     took(todo);
     try {
       if (!routine.todoDriven) {
         const project = await sproutWorkProject(dir, routine.name);
-        leg = track(`open the work of sprout "${routine.name}"`, () => openRunLeg(openDb(file), { routine: routine.name, runId, ...(project ? { project } : {}) }));
+        legs = track(`open the work of sprout "${routine.name}"`, () => openRunLegs(openDb(file), { routine: routine.name, runId, ...(project ? { project } : {}), ...(handoffs ? { handoffs } : {}) })) ?? [];
       }
       // Inside the try: a claimed todo must end done/failed even when the skills can't load.
       const skills = await deps.loadSkills();
@@ -260,6 +262,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       const summary = err instanceof Error ? err.message : String(err);
       for (const id of unsettled) await setStatus(id, "failed", summary.slice(0, 200), { summary }).catch(() => {});
       settleRun("failed", { summary });
+      track(`settle the handoffs of sprout "${routine.name}"`, () => loseRunHandoffs(openDb(file), runId));
       throw err;
     } finally {
       liveRuns.delete(runId);
