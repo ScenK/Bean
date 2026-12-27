@@ -931,8 +931,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (!taken) return false;
     const { run, routine } = taken;
     let reason: RunOnceSkipReason;
-    if (at.getTime() - Date.parse(run.at) > RUN_ONCE_GRACE_MS) reason = "late";
-    else if (!routine || isArchived(routine, now()) || !canRunOnce(routine)) reason = "changed";
+    if (routine && isArchived(routine, now())) reason = "archived"; // before late: Run now refuses it too
+    else if (at.getTime() - Date.parse(run.at) > RUN_ONCE_GRACE_MS) reason = "late";
+    else if (!routine || !canRunOnce(routine)) reason = "changed";
     else if (!mayFire()) reason = "failed"; // the lease went while saving: another Bean may be running it
     else {
       try {

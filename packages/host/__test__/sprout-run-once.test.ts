@@ -65,6 +65,28 @@ test("bad times, unsupported and archived sprouts, and a standby host are refuse
   }
 });
 
+test.each([true, false])("a time by which it will be archived is refused and writes nothing; one in the 7 days before is taken (#1766, on: %s)", async (enabled) => {
+  const DAY = 24 * HOUR;
+  const until = inMs(3 * DAY);
+  const s = setup([sprout({ enabled, until })]);
+  for (const at of [inMs(60 * DAY), new Date(Date.parse(until) + 7 * DAY).toISOString()]) {
+    expect(await s.h.runOnce("brief", { at }, home)).toEqual({ status: "refused", reason: "invalid", detail: expect.stringMatching(/^brief ends .+ archived by then.+later end date first$/) });
+  }
+  expect(s.w.states).toEqual({});
+  const at = inMs(9 * DAY);
+  expect(await s.h.runOnce("brief", { at }, home)).toEqual({ status: "scheduled", name: "brief", at });
+});
+
+test("a pending run is still cancelled once its sprout is archived (#1766)", async () => {
+  const list = [sprout()];
+  const s = setup(list);
+  const at = inMs(HOUR);
+  await s.h.runOnce("brief", { at }, home);
+  list[0] = sprout({ enabled: false, until: "2020-01-01" });
+  expect(await s.h.runOnce("brief", { cancel: at }, home)).toEqual({ status: "cancelled", name: "brief", at });
+  expect(s.w.states.brief?.runOnce).toBeUndefined();
+});
+
 test("deleting a sprout clears its pending run (#1760)", async () => {
   const s = setup([sprout()]);
   await s.h.runOnce("brief", { at: inMs(HOUR) }, home);

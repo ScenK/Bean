@@ -198,7 +198,7 @@ cancelled by `handlers.routines.runOnce` (lane + lease; `replaces`/`cancel` = th
 `changed`). `tick()` handles due ones before it picks slots, at the same instant, so a slot due then is covered.
 Order is load-bearing: **save it cleared, then start** (a crash never starts it twice; a failed save starts nothing, its regular slot included),
 and start **outside** the lane via the host's `triggerSprout`, never `force`. More than 10 min late, a watch / todo-driven /
-archived / stepless sprout, busy or on hold = skipped with one `deliverOwnerNotice` (Home + owner DMs) that names no
+archived (own reason, no Run now) / stepless sprout, busy or on hold = skipped with one `deliverOwnerNotice` (Home + owner DMs) that names no
 signal; never retried or caught up. `enabled` and `pausedUntil` neither stop it nor change. Deleting the sprout clears it; a standby host refuses that delete. Result: usual sinks plus the
 asking chat — bots through `withDispatch`; desktop as a Home post, **not** a desktop dispatch (no card holds the job, so
 `applySproutEnd` would drop it). Panel (#1761): `runOnceText` (core-zone) in the row and header, beside the pause, never
@@ -208,6 +208,9 @@ announce `sproutRunOnce`, an older one would draw a plain Run card) and in their
 card for the rest of that turn**, else the model's retry without it offers to run now. `planSproutOnce` words the card on the core's
 clock (`plan.once`, `plan.notes`; never `held`, so no Run anyway). Tap: desktop `routinesRunOnce`; bots `parentSproutOnce` → bridge
 `once`, whose answer lost after sending is `unknown`, never "not scheduled". Cancelling stays in the Sprouts window.
+**End date (#1766):** card and host refuse a time when the sprout will be archived (`archivedBy`, judged as if off, since
+expiry switches it off; `isArchived` alone never fires for one that's on); host reason `invalid` + `detail`, no new code (older
+shells). In the 7 days before that the card stays with a note. Cancel works on an archived sprout too.
 **Parallel groups (#416/#417).** `alongside: true` joins a step to the one above (group ≤4, rules in
 `describeGroupErrors`; turns on graph mode). The runner starts every member at once on ONE frozen
 prior block (the group's own earlier attempts left out) and one feedback string, awaits all, and

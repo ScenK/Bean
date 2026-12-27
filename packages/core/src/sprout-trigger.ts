@@ -107,7 +107,7 @@ export function runOnceResultText(plan: Pick<SproutRunPlan, "routine" | "once">,
   if (r.status === "unknown") return RUN_ONCE_UNKNOWN;
   const why = r.status === "cancelled" ? "it was cancelled" : {
     missing: `there's no sprout named "${plan.routine}" anymore`,
-    invalid: "that time has passed or isn't allowed",
+    invalid: r.detail ?? "that time has passed or isn't allowed",
     standby: "another Bean process runs the sprouts for this data directory",
     failed: "it couldn't be saved",
     unavailable: "Bean's sprout scheduler isn't reachable",
