@@ -48,6 +48,8 @@ export interface LegPayload {
   outline?: LegOutlineStep[];
   /** Why the leg needs the owner, even when its run went well (a refused handoff). */
   problem?: string;
+  /** When its handoff was lost: only a try of its sprout that started later answers that. */
+  problemAt?: string;
   notKept?: { name: string; reason: string }[];
   /** On a quiet leg: nothing is wrong any more, so it uses up its sprout's failure as an ok leg would. */
   clears?: true;
@@ -101,6 +103,13 @@ const handsOn = (l: WorkLeg): boolean => l.payload.handoff === "pending" || l.pa
 /** A quiet leg changes nothing, unless it clears a failure or its run hands on. */
 const counts = (l: WorkLeg): boolean => l.status !== "quiet" || l.payload.clears === true || l.payload.problem !== undefined || handsOn(l);
 
+/** `own` = one sprout's legs in order. Those whose handoff was lost, with no later try since: a task that
+ * was already going then (the same drain, a parallel worker) is no answer to it. */
+const unanswered = (own: readonly WorkLeg[]): WorkLeg[] => own.filter((l, i) => {
+  const at = l.payload.problemAt;
+  return at !== undefined && !own.slice(i + 1).some((o) => !isLive(o) && o.startedAt >= at);
+});
+
 /** Strongest first. */
 const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "close"] as const;
 type Result = (typeof STRENGTH)[number];
@@ -128,6 +137,9 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
   for (const q of outstanding) if (q.kind === "question" && !q.payload.settled) results.push({ result: "decide", entry: q });
   for (const routine of new Set(legs.map((l) => l.routine))) {
     const own = legs.filter((l) => l.routine === routine);
+    // Its other tasks on this work: what they hand on, or couldn't, counts beside its latest leg.
+    for (const l of unanswered(own)) results.push({ result: "stuck", entry: l });
+    for (const l of own) if (!isLive(l) && handsOn(l)) results.push({ result: "pass", entry: l });
     let leg = own.at(-1)!;
     if (isLive(leg)) {
       // A retry under way doesn't clear a failure; any other earlier result is superseded.
@@ -305,7 +317,7 @@ export function settleLeg(db: DatabaseSync, id: string, status: SettledLegStatus
     ...(payload.outline ? { outline: payload.outline.slice(-LEG_OUTLINE_MAX) } : {}),
   };
   const row = db.prepare(
-    "UPDATE work_entries SET status = ?, run_id = COALESCE(?, run_id), finished_at = COALESCE(finished_at, ?), payload = json_patch(CASE WHEN status = ? THEN payload ELSE json_remove(payload, '$.problem') END, ?) WHERE id = ? AND kind = 'leg' RETURNING work_id",
+    "UPDATE work_entries SET status = ?, run_id = COALESCE(?, run_id), finished_at = COALESCE(finished_at, ?), payload = json_patch(CASE WHEN status = ? THEN payload ELSE json_remove(payload, '$.problem', '$.problemAt') END, ?) WHERE id = ? AND kind = 'leg' RETURNING work_id",
   ).get(status, runId ?? null, at, status, JSON.stringify(patch), id) as { work_id: string } | undefined;
   if (row) recompute(db, row.work_id, at);
   return row !== undefined;
@@ -462,13 +474,19 @@ type SettledRow = { id: string; status: LegStatus };
 const UNDECIDED = "kind = 'leg' AND status NOT IN ('queued', 'running') AND json_extract(payload, '$.handoff') = 'pending'";
 
 function markLeg(db: DatabaseSync, id: string, patch: Pick<LegPayload, "handoff" | "problem">, now: () => Date): void {
-  const row = db.prepare("UPDATE work_entries SET payload = json_patch(payload, ?) WHERE id = ? RETURNING work_id").get(JSON.stringify(patch), id) as { work_id: string } | undefined;
-  if (row) recompute(db, row.work_id, now().toISOString());
+  const at = now().toISOString();
+  const row = db.prepare("UPDATE work_entries SET payload = json_patch(payload, ?) WHERE id = ? RETURNING work_id")
+    .get(JSON.stringify({ ...patch, ...(patch.problem !== undefined ? { problemAt: at } : {}) }), id) as { work_id: string } | undefined;
+  if (!row) return;
+  dropQuietWork(db, id);
+  recompute(db, row.work_id, at);
 }
+
+const wentWell = (l: SettledRow): boolean => l.status === "ok" || l.status === "quiet";
 
 /** The run that would have decided ended without: what went well was never handed on. */
 function loseHandoffs(db: DatabaseSync, legs: readonly SettledRow[], now: () => Date): void {
-  for (const l of legs) markLeg(db, l.id, { handoff: "none", ...(l.status === "ok" ? { problem: "Couldn't hand this on: its run was cut off" } : {}) }, now);
+  for (const l of legs) markLeg(db, l.id, { handoff: "none", ...(wentWell(l) ? { problem: "Couldn't hand this on: its run was cut off" } : {}) }, now);
 }
 
 /** `loseHandoffs` for a run that threw. */
@@ -528,7 +546,7 @@ export function decideRunHandoffs(db: DatabaseSync, runId: string, missed: reado
   transaction(db, () => {
     const problems = new Map<string, string[]>();
     for (const m of missed) for (const l of runLegs(db, runId, m.todoIds)) {
-      if (l.status === "ok") problems.set(l.id, [...(problems.get(l.id) ?? []), m.problem]);
+      if (wentWell(l)) problems.set(l.id, [...(problems.get(l.id) ?? []), m.problem]);
     }
     for (const [id, all] of problems) markLeg(db, id, { problem: all.join(" · ") }, now);
     for (const l of db.prepare(`SELECT id FROM work_entries WHERE run_id = ? AND ${UNDECIDED}`).all(runId) as { id: string }[]) markLeg(db, l.id, { handoff: "none" }, now);
@@ -565,19 +583,26 @@ export function openRunLegs(
   });
 }
 
-/** Ends a plain run's leg, also one a recovery interrupted. A quiet run leaves no work of its own, and
+/** Ends a plain run's leg, also one a recovery interrupted. A quiet run that hands nothing on leaves no work of its own, and
  * clears its sprout's failure on the work it was opened on. */
 export function settleRunLeg(db: DatabaseSync, id: string, status: SettledLegStatus, run: LegRun, now: () => Date = () => new Date()): void {
   transaction(db, () => {
     settleLeg(db, id, status, { ...run, ...(status === "quiet" && followsFailure(db, id) ? { clears: true as const } : {}) }, now);
-    if (status !== "quiet") return;
-    const alone = db.prepare(
-      "SELECT work_id FROM work_entries e WHERE id = ? AND NOT EXISTS (SELECT 1 FROM work_entries o WHERE o.work_id = e.work_id AND o.id <> e.id)",
-    ).get(id) as { work_id: string } | undefined;
-    if (!alone) return;
-    db.prepare("DELETE FROM work_entries WHERE id = ?").run(id);
-    db.prepare("DELETE FROM works WHERE id = ?").run(alone.work_id);
+    dropQuietWork(db, id);
   });
+}
+
+/** Removes a quiet plain run's work when that leg is all it has, once the run hands nothing on. */
+function dropQuietWork(db: DatabaseSync, legId: string): void {
+  const alone = db.prepare(
+    `SELECT work_id FROM work_entries e WHERE id = ? AND status = 'quiet' AND json_extract(payload, '$.problem') IS NULL
+       AND COALESCE(json_extract(payload, '$.handoff'), 'none') = 'none'
+       AND NOT EXISTS (SELECT 1 FROM work_entries o WHERE o.work_id = e.work_id AND o.id <> e.id)`,
+  ).get(legId) as { work_id: string } | undefined;
+  if (!alone) return;
+  db.prepare("DELETE FROM work_entries WHERE id = ?").run(legId);
+  db.prepare("DELETE FROM work_refs WHERE work_id = ?").run(alone.work_id);
+  db.prepare("DELETE FROM works WHERE id = ?").run(alone.work_id);
 }
 
 /** The leg's sprout failed on this work, and nothing of it went well since. */
@@ -585,8 +610,9 @@ function followsFailure(db: DatabaseSync, id: string): boolean {
   const row = db.prepare("SELECT work_id FROM work_entries WHERE id = ?").get(id) as { work_id: string } | undefined;
   const legs = row ? entriesOf(db, row.work_id).filter((e) => e.kind === "leg") : [];
   const at = legs.findIndex((l) => l.id === id);
-  const last = legs.slice(0, Math.max(at, 0)).findLast((l) => l.routine === legs[at]!.routine && !isLive(l) && counts(l));
-  return last !== undefined && isStuck(last);
+  const own = legs.slice(0, Math.max(at, 0)).filter((l) => l.routine === legs[at]!.routine && !isLive(l) && counts(l));
+  const last = own.at(-1);
+  return last !== undefined && (isStuck(last) || unanswered(own).length > 0);
 }
 
 /** Catches legs up with todos an older build changed on this file: gone = cancelled, finished = its result. */

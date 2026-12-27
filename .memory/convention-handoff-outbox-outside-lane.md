@@ -51,6 +51,9 @@
 - A `check`, and a `start` of a task-driven sprout, add no leg and just end. Such a start refused with "nothing queued" is no problem.
 - Any new path to `refused`/`failed` must call `tellLegs`, or the work never shows as Stuck. Held is only read, from `handoff_events`.
 - A run that threw or crashed before deciding is found by its `pending` legs (`loseRunHandoffs`, `interruptLegs`).
+- `deriveState` looks at every leg of a sprout for handoffs, not just its latest: tasks of one drain can share a work. A lost one (`problemAt`)
+  is answered only by a leg of that sprout that **started after** it was lost.
+- A quiet plain run's own work is dropped only once nothing is on its way and nothing was lost (`dropQuietWork`), because `includeQuiet` edges hand on too.
 - A todo can have one leg per work. The legs of one try share `started_at` (`LAST_TRY`): settle, retry and name them together.
 
 Related: [[project-work-store]], [[convention-signals]], [[convention-blocks-are-state-not-runs]], [[safety-one-scheduler-per-data-dir]].

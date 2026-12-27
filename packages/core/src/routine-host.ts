@@ -175,7 +175,8 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     const runId = randomUUID();
     liveRuns.add(runId);
     // The scheduler decides what the run hands on once it ends (`decideHandoffs`).
-    const handoff = coordinationOf(routine).then.length > 0 ? { handoff: "pending" as const } : {};
+    const edges = coordinationOf(routine).then;
+    const pendingIf = (mayHandOn: boolean) => (mayHandOn ? { handoff: "pending" as const } : {});
     const unsettled = new Set<string>();
     const took = (t: TodoItem | undefined): void => {
       if (!t) return;
@@ -183,11 +184,12 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       track(`name the run of task ${t.id}`, () => markTodoRun(openDb(file), t.id, runId));
     };
     const setStatus = async (todoId: string, status: TodoStatus, resultSummary?: string, run?: LegRun): Promise<void> => {
-      await updateTodoStatus(file, todoId, status, resultSummary, undefined, { runId, ...handoff, ...run });
+      await updateTodoStatus(file, todoId, status, resultSummary, undefined, { runId, ...pendingIf(edges.length > 0), ...run });
       unsettled.delete(todoId);
     };
     let legs: string[] = []; // a plain run's own; a task has one since it was queued
     const settleRun = (status: Parameters<typeof settleRunLeg>[2], run: LegRun): void => {
+      const handoff = pendingIf(edges.some((e) => status !== "quiet" || e.includeQuiet));
       for (const leg of legs) track(`settle the work of sprout "${routine.name}"`, () => settleRunLeg(openDb(file), leg, status, { ...handoff, ...run }));
     };
     took(todo);

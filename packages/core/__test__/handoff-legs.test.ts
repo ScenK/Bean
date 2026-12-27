@@ -11,8 +11,8 @@ import { firedEdges, newHandoffs } from "../src/handoffs.js";
 import { saveRoutine, type Routine } from "../src/routine-store.js";
 import { createRoutineWiring } from "../src/routine-wiring.js";
 import { claimSchedulerLease } from "../src/scheduler-lease.js";
-import { addTodo, cancelPendingTodo, claimTodo, listTodos, recoverInterruptedTodos, retryTodo, updateTodoStatus } from "../src/todo-store.js";
-import { addVerdict, decideRunHandoffs, getWork, listWorks, openRunLegs, settleRunLeg, type WorkLeg } from "../src/work-store.js";
+import { addTodo, cancelPendingTodo, claimTodo, insertTodo, listTodos, recoverInterruptedTodos, retryTodo, updateTodoStatus } from "../src/todo-store.js";
+import { addVerdict, decideRunHandoffs, getWork, listWorks, markTodoRun, openLeg, openRunLegs, settleLeg, settleRunLeg, type WorkLeg } from "../src/work-store.js";
 
 let dir: string;
 let file: string;
@@ -227,6 +227,71 @@ describe("a handoff that doesn't arrive", () => {
     db.prepare("UPDATE leases SET holder = 'other'").run();
     await wiring(false).scheduler.runNow("a");
     expect(works()).toMatchObject([{ ask: "stuck", reason: "Couldn't hand this to c: this Bean wasn't running sprouts by itself at the time", legs: [{ payload: { handoff: "none" } }] }]);
+  });
+
+  /** Two tasks of one drain on one work: the first takes the route to c, the second hands nothing on. */
+  const shared = async (): Promise<{ id: string; event: string }> => {
+    const src = { ...a, todoDriven: true, steps: [{ id: "x", kind: "command", command: "x", route: { paths: [{ when: "ship", goto: "end" }, { when: "none", goto: "end" }] } }], then: [startOf("c", { on: { route: "ship", stepId: "x" } })] } as unknown as Routine;
+    db.exec("BEGIN");
+    const todos = ["one", "two"].map((text) => insertTodo(db, { routine: "a", text, work: { ref: "o/r#1", title: "Ticket" } }));
+    db.exec("COMMIT");
+    for (const t of todos) {
+      await claimTodo(file, "a");
+      markTodoRun(db, t.id, "ra");
+      await updateTodoStatus(file, t.id, "done", "ok", undefined, { runId: "ra", handoff: "pending" });
+    }
+    const result = {
+      record: { id: "ra", startedAt: "", finishedAt: "", status: "ok" as const, digest: "", steps: [{ kind: "command" as const, ok: true, summary: "" }] }, digest: "", results: [],
+      tasks: todos.map((t) => ({ id: t.id, ok: true })), routes: [{ stepId: "x", route: "ship", todoId: todos[0]!.id }, { stepId: "x", route: "none", todoId: todos[1]!.id }],
+    };
+    const handoffs = newHandoffs("a", firedEdges(src, result), result, undefined, [src, c]);
+    expect(handoffs).toMatchObject([{ todoIds: [todos[0]!.id] }]);
+    commitRunOutcome(file, "me", { routine: "a", runId: "ra", signals: [], rejected: [], handoffs }, now());
+    decideRunHandoffs(db, "ra", []);
+    return { id: work("Ticket").id, event: dueHandoffs(file)[0]!.id };
+  };
+
+  it("counts for an earlier task whose sprout has a later leg on the same work: on its way, then arrived", async () => {
+    const { id, event } = await shared();
+    expect(getWork(db, id)!.work.state).toBe("moving");
+    settleRunLeg(db, openRunLegs(db, { routine: "c", runId: "rc", handoffs: [event] })[0]!, "ok", {});
+    expect(legsOn(id)).toEqual(["a:ok", "a:ok", "c:ok"]);
+    expect(getWork(db, id)!.work.state).toBe("closed");
+  });
+
+  it("stays Stuck for that earlier task until its sprout tries again", async () => {
+    const { id, event } = await shared();
+    const later = new Date(Date.now() + 1000);
+    settleHandoffs(file, "me", [event], "refused", "c is off", later);
+    expect(getWork(db, id)!.work).toMatchObject({ ask: "stuck", reason: "Couldn't hand this to c: c is off" });
+    const again = (at: number) => () => new Date(later.getTime() + at);
+    const leg = openLeg(db, id, { routine: "a", status: "running" }, again(1));
+    expect(getWork(db, id)!.work.ask).toBe("stuck");
+    settleLeg(db, leg, "ok", {}, again(2));
+    expect(getWork(db, id)!.work.state).toBe("closed");
+  });
+
+  it("shows for a quiet run that hands on too, which otherwise leaves no work", async () => {
+    const quiet = { id: "look", kind: "command", command: "echo 'ROUTE: none'", route: { paths: [{ when: "ok", goto: "end" }, { when: "none", goto: "quiet" }] } };
+    await save(
+      sprout("held", { steps: [quiet], then: [startOf("busy", { includeQuiet: true })] }), sprout("busy", { cron: undefined, triggered: true, requires: [{ mode: "needs", key: "go", is: "yes" }] }),
+      sprout("gone", { steps: [quiet], then: [startOf("off", { includeQuiet: true })] }), sprout("off", { cron: undefined, triggered: true, enabled: false }),
+      sprout("plain", { steps: [quiet], then: [startOf("off")] }),
+      sprout("wake", { steps: [quiet], then: [startOf("empty", { includeQuiet: true })] }), sprout("empty", { todoDriven: true }),
+    );
+    const w = wiring();
+    for (const r of ["held", "gone", "plain", "wake"]) await w.scheduler.runNow(r);
+    await vi.waitFor(() => { expect(listHandoffs(file).map((h) => `${h.source}:${h.status}`).sort()).toEqual(["gone:refused", "held:held", "wake:refused"]); });
+    expect(works().map((x) => [x.routine, x.state, x.onHold?.target ?? x.reason]).sort()).toEqual([["gone", "waiting", "Couldn't hand this to off: off is off"], ["held", "moving", "busy"]]);
+    await w.scheduler.settle();
+  });
+
+  it("a quiet run whose handoff couldn't be saved is Stuck", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await save({ ...a, then: [startOf("c", { includeQuiet: true })], steps: [{ id: "look", kind: "command", command: "echo 'ROUTE: none'", route: { paths: [{ when: "ok", goto: "end" }, { when: "none", goto: "quiet" }] } }] } as unknown as Routine, c);
+    db.prepare("UPDATE leases SET holder = 'other'").run();
+    await wiring(false).scheduler.runNow("a");
+    expect(works()).toMatchObject([{ ask: "stuck", legs: [{ status: "quiet", payload: { handoff: "none" } }] }]);
   });
 
   it("a run that hands nothing on closes its work", () => {
