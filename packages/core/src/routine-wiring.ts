@@ -19,6 +19,7 @@ import { createRoutineScheduler, type RoutineSchedulerDeps } from "./routine-sch
 import { makeRoutineSteps } from "./routine-steps.js";
 import { loadRoutines, loadRoutineStates, saveRoutine, saveRoutineStates, type RoutineWatch } from "./routine-store.js";
 import { sweepBoardOut } from "./signal-writes.js";
+import { sweepWorkFiles } from "./work-files.js";
 import { loadLayeredSkills } from "./skill-library.js";
 import { listStepAttempts, pruneStepAttempts } from "./step-attempts.js";
 import { claimTodo, claimTodoById, dropPendingTodos, getTodo, listTodos, recoverInterruptedTodos } from "./todo-store.js";
@@ -205,6 +206,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     } catch (err) {
       console.error("bean: interrupted-todo recovery failed", err);
     }
+    try { sweepWorkFiles(openDb(db), dir); } catch (err) { console.error("bean: clearing files without a work failed", err); }
     if (deps.canSchedule()) {
       try { sweepBoardOut(dir); } catch (err) { console.error("bean: clearing old signal files failed", err); }
       scheduler.start();

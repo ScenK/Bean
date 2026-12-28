@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import type { Routine, WorkDetail, WorkListFilter, WorkPage, WorkRow } from "@bean/core";
+import type { RoutineStateView } from "@bean/host";
+import { DashboardWindow } from "../src/renderer/components/dashboard/DashboardWindow.js";
+import { checksOf, foldText, headingOf, movingView, recentSince, runOf, showRows, trackedText, waitingView } from "../src/renderer/components/dashboard/desk.js";
+
+const now = new Date(2026, 11, 27, 14, 32);
+const at = (d: number, hour: number, min = 0): string => new Date(2026, 11, d, hour, min).toISOString();
+const work = (id: string, extra: Partial<WorkRow> = {}): WorkRow => ({
+  id, title: id, state: "waiting", openChildren: [], createdAt: at(27, 9), updatedAt: at(27, 12),
+  leg: { id: `${id}-leg`, routine: "Dev", runId: `${id}-run`, startedAt: at(27, 11), finishedAt: at(27, 12, 4) }, ...extra,
+});
+const sprout = (name: string, extra: Partial<Routine> = {}): Routine => ({ name, enabled: true, sinks: {}, steps: [{ kind: "chat", instruction: "go" }], ...extra });
+const state = (extra: Partial<RoutineStateView> = {}): RoutineStateView => ({ history: [], running: false, runningCount: 0, ...extra });
+const run = (extra: object): RoutineStateView["history"][number] => ({ startedAt: at(27, 9), finishedAt: at(27, 9, 1), status: "ok", steps: [], ...extra }) as unknown as RoutineStateView["history"][number];
+
+describe("Desk text (#1786)", () => {
+  it("the heading never says nothing waits when something does", () => {
+    const waiting = [{ project: "Bean", count: 2 }, { count: 1 }];
+    expect(headingOf(waiting, undefined)).toEqual({ text: "3 things need you", elsewhere: 0 });
+    expect(headingOf(waiting, "Bean")).toEqual({ text: "2 things in Bean need you", elsewhere: 1 });
+    expect(headingOf(waiting, "Atlas")).toEqual({ text: "Nothing in Atlas needs you", elsewhere: 3 });
+    expect(headingOf([], undefined).text).toBe("Nothing needs you");
+    expect(headingOf([{ count: 1 }], undefined).text).toBe("1 thing needs you");
+  });
+
+  it("every waiting state has its word and actions", () => {
+    const said = (extra: Partial<WorkRow>): string => { const v = waitingView(work("w", extra), now); return [v.word, ...v.actions].join(" "); };
+    expect(said({ ask: "decide", url: "https://x.test/1" })).toBe("Needs your answer ticket");
+    expect(said({ ask: "decide" })).toBe("Needs your answer open");
+    expect(said({ ask: "stuck", stuck: "check" })).toBe("Stopped by a check open");
+    expect(said({ ask: "stuck", stuck: "cancelled" })).toBe("Cancelled dismiss");
+    expect(said({ ask: "stuck", stuck: "handoff" })).toBe("Not handed on dismiss");
+    expect(said({ ask: "stuck", stuck: "failed" })).toBe("Failed retry open");
+    expect(said({ ask: "stuck", stuck: "interrupted" })).toBe("Interrupted retry open");
+    expect(said({ ask: "stuck", stuck: "stopped" })).toBe("Stopped retry dismiss");
+    expect(said({ ask: "stuck", stuck: "stalled" })).toBe("Stalled open");
+    expect(said({ ask: "accept" })).toBe("Ready to accept review");
+    expect(said({ ask: "read" })).toBe("Ready to read read");
+    expect(said({ ask: "stuck", stuck: "stalled", leg: undefined })).toBe("Stalled open");
+    // A script link is no ticket.
+    expect(said({ ask: "decide", url: "javascript:alert(1)" })).toBe("Needs your answer open");
+  });
+
+  it("says since when it stalled, what is still open, and that a retry is under way", () => {
+    const leg = { id: "l", routine: "Dev", startedAt: at(25, 11), finishedAt: at(25, 12, 4) };
+    expect(waitingView(work("w", { ask: "stuck", stuck: "stalled", reason: "Nothing has picked this up for 2 days", leg }), now).line)
+      .toBe("Nothing has picked this up for 2 days. Last: Dev finished Dec 25, 12:04.");
+    expect(waitingView(work("w", { ask: "accept", openChildren: [{ id: "c", ref: "o/r#1766", title: "c" }] }), now).more).toBe("1 still open: #1766");
+    const again = waitingView(work("w", { ask: "stuck", stuck: "failed", queued: true }), now);
+    expect(again).toMatchObject({ more: "Queued to run again.", actions: ["open"] });
+  });
+
+  it("each state of In progress", () => {
+    expect(movingView(work("w", { running: { who: "codex", step: 2, steps: 4, startedAt: at(27, 14, 14) } }), now, "Codex")).toEqual({ line: "Step 2 of 4 · Codex · 18 min", actions: ["stop"] });
+    expect(movingView(work("w"), now)).toEqual({ line: "Dev finished at 12:04. Waiting for the next sprout.", actions: [] });
+    expect(movingView(work("w", { hold: { text: "Codex quota is low", canForce: true } }), now)).toEqual({ line: "On hold: Codex quota is low", actions: ["runAnyway"] });
+    expect(movingView(work("w", { hold: { text: "Dev is turned off, so this won't start.", canForce: false, off: true } }), now)).toEqual({ line: "Dev is turned off, so this won't start.", actions: [] });
+  });
+
+  it("opens the run as its record has it", () => {
+    expect(runOf(work("w").leg!, { Dev: state({ history: [run({ id: "w-run", startedAt: "S" })] }) })).toEqual({ routine: "Dev", startedAt: "S" });
+    expect(runOf(work("w").leg!, {})).toEqual({ routine: "Dev", startedAt: at(27, 11) });
+    expect(runOf({ startedAt: "S" }, {})).toBeUndefined();
+  });
+
+  it("counts the sprouts that found nothing, apart from the watches that can't check", () => {
+    const watch = { kind: "feed", url: "https://x.test/f" } as const;
+    const routines = [sprout("quiet"), sprout("found"), sprout("watch", { watch }), sprout("bad", { watch }), sprout("off", { enabled: false }), sprout("never")];
+    const quiet = run({ quiet: "nothing" });
+    expect(checksOf(routines, {
+      quiet: state({ history: [quiet] }), found: state({ history: [quiet, run({})] }), watch: state({ lastPoll: at(27, 14) }),
+      bad: state({ lastPoll: at(27, 14), pollError: "401" } as Partial<RoutineStateView>), off: state({ history: [quiet] }), never: state(),
+    }, now)).toEqual({ quiet: 2, failing: ["bad"] });
+  });
+
+  it("tracks from the first work, and looks back a day at least", () => {
+    expect(trackedText(undefined, now)).toBe("Work is tracked from today, Dec 27. Earlier runs are under Runs.");
+    expect(trackedText(at(24, 9), now)).toBe("Work is tracked from Dec 24. Earlier runs are under Runs.");
+    expect(recentSince(undefined, now)).toBe(at(26, 14, 32));
+    expect(recentSince(at(27, 14), now)).toBe(at(26, 14, 32));
+    expect(recentSince(at(20, 8), now)).toBe(at(20, 8));
+  });
+});
+
+describe("showRows", () => {
+  const ids = (rows: ReturnType<typeof showRows>): string[] => rows.map((r) => r.row.id + (r.gone ? " gone" : ""));
+  const [a, b, c] = [work("a"), work("b"), work("c")];
+  it("held rows keep their place with their newest text; new ones wait", () => {
+    const first = showRows([], [a, b], false, new Set());
+    const held = showRows(first, [c, { ...b, title: "B2" }], true, new Set());
+    expect(ids(held)).toEqual(["a gone", "b"]);
+    expect(held[1]!.row.title).toBe("B2");
+    expect(ids(showRows(first, [c, b], true, new Set(["a"])))).toEqual(["b"]);
+    expect(ids(showRows(held, [c, b], false, new Set()))).toEqual(["c", "b"]);
+  });
+  it("Show more adds the next page below held rows", () => {
+    const first = showRows([], [a, b], false, new Set());
+    expect(ids(showRows(first, [b, c], true, new Set(), true))).toEqual(["a gone", "b", "c"]);
+  });
+  it("folds more than three reports", () => {
+    const reads = [19, 20, 21, 22].map((d) => work(`r${d}`, { ask: "read", leg: { id: "l", startedAt: at(d, 8), finishedAt: at(d, 9) } }));
+    expect(showRows([], [a, ...reads.slice(1)], false, new Set()).some((r) => r.folded)).toBe(false);
+    expect(showRows([], [a, ...reads], false, new Set()).map((r) => r.folded ?? false)).toEqual([false, true, true, true, true]);
+    expect(foldText(reads)).toBe("4 reports to read, oldest Dec 19");
+  });
+});
+
+describe("Dashboard window", () => {
+  const hits: unknown[][] = [];
+  let lists: Record<WorkListFilter["section"] & string, WorkRow[]>;
+  let extra: Partial<WorkPage> = {};
+  let fail = false;
+  let answer: unknown;
+  let details: Record<string, WorkDetail> = {};
+  let history: RoutineStateView["history"] = [];
+  let handshake: object;
+  let status: (s: unknown) => void = () => {};
+  let root: HTMLElement;
+  const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
+  const poll = async (): Promise<void> => { await act(async () => { vi.advanceTimersByTime(5000); }); await flush(); };
+  const find = (text: string): HTMLElement => [...root.querySelectorAll<HTMLElement>(".bean-desk-app button")].find((b) => b.getAttribute("aria-label") === text || b.textContent!.trim().startsWith(text))!;
+  const click = async (text: string): Promise<void> => { await act(async () => { find(text).click(); }); await flush(); };
+  const rows = (section: string): (string | undefined)[] => [...root.querySelectorAll<HTMLElement>(`[data-section=${section}] [data-row]`)].map((r) => r.dataset.row);
+  const text = (sel: string): string => root.querySelector(sel)?.textContent ?? "";
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe(): void {} disconnect(): void {} };
+    localStorage.clear();
+    hits.length = 0; history = []; handshake = { capabilities: [], ops: ["workList"], workRows: true }; extra = {}; fail = false; answer = { ok: true }; details = {};
+    lists = { waiting: [], moving: [], recent: [] } as unknown as typeof lists;
+    const fixed: Record<string, unknown> = {
+      getTheme: "hearth", coreStatus: { kind: "local" }, routinesList: [sprout("Dev")],
+      listProjects: [{ name: "Bean", path: "/b" }, { name: "Atlas", path: "/a" }], listMemories: [], memoryOwnerIds: [], boardList: { section: "signals", items: [] },
+    };
+    (window as unknown as { bean: unknown }).bean = new Proxy({}, {
+      get: (_t, key: string) => {
+        if (key === "workList") return async (f: WorkListFilter): Promise<WorkPage> => {
+          if (fail) throw new Error("disk is busy");
+          const all = lists.waiting;
+          const items = (lists[f.section as keyof typeof lists] ?? []).filter((w) => f.project === undefined || w.project === f.project);
+          const waiting = [...new Set(all.map((w) => w.project))].map((project) => ({ ...(project ? { project } : {}), count: all.filter((w) => w.project === project).length }));
+          return { items, waiting, queued: [], undeclared: [], hidden: 0, bytes: 0, ...extra };
+        };
+        if (key === "workAct" || key === "openComponent") return async (...args: unknown[]) => { hits.push([key, ...args]); return answer; };
+        if (key === "workGet") return async (id: string) => details[id] ?? { gone: true };
+        if (key === "handshake") return async () => handshake;
+        if (key === "routinesState") return async () => ({ Dev: state({ history }) });
+        if (key === "onCoreStatus") return (fn: (s: unknown) => void) => { status = fn; };
+        if (key.startsWith("on")) return () => () => {};
+        return async () => fixed[key];
+      },
+    });
+    root = document.createElement("div");
+    document.body.append(root);
+  });
+  afterEach(async () => {
+    await act(async () => status({ kind: "local" }));
+    act(() => render(null, root));
+    document.body.innerHTML = "";
+    vi.useRealTimers();
+  });
+  const mount = async (): Promise<void> => { act(() => render(h(DashboardWindow, null), root)); await flush(); };
+
+  it("opens on the Desk, and a filter still says what waits elsewhere", async () => {
+    lists.waiting = [work("a", { ask: "stuck", stuck: "check", project: "Bean" })];
+    act(() => render(h(DashboardWindow, null), root));
+    await flush();
+    expect(find("Desk").getAttribute("aria-current")).toBe("page");
+    expect(text(".bean-desk-heading")).toBe("1 thing needs you");
+    await click("Atlas");
+    expect(text(".bean-desk-heading") + text(".bean-desk-sub")).toBe("Nothing in Atlas needs you.1 in other projects. Show all");
+    await click("Show all");
+    expect(rows("waiting")).toEqual(["a"]);
+  });
+
+  it("a refresh under the pointer moves no row, and the heading stays true", async () => {
+    const [a, b, c] = ["a", "b", "c"].map((id) => work(id, { ask: "stuck", stuck: "cancelled" }));
+    lists.waiting = [b!, c!];
+    await mount();
+    const section = root.querySelector("[data-section=waiting]")!;
+    act(() => { section.dispatchEvent(new MouseEvent("mouseenter")); });
+    lists.waiting = [a!, c!, work("d", { ask: "stuck", stuck: "cancelled" })];
+    await poll();
+    expect(rows("waiting")).toEqual(["b", "c"]);
+    expect(text(".bean-desk-heading")).toBe("3 things need you");
+    await click("Close without finishing: b"); // gone: nothing to act on
+    expect(hits).toEqual([]);
+    act(() => { section.dispatchEvent(new MouseEvent("mouseleave")); });
+    expect(rows("waiting")).toEqual(["a", "c", "d"]);
+  });
+
+  it("asks before a stop that ends other work too", async () => {
+    lists.moving = [work("a", { state: "moving", running: { who: "codex", step: 1, steps: 1, startedAt: at(27, 14) } })];
+    await mount();
+    answer = { refused: "This run works on others", others: [{ id: "x", title: "Other" }] };
+    await click("Stop: a");
+    expect(text(".bean-desk-confirm")).toContain("This run also works on Other.");
+    answer = { ok: true };
+    await click("Stop all 2");
+    expect(hits.map((x) => x[2])).toEqual([{ kind: "stop", entryId: "a-leg" }, { kind: "stop", entryId: "a-leg", all: true }]);
+    expect(text("[role=status]")).toBe("Stopping it.");
+  });
+
+  it("keeps the rows when a refresh fails, and turns actions off while the core is away", async () => {
+    lists.waiting = [work("a", { ask: "stuck", stuck: "cancelled" })];
+    await mount();
+    fail = true;
+    await poll();
+    expect(text(".bean-desk-sub")).toMatch(/^Couldn't refresh\. Showing \d\d:\d\d\. Retry$/);
+    expect(rows("waiting")).toEqual(["a"]);
+    await act(async () => status({ kind: "remote", state: "reconnecting", host: "devbox" }));
+    expect(text(".bean-desk-sub")).toMatch(/^Reconnecting to devbox… Showing \d\d:\d\d\.$/);
+    await click("Close without finishing: a");
+    expect(hits).toEqual([]);
+  });
+
+  it("Review opens the work, and its run is the leg's own, not the day's newest", async () => {
+    const [early, late] = [new Date(2026, 11, 26, 9).toISOString(), new Date(2026, 11, 26, 15).toISOString()];
+    history = [run({ id: "late", startedAt: late, digest: "LATE REPORT" }), run({ id: "a-run", startedAt: early, digest: "EARLY REPORT" })];
+    lists.waiting = [work("a", { ask: "accept" }), work("gone", { ask: "accept", leg: { id: "l", routine: "Dev", runId: "pruned", startedAt: new Date(2026, 11, 26, 8).toISOString() } })];
+    const leg = (id: string, runId: string, startedAt: string) => ({ id, workId: id, kind: "leg", status: "ok", routine: "Dev", runId, startedAt, finishedAt: startedAt, payload: {} }) as const;
+    details = {
+      a: { work: lists.waiting[0]!, entries: [leg("a", "a-run", early)], older: 0, children: [], files: [] },
+      gone: { work: lists.waiting[1]!, entries: [leg("gone", "pruned", new Date(2026, 11, 26, 8).toISOString())], older: 0, children: [], files: [] },
+    };
+    await mount();
+    await click("Review: a");
+    expect(text("h1")).toBe("a");
+    await click("DevFinished");
+    await click("Open the run");
+    expect(text(".bean-dash-digest-body")).toContain("EARLY REPORT");
+    expect(root.textContent).not.toContain("LATE REPORT");
+    // One the history no longer has is said, never swapped for another run of that day.
+    await click("Desk");
+    await click("Review: gone");
+    await click("DevFinished");
+    await click("Open the run");
+    await poll(); await poll(); await poll();
+    expect(text(".bean-desk-runs")).toContain("That run isn't in the history anymore.");
+  });
+
+  it("a core whose rows don't name their run gets no Desk", async () => {
+    await act(async () => status({ kind: "remote", state: "reconnecting", host: "devbox" }));
+    handshake = { capabilities: [], ops: ["workList"] };
+    await act(async () => status({ kind: "remote", state: "attached", host: "devbox" }));
+    act(() => render(h(DashboardWindow, null), root));
+    await flush();
+    expect((find("Desk") as HTMLButtonElement).disabled).toBe(true);
+    expect(text(".bean-desk-rail-note")).toContain("That isn't available on remote cores");
+  });
+
+  it("Set ending opens the sprout's Recipe tab", async () => {
+    extra = { undeclared: [{ routine: "Dev", count: 12 }] };
+    await mount();
+    expect(text("[data-section=recent]")).toContain("Dev finished 12 times · no ending set");
+    await click("Set ending: Dev");
+    expect(hits).toEqual([["openComponent", "routines", { routine: "Dev", tab: "recipe" }]]);
+  });
+});

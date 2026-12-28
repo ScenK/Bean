@@ -87,13 +87,13 @@ const isItem = (v: unknown): v is { id: unknown; text: unknown } =>
   typeof v === "object" && v !== null && "id" in v;
 
 const TICKET_TEXT_MAX = 200;
-const ticketText = (v: unknown): string | undefined => {
+export const ticketText = (v: unknown): string | undefined => {
   const s = typeof v === "string" ? v.trim() : "";
   return s && [...s].length <= TICKET_TEXT_MAX ? s : undefined;
 };
 
 /** Undefined = malformed. A null `url` counts as absent: that is how `jq` prints a missing field. */
-function toTicket(v: unknown): WatchTicket | undefined {
+export function toTicket(v: unknown): WatchTicket | undefined {
   if (typeof v !== "object" || v === null) return undefined;
   const t = v as Record<string, unknown>;
   const ref = ticketText(t.ref);

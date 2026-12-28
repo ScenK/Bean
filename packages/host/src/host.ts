@@ -52,6 +52,7 @@ import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
 import { buildBoardHandlers } from "./coordination.js";
+import { buildWorkHandlers } from "./works.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -924,6 +925,11 @@ export async function createHost(deps: HostDeps) {
   const personaHandlers = buildPersonaHandlers(paths);
   const boardSignals = async (): Promise<SignalEntry[]> =>
     listSignals(db, { routines: (await loadRoutines(routinesPath)).map((r) => r.name) });
+  const jobOfRun = (runId: string) => taskStatus.list().find((j) => j.runId === runId && j.state === "running");
+  const stopRuns = (name: string, run?: string): void => {
+    routineBubbles.stopping(name, run);
+    routineScheduler.stopRuns(name, run);
+  };
   const handlers = {
     chat: sessions,
     threads,
@@ -956,6 +962,26 @@ export async function createHost(deps: HostDeps) {
       groups: () => listGroupHolds(db, new Date()),
       hold: (m) => applyGroupHold(db, m, new Date()),
     }),
+    work: buildWorkHandlers({
+      dir,
+      facts: async () => ({
+        routines: await loadRoutines(routinesPath), signals: await boardSignals(), groups: listGroupHolds(db, new Date()),
+        running: (runId) => {
+          const job = jobOfRun(runId);
+          return job && { step: job.step ?? 0, steps: job.steps?.length ?? 0 };
+        },
+      }),
+      withSprout: routineScheduler.withSprout,
+      standby: () => (schedulerLease.held() ? undefined : SPROUTS_STANDBY),
+      runTodo: runTodoNow,
+      startRun: (name, works) => admit(() => routineScheduler.startRunNow(name, { works })),
+      // Its job has the id that `stopRuns` takes, which the sprout's next run uses again.
+      stopRun: (name, runId) => {
+        const job = jobOfRun(runId);
+        if (job) stopRuns(name, job.id);
+        return job !== undefined;
+      },
+    }),
     routines: buildRoutineHandlers({
       loadRoutines: () => loadRoutines(routinesPath),
       // Model check only when enabling/enabled: pausing must never be blocked by a model that
@@ -983,10 +1009,7 @@ export async function createHost(deps: HostDeps) {
       handoffProblems: () => handoffProblems(db, new Date()),
       retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
-      stopRuns: (name, run) => {
-        routineBubbles.stopping(name, run);
-        routineScheduler.stopRuns(name, run);
-      },
+      stopRuns,
       onRoutineDeleted: async (name) => {
         await deleteTodosForRoutine(db, name);
         clearWatch(db, name);
