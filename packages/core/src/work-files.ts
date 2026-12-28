@@ -1,6 +1,6 @@
 // The files a command step hands in through its BEAN_DELIVER_DIR folder (#1783). Bean copies them as the step
 // ends; work-store.ts gives them to a work when the run's leg settles.
-import { constants, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, constants, createWriteStream, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -29,6 +29,15 @@ const STORED_RE = new RegExp(`^([0-9a-f-]{36})\\.(?:${WORK_FILE_KINDS.join("|")}
 export const workFilePath = (dir: string, f: Pick<WorkFile, "id" | "kind">): string => join(workFilesDir(dir), `${f.id}.${f.kind}`);
 /** A file name as shown: no line breaks, control or direction marks. */
 const shownName = (name: string): string => name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "�");
+
+/** The folder works keep files in, or undefined when there is none yet. Throws when a link or a file is in its
+ * place: Bean would write and delete somewhere else. */
+function storageFolder(dir: string): string | undefined {
+  const folder = workFilesDir(dir);
+  const at = lstatSync(folder, { throwIfNoEntry: false });
+  if (at && !at.isDirectory()) throw new Error(`${folder} isn't a plain folder`);
+  return at && folder;
+}
 
 /** Runs a command with its own empty folder and adds what it left there as `files` to the outcome, or to the
  * error when the command was stopped or timed out. Never fails the command. Each copy's path also goes
@@ -60,9 +69,16 @@ async function stageFiles(dir: string, folder: string, staged: Set<string> | und
     // The command owns the path by now: a link in its place could lead anywhere.
     if (!at.isDirectory()) throw new Error("not a folder");
     names = (await readdir(folder)).sort();
-    if (names.length > 0) mkdirSync(workFilesDir(dir), { recursive: true, mode: 0o700 });
   } catch {
     return { files: [], notKept: [{ name: "Everything it handed in", reason: "the folder can't be read" }] };
+  }
+  if (names.length === 0) return out;
+  try {
+    if (!storageFolder(dir)) mkdirSync(workFilesDir(dir), { recursive: true });
+    chmodSync(workFilesDir(dir), 0o700); // also one that was there before
+  } catch (err) {
+    console.error("bean: can't keep files", err);
+    return { files: [], notKept: [{ name: "Everything it handed in", reason: "Bean's folder for files (work) can't be used" }] };
   }
   for (const raw of names) {
     const name = shownName(raw);
@@ -124,8 +140,8 @@ export function filesOf(db: DatabaseSync, workId: string): WorkFile[] {
 
 /** Removes the copies a crash left without a row. Only names Bean gives; a live process's temporary ones stay. */
 export function sweepWorkFiles(db: DatabaseSync, dir: string): void {
-  const folder = workFilesDir(dir);
-  if (!existsSync(folder)) return;
+  const folder = storageFolder(dir);
+  if (!folder) return;
   transaction(db, () => {
     const row = db.prepare("SELECT 1 FROM work_files WHERE id = ?");
     for (const name of readdirSync(folder)) {

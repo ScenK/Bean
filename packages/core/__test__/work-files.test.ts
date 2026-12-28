@@ -1,5 +1,5 @@
 // The files a command step hands in through BEAN_DELIVER_DIR (#1783): real steps, host, store and folder.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { makeRoutineSteps } from "../src/routine-steps.js";
 import type { Routine, RoutineStep } from "../src/routine-store.js";
 import { claimTempName } from "../src/signal-writes.js";
 import { sweepWorkFiles, workFilePath, type HandedIn, type StagedFile } from "../src/work-files.js";
-import { runReport, type WorkLine } from "../src/work-out.js";
+import { capNotKept, runReport, type WorkLine } from "../src/work-out.js";
 import { bindWork, getWork, listWorks, openLeg, settleLeg, settleRunLegs, type SettledLegStatus, type WorkLeg } from "../src/work-store.js";
 
 let dir: string;
@@ -39,6 +39,7 @@ const only = () => {
 
 describe("a step's files", () => {
   it("are on the work after the originals are gone, in a private folder", async () => {
+    mkdirSync(workFilesDir(dir), { mode: 0o755 });
     await run([cmd(`ls -ld "$BEAN_DELIVER_DIR" | cut -c1-10; ls -A "$BEAN_DELIVER_DIR"; printf video > "$BEAN_DELIVER_DIR/walk.MP4"`)]);
     const { files, leg } = only();
     expect(leg.payload.summary).toContain("drwx------\n");
@@ -109,6 +110,25 @@ describe("a step's files", () => {
     expect(leg.payload.notKept).toEqual(["b6.md", "b7.md", "b8.md", "b9.md"].map((name) => ({ name, reason: "more than 20 files" })));
     expect(stored()).toHaveLength(20);
   });
+});
+
+it("a link in place of Bean's own folder is never written or swept through", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const elsewhere = join(dir, "elsewhere");
+  const theirs = "00000000-0000-4000-8000-000000000000.mp4";
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, theirs), "x");
+  symlinkSync(elsewhere, workFilesDir(dir));
+  await run([cmd(`echo x > "$BEAN_DELIVER_DIR/a.md"`)]);
+  expect(only()).toMatchObject({ files: [], leg: { status: "ok", payload: { notKept: [{ reason: "Bean's folder for files (work) can't be used" }] } } });
+  expect(() => sweepWorkFiles(db, dir)).toThrow("isn't a plain folder");
+  expect(readdirSync(elsewhere)).toEqual([theirs]);
+});
+
+it("the list of what wasn't kept ends in a count after 100", () => {
+  const all = Array.from({ length: 103 }, (_, i) => ({ name: `${i}.sh`, reason: "no" }));
+  expect(capNotKept(all.slice(3))).toEqual(all.slice(3));
+  expect(capNotKept(all)).toEqual([...all.slice(0, 100), { name: "3 more", reason: "not listed" }]);
 });
 
 describe("a run shared by several works", () => {

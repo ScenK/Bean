@@ -121,6 +121,6 @@ export function runReport(steps: Iterable<StepReport>): { report?: RunReport } {
 }
 
 /** A list the owner can read, and a leg can hold. */
-export const NOT_KEPT_MAX = 20;
+export const NOT_KEPT_MAX = 100;
 export const capNotKept = (all: readonly NotKept[]): NotKept[] => (all.length <= NOT_KEPT_MAX ? [...all]
   : [...all.slice(0, NOT_KEPT_MAX), { name: `${all.length - NOT_KEPT_MAX} more`, reason: "not listed" }]);
