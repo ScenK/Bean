@@ -314,6 +314,7 @@ describe("WorkPage", () => {
       got = page(ask("a3"), { by: "ticket" });
       await poll();
       expect(form()).toMatch(/Settled on the ticket at \d\d:\d\d, so this wasn't sent\./);
+      expect(picked()).toEqual([0, 5]);
       expect([radios().every((r) => r.disabled), root.querySelector("textarea")!.readOnly, root.querySelector("textarea")!.value]).toEqual([true, true, "Green"]);
       expect(document.activeElement!.textContent).toContain("Settled on the ticket");
       expect(find("Send answers")).toBeUndefined();
