@@ -42,3 +42,31 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
 - `routinesSave` without `asks` keeps the stored one (older shells); `null` clears it. `inheritRoutineFields` always keeps the saved `sendTo`.
 - `series` marks the sprout's older unread legs `replaced` rather than closing their works, so another sprout's leg on the same work still
   counts. An answer to a send-back is never replaced.
+
+## Read and close from a shell (#1784)
+
+- `work-view.ts` is the only read path for a shell (`workList`/`workGet`/`workAct`/`workFile`, owner only; bots and members get none).
+  `listWorks` is its unpaged source. A cursor is the last row's own sort key, so every order must end in the id and use keys that don't
+  change while other work closes (`createdAt`, `closedAt`; never `updatedAt`).
+- Work that only waits in a queue is **not** a row of `moving`: it is counted in `queued`, unless its sprout's guards or group hold it
+  or its sprout is turned off (`hold.off`).
+  Work that closed by itself with no ending set is counted in `undeclared`/`hidden`, unless the filter asks for it.
+- `WorkRow.stuck` is the kind a shell picks its word and buttons by; `reason` is the finished sentence. Never parse `reason`.
+- `running` matches a leg to the live bubble by run id (`TaskJob.runId`). A running leg without one runs in another process.
+- `workFile`'s sibling `locate` returns a path: it is for `workFileReveal` in main only, never a remote op or a renderer value (#1787).
+- A verdict names the entry it answers and is refused when that is no longer the ask; a repeat of the verdict in force is `ok`.
+
+## Start and stop from a work (#1785)
+
+- `work-actions.ts` `workRunAct`: verdict, task and leg are one transaction, the start comes after it. A start that fails or is
+  refused leaves the task `queued`; never undo the verdict for it.
+- `sendTo` is checked inside that transaction, in the target sprout's lane. `runTodo` takes that lane itself, so call it outside.
+- After a send-back a run that went well asks to **accept**, also when its sprout declares `read`. The next send-back goes to the same
+  sprout, or is refused when that one can't take tasks any more; it never moves to the asking sprout's own `sendTo`.
+- The owner's text and the ticket go into the task with `> ` before **every line**. A `<<<` fence would not do: the runner's own
+  `quoteFence` rewrites the markers inside a task, and then a real one and an imitated one look the same.
+- Stop goes by the leg's run id to the live job, then by that job's id to `stopRuns`, with no `await` in between: the job id
+  (`routineRunId`) is the same for the sprout's next run.
+- A plain sprout's retry passes `works` to `openRunLegs`; without it a run a handoff had started would open a new work and leave this one Stuck.
+
+What a command step reports about its work: [[convention-work-out]].

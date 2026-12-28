@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:os";
 import type { BoardReport } from "./signal-writes.js";
+import type { HandedIn } from "./work-files.js";
+import type { WorkReport } from "./work-out.js";
 
 /** What a routine command step reports: the exit code and a capped stdout+stderr tail. `omitted` = chars
  * cut from the start (absent = whole) — kept out of `output`, which feeds files and `ROUTE:` parsing raw. */
@@ -8,6 +10,10 @@ export interface CommandStepOutcome {
   exitCode: number; output: string; omitted?: number;
   /** The signals it reported through `BEAN_BOARD_OUT`, unchecked (absent = none). */
   writes?: BoardReport;
+  /** What it reported about its work through `BEAN_WORK_OUT` (absent = nothing). A rejection carries it too. */
+  work?: WorkReport;
+  /** What it left in `BEAN_DELIVER_DIR` (absent = nothing). A rejection carries it too. */
+  files?: HandedIn;
 }
 
 export interface ShellCommandOptions {
