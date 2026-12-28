@@ -265,6 +265,17 @@ describe("outline (design C)", () => {
     expect(stepEls(root)[2]!.querySelector(".bean-routines-step-missing")!.textContent).toBe("Which repo should it fix?");
   });
 
+  it("Edit focuses the text in the commit that shows the panel, not a frame later", async () => {
+    const root = mount([d("a"), d("b")]);
+    act(() => row(root, 1).click());
+    // No act(): it flushes passive effects, which would hide a late focus.
+    stepEls(root)[1]!.querySelector<HTMLButtonElement>(".bean-routines-step-editlink")!.click();
+    await Promise.resolve();
+    const text = stepEls(root)[1]!.querySelector(".bean-routines-step-edit textarea");
+    expect(text).not.toBeNull();
+    expect(document.activeElement).toBe(text);
+  });
+
   it("Full shows every step read-only and is remembered; past 8 steps the strip is dots", () => {
     const many = Array.from({ length: 9 }, (_, k) => d(`s${k}`));
     const root = mount(many);

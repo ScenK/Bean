@@ -1,5 +1,5 @@
 import { Fragment } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AvailableModel, CliName, Project, RoutineStep, Skill, StepGate, StepRoute } from "@bean/core";
 import { BEAN_EFFORTS, beanEfforts, effortLabel, matchAvailableModel, modelEfforts, stepAvailabilityProblem } from "@bean/core/models";
 import { continueTargets, DEFAULT_GATE_ROUNDS, MAX_GATE_ROUNDS, DONE, QUIET, isDoneEnd, isQuietEnd, stepContinueCaptions, stepEdgeProblems, stepEdgeWarnings, stepGroupCaptions, stepGroups, stepLanes, stepPathCaptions, type StepGroup } from "@bean/core/routine-graph";
@@ -64,9 +64,10 @@ export function StepsEditor(props: {
   const [full, toggleFull] = useListFold("bean.routines.stepView");
   const [diagram, setDiagram] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  // Focus lands after the render that swaps the row/panel: the row after Done, the text after Edit.
+  // Focus lands in the commit that swaps the row/panel: the row after Done, the text after Edit.
+  // Not a passive effect: that runs a frame later and steals focus (and the next key) from the user.
   const [focusSel, setFocusSel] = useState<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusSel) return;
     rootRef.current?.querySelector<HTMLElement>(focusSel)?.focus();
     setFocusSel(null);
