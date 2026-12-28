@@ -46,6 +46,7 @@ import { refreshReminders, useReminders } from "./reminders.js";
 import { ReactionBar } from "./ReactionBar.js";
 import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
 import { translatableText, useTranslations } from "./translate.js";
+import { CopyButton } from "../../shared/CopyButton.js";
 import { offeredReactions } from "./reactions.js";
 import { activeSeeds, refreshSeeds, useSeeds } from "./seeds.js";
 
@@ -1080,7 +1081,7 @@ export function ChatPanel({
   const canReact = (it: ChatItem): boolean => !!onReact && offeredReactions(it, incognito).length > 0;
   // Reply is offered only while there's a composer to reply from.
   const quotable = (it: ChatItem) => (continued ? undefined : quoteOf(it));
-  // One action bar on the bubble's top-right corner: the reactions, then Reply, then Translate.
+  // One action bar on the bubble's top-right corner: the reactions, then Reply, Translate and Copy.
   const reactions = (it: ChatItem) => {
     const q = quotable(it);
     const source = translatableText(it);
@@ -1094,6 +1095,7 @@ export function ChatPanel({
           </button>
         ) : null}
         {source !== undefined ? <TranslateButton on={translations.shown.has(it.id)} onClick={() => translations.toggle(it.id, source)} /> : null}
+        {source !== undefined ? <CopyButton class="bean-reaction bean-reaction--icon bean-reaction--copy" label="Copy" text={source} /> : null}
       </>
     );
     if (canReact(it)) return <ReactionBar item={it} incognito={incognito} busy={reactBusy} failed={reactFailed} onReact={onReact!}>{actions}</ReactionBar>;
@@ -1310,7 +1312,7 @@ export function ChatPanel({
               <div class={`bean-bubble bean-bubble--bean${reactable(it)}`} data-item-id={it.id}>
                 {speaker(it)}
                 {it.streaming ? <span class="bean-bubble--working">Working<span class="bean-dots"><span /><span /><span /></span></span> : null}
-                {it.text || it.display ? <Markdown text={it.display ?? it.text} /> : null}
+                {it.text || it.display ? <Markdown text={it.display ?? it.text} copyCode={!it.streaming} /> : null}
                 {it.tail?.length ? (() => {
                   const total = it.stepCount ?? it.tail.length;
                   const earlier = total - it.tail.length;
@@ -1408,7 +1410,7 @@ export function ChatPanel({
                 <div class="bean-chat-stack">
                   <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`} data-item-id={it.id}>
                     <span class="bean-sr-only">{beanName}: </span>
-                    <Markdown text={it.text} />
+                    <Markdown text={it.text} copyCode />
                     {it.postKind === "reminder" ? null : showSeeds
                       ? <button type="button" class="bean-pulse-caption" data-seeds-toggle title="Open Seeds" onClick={() => setSeedsOpen(true)}>{caption}</button>
                       : <div class="bean-pulse-caption">{caption}</div>}
@@ -1430,7 +1432,7 @@ export function ChatPanel({
                 <div class="bean-chat-stack">
                   <div class={`bean-bubble bean-bubble--bean bean-post${reactable(p)}`} data-item-id={p.id}>
                     <div class="bean-post-head">🌱 {p.sprout}</div>
-                    <Markdown text={p.text} />
+                    <Markdown text={p.text} copyCode />
                     {sentAt(p.at)}
                     {reactions(p)}
                   </div>
@@ -1473,7 +1475,7 @@ export function ChatPanel({
                   <div class={`bean-bubble bean-bubble--bean${reactable(it)}`} data-item-id={it.id}>
                     <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
                     <div class="bean-post-head">{via}</div>
-                    <Markdown text={it.text} />
+                    <Markdown text={it.text} copyCode />
                     {sentAt(it.at)}
                     {reactions(it)}
                   </div>

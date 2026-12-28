@@ -20,6 +20,11 @@ describe("chat Translate (#1323)", () => {
     expect(translatableText({ kind: "user", id: "u", text: "(image)" })).toBeUndefined();
     expect(translatableText({ kind: "user", id: "u", text: "(PDF)" })).toBeUndefined();
     expect(translatableText({ kind: "user", id: "u", text: "(file)" })).toBeUndefined();
+    // History's markers for a bare image/document send are no text either; a caption keeps its bubble's text.
+    for (const text of ["(image)\n[image attached]", "[image attached]", "(PDF)\n[PDF attached: a.pdf]"]) {
+      expect(translatableText({ kind: "dm", id: "d", seq: 1, via: "discord", role: "user", text }), text).toBeUndefined();
+    }
+    expect(translatableText({ kind: "user", id: "u", text: "look\n[image attached]" })).toBe("look\n[image attached]");
     expect(translatableText({ kind: "reply", id: "r", text: "done", display: "shown" })).toBe("shown");
     expect(translatableText({ kind: "reply", id: "r", text: "par", streaming: true })).toBeUndefined();
     expect(translatableText({ kind: "reply", id: "r", text: "", tail: ["Read a.ts"] })).toBeUndefined();

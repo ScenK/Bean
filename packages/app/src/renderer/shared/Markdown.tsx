@@ -1,6 +1,8 @@
-import { useMemo } from "preact/hooks";
+import { render } from "preact";
+import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
+import { CopyButton } from "./CopyButton.js";
 
 // Only images Bean itself resolved into an inline raster data: URL may render. Any other
 // <img> (remote http(s), local path) would be fetched just by displaying it — a tracking /
@@ -90,8 +92,34 @@ export function localLinkOf(e: MouseEvent): string | undefined {
   return href && LOCAL_FILE_URI.test(href) ? href : undefined;
 }
 
-export function Markdown({ text, onToggleTask }: { text: string; onToggleTask?: (index: number) => void }) {
+/** A block shaped exactly as marked writes a fence: plain text only. Raw HTML in a message can hide text inside a
+ * `<pre>` (`<span hidden>`, a class), and Copy must never put unseen commands on the clipboard. */
+function isPlainCode(pre: Element): boolean {
+  const code = pre.firstElementChild;
+  return pre.attributes.length === 0 && pre.childNodes.length === 1 && code?.tagName === "CODE" && code.children.length === 0
+    && [...code.attributes].every((a) => a.name === "class" && /^language-\S*$/.test(a.value));
+}
+
+/** `copyCode` (chat only, #1847) gives each code block a Copy button. */
+export function Markdown({ text, onToggleTask, copyCode = false }: { text: string; onToggleTask?: (index: number) => void; copyCode?: boolean }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
+  const ref = useRef<HTMLDivElement>(null);
+  // Added to the DOM after sanitizing, never to the HTML. The box around the <pre> keeps the button in
+  // place while the code scrolls sideways.
+  useLayoutEffect(() => {
+    if (!copyCode) return;
+    const undo = [...ref.current!.querySelectorAll("pre")].filter(isPlainCode).map((pre) => {
+      const box = document.createElement("div");
+      box.className = "bean-code";
+      const slot = document.createElement("span");
+      pre.replaceWith(box);
+      box.append(pre, slot);
+      // No final newline: a pasted command must not run by itself.
+      render(<CopyButton class="bean-code-copy" label="Copy code" text={(pre.textContent ?? "").replace(/\n+$/, "")} />, slot);
+      return () => { render(null, slot); box.replaceWith(pre); };
+    });
+    return () => undo.forEach((u) => u());
+  }, [html, copyCode]);
   const handleClick = (e: MouseEvent): void => {
     const target = e.target as HTMLElement | null;
     const anchor = target?.closest?.("a[href]");
@@ -109,6 +137,7 @@ export function Markdown({ text, onToggleTask }: { text: string; onToggleTask?: 
   };
   return (
     <div
+      ref={ref}
       class="bean-md"
       dangerouslySetInnerHTML={{ __html: onToggleTask ? html.replace(/ disabled(="")?/g, "") : html }}
       onClick={handleClick}
