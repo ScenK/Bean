@@ -71,7 +71,7 @@ export interface RoutineSchedulerDeps {
    * the run's Stop (`stopRuns`). `claim` = how a draining run claims each todo (admitted in the
    * sprout's lane); absent = the host claims directly. `retry` = start from a failed run's reused steps (#1499).
    * `handoffs` = the outbox ids this run stands for, whose works it goes on with (#1780). */
-  runRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[]) => Promise<RoutineRunResult>;
+  runRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[], works?: readonly string[]) => Promise<RoutineRunResult>;
   /** `brief` = the trigger asked for the run's brief: resolve with the chat sinks' body even when
    * the sprout has no chat sink. `origin` = the chat conversation that started this run, which
    * gets the result itself (#920). */
@@ -185,8 +185,9 @@ export interface RunOrigin { transport: "discord" | "teams"; channel?: string }
 
 /** A triggered run's asks: `brief` = each outcome carries its run's brief; `origin` = where the
  * result goes back to, so a chat sink resolving there is skipped (#920). `lineage` = the handoff that
- * started it; `handoffs` = that one and every other the run stands for. */
-export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySeed; lineage?: HandoffLineage; handoffs?: readonly string[] }
+ * started it; `handoffs` = that one and every other the run stands for. `works` = the works a retried run
+ * goes on with (#1785). */
+export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySeed; lineage?: HandoffLineage; handoffs?: readonly string[]; works?: readonly string[] }
 
 /** One admitted run. `id` = its RunRecord id (absent when it threw before a record existed).
  * `brief` = the chat sinks' body for this run alone, capped at RUN_BRIEF_MAX — only when the
@@ -616,7 +617,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     try {
       await stamp(routine.name);
       const ran = await checkSinks(routine, await named(routine.name, ctl, undefined, () =>
-        deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry, opts.handoffs)));
+        deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry, opts.handoffs, ...(opts.works ? [opts.works] : []))));
       stoppedRun = ran.stopped === true;
       const result = await commitRun(routine, ran, opts.lineage);
       run = outcomeOf(result);
@@ -1451,7 +1452,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Admits a run now (refused only when every slot is taken) and resolves on admission; `done` is
    * the runs' end. Nested in an object so the lane never awaits it. `force` = past its guards, once
    * ("Run anyway"); it bypasses nothing else. */
-  async function startRunNow(name: string, opts: { brief?: boolean } = {}, force = false): Promise<SchedulerAdmission> {
+  async function startRunNow(name: string, opts: Pick<RunOpts, "brief" | "works"> = {}, force = false): Promise<SchedulerAdmission> {
     const admitted = await withSprout(name, async () => {
       const routine = await find(name);
       if (!routine) return { reason: noSuch(name) };

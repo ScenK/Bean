@@ -925,6 +925,11 @@ export async function createHost(deps: HostDeps) {
   const personaHandlers = buildPersonaHandlers(paths);
   const boardSignals = async (): Promise<SignalEntry[]> =>
     listSignals(db, { routines: (await loadRoutines(routinesPath)).map((r) => r.name) });
+  const jobOfRun = (runId: string) => taskStatus.list().find((j) => j.runId === runId && j.state === "running");
+  const stopRuns = (name: string, run?: string): void => {
+    routineBubbles.stopping(name, run);
+    routineScheduler.stopRuns(name, run);
+  };
   const handlers = {
     chat: sessions,
     threads,
@@ -962,10 +967,20 @@ export async function createHost(deps: HostDeps) {
       facts: async () => ({
         routines: await loadRoutines(routinesPath), signals: await boardSignals(), groups: listGroupHolds(db, new Date()),
         running: (runId) => {
-          const job = taskStatus.list().find((j) => j.runId === runId && j.state === "running");
+          const job = jobOfRun(runId);
           return job && { step: job.step ?? 0, steps: job.steps?.length ?? 0 };
         },
       }),
+      withSprout: routineScheduler.withSprout,
+      standby: () => (schedulerLease.held() ? undefined : SPROUTS_STANDBY),
+      runTodo: runTodoNow,
+      startRun: (name, works) => admit(() => routineScheduler.startRunNow(name, { works })),
+      // Its job has the id that `stopRuns` takes, which the sprout's next run uses again.
+      stopRun: (name, runId) => {
+        const job = jobOfRun(runId);
+        if (job) stopRuns(name, job.id);
+        return job !== undefined;
+      },
     }),
     routines: buildRoutineHandlers({
       loadRoutines: () => loadRoutines(routinesPath),
@@ -994,10 +1009,7 @@ export async function createHost(deps: HostDeps) {
       handoffProblems: () => handoffProblems(db, new Date()),
       retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
-      stopRuns: (name, run) => {
-        routineBubbles.stopping(name, run);
-        routineScheduler.stopRuns(name, run);
-      },
+      stopRuns,
       onRoutineDeleted: async (name) => {
         await deleteTodosForRoutine(db, name);
         clearWatch(db, name);

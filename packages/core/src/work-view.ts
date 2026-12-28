@@ -61,12 +61,20 @@ export interface WorkPage {
   next?: string;
 }
 export type WorkDetail = { work: WorkRow; entries: WorkEntry[]; older: number; children: WorkRow[]; files: WorkFile[] } | { gone: true };
-export type WorkAction =
+/** What starts or stops something (`workRunAct`). `entryId` = the leg it is about. */
+export type WorkRunAction =
+  | { kind: "sendBack" | "acceptAndTicket"; entryId: string; text: string }
+  | { kind: "retry" | "runAnyway"; entryId: string }
+  /** `all` = also when its run works on others. */
+  | { kind: "stop"; entryId: string; all?: boolean };
+export type WorkRecordAction =
   | { kind: "accept" | "done"; entryId: string }
   | { kind: "dismiss" | "reopen" }
   | { kind: "rename"; text: string }
   | { kind: "removeFile"; fileId: string };
+export type WorkAction = WorkRecordAction | WorkRunAction;
 export type WorkActResult =
+  /** `ahead` = with `queued`: the tasks that run before it. */
   | { ok: true; work: WorkRow; started?: "started" | "next" | "queued"; ahead?: number }
   | { refused: string; work?: WorkRow; others?: { id: string; title: string }[] };
 
@@ -84,7 +92,7 @@ export const WORK_CHANGED = "This changed while you were looking";
 const liveLegs = (entries: readonly WorkEntry[]): WorkLeg[] =>
   entries.filter((e): e is WorkLeg => e.kind === "leg" && (e.status === "queued" || e.status === "running"));
 
-function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
+export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
   const from = routines.find((r) => r.name === asking?.routine);
   const name = (from && asksOf(from).asks?.sendTo)
     ?? entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.to !== undefined)?.payload.to;
@@ -288,13 +296,15 @@ export function workGet(dir: string, id: string, facts: WorkFacts, now: Date = n
   };
 }
 
+export function rowOf(db: DatabaseSync, id: string, facts: WorkFacts, now: Date): WorkRow | undefined {
+  const w = listWorks(db, now).find((x) => x.id === id);
+  return w && toRow(db, w, facts, now);
+}
+
 /** The owner's action, checked against what is true now. A refusal changes nothing. */
-export function workAct(dir: string, id: string, action: WorkAction, facts: WorkFacts, now: () => Date = () => new Date()): WorkActResult {
+export function workAct(dir: string, id: string, action: WorkRecordAction, facts: WorkFacts, now: () => Date = () => new Date()): WorkActResult {
   const db = openDb(dbFile(dir));
-  const view = (of: string): WorkRow | undefined => {
-    const w = listWorks(db, now()).find((x) => x.id === of);
-    return w && toRow(db, w, facts, now());
-  };
+  const view = (of: string): WorkRow | undefined => rowOf(db, of, facts, now());
   if (action.kind === "removeFile") {
     const removed = removeWorkFile(db, dir, id, action.fileId);
     const work = view(id);

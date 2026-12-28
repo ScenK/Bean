@@ -53,4 +53,15 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
 - `running` matches a leg to the live bubble by run id (`TaskJob.runId`). A running leg without one runs in another process.
 - A verdict names the entry it answers and is refused when that is no longer the ask; a repeat of the verdict in force is `ok`.
 
+## Start and stop from a work (#1785)
+
+- `work-actions.ts` `workRunAct`: verdict, task and leg are one transaction, the start comes after it. A start that fails or is
+  refused leaves the task `queued`; never undo the verdict for it.
+- `sendTo` is checked inside that transaction, in the target sprout's lane. `runTodo` takes that lane itself, so call it outside.
+- The owner's text and the ticket go into the task with `> ` before **every line**. A `<<<` fence would not do: the runner's own
+  `quoteFence` rewrites the markers inside a task, and then a real one and an imitated one look the same.
+- Stop goes by the leg's run id to the live job, then by that job's id to `stopRuns`, with no `await` in between: the job id
+  (`routineRunId`) is the same for the sprout's next run.
+- A plain sprout's retry passes `works` to `openRunLegs`; without it a run a handoff had started would open a new work and leave this one Stuck.
+
 What a command step reports about its work: [[convention-work-out]].

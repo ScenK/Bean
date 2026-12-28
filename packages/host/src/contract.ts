@@ -195,7 +195,9 @@ export const workFilterGuard: Guard = guard.exact({
   kind: opt(oneOf("accepted", "reports", "decisions", "auto", "unfinished")), since: opt(str), undeclared: opt(bool), sort: opt(oneOf("date", "bytes")),
 });
 export const workActionGuard: Guard = either(
-  guard.exact({ kind: oneOf("accept", "done"), entryId: str }),
+  guard.exact({ kind: oneOf("accept", "done", "retry", "runAnyway"), entryId: str }),
+  guard.exact({ kind: oneOf("sendBack", "acceptAndTicket"), entryId: str, text: workText }),
+  guard.exact({ kind: oneOf("stop"), entryId: str, all: opt(bool) }),
   guard.exact({ kind: oneOf("dismiss", "reopen") }),
   guard.exact({ kind: oneOf("rename"), text: workText }),
   guard.exact({ kind: oneOf("removeFile"), fileId: str }),

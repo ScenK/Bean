@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { argsOk, buildHandshake, checkHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
+import { argsOk, buildHandshake, checkHandshake, CONTRACT_VERSION, guard, WORK_TEXT_MAX, workActionGuard } from "../src/contract.js";
 import { coreSupportsOp, LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "../src/legacy-ops.js";
 import { REMOTE_OPS } from "../src/remote.js";
 
@@ -99,6 +99,11 @@ describe("additive v9 handshake fields (#1531)", () => {
       expect(coreSupportsOp({ ...base, ops: ["boardList"] }, op, new Set(SHELL_REMOTE_OPS))).toBe(false);
       expect(coreSupportsOp({ ...base, ops: Object.keys(REMOTE_OPS) }, op, new Set(SHELL_REMOTE_OPS))).toBe(true);
     }
+  });
+
+  it("the actions that start or stop work (#1785) are checked field by field", () => {
+    for (const ok of [{ kind: "sendBack", entryId: "e", text: "x" }, { kind: "acceptAndTicket", entryId: "e", text: "x" }, { kind: "retry", entryId: "e" }, { kind: "runAnyway", entryId: "e" }, { kind: "stop", entryId: "e" }, { kind: "stop", entryId: "e", all: true }]) expect(workActionGuard(ok)).toBe(true);
+    for (const bad of [{ kind: "sendBack", entryId: "e" }, { kind: "sendBack", entryId: "e", text: "x", to: "dev" }, { kind: "sendBack", entryId: "e", text: "x".repeat(WORK_TEXT_MAX + 1) }, { kind: "retry" }, { kind: "stop", entryId: "e", all: "yes" }]) expect(workActionGuard(bad)).toBe(false);
   });
 
   it("v10 (#1576): a v9 core is refused; chatBoundSince is advertised, never assumed of a legacy core", () => {
