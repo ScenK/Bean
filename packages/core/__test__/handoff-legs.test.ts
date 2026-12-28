@@ -12,7 +12,7 @@ import { saveRoutine, type Routine } from "../src/routine-store.js";
 import { createRoutineWiring } from "../src/routine-wiring.js";
 import { claimSchedulerLease } from "../src/scheduler-lease.js";
 import { addTodo, cancelPendingTodo, claimTodo, insertTodo, listTodos, recoverInterruptedTodos, retryTodo, updateTodoStatus } from "../src/todo-store.js";
-import { addVerdict, decideRunHandoffs, getWork, listWorks, markTodoRun, openLeg, openRunLegs, settleLeg, settleRunLeg, type WorkLeg } from "../src/work-store.js";
+import { addVerdict, decideRunHandoffs, getWork, listWorks, markTodoRun, openLeg, openRunLegs, settleLeg, settleRunLegs, type WorkLeg } from "../src/work-store.js";
 
 let dir: string;
 let file: string;
@@ -40,7 +40,7 @@ const path = (title: string) => work(title).legs.map((l) => `${l.routine}:${l.st
 /** A plain run of `source` that ended, with its handoffs in the outbox, before anything delivers them. */
 const ran = (source: Routine, all: Routine[], runId: string): string => {
   const [leg] = openRunLegs(db, { routine: source.name, runId });
-  settleRunLeg(db, leg!, "ok", { runId, handoff: "pending" });
+  settleRunLegs(db, [leg!], "ok", { runId, handoff: "pending" });
   const result = { record: { id: runId, startedAt: "", finishedAt: "", status: "ok" as const, digest: "", steps: [{ kind: "command" as const, ok: true, summary: "" }] }, digest: "", results: [] };
   commitRunOutcome(file, "me", { routine: source.name, runId, signals: [], rejected: [], handoffs: newHandoffs(source.name, firedEdges(source, result), result, undefined, all) }, new Date());
   return works().find((w) => w.legs.some((l) => l.id === leg))!.id;
@@ -160,7 +160,7 @@ describe("then: start", () => {
     const [a, c] = [sprout("a", { then: [startOf("c")] }), sprout("c", { cron: undefined, triggered: true })];
     const id = ran(a, [a, c], "ra");
     const start = (runId: string) => openRunLegs(db, { routine: "c", runId, handoffs: dueHandoffs(file).map((h) => h.id) })[0]!;
-    settleRunLeg(db, start("rc"), "quiet", {});
+    settleRunLegs(db, [start("rc")], "quiet", {});
     const leg = getWork(db, id)!.entries.at(-1) as WorkLeg;
     expect(leg).toMatchObject({ status: "quiet", payload: {} });
     expect(leg.payload.clears).toBeUndefined();
@@ -192,10 +192,10 @@ describe("a handoff that doesn't arrive", () => {
     const both = sprout("a", { then: [startOf("c"), startOf("d")] });
     const id = ran(both, [both, c, sprout("d")], "ra");
     const first = dueHandoffs(file).find((h) => h.target === "c")!.id;
-    settleRunLeg(db, openRunLegs(db, { routine: "c", runId: "rc", handoffs: [first] })[0]!, "ok", {});
+    settleRunLegs(db, [openRunLegs(db, { routine: "c", runId: "rc", handoffs: [first] })[0]!], "ok", {});
     expect(getWork(db, id)!.work.state).toBe("moving");
     const second = dueHandoffs(file).find((h) => h.target === "d")!.id;
-    settleRunLeg(db, openRunLegs(db, { routine: "d", runId: "rd", handoffs: [second] })[0]!, "ok", {});
+    settleRunLegs(db, [openRunLegs(db, { routine: "d", runId: "rd", handoffs: [second] })[0]!], "ok", {});
     expect(getWork(db, id)!.work.state).toBe("closed");
   });
 
@@ -254,7 +254,7 @@ describe("a handoff that doesn't arrive", () => {
   it("counts for an earlier task whose sprout has a later leg on the same work: on its way, then arrived", async () => {
     const { id, event } = await shared();
     expect(getWork(db, id)!.work.state).toBe("moving");
-    settleRunLeg(db, openRunLegs(db, { routine: "c", runId: "rc", handoffs: [event] })[0]!, "ok", {});
+    settleRunLegs(db, [openRunLegs(db, { routine: "c", runId: "rc", handoffs: [event] })[0]!], "ok", {});
     expect(legsOn(id)).toEqual(["a:ok", "a:ok", "c:ok"]);
     expect(getWork(db, id)!.work.state).toBe("closed");
   });
@@ -296,7 +296,7 @@ describe("a handoff that doesn't arrive", () => {
 
   it("a run that hands nothing on closes its work", () => {
     const [leg] = openRunLegs(db, { routine: "a", runId: "r" });
-    settleRunLeg(db, leg!, "ok", { runId: "r", handoff: "pending" });
+    settleRunLegs(db, [leg!], "ok", { runId: "r", handoff: "pending" });
     expect(works()[0]!.state).toBe("moving");
     decideRunHandoffs(db, "r", []);
     expect(works()[0]).toMatchObject({ state: "closed", closeReason: "auto" });

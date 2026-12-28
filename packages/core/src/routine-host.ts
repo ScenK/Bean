@@ -17,7 +17,7 @@ import { recordStepAttempt } from "./step-attempts.js";
 import type { RetrySeed } from "./retry-last.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
-import { loseRunHandoffs, markTodoRun, openRunLegs, settleRunLeg, sproutWorkProject, type LegRun } from "./work-store.js";
+import { loseRunHandoffs, markTodoRun, openRunLegs, settleRunLegs, sproutWorkProject, type LegRun } from "./work-store.js";
 import { openDb } from "./db.js";
 import {
   chatSinkProblem, DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkPolicyProblems, usesGates,
@@ -191,9 +191,9 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       unsettled.delete(todoId);
     };
     let legs: string[] = []; // a plain run's own; a task has one since it was queued
-    const settleRun = (status: Parameters<typeof settleRunLeg>[2], run: LegRun): void => {
+    const settleRun = (status: Parameters<typeof settleRunLegs>[2], run: LegRun): void => {
       const handoff = pendingIf(edges.some((e) => status !== "quiet" || e.includeQuiet));
-      for (const leg of legs) track(`settle the work of sprout "${routine.name}"`, () => settleRunLeg(openDb(file), leg, status, { ...handoff, ...run }));
+      if (legs.length > 0) track(`settle the work of sprout "${routine.name}"`, () => settleRunLegs(openDb(file), legs, status, { ...handoff, ...run }));
     };
     took(todo);
     try {
@@ -260,8 +260,8 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       if (routine.steps.some((st) => st.kind === "chat" && st.skill === RETRO_SKILL)) {
         result = withProposalFooter(result, listSkillProposals(dbFile(dir)).length);
       }
-      const { record, outline } = result;
-      settleRun(record.quiet !== undefined ? "quiet" : result.stopped ? "stopped" : record.status, { summary: record.digest, ...(outline ? { outline } : {}) });
+      const { record, outline, report } = result;
+      settleRun(record.quiet !== undefined ? "quiet" : result.stopped ? "stopped" : record.status, { summary: record.digest, ...(outline ? { outline } : {}), ...(report ? { report } : {}) });
       return result;
     } catch (err) {
       const summary = err instanceof Error ? err.message : String(err);

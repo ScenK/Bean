@@ -42,3 +42,5 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
 - `routinesSave` without `asks` keeps the stored one (older shells); `null` clears it. `inheritRoutineFields` always keeps the saved `sendTo`.
 - `series` marks the sprout's older unread legs `replaced` rather than closing their works, so another sprout's leg on the same work still
   counts. An answer to a send-back is never replaced.
+
+What a command step reports about its work: [[convention-work-out]].

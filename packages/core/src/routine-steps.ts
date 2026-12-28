@@ -17,6 +17,7 @@ import {
 } from "./routine-runner.js";
 import { recordRun, releaseRun, updateRunPid } from "./run-queue.js";
 import { withBoardOut } from "./signal-writes.js";
+import { withWorkOut } from "./work-out.js";
 import { spawnEnv } from "./spawn-env.js";
 
 export interface RoutineStepDeps {
@@ -125,12 +126,12 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
     const priorFile = req.priorOutput !== undefined ? resolve(tmpdir(), `bean-prior-${randomUUID()}`) : undefined;
     try {
       if (priorFile) writeFileSync(priorFile, req.priorOutput!, { mode: 0o600, flag: "wx" });
-      const { result, writes } = await withBoardOut(resolve(dir), (boardFile) => runShellCommand(req.command, {
+      const { result, writes } = await withBoardOut(resolve(dir), (boardFile) => withWorkOut(resolve(dir), (workFile) => runShellCommand(req.command, {
         cwd,
-        env: spawnEnv({ PATH: deps.path, ...req.env, ...(priorFile ? { BEAN_PRIOR_OUTPUT_FILE: priorFile } : {}), BEAN_BOARD_OUT: boardFile }),
+        env: spawnEnv({ PATH: deps.path, ...req.env, ...(priorFile ? { BEAN_PRIOR_OUTPUT_FILE: priorFile } : {}), BEAN_BOARD_OUT: boardFile, BEAN_WORK_OUT: workFile }),
         timeoutMs: req.timeoutMinutes ? req.timeoutMinutes * 60_000 : ROUTINE_STEP_TIMEOUT_MS,
         ...(req.signal ? { signal: req.signal } : {}),
-      }));
+      })));
       return "unreadable" in writes || writes.length > 0 ? { ...result, writes } : result;
     } finally {
       if (priorFile) rmSync(priorFile, { force: true });

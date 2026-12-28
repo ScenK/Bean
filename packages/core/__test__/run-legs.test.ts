@@ -9,7 +9,7 @@ import { createRoutineHost, type RoutineHostDeps } from "../src/routine-host.js"
 import { loadRoutineStates, saveRoutine, type Routine } from "../src/routine-store.js";
 import { createRoutineWiring } from "../src/routine-wiring.js";
 import { addTodo, claimTodo, getTodo, recoverInterruptedTodos, retryTodo } from "../src/todo-store.js";
-import { addVerdict, getWork, listWorks, openRunLegs, settleRunLeg, type WorkEntry, type WorkLeg } from "../src/work-store.js";
+import { addVerdict, getWork, listWorks, openRunLegs, settleRunLegs, type WorkEntry, type WorkLeg } from "../src/work-store.js";
 
 let dir: string;
 let file: string;
@@ -106,11 +106,11 @@ describe("a plain run", () => {
     let clock = Date.parse("2026-12-27T12:00:00.000Z");
     const now = () => new Date((clock += 1000));
     const start = () => openRunLegs(db, { routine: "p", runId: "r" }, now)[0]!;
-    settleRunLeg(db, start(), "failed", {}, now);
+    settleRunLegs(db, [start()], "failed", {}, now);
     const running = start();
     addVerdict(db, works()[0]!.id, { action: "sent-back", to: "dev" }, now);
-    settleRunLeg(db, running, "failed", {}, now);
-    settleRunLeg(db, start(), "quiet", {}, now);
+    settleRunLegs(db, [running], "failed", {}, now);
+    settleRunLegs(db, [start()], "quiet", {}, now);
     expect(summary()).toEqual([["waiting", "accept", ["failed", "failed", "quiet"]]]);
   });
 });
