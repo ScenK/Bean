@@ -84,6 +84,10 @@ describe("WorkPage", () => {
   let got: unknown;
   let answer: unknown;
   let files: Record<string, () => Promise<unknown>>;
+  let steps: () => Promise<unknown>;
+  let reads: string[] = [];
+  let states: Record<string, unknown> = {};
+  const ran: unknown[] = [];
   let there = true;
   let coreStatus: object;
   let capabilities: string[];
@@ -101,15 +105,16 @@ describe("WorkPage", () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    hits.length = 0; opened.length = 0; answer = { ok: true, work: row() }; files = {}; there = true; capabilities = ["pathOpen"]; coreStatus = { kind: "local" };
+    hits.length = 0; opened.length = 0; answer = { ok: true, work: row() }; files = {}; steps = async () => []; reads = []; states = {}; ran.length = 0; there = true; capabilities = ["pathOpen"]; coreStatus = { kind: "local" };
     URL.createObjectURL = vi.fn((b: Blob | MediaSource) => `blob:${(b as Blob).type}`);
     URL.revokeObjectURL = vi.fn();
     (window as unknown as { bean: unknown }).bean = new Proxy({}, {
       get: (_t, key: string) => {
-        if (key === "workGet") return async () => got;
+        if (key === "workGet") return async () => ({ ...(got as object) }); // a new object each time, as over IPC
         if (key === "workList") return async (f: { section: string }) => ({ items: f.section === "waiting" ? open : [] });
         if (key === "workFile") return async (_w: string, id: string) => files[id]!();
         if (key === "workAct" || key === "openComponent") return async (...a: unknown[]) => { hits.push([key, ...a]); return answer; };
+        if (key === "routinesAttempts") return (runId: string) => { reads.push(runId); return steps(); };
         if (key === "workFileReveal") return async (...a: unknown[]) => { hits.push([key, ...a]); return there; };
         if (key === "handshake") return async () => ({ capabilities, ops: [] });
         if (key === "reportOpenPath") return (...a: unknown[]) => { hits.push([key, ...a]); };
@@ -128,10 +133,10 @@ describe("WorkPage", () => {
     document.body.innerHTML = "";
     vi.useRealTimers();
   });
-  const desk = { data: { routines: [sprout("Check")], states: {} }, projects: [], refresh: async () => {} } as unknown as Desk;
+  const desk = { data: { routines: [sprout("Check")], get states() { return states; } }, projects: [], refresh: async () => {} } as unknown as Desk;
   const mount = async (d: unknown, id = "w"): Promise<void> => {
     got = d;
-    act(() => render(h(WorkPage, { id, desk, back: () => {}, open: (x: string) => opened.push(x), openRun: () => {} }), root));
+    act(() => render(h(WorkPage, { id, desk, back: () => {}, open: (x: string) => opened.push(x), openRun: (t: unknown) => ran.push(t) }), root));
     await flush();
   };
 
@@ -266,6 +271,110 @@ describe("WorkPage", () => {
     expect(root.querySelector(".bean-work-leg")!.textContent).toBe(shown);
     act(() => nodes()[2]!.click());
     expect(opened).toEqual(["2"]);
+  });
+
+  describe("a run that is going (#1855)", () => {
+    const live = leg("e2", { status: "running", runId: "r2", todoId: "t1", startedAt: at(11), finishedAt: undefined });
+    const running = { who: "claude", step: 2, steps: 3, startedAt: at(11) };
+    const step = (stepId: string, todoId: string, output: string, extra: object = {}) => ({ stepIndex: 0, stepId, round: 1, kind: "delegate", cli: "claude", todoId, ok: true, output, ...extra });
+    const moving = (): Detail => detail({ work: row({ state: "moving", ask: undefined, entryId: undefined, running, leg: { id: "e2", startedAt: at(11) } }), entries: [live] });
+    const pick = async (i = 0): Promise<void> => { await act(async () => { root.querySelectorAll<HTMLElement>(".bean-work-path button")[i]!.click(); }); await flush(); };
+    const shown = (): string => root.querySelector(".bean-work-leg")!.textContent!;
+    const outputs = (): string[] => [...root.querySelectorAll(".bean-work-leg pre")].map((p) => p.textContent!);
+
+    it("reads its finished steps once selected and with each poll, only this task's", async () => {
+      await mount(moving());
+      await poll();
+      expect(reads).toEqual([]);
+      steps = async () => [step("plan", "t0", "Another task")];
+      await pick();
+      expect(shown()).toContain("No step is done yet.");
+      steps = async () => [step("plan", "t0", "Another task"), step("plan", "t1", "# The plan", { truncated: true })];
+      await poll();
+      expect([outputs(), reads]).toEqual([["# The plan"], ["r2", "r2"]]);
+      expect(shown()).toContain("plan · delegate · claude · ✓");
+      expect(shown()).toContain("the start was cut");
+      steps = async () => { throw new Error("No answer"); };
+      await poll();
+      expect(outputs()).toEqual(["# The plan"]);
+      steps = async () => [step("plan", "t1", "# The plan"), step("build", "t1", "Broke", { ok: false, round: 2 })];
+      await poll();
+      expect(outputs()).toEqual(["# The plan", "Broke"]);
+      expect(shown()).toContain("build r2 · delegate · claude · ✗");
+      expect(shown()).not.toContain("No answer");
+    });
+
+    it("offers Retry when the first read fails", async () => {
+      steps = async () => { throw new Error("No answer"); };
+      await mount(moving());
+      await pick();
+      expect(shown()).toContain("Couldn't read its finished steps: No answer");
+      steps = async () => [step("plan", "t1", "Done")];
+      await click("Retry");
+      expect([outputs(), root.querySelector(".bean-work-leg [role=alert]")]).toEqual([["Done"], null]);
+    });
+
+    it("doesn't ask a core that can't tell", async () => {
+      coreStatus = { kind: "remote", host: "me@box", state: "attached" };
+      await mount(moving());
+      await act(async () => onStatus(coreStatus));
+      await flush();
+      await pick();
+      expect(shown()).toContain("That isn't available on remote cores yet.");
+      expect(reads).toEqual([]);
+    });
+
+    it("has no link to the run until that is over, also when this task ended first", async () => {
+      await mount(moving());
+      await pick();
+      expect(shown()).not.toContain("Open the run");
+      states = { Check: { running: true, history: [] } };
+      got = detail({ entries: [{ ...live, status: "ok", finishedAt: at(12) }] });
+      await poll();
+      expect(shown()).toContain("finished");
+      expect(shown()).not.toContain("Open the run");
+      // Another run is going, but this one has its record.
+      states = { Check: { running: true, history: [{ id: "r2", startedAt: at(10, 59) }] } };
+      await poll();
+      act(() => [...root.querySelectorAll<HTMLElement>(".bean-work-leg button")].find((b) => b.textContent === "Open the run")!.click());
+      expect(ran).toEqual([{ routine: "Check", startedAt: at(10, 59) }]);
+    });
+
+    it("stops the run, and drops the line once it has ended", async () => {
+      await mount(moving());
+      expect(panel()).toContain("In progress");
+      await click("Stop");
+      expect(hits).toEqual([["workAct", "w", { kind: "stop", entryId: "e2" }]]);
+      expect(said()).toBe("Stopping it.");
+      got = detail({ work: row({ ask: "stuck", stuck: "stopped", entryId: "e2" }), entries: [{ ...live, status: "stopped", finishedAt: at(12) }] });
+      await poll();
+      expect([said(), find("Stop")]).toEqual(["", undefined]);
+    });
+
+    it("on a stuck work that runs again, stops the new run; asks first when that works on others too", async () => {
+      await mount(detail({ work: row({ ask: "stuck", stuck: "failed", running }), entries: [leg("e1", { status: "failed", runId: "r1" }), live] }));
+      answer = { refused: "This run also works on others", others: [{ id: "o", title: "Other" }] };
+      await click("Stop");
+      expect(panel()).toContain("This run also works on Other.");
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); }); // effects
+      expect(document.activeElement).toBe(find("Keep it running"));
+      await click("Keep it running");
+      expect(panel()).not.toContain("also works on");
+      await click("Stop");
+      answer = { ok: true, work: row() };
+      await click("Stop all 2");
+      expect(hits.map((x) => x[2])).toEqual([{ kind: "stop", entryId: "e2" }, { kind: "stop", entryId: "e2" }, { kind: "stop", entryId: "e2", all: true }]);
+      expect(said()).toBe("Stopping it.");
+    });
+
+    it("can't be stopped while the core is away", async () => {
+      await mount(moving());
+      await act(async () => onStatus({ kind: "remote", host: "me@box", state: "reconnecting" }));
+      await flush();
+      expect(find("Stop").getAttribute("aria-disabled")).toBe("true");
+      await click("Stop");
+      expect(hits).toEqual([]);
+    });
   });
 
   it("each other ask has its actions", async () => {

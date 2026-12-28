@@ -12,11 +12,12 @@ import { AnswerForm, unsentDraft } from "./AnswerForm.js";
 import { deadlineText } from "./answers.js";
 import { CombineBox } from "./CombineBox.js";
 import { ACTION_LABELS, closedBy, movingView, openSignal, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
+import { StopConfirm } from "./StopConfirm.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
 import { WorkPath } from "./WorkPath.js";
-import { canRetry, filesFor, notesOf, onItsWay, refusedText, sentText } from "./work-page.js";
+import { canRetry, filesFor, notesOf, onItsWay, refusedText, runningLeg, sentText } from "./work-page.js";
 
 type FormKind = "sendBack" | "acceptAndTicket";
 const FORM: Record<FormKind, { hint: string; send: string; empty: string }> = {
@@ -39,19 +40,22 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const caps = useCapabilities();
   const zone = scheduleZone(caps);
   const routines = desk.data?.routines ?? [];
-  // `answered` = the entry sent back, answered or retried: the line goes once the work is no longer on its way.
-  const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string; answered?: string } | undefined>(undefined);
+  const going = detail && runningLeg(detail);
+  // `answered` = the entry sent back, answered or retried: the line goes once the work is no longer on its way. `stopping` = the leg: it goes once that ended.
+  const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string; answered?: string; stopping?: string } | undefined>(undefined);
   const [form, setForm] = useState<FormKind | undefined>(undefined);
   const [text, setText] = useState(drafts.get(id) ?? "");
   const [title, setTitle] = useState<string | undefined>(undefined);
   const [removing, setRemoving] = useState<WorkFile | undefined>(undefined);
   const [combining, setCombining] = useState(false);
+  const [confirm, setConfirm] = useState<{ entryId: string; others: string[] } | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const acting = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const inline = useRef<HTMLElement | null>(null);
+  const confirmBox = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const refocus = useRef(false);
   // What the owner is looking at. An answer names it, so one meant for an older result is refused, not given to a newer one.
@@ -63,6 +67,8 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   useEffect(() => { if (form) field.current?.focus(); }, [form]);
   useEffect(() => { inline.current?.querySelector<HTMLElement>("input, button")?.focus(); }, [title === undefined, removing]);
   useEffect(() => { if (w && message?.answered && !onItsWay(w, message.answered)) setMessage(undefined); }, [w, message]);
+  useEffect(() => { if (message?.stopping && detail && going?.id !== message.stopping) setMessage(undefined); }, [detail, message]);
+  useEffect(() => { confirmBox.current?.querySelector("button")?.focus(); }, [confirm]);
   // The button that was pressed may be gone with the state it belonged to.
   useLayoutEffect(() => {
     if (!refocus.current || busy) return;
@@ -79,9 +85,11 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     acting.current = true;
     setBusy(true);
     setMessage(undefined);
+    setConfirm(undefined);
     try {
       const r = await window.bean.workAct(workId, action);
-      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "answer" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== workId ? { newer: r.work.id } : {}) });
+      if ("refused" in r && r.others?.length && action.kind === "stop") setConfirm({ entryId: action.entryId, others: r.others.map((o) => o.title) });
+      else setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "answer" || action.kind === "retry" ? { answered: action.entryId } : action.kind === "stop" ? { stopping: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== workId ? { newer: r.work.id } : {}) });
     } catch (err) {
       setMessage({ text: isConnectionLost(err) ? `${stripIpcPrefix(err)} It may have gone through.` : stripIpcPrefix(err) });
     }
@@ -129,6 +137,11 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const workLink = (c: { id: string; ref?: string; title: string }) => (
     <button key={c.id} type="button" class="bean-desk-link bean-work-ref" onClick={() => open(c.id)}>{c.ref ? `${shortRef(c.ref)} ` : ""}{c.title}</button>
   );
+
+  const stop = (entryId: string, all?: true): void => { void act({ kind: "stop", entryId, ...(all ? { all } : {}) }, () => ({ text: "Stopping it." })); };
+  const stopRun = () => (!going ? null : confirm?.entryId === going.id ? (
+    <div ref={confirmBox}><StopConfirm others={confirm.others} off={off} keep={() => { setConfirm(undefined); heading.current?.focus(); }} stop={() => stop(going.id, true)} /></div>
+  ) : button(ACTION_LABELS.stop, () => stop(going.id)));
 
   const targetLine = (r: WorkRow) => {
     const asks = r.leg?.routine;
@@ -205,13 +218,14 @@ export function WorkPage({ id, desk, back, open, openRun }: {
           {view!.more ? <p>{view!.more}</p> : null}
           <div class="bean-work-acts">
             {retry ? button("Retry", () => answer("retry", (x) => ({ text: x.started === "next" ? "It runs next." : x.started === "queued" ? "Queued to run again." : "Started." })), false) : null}
+            {stopRun()}
             {button("Close without finishing", dismiss)}
           </div>
           {retry ? <p>The last try may already have done some of this.</p> : null}
         </>
       );
     }
-    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{r.hold?.signal !== undefined ? <div class="bean-work-acts">{button(ACTION_LABELS.signal, () => openSignal(r), true, false)}</div> : null}{said}</>;
+    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{going ? <div class="bean-work-acts">{stopRun()}</div> : null}{r.hold?.signal !== undefined ? <div class="bean-work-acts">{button(ACTION_LABELS.signal, () => openSignal(r), true, false)}</div> : null}{said}</>;
   };
 
   const page = () => {

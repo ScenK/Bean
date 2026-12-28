@@ -32,6 +32,7 @@ A run is read in its sprout's History, in the Sprouts window (#1797): [[conventi
   to one line at 320 px, its height is held too.
 - **Work page (#1787)** (`WorkPage.tsx`, `WorkFiles.tsx`, pure `work-page.ts`, `use-work.ts`) takes the Desk's place. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
   The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.
+  **Stop** (#1855) names the running leg from `detail.entries` (`runningLeg`), never `work.leg`: on a Stuck work that is the run that failed. Shown only with `work.running`; a run that works on others is confirmed as on the Desk (`StopConfirm`).
   Files load as blobs by file id, so a poll never restarts a video. HTML is only listed: `workFileReveal` (host-bound) takes ids, main finds the path and answers a boolean.
 - **A work's `summary` is Markdown**: show it with `<Markdown>`, or `<PlainText>` in a one-line preview, never raw. A leg's `problem`, questions and what the owner typed are plain text.
 - **Answers (#1791)** (`AnswerForm.tsx`, pure `answers.ts`): drafts live by question id while the window is open. A question settled some other way stays
@@ -46,7 +47,10 @@ A run is read in its sprout's History, in the Sprouts window (#1797): [[conventi
   the pages it held again on Back. It has **no poll**: a timer would move cards under the pointer. Card images come one at a time, once in view, up to
   1 MB (`cardImage`); a video is never read for a card. A `replaced` work's closing day is the day of the report that replaced it (`closedBy`).
   Only the Desk itself writes `deskVisit`, so time spent in the Library doesn't shorten "Recently finished".
-- Open the run goes to the leg's own run in Sprouts: one the history dropped is said, never swapped for the newest.
+- Selecting a run that is going lists its finished steps (#1855, `RunSteps.tsx`): `routinesAttempts`, read only while it is selected and again with each poll, filtered to the leg's
+  `todoId` (one run can take several tasks). A failed read keeps what is shown.
+- Open the run goes to the leg's own run in Sprouts: one the history dropped is said, never swapped for the newest. Not offered while the run is going, which Sprouts
+  has no record of; a leg can end before its run does.
 - The Desk's last visit is `localStorage` `bean.dashboard.deskVisit`, read once per window. Spine and agent colours: `shared/marks.ts`.
 
 **Adding any new component window touches five places** — miss one and it fails at a different

@@ -13,7 +13,7 @@ import { nextRunShort, pausedText, type ScheduleZone } from "./core-zone.js";
 import { plainProblem, standingLine } from "./coordination-text.js";
 import { watchNextText } from "./watch-status.js";
 import {
-  attemptSessions, attentionOf, executedPath, pathName, runKey, sessionSummary, splitSteps, stepAttempt, stepLabel, stepPassed, stepText,
+  attemptName, attemptSessions, attentionOf, executedPath, pathName, runKey, sessionSummary, splitSteps, stepAttempt, stepLabel, stepPassed, stepText,
   type RunStep,
 } from "./runs.js";
 
@@ -48,8 +48,6 @@ const whenText = (iso: string, now: Date): string => {
   return d.toDateString() === now.toDateString()
     ? clock(iso) : `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${clock(iso)}`;
 };
-
-const attemptName = (a: StepAttemptView): string => pathName({ kind: a.kind, id: a.stepId ?? `step-${a.stepIndex + 1}`, round: a.round });
 
 const stepTitle = (step: RunStep): string => {
   if (step.todo === undefined) return `Step ${step.index + 1} failed`;

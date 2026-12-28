@@ -52,6 +52,10 @@ export function notesOf({ work, entries, deliverable, changed = [] }: Detail, ro
 export const canRetry = (w: WorkRow): boolean =>
   ["check", "failed", "interrupted", "stopped"].includes(w.stuck ?? "") && !w.running && !w.queued;
 
+/** The leg of the run that is going. On a stuck work that runs again `work.leg` is the one that failed. */
+export const runningLeg = ({ work, entries }: Pick<Detail, "work" | "entries">): WorkEntry | undefined =>
+  (work.running ? entries.findLast((e) => e.kind === "leg" && e.status === "running") : undefined);
+
 const LEG = {
   queued: "queued", running: "running", ok: "finished", quiet: "found nothing", failed: "failed", "needs-attention": "stopped by a check",
   stopped: "stopped by you", interrupted: "cut off when Bean stopped", cancelled: "removed from the queue",

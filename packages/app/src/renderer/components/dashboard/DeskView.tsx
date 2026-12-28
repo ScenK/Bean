@@ -9,6 +9,7 @@ import {
   ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, idleText, movingView, openSignal, showRows, ticketUrl, trackedText, undrawn, undrawnText, waitingView,
   type DeskAction, type ShownRow,
 } from "./desk.js";
+import { StopConfirm } from "./StopConfirm.js";
 import type { Desk, DeskSection } from "./use-desk.js";
 
 const SECTIONS: readonly DeskSection[] = ["waiting", "moving", "recent"];
@@ -253,11 +254,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
         </div>
         <div class="bean-desk-actions">{asking ? null : v.actions.map((a) => button(w, a, "link", gone))}</div>
         {asking ? (
-          <div class="bean-desk-confirm">
-            <span>This run also works on {asking.others.join(", ")}.</span>
-            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => setConfirm(undefined)}>Keep it running</button>
-            <button type="button" class="bean-btn" aria-disabled={Boolean(away)} onClick={() => void act(w, { kind: "stop", entryId: asking.entryId, all: true }, "Stopping it.")}>Stop all {asking.others.length + 1}</button>
-          </div>
+          <StopConfirm others={asking.others} off={Boolean(away)} keep={() => setConfirm(undefined)} stop={() => void act(w, { kind: "stop", entryId: asking.entryId, all: true }, "Stopping it.")} />
         ) : null}
       </article>
     );
