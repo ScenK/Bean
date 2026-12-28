@@ -156,7 +156,10 @@ export function WorkPage({ id, desk, back, open, openRun }: {
       return (
         <>
           <h2>{view!.line}</h2>
-          <div class="bean-work-acts">{ticketUrl(r) ? <a class="bean-btn bean-desk-ticket" href={ticketUrl(r)}>Open the ticket</a> : button("Close without finishing", dismiss)}</div>
+          <div class="bean-work-acts">
+            {ticketUrl(r) ? <a class="bean-btn bean-desk-ticket" href={ticketUrl(r)}>Open the ticket</a> : null}
+            {button("Close without finishing", dismiss)}
+          </div>
         </>
       );
     }
