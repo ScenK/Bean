@@ -8,6 +8,7 @@ import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useCoreRead } from "../../shared/core-read.js";
 import { coreOffline, coreStatusNow, useCoreStatus } from "../../shared/core-status.js";
 import { ReadFailed } from "../../shared/ReadFailed.js";
+import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { RecentView } from "./RecentView.js";
 
 const ago = (iso: string): string => {
@@ -23,6 +24,16 @@ const SAMPLE_VOICE = "“Done — left two notes on the retry loop. Want me to o
 type Mode = "view" | "edit";
 
 interface MemoryView { mem: Memory[]; projs: Project[]; batch?: MemoryBatch; dream?: DreamDigest; owners?: string[] }
+
+/** The latest forget (#1846). `undo` only when it deleted every row it asked for: Undo must not bring back a
+ * fact something else deleted. */
+interface Forgot { rows: Memory[]; line: string; undo: boolean; busy?: boolean; error?: string }
+
+const forgotLine = (rows: Memory[], gone: number, from?: string): string => {
+  if (from === undefined) return gone ? `Forgot "${rows[0]!.text}"` : `"${rows[0]!.text}" was already gone`;
+  const facts = `${rows.length} ${rows.length === 1 ? "fact" : "facts"} from ${from}`;
+  return gone === rows.length ? `Forgot ${facts}` : `Forgot ${gone} of ${facts} · the rest were already gone`;
+};
 
 /** The memory reads (#1533): only `listMemories` is required — a failed optional read shows less, never
  * holds the panel on "Loading". */
@@ -46,6 +57,8 @@ export function PersonaPanel() {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [catDraft, setCatDraft] = useState<{ id: string; value: string } | undefined>(undefined);
   const [memError, setMemError] = useState<string | undefined>(undefined);
+  const [forgot, setForgot] = useState<Forgot | undefined>(undefined);
+  const [forgetError, setForgetError] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [dreamDetails, setDreamDetails] = useState<{ before: string[]; after?: string }[] | undefined>(undefined);
   const [dreamNote, setDreamNote] = useState<string | undefined>(undefined);
@@ -65,7 +78,7 @@ export function PersonaPanel() {
   const memSupport = caps.support("listMemories");
   const readOnly = editSupport === "no";
   const canEdit = editSupport === "yes" && !away;
-  const canWriteMem = memSupport === "yes" && !away;
+  const canWriteMem = memSupport === "yes" && !away && !forgot?.busy;
 
   const personaRead = useCoreRead("getPersona", () => window.bean.getPersona());
   const memRead = useCoreRead("listMemories", loadMemory);
@@ -163,15 +176,36 @@ export function PersonaPanel() {
       if (shownRows.current.find((x) => x.id === m.id)?.text === m.text) drafts.current.delete(m.id);
     });
   };
-  const deleteMemory = (id: string): void => forget([id]);
-  const forget = (ids: string[]): void => {
-    setMemories((prev) => prev.filter((m) => !ids.includes(m.id)));
-    void run(() => window.bean.deleteMemories(ids));
+  const reloadMemories = async (): Promise<void> => {
+    if (!coreOffline(coreStatusNow())) await memRead.reload(); // else the reattach reads again
   };
-  /** Recent's: rejects when it failed. What is stored is read again either way. */
-  const forgetRecent = async (id: string): Promise<void> => {
-    setMemories((prev) => prev.filter((m) => m.id !== id));
-    try { await window.bean.deleteMemories([id]); } finally { await memRead.reload(); }
+  /** `from` = the channel a bulk forget empties. */
+  const forget = async (rows: Memory[], from?: string): Promise<void> => {
+    const ids = rows.map((m) => m.id);
+    setForgetError(undefined);
+    setMemories((prev) => prev.filter((m) => !ids.includes(m.id)));
+    try {
+      const gone = await window.bean.deleteMemories(ids);
+      for (const id of ids) drafts.current.delete(id);
+      if (rows.some((m) => m.text.trim())) setForgot({ rows, line: forgotLine(rows, gone, from), undo: gone === rows.length });
+    } catch (err) {
+      setMemories((prev) => [...prev, ...rows.filter((r) => !prev.some((m) => m.id === r.id))]);
+      setForgetError(stripIpcPrefix(err));
+    }
+    await reloadMemories();
+  };
+  const undoForget = async (f: Forgot): Promise<void> => {
+    // Only this forget's line: one that was still running may have replaced it meanwhile.
+    const settle = (next: Forgot | undefined): void => setForgot((cur) => (cur?.rows === f.rows ? next : cur));
+    settle({ ...f, busy: true, error: undefined });
+    try {
+      await window.bean.appendMemories(f.rows);
+      settle(undefined);
+    } catch (err) {
+      const msg = stripIpcPrefix(err);
+      settle({ ...f, busy: false, error: /UNIQUE/i.test(msg) ? "a memory with this id already exists" : msg });
+    }
+    await reloadMemories();
   };
   // Typing goes to a draft, not the row: changing the row's category regroups it, which would
   // remount the focused input mid-word. The row moves only on commit (blur/Enter).
@@ -263,7 +297,7 @@ export function PersonaPanel() {
       <span class="bean-memory-date" title={new Date(m.createdAt).toLocaleString()}>
         {new Date(m.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}
       </span>
-      <button type="button" class="bean-memory-del" onClick={() => deleteMemory(m.id)} aria-label="Delete">×</button>
+      <button type="button" class="bean-memory-del" onClick={() => void forget([m])} aria-label="Delete">×</button>
       {m.context ? <div class="bean-memory-context" title={m.context}>re: {m.context}</div> : null}
     </div>
   );
@@ -298,16 +332,31 @@ export function PersonaPanel() {
       ))}
     </div>
   );
+  const forgetNotice = (
+    <>
+      {forgetError ? <div class="bean-persona-error" role="alert">Couldn't forget: {forgetError}</div> : null}
+      {forgot ? (
+        <div class="bean-memory-just bean-memory-forgot">
+          <div class="bean-memory-just-head">
+            <span class="bean-memory-forgot-line" role="status" title={forgot.line}>{forgot.line}</span>
+            {forgot.undo ? <button type="button" class="bean-btn bean-btn--ghost" disabled={!canWriteMem} onClick={() => void undoForget(forgot)}>Undo</button> : null}
+          </div>
+          {forgot.error ? <div class="bean-persona-error" role="alert">Couldn't undo: {forgot.error}</div> : null}
+        </div>
+      ) : null}
+    </>
+  );
   if (recent) {
     return (
       <div class="bean-persona">
         {views}
         {away ? <div class="bean-memory-empty" role="status">{away}</div> : null}
+        {forgetNotice}
         {memRead.state === "unsupported" ? <div class="bean-memory-empty">{memRead.message}</div>
           : memRead.state === "error" ? <ReadFailed message={`Couldn't read memories: ${memRead.message}`} retry={memRead.retry} />
           : !memView ? <div class="bean-memory-empty">Loading memories…</div>
           : !memView.owners ? <ReadFailed message="Couldn't read which memories are yours." retry={() => void memRead.reload()} />
-          : <RecentView memories={memories} ownerIds={memView.owners} canForget={canWriteMem} forget={forgetRecent} />}
+          : <RecentView memories={memories} ownerIds={memView.owners} canForget={canWriteMem} forget={(m) => void forget([m])} />}
       </div>
     );
   }
@@ -390,6 +439,8 @@ export function PersonaPanel() {
           onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
         />
 
+        {forgetNotice}
+
         {batch && justRemembered.length > 0 ? (
           <div class="bean-memory-just" ref={justRef}>
             <div class="bean-memory-just-head">
@@ -455,15 +506,18 @@ export function PersonaPanel() {
         <button type="button" class="bean-btn bean-btn--ghost" onClick={() => addMemory(undefined)}>+ Add about you</button>
 
         {sections.channels.length > 0 ? <div class="bean-memory-group-label">Channels</div> : null}
-        {sections.channels.map((ch) => (
+        {sections.channels.map((ch) => {
+          const all = memories.filter((m) => m.sourceId === ch.sourceId); // also the ones a search or "Just remembered" keeps out of this group
+          return (
           <details key={ch.sourceId} class="bean-memory-channel">
             <summary>{ch.title} · {ch.rows.length}</summary>
             {ch.rows.map((m) => row(m))}
-            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => forget(memories.filter((m) => m.sourceId === ch.sourceId).map((m) => m.id))}>
-              Forget all from here
+            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => void forget(all, ch.title)}>
+              Forget all {all.length} from here
             </button>
           </details>
-        ))}
+          );
+        })}
 
         {sections.others.length > 0 ? (
           <>

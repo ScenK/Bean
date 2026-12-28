@@ -100,6 +100,9 @@ see `db.ts`'s `migrateFromFiles`.
   `@bean/core/memory` `memorySections()` (#651): You ("N of `OWNER_PIN_LIMIT`" always on, older
   You rows dimmed) → categories A–Z → Uncategorized → Channels (per `sourceId`) → Others (non-owner
   🔒 rows + legacy uncategorized `Name:` rows) → Projects. Under 8 owner rows it's one flat list.
+  A forget there (×, Recent's Forget, **Forget all N from here**) leaves one `Forgot … · Undo` line shared by both
+  views (#1846): the latest forget only, renderer state, gone with the window. Undo re-appends the same rows; it's
+  offered only when `deleteMemories`' count equals the rows asked for, so it never revives a fact deleted elsewhere.
   Only owner rows get the category input — a category on a channel/member row would join recall pinning.
 - **Dream (background consolidation, #177 PR 2):** `memory/dream.ts` `maybeDream()` is checked
   after each desktop auto-save (close or idle batch, `onMemoryBatch`) and

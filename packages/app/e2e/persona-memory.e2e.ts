@@ -87,10 +87,17 @@ test("persona memory: categorized sections, move a row, rename a heading", async
     // Search keeps working across sections.
     await search.fill("rebase");
     await expect(persona.locator(".bean-memory-input")).toHaveCount(1);
-    // "Forget all from here" forgets the whole source, not just the rows the search shows.
+    // The bulk forget takes the whole source, not just the rows the search shows — and says how many (#1846).
     await persona.locator(".bean-memory-channel summary").click(); // reopened window: the group starts collapsed
-    await persona.locator(".bean-memory-channel").getByRole("button", { name: "Forget all from here" }).click();
-    await expect.poll(async () => (await loadMemories(file)).filter((m) => m.sourceId === "discord:42").length).toBe(0);
+    const fromChannel = async () => (await loadMemories(file)).filter((m) => m.sourceId === "discord:42");
+    const before = await fromChannel();
+    await persona.locator(".bean-memory-channel").getByRole("button", { name: "Forget all 2 from here" }).click();
+    await expect.poll(async () => (await fromChannel()).length).toBe(0);
+    const line = persona.locator(".bean-memory-forgot");
+    await expect(line).toContainText("Forgot 2 facts from #eng");
+    await line.getByRole("button", { name: "Undo" }).click();
+    await expect(line).toHaveCount(0);
+    expect(await fromChannel()).toEqual(before);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
