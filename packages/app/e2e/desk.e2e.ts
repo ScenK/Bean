@@ -124,18 +124,27 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
       return rail.bottom <= desk.getBoundingClientRect().top + 1 && desk.scrollWidth <= desk.clientWidth;
     })).toBe(true);
 
-    // A refresh under a still pointer: rows above it leave, and the same button stays under it.
+    // A refresh under a still pointer: rows above it leave, a new one waits (#1817), and no button moves: not the one under it, nor
+    // Show all, which a filter puts in the line that says so.
+    await win.getByRole("button", { name: "demo", exact: true }).click();
+    const showAll = win.getByRole("button", { name: "Show all" });
     const target = win.getByRole("button", { name: "Close without finishing: Not handed on" });
     await target.scrollIntoViewIfNeeded();
     await target.hover();
-    const place = await target.boundingBox();
+    const place = [await target.boundingBox(), await showAll.boundingBox()];
     await win.evaluate(async () => {
       const { bean } = (window as unknown as Bean);
       for (const w of (await bean.workList({ section: "waiting" })).items) if (["Stalled", "Asked without one"].includes(w.title)) await bean.workAct(w.id, { kind: "dismiss" });
     });
+    const db = new DatabaseSync(dbFile(join(home.homeDir, ".bean")));
+    settleLeg(db, openLeg(db, bindWork(db, { title: "Came in late", project: "demo" }).id, { routine: "weekly", status: "running" }), "failed", { summary: "Late" });
+    db.close();
     await expect(waiting.filter({ hasText: "This has moved on." })).toHaveCount(2, { timeout: 15_000 });
-    expect(await target.boundingBox()).toEqual(place);
+    await expect(win.locator(".bean-desk-sub")).toHaveText(/^1 new · \d+ in other projects\. Show all$/, { timeout: 15_000 });
+    expect([await target.boundingBox(), await showAll.boundingBox()]).toEqual(place);
     await win.mouse.move(5, 5);
+    await expect(waiting.filter({ hasText: "Came in late" })).toHaveCount(1);
+    await showAll.click();
     await expect(waiting.filter({ hasText: "This has moved on." })).toHaveCount(0);
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/dashboard.html"))!.setSize(1200, 780); });
 

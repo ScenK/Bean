@@ -127,6 +127,15 @@ export function showRows(shown: readonly ShownRow[], next: readonly WorkRow[], h
   return more ? [...kept, ...next.filter((w) => !shown.some((s) => s.row.id === w.id)).map(fresh)] : kept;
 }
 
+/** How many works wait, undrawn, for a hold to end: each once. One that changed section counts, though its old row still shows. */
+export function undrawn(sections: readonly { rows: readonly ShownRow[]; next: readonly WorkRow[] }[]): number {
+  return new Set(sections.flatMap(({ rows, next }) => {
+    const drawn = new Set(rows.map((r) => r.row.id));
+    return next.filter((w) => !drawn.has(w.id)).map((w) => w.id);
+  })).size;
+}
+export const undrawnText = (n: number): string => `${n} new. ${n === 1 ? "It shows" : "They show"} when you leave the list.`;
+
 /** "6 reports to read, oldest Dec 19" */
 export function foldText(rows: readonly WorkRow[]): string {
   const oldest = rows.map((w) => w.leg?.finishedAt ?? w.updatedAt).sort()[0];
