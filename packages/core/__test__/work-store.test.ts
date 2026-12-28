@@ -318,3 +318,51 @@ it("adds the tables to an existing bean.db and changes nothing else in it", () =
   expect(listWorks(db).items).toEqual([]);
   expect(db.prepare("SELECT * FROM work_files").all()).toEqual([]);
 });
+
+describe("a series of reports (#1781)", () => {
+  const issue = (over: { status?: SettledLegStatus; routine?: string; runId?: string; work?: string } = {}) => {
+    const work = over.work ?? make();
+    const leg = openLeg(db, work, { routine: over.routine ?? "news", status: "running", asks: "read", series: true, runId: over.runId ?? `r${clock}` }, now);
+    if (over.status) settle(leg, over.status);
+    return { work, leg };
+  };
+
+  it("a newer issue closes the unread older one as replaced; a failed or quiet one replaces nothing", () => {
+    const first = issue({ status: "ok" }).work;
+    expect(state(issue({ status: "failed" }).work)).toBe("waiting:stuck");
+    issue({ status: "quiet" });
+    expect(state(first)).toBe("waiting:read");
+    const next = issue({ status: "ok" }).work;
+    expect([state(first), state(next)]).toEqual(["closed:replaced", "waiting:read"]);
+  });
+
+  it("goes by the order they were added, not the order they ended", () => {
+    const [slow, fast] = [issue(), issue()];
+    settle(fast.leg);
+    settle(slow.leg);
+    expect([state(slow.work), state(fast.work)]).toEqual(["closed:replaced", "waiting:read"]);
+  });
+
+  it("leaves other sprouts, works still going, answers to a send-back and the same run's other works alone", () => {
+    const other = issue({ status: "ok", routine: "else" }).work;
+    const shared = issue({ status: "ok" }).work;
+    run(shared, "review", "read");
+    const going = issue({ status: "ok" }).work;
+    const live = open(going, "dev");
+    const back = make();
+    run(back, "news", "read");
+    addVerdict(db, back, { action: "sent-back" }, now);
+    issue({ status: "ok", work: back });
+    const [a, b] = [issue({ status: "ok", runId: "one" }).work, issue({ status: "ok", runId: "one" }).work];
+    expect([other, shared, back, a, b].map(state)).toEqual(Array(5).fill("waiting:read"));
+    expect(state(going)).toBe("moving");
+    settle(live, "failed");
+    expect(state(going)).toBe("waiting:stuck");
+  });
+
+  it("without `series`, every report waits", () => {
+    const works = [make(), make()];
+    for (const w of works) run(w, "news", "read");
+    expect(works.map(state)).toEqual(["waiting:read", "waiting:read"]);
+  });
+});

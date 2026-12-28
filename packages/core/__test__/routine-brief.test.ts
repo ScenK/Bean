@@ -260,3 +260,16 @@ describe("parseBrief keeps routes", () => {
     expect(refined.steps).toEqual(steps);
   });
 });
+
+describe("asks (#1781)", () => {
+  const ctx = { tools: [], projects: [], skills: [], clis: [] };
+  const reply = (over: object = {}): string => JSON.stringify({ name: "x", trigger: "schedule", cron: "0 6 * * *", steps: [{ kind: "chat", instruction: "x" }], ...over });
+  it("a refine keeps it, the model can't write it, and a notify-only watch drops it", () => {
+    const asks = { for: "accept" as const, sendTo: "dev" };
+    const first = { ...parseBrief(reply(), ctx), asks };
+    const refined = parseBrief(reply({ asks: { for: "close" } }), ctx, first);
+    expect(briefToRoutine(refined).asks).toEqual(asks);
+    expect(parseBrief(reply({ asks }), ctx)).not.toHaveProperty("asks");
+    expect(briefToRoutine({ ...first, trigger: "watch", notifyOnly: true }, { kind: "feed", url: "https://example.com/f" })).not.toHaveProperty("asks");
+  });
+});

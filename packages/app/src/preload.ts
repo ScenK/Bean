@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
-  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
+  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext,
 } from "@bean/core";
@@ -186,7 +186,7 @@ contextBridge.exposeInMainWorld("bean", {
   skillProposalsReject: (id: string): Promise<ProposalOutcome> => ipcRenderer.invoke(IPC.skillProposalsReject, id),
   skillProposalsUndo: (id: string): Promise<ProposalOutcome> => ipcRenderer.invoke(IPC.skillProposalsUndo, id),
   routinesList: (): Promise<Routine[]> => ipcRenderer.invoke(IPC.routinesList),
-  routinesSave: (routine: Routine): Promise<void> => ipcRenderer.invoke(IPC.routinesSave, routine),
+  routinesSave: (routine: RoutineSave): Promise<void> => ipcRenderer.invoke(IPC.routinesSave, routine),
   routinesDelete: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routinesDelete, name),
   routinesState: (): Promise<Record<string, RoutineStateView>> => ipcRenderer.invoke(IPC.routinesState),
   routinesAttempts: (runId: string): Promise<StepAttemptView[]> => ipcRenderer.invoke(IPC.routinesAttempts, runId),

@@ -7,7 +7,7 @@ import type { CommandStepOutcome } from "./command-step.js";
 import type { Memory } from "./memory/memory.js";
 import { DEFAULT_PERSONA, type Persona } from "./persona.js";
 import { chatBriefInput, composeChatBrief, finalStepOutput } from "./routine-chat-brief.js";
-import { coordinationOf } from "./coordination-types.js";
+import { asksOf, coordinationOf } from "./coordination-types.js";
 import type { Skill } from "./types.js";
 import { dbFile, outboxDir, routinesDir, routineStateFile } from "./config.js";
 import { enqueueOutbox } from "./outbox.js";
@@ -177,11 +177,14 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     // The scheduler decides what the run hands on once it ends (`decideHandoffs`).
     const edges = coordinationOf(routine).then;
     const pendingIf = (mayHandOn: boolean) => (mayHandOn ? { handoff: "pending" as const } : {});
+    // Without steps the editor doesn't offer it: such a run only passes on what its watch found.
+    const declared = routine.steps.length > 0 ? asksOf(routine).asks : undefined;
+    const asked = declared ? { asks: declared.for, ...(declared.series ? { series: true as const } : {}) } : {};
     const unsettled = new Set<string>();
     const took = (t: TodoItem | undefined): void => {
       if (!t) return;
       unsettled.add(t.id);
-      track(`name the run of task ${t.id}`, () => markTodoRun(openDb(file), t.id, runId));
+      track(`name the run of task ${t.id}`, () => markTodoRun(openDb(file), t.id, runId, asked));
     };
     const setStatus = async (todoId: string, status: TodoStatus, resultSummary?: string, run?: LegRun): Promise<void> => {
       await updateTodoStatus(file, todoId, status, resultSummary, undefined, { runId, ...pendingIf(edges.length > 0), ...run });
@@ -196,7 +199,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     try {
       if (!routine.todoDriven) {
         const project = await sproutWorkProject(dir, routine.name);
-        legs = track(`open the work of sprout "${routine.name}"`, () => openRunLegs(openDb(file), { routine: routine.name, runId, ...(project ? { project } : {}), ...(handoffs ? { handoffs } : {}) })) ?? [];
+        legs = track(`open the work of sprout "${routine.name}"`, () => openRunLegs(openDb(file), { routine: routine.name, runId, ...asked, ...(project ? { project } : {}), ...(handoffs ? { handoffs } : {}) })) ?? [];
       }
       // Inside the try: a claimed todo must end done/failed even when the skills can't load.
       const skills = await deps.loadSkills();

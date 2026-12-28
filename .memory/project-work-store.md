@@ -32,3 +32,13 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   newest try: never settle every leg of a run id. If the task was queued again meanwhile, the late result changes only that old leg, not the todo.
 - Recovery (`recoverInterruptedTodos`) spares only the runs of its own process (`host.liveRunIds()`). Another core's live run by hand
   shows as interrupted until its result replaces that.
+
+## What a sprout asks for (#1781)
+
+- `Routine.asks` loads as written: read it only through `asksOf` (`coordination-types.ts`). A broken value is an error in Needs fixing and
+  on save, but stops no run and counts as nothing declared, so it is **not** in `describeCoordinationErrors`.
+- A leg stores `for` and `series` as its run was admitted (`markTodoRun`, `openRunLegs`), never at queue time. `sendTo` is never stored on a
+  leg: read it from the sprout when it's needed.
+- `routinesSave` without `asks` keeps the stored one (older shells); `null` clears it. `inheritRoutineFields` always keeps the saved `sendTo`.
+- `series` marks the sprout's older unread legs `replaced` rather than closing their works, so another sprout's leg on the same work still
+  counts. An answer to a send-back is never replaced.

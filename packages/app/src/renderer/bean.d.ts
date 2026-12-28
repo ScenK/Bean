@@ -1,6 +1,6 @@
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
-  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
+  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
 } from "@bean/core";
@@ -203,7 +203,7 @@ declare global {
       skillProposalsReject(id: string): Promise<ProposalOutcome>;
       skillProposalsUndo(id: string): Promise<ProposalOutcome>;
       routinesList(): Promise<Routine[]>;
-      routinesSave(routine: Routine): Promise<void>;
+      routinesSave(routine: RoutineSave): Promise<void>;
       routinesDelete(name: string): Promise<void>;
       routinesState(): Promise<Record<string, RoutineStateView>>;
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;

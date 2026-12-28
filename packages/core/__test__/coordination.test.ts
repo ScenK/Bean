@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { describeSchedule, routineListText } from "../src/chatops/routine-proposals.js";
-import { coordinationCatalogProblems, describeCoordinationErrors } from "../src/coordination-types.js";
+import { asksOf, coordinationCatalogProblems, describeCoordinationErrors } from "../src/coordination-types.js";
 import { createRoutineScheduler, type RoutineSchedulerDeps } from "../src/routine-scheduler.js";
 import {
   chatRoutineProblem, coordinationSaveProblem, createRoutine, describeRoutineError, inheritRoutineFields, loadRoutines, saveRoutine, todoRunHint,
@@ -244,5 +244,46 @@ describe("an after-another-sprout sprout in words", () => {
     expect(list).toContain("**a** — on — After another sprout");
     expect(list).toContain("**b** — off — After another sprout");
     expect(list).toMatch(/^\*\*Needs fixing\*\*\n• \*\*c\*\* .*⚠ group must be/);
+  });
+});
+
+describe("asks (#1781)", () => {
+  const bad = ["accept", {}, { for: "maybe" }, { for: "toString" }, { for: "accept", sendTo: " " }, { for: "accept", series: true }, { for: "read", series: false }, { for: "read", x: 1 }];
+
+  it("is strict on save and tolerant on load, and a broken one stops no run", async () => {
+    for (const asks of [{ for: "accept", sendTo: "dev" }, { for: "read", series: true }, { for: "pass" }, { for: "close" }]) {
+      expect(asksOf(raw({ asks }))).toEqual({ asks });
+      expect(coordinationSaveProblem(raw({ asks }), undefined)).toBeUndefined();
+    }
+    for (const asks of bad) {
+      const r = raw({ asks });
+      expect(asksOf(r)).toEqual({ error: expect.stringMatching(/^asks /) });
+      expect(coordinationSaveProblem(r, undefined)).toMatch(/^asks /);
+      expect(coordinationSaveProblem({ ...r, enabled: false }, r)).toBeUndefined(); // can still be switched off
+      expect(chatRoutineProblem(r, "desktop", [])).toMatch(/^asks /);
+      expect(describeCoordinationErrors(r)).toEqual([]);
+      expect(coordinationCatalogProblems([r])).toEqual([{ routine: "a", severity: "error", text: expect.stringMatching(/^asks /) }]);
+    }
+    const dir = await mkdtemp(join(tmpdir(), "bean-asks-"));
+    await writeFile(join(dir, "a.json"), JSON.stringify(raw({ asks: { for: "maybe" } })));
+    expect(await loadRoutines(dir)).toEqual([raw({ asks: { for: "maybe" } })]);
+  });
+
+  it("flags a sendTo that is gone or takes no tasks", () => {
+    const r = raw({ asks: { for: "accept", sendTo: "b" } });
+    expect(coordinationCatalogProblems([r])).toEqual([{ routine: "a", severity: "warning", text: "sends changes to b, which doesn't exist" }]);
+    expect(coordinationCatalogProblems([r, { ...cron, name: "b" }])).toEqual([{ routine: "a", severity: "error", text: "sends changes to b, which doesn't take tasks" }]);
+    expect(coordinationCatalogProblems([r, { ...cron, name: "b", todoDriven: true }])).toEqual([]);
+  });
+
+  it("a draft keeps it, may change what it asks, and never sendTo", () => {
+    const prior = raw({ asks: { for: "accept", sendTo: "dev" } });
+    const asks = (from: Routine | undefined, over: object) => inheritRoutineFields(from, raw(over)).routine.asks;
+    expect(asks(prior, { cron: "0 8 * * *" })).toEqual({ for: "accept", sendTo: "dev" });
+    expect(asks(prior, { asks: { for: "accept", sendTo: "evil" } })).toEqual({ for: "accept", sendTo: "dev" });
+    expect(asks(prior, { asks: { for: "read", series: true } })).toEqual({ for: "read", series: true, sendTo: "dev" });
+    expect(asks(undefined, { asks: { for: "accept", sendTo: "evil" } })).toEqual({ for: "accept" });
+    expect(asks(undefined, {})).toBeUndefined();
+    expect(prior.asks).toEqual({ for: "accept", sendTo: "dev" });
   });
 });

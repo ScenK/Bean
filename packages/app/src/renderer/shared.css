@@ -3294,6 +3294,9 @@ div.bean-routines-step-row { cursor: default; }
 }
 .bean-routines-sink-hint { font-size: 11.5px; }
 .bean-routines-final-step .bean-routines-chip-select { flex: none; }
+.bean-routines-asks { display: flex; flex-direction: column; gap: 6px; color: var(--bean-text-dim); }
+.bean-routines-asks .bean-routines-chip-select { min-width: 0; }
+.bean-routines-asks .bean-routines-chip-select:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 2px; }
 /* Command step: the inputs it can read (#1397). */
 .bean-routines-command-help { font-size: 11.5px; color: var(--bean-text-dim); }
 .bean-routines-command-help summary { cursor: pointer; width: fit-content; }

@@ -1,7 +1,7 @@
 import {
   SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel,
   type Project, type LaunchRequest, type LaunchSpawnFn, type CliName, type Memory, type NoteDraft,
-  type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation,
+  type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation,
 } from "@bean/core";
 import {
   buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type ShellOps,
@@ -600,7 +600,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.skillProposalsUndo, (_e, id: string) => proposals.undo(id));
   const routines = host.routines;
   ipcMain.handle(IPC.routinesList, () => routines.list());
-  ipcMain.handle(IPC.routinesSave, (_e, routine: Routine) => routines.save(routine));
+  ipcMain.handle(IPC.routinesSave, (_e, routine: RoutineSave) => routines.save(routine));
   ipcMain.handle(IPC.routinesDelete, (_e, name: string) => routines.remove(name));
   ipcMain.handle(IPC.routinesState, () => routines.state());
   ipcMain.handle(IPC.routinesRunNow, (_e, name: string, force?: boolean) => routines.runNow(name, force));

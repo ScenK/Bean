@@ -1,4 +1,5 @@
 import type { ConvoMsg } from "./converse.js";
+import type { RoutineAsks } from "./coordination-types.js";
 import { CLI_NAMES, type CliName } from "./launcher.js";
 import { describeRoutineError, STEP_ID_RE, type Routine, type RoutineChatopsSink, type RoutineSinks, type RoutineStep, type RoutineWatch } from "./routine-store.js";
 import { unfence } from "./routine-runner.js";
@@ -27,6 +28,8 @@ export interface RoutineBrief {
   /** `Routine.finalStepDigest`, kept when the brief being refined carries it (the draft prompt never
    * asks for it); dropping it would let a rewrite LLM-summarize a pipeline's exact deliverable. */
   finalStepDigest?: true;
+  /** `Routine.asks`, kept from the brief being refined. The model never writes it. */
+  asks?: RoutineAsks;
   /** Fields the sentence didn't pin down, each with a plain question for the user. */
   missing: { field: string; question: string }[];
   builder?: { cli?: CliName; model?: string };
@@ -279,6 +282,7 @@ export function parseBrief(raw: string, ctx: BriefContext, previous?: RoutineBri
     ...(b.feedBrain === true ? { feedBrain: true } : {}),
     // Kept through a refine like a step's restrictions: no Builder control turns it off.
     ...(b.finalStepDigest === true || previous?.finalStepDigest ? { finalStepDigest: true as const } : {}),
+    ...(previous?.asks ? { asks: previous.asks } : {}),
     missing,
   };
 }
@@ -300,6 +304,7 @@ export function briefToRoutine(brief: RoutineBrief, watch?: RoutineWatch, steps?
     ...(brief.feedBrain ? { feedBrain: true } : {}),
     // A notify-only watch has no step to report from.
     ...(brief.finalStepDigest && finalSteps.length > 0 ? { finalStepDigest: true as const } : {}),
+    ...(brief.asks && finalSteps.length > 0 ? { asks: brief.asks } : {}),
   };
 }
 

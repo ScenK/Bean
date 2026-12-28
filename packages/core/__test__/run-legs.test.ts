@@ -222,3 +222,29 @@ describe("recovery", () => {
     expect(Object.keys(await loadRoutineStates(routineStateFile(dir))).sort()).toEqual(["p", "q"]);
   });
 });
+
+describe("what a sprout asks for (#1781)", () => {
+  it("a leg keeps what its run was admitted with", async () => {
+    const h = hanging();
+    const routine = plain({ asks: { for: "accept", sendTo: "q" } });
+    const run = host(h.step).runOneRoutine(routine);
+    await vi.waitFor(() => expect(h.started).toHaveBeenCalled());
+    routine.asks = { for: "close" }; // edited while it runs
+    h.finish("done");
+    await run;
+    expect(works()).toMatchObject([{ state: "waiting", ask: "accept", legs: [{ payload: { asks: "accept" } }] }]);
+    expect(works()[0]!.legs[0]!.payload).not.toHaveProperty("sendTo");
+  });
+
+  it("a queued task takes it when its run starts, not when it was queued", async () => {
+    await addTodo(file, "q", "Fix it");
+    expect(works()[0]!.legs[0]!.payload).not.toHaveProperty("asks");
+    await ok.runOneRoutine({ ...queue, asks: { for: "read", series: true } });
+    expect(works()).toMatchObject([{ state: "waiting", ask: "read", legs: [{ payload: { asks: "read", series: true } }] }]);
+  });
+
+  it("a malformed value counts as nothing declared", async () => {
+    await ok.runOneRoutine(plain({ asks: { for: "maybe" } } as unknown as Partial<Routine>));
+    expect(summary()).toEqual([["closed", "auto", ["ok"]]]);
+  });
+});

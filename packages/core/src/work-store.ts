@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { STOPPED_BY_YOU } from "./command-step.js";
 import { projectsFile, routinesDir } from "./config.js";
+import type { RoutineAsks } from "./coordination-types.js";
 import { transaction } from "./db.js";
 import { loadProjects } from "./project-registry.js";
 import { loadRoutines } from "./routine-store.js";
@@ -17,7 +18,7 @@ export type WorkCloseReason = "accepted" | "read" | "auto" | "dismissed" | "repl
 export type LegStatus = "queued" | "running" | SettledLegStatus;
 export type SettledLegStatus = "ok" | "quiet" | "failed" | "needs-attention" | "stopped" | "interrupted" | "cancelled";
 /** What a sprout's successful run asks for. */
-export type LegAsk = "accept" | "read" | "close" | "pass";
+export type LegAsk = RoutineAsks["for"];
 
 export interface Work {
   id: string;
@@ -42,6 +43,10 @@ export interface LegOutlineStep { who: string; label: string; ok: boolean; verdi
 export interface LegPayload {
   /** The value in force; absent = the sprout declares nothing. */
   asks?: LegAsk;
+  /** With `asks: "read"`: going well, it takes the place of its sprout's older unread reports. */
+  series?: true;
+  /** A newer report of its series took its place. */
+  replaced?: true;
   /** What its run hands on: `pending` = not decided yet, `sent` = on its way, `none` = nothing (any more). */
   handoff?: "pending" | "sent" | "none";
   summary?: string;
@@ -54,6 +59,8 @@ export interface LegPayload {
   /** On a quiet leg: nothing is wrong any more, so it uses up its sprout's failure as an ok leg would. */
   clears?: true;
 }
+/** What a leg keeps of its sprout's `asks` as its run was admitted. */
+export type AdmittedAsks = Pick<LegPayload, "asks" | "series">;
 /** What a run tells about the leg it settles. */
 export interface LegRun { runId?: string; summary?: string; outline?: LegOutlineStep[]; handoff?: "pending" }
 export interface QuestionSettlement { by: "desk" | "ticket"; at: string; choices?: number[]; note?: string }
@@ -111,7 +118,7 @@ const unanswered = (own: readonly WorkLeg[]): WorkLeg[] => own.filter((l, i) => 
 });
 
 /** Strongest first. */
-const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "close"] as const;
+const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "close", "replaced"] as const;
 type Result = (typeof STRENGTH)[number];
 
 /** `entries` in the order they were added. That order, not the finishing order, decides what is later. */
@@ -148,7 +155,8 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
       leg = settled;
     }
     if (isStuck(leg)) { results.push({ result: "stuck", entry: leg }); continue; }
-    let result: Result = leg.status === "quiet" ? "close" : leg.payload.asks ?? "close";
+    // The answer to a send-back stays until the owner's own verdict.
+    let result: Result = leg.status === "quiet" ? "close" : leg.payload.replaced && !sentBack ? "replaced" : leg.payload.asks ?? "close";
     if (result === "close") {
       if (handsOn(leg)) result = "pass";
       else if (sentBack) result = "accept";
@@ -159,12 +167,13 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
 
   const strongest = STRENGTH.find((s) => results.some((r) => r.result === s));
   const top = results.findLast((r) => r.result === strongest)?.entry;
-  if (strongest && strongest !== "pass" && strongest !== "close") {
+  if (strongest && strongest !== "pass" && strongest !== "close" && strongest !== "replaced") {
     const reason = top?.kind === "leg" ? top.payload.problem : undefined;
     return { state: "waiting", ask: strongest, entryId: top!.id, ...(reason ? { reason } : {}), live };
   }
   if (live) return { state: "moving", live };
   if (strongest === "close") return { state: "closed", closeReason: "auto", live };
+  if (strongest === "replaced") return { state: "closed", closeReason: "replaced", live };
   if (strongest === "pass") return { state: "moving", live, ...(top!.finishedAt ? { since: top!.finishedAt } : {}) };
   if (action === "reopened") return { state: "waiting", ask: "stuck", reason: "Reopened", live };
   // A used-up pass or a settled question leaves nothing outstanding but did move the work.
@@ -283,12 +292,12 @@ function addEntry(
 /** Adds a leg, queued or already running. Returns its id. */
 export function openLeg(
   db: DatabaseSync, workId: string,
-  leg: { routine: string; status?: "queued" | "running"; runId?: string; todoId?: string; asks?: LegAsk },
+  leg: { routine: string; status?: "queued" | "running"; runId?: string; todoId?: string } & AdmittedAsks,
   now: () => Date = () => new Date(),
 ): string {
   const at = now().toISOString();
-  const { asks, status = "queued", ...rest } = leg;
-  const id = addEntry(db, workId, at, { ...rest, kind: "leg", status, payload: asks ? { asks } : {} });
+  const { asks, series, status = "queued", ...rest } = leg;
+  const id = addEntry(db, workId, at, { ...rest, kind: "leg", status, payload: { asks, series } });
   recompute(db, workId, at);
   return id;
 }
@@ -320,7 +329,28 @@ export function settleLeg(db: DatabaseSync, id: string, status: SettledLegStatus
     "UPDATE work_entries SET status = ?, run_id = COALESCE(?, run_id), finished_at = COALESCE(finished_at, ?), payload = json_patch(CASE WHEN status = ? THEN payload ELSE json_remove(payload, '$.problem', '$.problemAt') END, ?) WHERE id = ? AND kind = 'leg' RETURNING work_id",
   ).get(status, runId ?? null, at, status, JSON.stringify(patch), id) as { work_id: string } | undefined;
   if (row) recompute(db, row.work_id, at);
+  if (row && status === "ok") replaceOlderReports(db, id, at);
   return row !== undefined;
+}
+
+/** Only the newest report of a `series` stays unread: the sprout's older ones on other open works are replaced.
+ * Newest = added last, so a slower older run that ends after it is replaced too. */
+function replaceOlderReports(db: DatabaseSync, legId: string, at: string): void {
+  const unread = `routine = (SELECT routine FROM work_entries WHERE id = ?1) AND kind = 'leg' AND status = 'ok'
+    AND json_extract(payload, '$.asks') = 'read' AND json_extract(payload, '$.replaced') IS NULL AND json_extract(payload, '$.problem') IS NULL
+    AND work_id IN (SELECT id FROM works WHERE state <> 'closed')`;
+  const series = db.prepare("SELECT 1 FROM work_entries WHERE id = ? AND json_extract(payload, '$.series') = 1 AND json_extract(payload, '$.asks') = 'read'").get(legId);
+  if (!series) return;
+  const newest = db.prepare(`SELECT rowid AS n, work_id, run_id, todo_id FROM work_entries WHERE ${unread} AND json_extract(payload, '$.series') = 1 ORDER BY rowid DESC LIMIT 1`)
+    .get(legId) as { n: number; work_id: string; run_id: string | null; todo_id: string | null } | undefined;
+  if (!newest) return;
+  // One run can report on several works: those legs are the same report.
+  const older = db.prepare(`SELECT id, work_id FROM work_entries WHERE ${unread} AND rowid < ?2 AND work_id <> ?3 AND NOT (run_id IS NOT NULL AND run_id IS ?4 AND todo_id IS ?5)`)
+    .all(legId, newest.n, newest.work_id, newest.run_id, newest.todo_id) as { id: string; work_id: string }[];
+  for (const l of older) {
+    db.prepare("UPDATE work_entries SET payload = json_patch(payload, '{\"replaced\":true}') WHERE id = ?").run(l.id);
+    recompute(db, l.work_id, at);
+  }
 }
 
 export function addQuestion(
@@ -417,11 +447,12 @@ export function requeueTodoLeg(db: DatabaseSync, todoId: string, now: () => Date
   for (const r of rows) recompute(db, r.work_id, now().toISOString());
 }
 
-/** Names the run that took a claimed todo, so a result that comes after a recovery finds its own leg. */
-export function markTodoRun(db: DatabaseSync, todoId: string, runId: string): void {
+/** Names the run that took a claimed todo, so a result that comes after a recovery finds its own leg, and
+ * keeps what that run was admitted to ask for. */
+export function markTodoRun(db: DatabaseSync, todoId: string, runId: string, { asks, series }: AdmittedAsks = {}): void {
   db.prepare(
-    `UPDATE work_entries SET run_id = ?2 WHERE (todo_id = ?1 AND kind = 'leg' AND status = 'running') OR (${LAST_TRY})`,
-  ).run(todoId, runId);
+    `UPDATE work_entries SET run_id = ?2, payload = json_patch(payload, ?3) WHERE (todo_id = ?1 AND kind = 'leg' AND status = 'running') OR (${LAST_TRY})`,
+  ).run(todoId, runId, JSON.stringify({ asks: asks ?? null, series: series ?? null }));
 }
 
 /** The todo was queued again after `runId` took it: that run's result is no longer the todo's. */
@@ -559,9 +590,9 @@ export function decideRunHandoffs(db: DatabaseSync, runId: string, missed: reado
  * and on the one this sprout's last failure left Stuck, so repeats stay one work, titled after the
  * newest run. Else on a new one. Returns the legs' ids. */
 export function openRunLegs(
-  db: DatabaseSync, run: { routine: string; runId: string; project?: string; handoffs?: readonly string[] }, now: () => Date = () => new Date(),
+  db: DatabaseSync, run: { routine: string; runId: string; project?: string; handoffs?: readonly string[] } & AdmittedAsks, now: () => Date = () => new Date(),
 ): string[] {
-  const { routine, runId, project, handoffs = [] } = run;
+  const { routine, runId, project, handoffs = [], asks, series } = run;
   const title = `${routine} · ${now().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`;
   return transaction(db, () => {
     const stuck = (db.prepare(
@@ -577,7 +608,7 @@ export function openRunLegs(
     if (stuck) db.prepare("UPDATE works SET title = ? WHERE id = ?").run(title, stuck.id);
     const works = new Set([...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
     if (works.size === 0) works.add(bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id);
-    const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running" }, now));
+    const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running", asks, series }, now));
     for (const id of handoffs) endHandoff(db, id, now);
     return legs;
   });
