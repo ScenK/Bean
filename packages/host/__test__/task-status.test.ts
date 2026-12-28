@@ -71,7 +71,7 @@ describe("createTaskStatus", () => {
 
 describe("createRoutineBubbles", () => {
   const start = (id: string, name: string, routine: string) =>
-    ({ type: "start" as const, id, name, routine, detail: "", steps: ["one", "two"], startedAt: 1 });
+    ({ type: "start" as const, id, runId: `run-${id}`, name, routine, detail: "", steps: ["one", "two"], startedAt: 1 });
 
   it("a Stop marks that sprout's running bubbles Stopping…, step events can't overwrite it, and a stopped finish lingers out", () => {
     vi.useFakeTimers();

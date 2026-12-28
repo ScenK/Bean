@@ -2,7 +2,7 @@
 // trailing `SIGNAL:` lines a model step ends with, and the check of both against `Routine.writes`.
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { failedReason } from "./agent-rules.js";
 import { boardOutDir } from "./config.js";
 import { SIGNAL_KEY_RE, type SignalWriteDecl } from "./coordination-types.js";
@@ -64,8 +64,28 @@ export function parseReport<T>(
   });
 }
 
-/** Files in use by this process; the sweep leaves them alone. */
+/** Names in use by this process; the sweeps leave them alone. */
 const inUse = new Set<string>();
+
+/** A new temporary name that says whose it is. `releaseTemp` gives it up. */
+export function claimTempName(ext: string): string {
+  const name = `${process.pid}-${randomUUID()}${ext}`;
+  inUse.add(name);
+  return name;
+}
+
+/** Removes what is at a `claimTempName` path, if anything. Never lets a cleanup error replace the outcome. */
+export function releaseTemp(path: string): void {
+  inUse.delete(basename(path));
+  // Recursive: a command may have put a folder there.
+  try { rmSync(path, { recursive: true, force: true }); } catch (err) { console.warn("bean: couldn't remove a temporary file", err instanceof Error ? err.name : err); }
+}
+
+/** A temporary name whose process is gone. This pid but not ours: a container restarts under the same pid. */
+export function isLeftover(name: string): boolean {
+  const pid = Number(name.split("-", 1)[0]);
+  return pid === process.pid ? !inUse.has(name) : !(Number.isInteger(pid) && pid > 0 && alive(pid));
+}
 
 /** Runs a command with a private file it may report signals through (`BEAN_BOARD_OUT`), and hands back
  * what it wrote. A malformed report is dropped whole, with the reason; it never fails the command. */
@@ -84,19 +104,20 @@ export async function withBoardOut<T>(dir: string, run: (file: string) => Promis
 }
 
 /** Runs `use` with a new, empty, private file for a command to report through, and removes it after. */
-export async function withReportFile<T>(dir: string, use: (file: string) => Promise<T>): Promise<T> {
+export function withReportFile<T>(dir: string, use: (file: string) => Promise<T>): Promise<T> {
+  return withReportPath(dir, ".jsonl", (file) => writeFileSync(file, "", { mode: 0o600, flag: "wx" }), use);
+}
+
+/** The same for whatever `make` puts at the path. */
+export async function withReportPath<T>(dir: string, ext: string, make: (path: string) => void, use: (path: string) => Promise<T>): Promise<T> {
   const folder = boardOutDir(dir);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const name = `${process.pid}-${randomUUID()}.jsonl`;
-  const file = join(folder, name);
-  inUse.add(name);
+  const path = join(folder, claimTempName(ext));
   try {
-    writeFileSync(file, "", { mode: 0o600, flag: "wx" });
-    return await use(file);
+    make(path);
+    return await use(path);
   } finally {
-    inUse.delete(name);
-    // Recursive: the command may have put a folder there. Never lets a cleanup error replace the outcome.
-    try { rmSync(file, { recursive: true, force: true }); } catch (err) { console.warn("bean: couldn't remove a report file", err instanceof Error ? err.name : err); }
+    releaseTemp(path);
   }
 }
 
@@ -129,10 +150,7 @@ export function sweepBoardOut(dir: string): void {
   let names: string[];
   try { names = readdirSync(folder); } catch { return; }
   for (const name of names) {
-    const pid = Number(name.split("-", 1)[0]);
-    // This pid but not ours: a container restarts under the same pid.
-    if (pid === process.pid ? inUse.has(name) : Number.isInteger(pid) && pid > 0 && alive(pid)) continue;
-    rmSync(join(folder, name), { recursive: true, force: true });
+    if (isLeftover(name)) rmSync(join(folder, name), { recursive: true, force: true });
   }
 }
 

@@ -54,6 +54,7 @@ test("split windows: folded list column survives unfold and a restart, per windo
       await expect(skills.locator(".bean-skills-list")).toBeHidden();
 
       const dashboard = await open(restarted, "dashboard");
+      await dashboard.getByRole("button", { name: "Runs", exact: true }).click();
       await expect(dashboard.getByRole("button", { name: "Hide list" })).toBeVisible();
       await expect(dashboard.locator(".bean-skills-list")).toBeVisible();
     } finally {
