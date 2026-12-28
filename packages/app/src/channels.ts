@@ -301,6 +301,7 @@ export const IPC = {
   workGet: "bean:work-get",
   workAct: "bean:work-act",
   workFile: "bean:work-file",
+  workFileReveal: "bean:work-file-reveal",
   routinesDropHeld: "bean:routines-drop-held",
   routinesRunNow: "bean:routines-run-now",
   routinesRetryLast: "bean:routines-retry-last",

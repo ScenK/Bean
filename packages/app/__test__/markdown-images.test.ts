@@ -41,6 +41,12 @@ test("no other markup can auto-fetch a remote resource on display", () => {
   expect(html).not.toContain("evil.example");
 });
 
+test("script in a report never reaches the page (#1787)", () => {
+  const html = renderMarkdown("<script>alert(1)</script>\n\n<img src=x onerror=alert(1)> [a](javascript:alert(1)) <iframe srcdoc='<script>alert(1)</script>'></iframe><p onclick=alert(1)>hi</p>");
+  expect(html).not.toMatch(/<script|onerror|onclick|javascript:|<iframe|srcdoc/);
+  expect(html).toContain("hi");
+});
+
 test("local file:/// anchors keep their href; remote file:// hosts and file:// images are stripped", () => {
   expect(renderMarkdown("[a.ts](file:///Users/me/a.ts#L10-L20)")).toContain('href="file:///Users/me/a.ts#L10-L20"');
   expect(renderMarkdown("[a.ts](file://localhost/Users/me/a.ts)")).toContain('href="file://localhost/Users/me/a.ts"');

@@ -1,11 +1,15 @@
-import { chmod, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { copyFile, chmod, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import {
-  addQuestion, addVerdict, bindWork, dbFile, insertTodo, listTodos, openLeg, settleLeg,
+  addQuestion, addVerdict, bindWork, dbFile, insertTodo, listTodos, openLeg, settleLeg, storeFile, workFilesDir,
   type LegPayload, type SettledLegStatus,
 } from "@bean/core";
+
+/** A two-second video: what a work hands in. */
+export const CLIP = join(dirname(fileURLToPath(import.meta.url)), "clip.mp4");
 
 /** The earlier of nightly's two runs on Jan 2: what the work "Checked" is about. */
 const EARLIER_RUN = "22222222-2222-4333-8444-555555555555";
@@ -169,6 +173,10 @@ export async function seedWorks({ homeDir }: BeanHome): Promise<void> {
   await save("off", { enabled: false });
   await save("slow", { todoDriven: false, enabled: false, steps: [step("command", "wait"), step("command", "check")] });
 
+  // What weekly hands in goes back to "held", where it waits.
+  const weekly = JSON.parse(await readFile(join(routines, "weekly.json"), "utf8")) as object;
+  await writeFile(join(routines, "weekly.json"), JSON.stringify({ ...weekly, asks: { for: "accept", sendTo: "held" } }), "utf8");
+
   const file = dbFile(join(homeDir, ".bean"));
   await listTodos(file, "held"); // makes the tables
   const db = new DatabaseSync(file);
@@ -192,7 +200,15 @@ export async function seedWorks({ homeDir }: BeanHome): Promise<void> {
   leg(make("Stopped"), "stopped");
   leg(bindWork(db, { title: "Stalled", project: "demo" }, hoursAgo(80)).id, "ok", { asks: "pass" }, 80);
   const epic = make("Accept me", { ref: "o/r#10" });
-  leg(epic, "ok", { asks: "accept" });
+  const checked = leg(epic, "ok", { asks: "accept" });
+  const kept = workFilesDir(join(homeDir, ".bean"));
+  await mkdir(kept, { recursive: true, mode: 0o700 });
+  await copyFile(CLIP, join(kept, "v"));
+  await writeFile(join(kept, "r"), "# Validation report\n\n<script>document.title = 'hacked'</script><img src=x onerror=\"document.title='hacked'\">\n\nOne gap. ![shot](https://example.com/p.png)\n");
+  await writeFile(join(kept, "h"), "<script>document.title = 'hacked'</script>");
+  for (const [at, name, kind] of [["v", "walkthrough.mp4", "mp4"], ["r", "report.md", "md"], ["h", "page.html", "html"]] as const) {
+    storeFile(db, checked, { path: join(kept, at), name, kind, bytes: 3000 });
+  }
   leg(make("Its child", { ref: "o/r#11", parent: { ref: "o/r#10", title: "Accept me" } }), "ok", { asks: "pass" }); // between steps
   for (let n = 1; n <= 4; n++) leg(make(`Report ${n}`, n === 4 ? { project: "elsewhere" } : {}), "ok", { asks: "read" });
   for (const routine of ["held", "off"]) for (const n of [1, 2]) insertTodo(db, { routine, text: `Task ${n} for ${routine}`, project: "demo" }, undefined, hoursAgo(age--));

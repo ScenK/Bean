@@ -53,6 +53,7 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   Work that closed by itself with no ending set is counted in `undeclared`/`hidden`, unless the filter asks for it.
 - `WorkRow.stuck` is the kind a shell picks its word and buttons by; `reason` is the finished sentence. Never parse `reason`.
 - `running` matches a leg to the live bubble by run id (`TaskJob.runId`). A running leg without one runs in another process.
+- `workFile`'s sibling `locate` returns a path: it is for `workFileReveal` in main only, never a remote op or a renderer value (#1787).
 - A verdict names the entry it answers and is refused when that is no longer the ask; a repeat of the verdict in force is `ok`.
 
 ## Start and stop from a work (#1785)

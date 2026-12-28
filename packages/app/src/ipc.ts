@@ -612,6 +612,12 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.workGet, (_e, id: string) => host.work.get(id));
   ipcMain.handle(IPC.workAct, (_e, id: string, action: WorkAction) => host.work.act(id, action));
   ipcMain.handle(IPC.workFile, (_e, id: string, fileId: string) => host.work.file(id, fileId));
+  // The path stays here: the renderer names the work and the file, and hears only whether it is there.
+  ipcMain.handle(IPC.workFileReveal, (_e, id: string, fileId: string) => {
+    const path = host.work.locate(id, fileId);
+    if (path !== undefined) deps.shell.reveal(path);
+    return path !== undefined;
+  });
   ipcMain.handle(IPC.groupHold, (_e, change: GroupHoldMutation) => host.board.hold(change));
   ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
   ipcMain.handle(IPC.routinesRunOnce, (_e, name: unknown, request: unknown) => routines.runOnce(name, request, { surface: "desktop" }));

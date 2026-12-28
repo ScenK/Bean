@@ -166,6 +166,19 @@ export async function readWorkFile(dir: string, workId: string, fileId: string):
   }
 }
 
+/** Where Bean's copy of that work's file is, for the shell on this machine only. Undefined = it is gone. */
+export function locateWorkFile(dir: string, workId: string, fileId: string): string | undefined {
+  const f = fileOf(openDb(dbFile(dir)), workId, fileId);
+  if (!f || !Object.hasOwn(MIME, f.kind)) return undefined;
+  try {
+    const path = workFilePath(dir, f);
+    return storageFolder(dir) && lstatSync(path, { throwIfNoEntry: false })?.isFile() ? path : undefined;
+  } catch (err) {
+    console.error("bean: couldn't find a file of a work", err);
+    return undefined;
+  }
+}
+
 /** Removes Bean's copy. The row goes first: a copy left behind is swept at the next start. False = no such file on that work. */
 export function removeWorkFile(db: DatabaseSync, dir: string, workId: string, fileId: string): boolean {
   const f = fileOf(db, workId, fileId);

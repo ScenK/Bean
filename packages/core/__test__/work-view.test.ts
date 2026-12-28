@@ -7,7 +7,7 @@ import { dbFile, workFilesDir } from "../src/config.js";
 import type { SignalEntry } from "../src/coordination-types.js";
 import { closeDb, openDb } from "../src/db.js";
 import type { Routine } from "../src/routine-store.js";
-import { readWorkFile, storeFile, WORK_FILE_MAX_BYTES, workFilePath, type WorkFileKind } from "../src/work-files.js";
+import { locateWorkFile, readWorkFile, storeFile, WORK_FILE_MAX_BYTES, workFilePath, type WorkFileKind } from "../src/work-files.js";
 import {
   addQuestion, addVerdict, bindWork, openLeg, openRunLegs, settleLeg, settleRunLegs,
   type LegAsk, type LegPayload, type SettledLegStatus,
@@ -145,6 +145,7 @@ describe("rows", () => {
     const newest = addFile(leg, "b.jpg", "jpg", "xyz");
     addFile(leg, "c.mp4", "mp4");
     expect(row(child.parentId!)).toMatchObject({ ref: "o/r#1", url: "https://x/1", summary: "Done", openChildren: [{ id: child.id, ref: "o/r#2", title: "Child" }], thumb: { fileId: newest, bytes: 3 } });
+    expect(row(child.id)).not.toHaveProperty("bytes");
     expect(workGet(dir, child.parentId!, facts)).toMatchObject({ older: 0, entries: [{ id: leg }], children: [{ id: child.id }], files: [{ name: "a.png" }, { name: "b.jpg" }, { name: "c.mp4" }] });
     act(child.id, { kind: "dismiss" });
     expect(row(child.parentId!).openChildren).toEqual([]);
@@ -221,6 +222,37 @@ describe("lists", () => {
     expect([...seen].sort()).toEqual([...ids].sort());
   });
 
+  it("page each Library filter and the search past the first page while work closes, and count only what they hide", () => {
+    const end = (w: string, k: string) => {
+      if (k === "unfinished") { addQuestion(db, w, { title: "Q", questions: [] }, {}, now); addVerdict(db, w, { action: "dismissed" }, now); }
+      else if (k === "accepted") addVerdict(db, w, { action: "accepted", answers: run(w, "a", "accept") }, now);
+      else if (k === "reports") addVerdict(db, w, { action: "read", answers: run(w, "a", "read") }, now);
+      else run(w, k === "none" ? "butler" : "a", k === "none" ? undefined : "close");
+    };
+    const kinds = ["accepted", "reports", "auto", "unfinished"] as const;
+    const ids: Record<string, string[]> = {};
+    // One transaction: a commit per write would take seconds.
+    db.exec("BEGIN");
+    for (let i = 0; i < WORK_PAGE + 5; i++) for (const k of [...kinds, "none"] as const) {
+      const w = make(`${k} ${i}`, i % 2 ? { project: "P" } : {});
+      end(w, k);
+      (ids[k] ??= []).unshift(w);
+    }
+    db.exec("COMMIT");
+    const closeOne = () => { for (const k of ["accepted", "unfinished"]) end(make("late"), k); };
+    for (const kind of kinds) {
+      const before = pages({ section: "library", kind });
+      expect(before.slice(-ids[kind]!.length), kind).toEqual(ids[kind]);
+      expect(pages({ section: "library", kind }, closeOne), kind).toEqual(before);
+    }
+    expect(pages({ section: "library", kind: "decisions" }).filter((id) => ids["unfinished"]!.includes(id))).toEqual(ids["unfinished"]);
+    expect(pages({ section: "library", q: "REPORTS" }, closeOne)).toEqual(ids["reports"]);
+    const hidden = (f: Partial<WorkListFilter>) => list({ section: "library", ...f }).hidden;
+    expect([hidden({}), hidden({ project: "P" }), hidden({ kind: "auto" }), hidden({ kind: "accepted" }), hidden({ q: "none 104" }), hidden({ undeclared: true })])
+      .toEqual([WORK_PAGE + 5, 52, WORK_PAGE + 5, 0, 1, 0]);
+    expect(pages({ section: "library", kind: "auto", undeclared: true }).sort()).toEqual([...ids["auto"]!, ...ids["none"]!].sort());
+  });
+
   it("sort by size, sum the files, and refuse a cursor of another order", () => {
     const ids = Array.from({ length: WORK_PAGE + 2 }, (_, i) => {
       const w = make(`${i}`);
@@ -290,6 +322,50 @@ describe("actions", () => {
     expect(readdirSync(workFilesDir(dir))).toEqual([]);
     expect(act(w, { kind: "removeFile", fileId: id })).toMatchObject({ refused: "This file is already gone", work: { id: w } });
   });
+});
+
+it("workGet names the parent, the result to look at, and what ended after it (#1787)", () => {
+  const child = make("Child", { ref: "o/r#2", parent: { ref: "o/r#1", title: "Epic" } });
+  const epic = row(child).id && (workGet(dir, child, facts) as { parent?: { id: string } }).parent!.id;
+  expect(workGet(dir, child, facts)).toMatchObject({ parent: { id: epic, ref: "o/r#1", title: "Epic" } });
+  run(child, "early");
+  const checked = openLeg(db, epic, { routine: "check", status: "running", runId: "r1", asks: "accept" }, now);
+  const same = openLeg(db, child, { routine: "check", status: "running", runId: "r1" }, now);
+  settleLeg(db, checked, "ok", {}, now);
+  addFile(checked, "a.mp4", "mp4");
+  settleLeg(db, same, "ok", {}, now); // the same run's result on the child
+  run(epic, "watcher", undefined, "quiet");
+  expect(workGet(dir, epic, facts)).toMatchObject({ deliverable: checked, changed: [] });
+
+  run(child, "fix");
+  const at = new Date(clock).toISOString();
+  run(epic, "merge", "pass");
+  expect(workGet(dir, epic, facts)).toMatchObject({
+    deliverable: checked, changed: [{ name: "merge", at: new Date(clock).toISOString() }, { id: child, name: "o/r#2", at }],
+  });
+  // Files that couldn't be kept are a result too: the older recording isn't passed off as the newest.
+  const lost = run(epic, "check", "accept", "ok", { notKept: [{ name: "b.mp4", reason: "it is over 10 MB" }] });
+  expect(workGet(dir, epic, facts)).toMatchObject({ deliverable: lost, changed: [] });
+  // Without files it is what asks; a failure is no result.
+  const report = make("Report");
+  const read = run(report, "news", "read");
+  expect(workGet(dir, report, facts)).toMatchObject({ deliverable: read });
+  const failed = make("Failed");
+  run(failed, "news", "read", "failed");
+  expect(workGet(dir, failed, facts)).not.toHaveProperty("deliverable");
+});
+
+it("locateWorkFile finds only that work's own regular file", () => {
+  const w = make();
+  const html = addFile(run(w, "a", "accept"), "a.html", "html", "<script>");
+  const path = workFilePath(dir, { id: html, kind: "html" });
+  expect(locateWorkFile(dir, w, html)).toBe(path);
+  expect(locateWorkFile(dir, make(), html)).toBeUndefined();
+  expect(locateWorkFile(dir, w, "../bean.db")).toBeUndefined();
+  rmSync(path);
+  expect(locateWorkFile(dir, w, html)).toBeUndefined();
+  symlinkSync(dbFile(dir), path);
+  expect(locateWorkFile(dir, w, html)).toBeUndefined();
 });
 
 it("readWorkFile reads only that work's own regular file, within the size limit", async () => {
