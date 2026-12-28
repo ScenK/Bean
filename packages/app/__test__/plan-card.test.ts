@@ -4,9 +4,9 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { InteractivePlan, PlanProgress } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
-import { failLine, planAgain, PlanBar, PlanCard, PlanRail, railWhere, sproutDisclosure, withProgress } from "../src/renderer/components/chat/PlanCard.js";
+import { failLine, planAgain, PlanBar, PlanCard, PlanRail, railWhere, reassignAsk, sproutDisclosure, withProgress } from "../src/renderer/components/chat/PlanCard.js";
 import { AgentPill } from "../src/renderer/components/chat/AgentPill.js";
-import { activePlan, adoptPlan, offeredPlan, planCardFor, planRows, railPlan } from "../src/renderer/components/chat/ChatSession.js";
+import { activePlan, adoptPlan, offeredPlan, planCardFor, planRows, railPlan, withReassigned } from "../src/renderer/components/chat/ChatSession.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
 import { restoreItems } from "../src/renderer/components/chat/chat-thread.js";
@@ -109,7 +109,7 @@ describe("PlanCard (#1456)", () => {
       expect(root.textContent).toContain("Expired at step 3 — waiting for approval");
       expect(railWhere(item)).toBe("Expired · step 3 of 3");
       const bar = document.createElement("div");
-      act(() => render(h(PlanBar, { item, onControl: noop }), bar));
+      act(() => render(h(PlanBar, { item, agents: [], onReassign: async () => {}, onControl: noop }), bar));
       expect(bar.textContent).toBe("");
     }
     expect(planNotice(e)).toBeUndefined();
@@ -118,7 +118,7 @@ describe("PlanCard (#1456)", () => {
   it("the bar: progress and controls by state; gone once the plan ends", () => {
     const bar = (item: PlanItem): string => {
       const root = document.createElement("div");
-      act(() => render(h(PlanBar, { item, onControl: noop }), root));
+      act(() => render(h(PlanBar, { item, agents: [], onReassign: async () => {}, onControl: noop }), root));
       return root.textContent ?? "";
     };
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev()) }))).toBe("●Step 1 of 3 · Claude Code workingPauseStop");
@@ -139,6 +139,41 @@ describe("PlanCard (#1456)", () => {
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", stepIndex: 1, active: undefined, reason: "Paused by you.",
       steps: [{ id: "impl", status: "passed", rounds: 1 }, { id: "test", status: "pending", rounds: 0 }, { id: "push", status: "pending", rounds: 0 }] })) })))
       .toContain("may have finished meanwhile; Run again repeats itRun againSkipStop");
+  });
+});
+
+describe("a step given to another agent (#1850)", () => {
+  const swapped = { reassigned: [{ stepId: "impl", from: "claude" as const, cli: "opencode" as const }] };
+
+  it("the card's plan follows the push, and goes back when the first agent gets the step again", () => {
+    const e = ev({ planId: "p2", replaces: "p1", generation: 2, ...swapped, active: { kind: "delegate", agent: "opencode" } });
+    const before = card({ state: "started", planId: "p1", run: runOf(ev()) });
+    const after = withReassigned(before, e);
+    expect(after.plan.steps.map((s) => (s.kind === "delegate" ? s.cli : s.id))).toEqual(["opencode", "test", "codex"]);
+    expect(before.plan).toEqual(plan); // the shared plan object is never written to
+    expect(planRows(after, e, undefined, "Bean").rows[0]).toMatchObject({ text: "Bean → opencode" });
+    expect(withReassigned({ ...after, run: runOf(e) }, ev({ generation: 3 })).plan).toEqual(plan);
+  });
+
+  it("only that step reads (was …), also once ended and after a save and restore", () => {
+    const e = ev({ state: "done", stepIndex: null, active: undefined, ...swapped });
+    const ended = { ...withReassigned(card({ state: "started", planId: "p2" }), e), run: runOf(e) };
+    const [restored] = restoreItems(JSON.parse(JSON.stringify([ended]))) as PlanItem[];
+    for (const item of [ended, restored!]) {
+      expect([...mount(item).querySelectorAll(".bean-plan-step-label")].map((x) => x.textContent)).toEqual(["opencode (was Claude Code)", "Check", "Codex", "Note"]);
+    }
+  });
+
+  it("the question names the steps the picked agent already did here", () => {
+    const step = (id: string, cli: "claude" | "codex") => ({ kind: "delegate" as const, id, cli, instruction: "x" });
+    const ask = (rounds: number[]): string => reassignAsk(card({
+      plan: { projectPath: "/p", steps: [step("a", "codex"), step("b", "codex"), step("c", "claude")] },
+      run: runOf(ev({ state: "paused", stepIndex: 2, steps: ["a", "b", "c"].map((id, i) => ({ id, status: "pending", rounds: rounds[i]! })) })),
+    }), 2, "claude", "codex");
+    const base = "Run step 3 with Codex instead of Claude Code? Claude Code may have left partial changes in the project.";
+    expect(ask([0, 0, 0])).toBe(base);
+    expect(ask([0, 1, 0])).toBe(`${base} Codex also did step 2.`);
+    expect(ask([1, 2, 0])).toBe(`${base} Codex also did steps 1 and 2.`);
   });
 });
 
@@ -210,6 +245,12 @@ describe("PlanRail", () => {
       ["Claude Code", "do it", "failed"], ["Claude Code", "do it", ""], ["Claude Code", "do it", "skipped"],
     ]);
     expect(root.querySelector("[role=status]")).toBeNull(); // PlanBar is the live region
+  });
+
+  it("names the agent a step has now (#1850)", () => {
+    const e = ev({ reassigned: [{ stepId: "impl", from: "claude", cli: "opencode" }] });
+    const { root } = rail({ ...withReassigned(started(), e), run: runOf(e) });
+    expect(root.querySelector(".bean-plan-rail-text .bean-plan-step-label")?.textContent).toBe("opencode");
   });
 
   it("the footer per state", () => {

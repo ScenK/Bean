@@ -41,7 +41,7 @@ import type {
   AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
-import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
+import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
 import type { InterruptedRunNotice } from "../../../ipc.js";
 import type { BoundDelivery, BoundPull, BoundView, CloseTurn, DeskLinkReply, MainPull } from "@bean/host";
 
@@ -153,6 +153,13 @@ export const adoptPlan = (items: ChatItem[], id: string, planId: string): ChatIt
   const { continuable: _c, ...run } = it.run;
   return { ...it, run };
 });
+
+/** The card's plan with the agents its steps have now (#1850): the push's, and back to the first one where a step left its list. */
+export const withReassigned = (it: PlanItem, e: Pick<PlanStateEvent, "reassigned">): PlanItem => {
+  const cliOf = (id: string): LiveCli | undefined =>
+    e.reassigned?.find((r) => r.stepId === id)?.cli ?? it.run?.reassigned?.find((r) => r.stepId === id)?.from;
+  return { ...it, plan: { ...it.plan, steps: it.plan.steps.map((s) => (s.kind === "delegate" ? { ...s, cli: cliOf(s.id) ?? s.cli } : s)) } };
+};
 
 /** The card a plan push is for: its own, or the one whose expired plan it continues. */
 export const planCardFor = (items: readonly ChatItem[], e: PlanStateEvent): PlanItem | undefined => {
@@ -2718,10 +2725,10 @@ export function ChatSession({
     }
     if (card.planId !== e.planId) { const { id } = card; patchItems((xs) => adoptPlan(xs, id, e.planId)); }
     const { mountId: _m, planId: _p, command: _c, ...run } = e;
-    const { rows, key } = planRows(card, e, planKeysRef.current.get(e.planId), beanNameRef.current);
+    const { rows, key } = planRows(withReassigned(card, e), e, planKeysRef.current.get(e.planId), beanNameRef.current);
     if (key !== undefined) planKeysRef.current.set(e.planId, key);
     planAgentRef.current = e.state === "running" && e.active?.kind === "delegate" ? e.active.agent : undefined;
-    patchPlan(card.id, (it) => ({ ...it, run }));
+    patchPlan(card.id, (it) => ({ ...withReassigned(it, e), run }));
     if (rows.length) setItems((prev) => [...prev, ...rows]);
     readWorkRef.current();
     flushRef.current = true;
@@ -2762,21 +2769,30 @@ export function ChatSession({
     // An approval names the checkpoint it was pressed on; every control the state the user saw.
     const stepId = action === "approve" && at != null ? card.plan.steps[at]?.id ?? "" : "";
     const r = await window.bean.planControl(card.planId, action, card.run?.generation ?? 0, stepId, mountId).catch((err: unknown) => ({ error: ipcError(err) }));
+    planAnswered(card, r, action === "status");
+  };
+  const reassignPlan = async (id: string, stepId: string, cli: LiveCli): Promise<void> => {
+    const card = planCard((it) => it.id === id);
+    if (!card?.planId) return;
+    planAnswered(card, await window.bean.planReassign(card.planId, stepId, cli, card.run?.generation ?? 0, mountId).catch((err: unknown) => ({ error: ipcError(err) })));
+  };
+  /** The core's answer to a control pressed on `card`; `quiet` = nobody pressed anything (a reattach's status). */
+  const planAnswered = (card: PlanItem, r: PlanAnswer, quiet = false): void => {
     if (!("error" in r)) return;
     // The core holds no grant for it (restarted, or the chat was released there): the card is over.
     if ("gone" in r && r.gone) {
       // An ended plan keeps its outcome (only its controls go); one still on reads interrupted.
-      patchPlan(id, ({ planId, ...rest }) => {
+      patchPlan(card.id, ({ planId, ...rest }) => {
         const it = { ...rest, ...(planId !== undefined ? { ranAs: planId } : {}) };
         return planEnded(it) ? it : {
           ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
         };
       });
       readWorkRef.current();
-      if (planEnded(card) && action !== "status") addStatus(r.error, "error");
+      if (planEnded(card) && !quiet) addStatus(r.error, "error");
       return;
     }
-    if (action !== "status") addStatus(r.error, "error");
+    if (!quiet) addStatus(r.error, "error");
   };
   const graduatePlan = async (id: string, name: string): Promise<string | undefined> => {
     const card = planCard((it) => it.id === id);
@@ -3382,6 +3398,7 @@ export function ChatSession({
   const caps = useCapabilities();
   const canOpenNote = caps.support("listNotes") === "yes";
   const canGraduate = caps.support("planGraduate") === "yes";
+  const canReassign = caps.support("planReassign") === "yes";
   // This chat's work in the Dashboard (#1792), read while the chat is on screen: looking at it is what marks
   // an agent's finished turn as seen, and the header's Done closes it.
   const [work, setWork] = useState<WorkRow | undefined>(undefined);
@@ -3970,7 +3987,7 @@ export function ChatSession({
         onSendDismiss={dismissSend}
         onRoutineDraftSave={(id) => void saveRoutineDraft(id)}
         onRoutineDraftDismiss={dismissRoutineDraft}
-        planBar={plan ? <PlanBar item={plan} onControl={(action) => void controlPlan(plan.id, action)} /> : null}
+        planBar={plan ? <PlanBar key={plan.id} item={plan} agents={canReassign ? clis.filter(isLiveAgent) : []} onReassign={(stepId, cli) => reassignPlan(plan.id, stepId, cli)} onControl={(action) => void controlPlan(plan.id, action)} /> : null}
         rail={rail}
         renderPlan={(it) => (
           <PlanCard

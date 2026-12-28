@@ -1370,6 +1370,9 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-plan-receipt { margin-top: 6px; }
 .bean-plan-graduate { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .bean-plan-bar { flex-wrap: wrap; }
+.bean-plan-ask { flex: 1 1 0; min-width: 75%; }
+/* Reads as one more of the bar's actions. */
+.bean-chat-window .bean-plan-bar .bean-chip-menu-trigger { gap: 3px; height: auto; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; font-weight: 600; color: var(--bean-accent-text); text-decoration: underline; }
 /* PlanRail: a pill over the transcript's top right. Nodes hang off its right edge, so it grows left (and
    its footer down) without moving them. The slot has no height, at the transcript's bottom edge. */
 .bean-chat-scroll--rail { padding-right: 58px; }
