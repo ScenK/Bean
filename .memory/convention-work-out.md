@@ -8,7 +8,7 @@ printf '%s\n' '{"op":"summary","text":"Merged #12"}' '{"op":"end","as":"accept"}
 
 | Line | Effect |
 |---|---|
-| `{"op":"summary","text"}` | The leg's summary, in place of the digest |
+| `{"op":"summary","text"}` | The leg's summary, in place of the digest. With a child's `ref`: a quiet leg on the child, which changes no state |
 | `{"op":"work","childRef","title","url"?}` | Registers a follow-up (a child work). Again = no change |
 | `{"op":"ask","title","questions":[{"text","options","recommended"?}],"defaultAt"?}` | An open question, in place of the one that work had. 1 to 10 questions, 2 to 10 options, `recommended` from 0, `defaultAt` ISO with offset |
 | `{"op":"end","as":"accept"\|"read"\|"close"\|"pass"}` | Replaces the leg's `asks`. With a child's `ref`, only `close` |
@@ -24,6 +24,7 @@ printf '%s\n' '{"op":"summary","text":"Merged #12"}' '{"op":"end","as":"accept"}
 - **Closing a child adds a leg** that asks `close`; it is no verdict. What another sprout still asks there, or a failure, stays the owner's.
 - **A question** is settled only by a poll item with that ref (`queueTodoLeg`, `by: "ticket"`) or a newer question (`by: "replaced"`).
 - A quiet run that registers a child, asks, or ends as anything but `close` counts as `ok`: a quiet leg's work would be dropped.
+  Judge that, and a refusal, **per work**: in a shared run a line about one work must not settle or flag the others.
 - *Retry last step* reuses the earlier steps' output, not their report: put `end` in the last step.
 
 Checked against [[convention-new-external-surface]]: no network or caller besides the owner's own command; size read with a cap, no symlink or

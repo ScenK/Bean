@@ -636,49 +636,65 @@ export function settleRunLegs(db: DatabaseSync, ids: readonly string[], status: 
 // What a run's commands reported (#1782). It reaches only the works of the run's own legs and their children.
 
 interface OwnLeg { id: string; work_id: string; routine: string; run_id: string | null; todo_id: string | null }
-type Reported = Pick<LegPayload, "summary" | "asks" | "problem">;
+/** What one leg takes from the report. `news` = it left something for later on that leg's work: a child, a question or an
+ * ending to wait for. */
+interface Reported { payload: Pick<LegPayload, "summary" | "asks" | "problem">; news?: true }
 
 /** Ends one run's legs with what it reported. The report goes first: while they run, no work closes over a new question. */
 function settleReported(db: DatabaseSync, ids: readonly string[], status: SettledLegStatus, { report, ...run }: LegRun, now: () => Date): void {
-  const { said, news } = report ? applyReport(db, ids, report, now) : { said: new Map<string, Reported>(), news: false };
-  const as = status === "quiet" && news ? "ok" : status; // it found something after all
+  const said = report ? applyReport(db, ids, report, now) : undefined;
   for (const id of ids) {
-    settleLeg(db, id, as, { ...run, ...said.get(id), ...(as === "quiet" && followsFailure(db, id) ? { clears: true as const } : {}) }, now);
+    const { payload, news } = said?.get(id) ?? {};
+    const as = status === "quiet" && news ? "ok" : status; // it found something after all, on this work
+    settleLeg(db, id, as, { ...run, ...payload, ...(as === "quiet" && followsFailure(db, id) ? { clears: true as const } : {}) }, now);
   }
 }
 
-/** Applies the lines that name a work of the run and refuses the others one by one. `said` = what its legs
- * take from it; `news` = it left something for later: a child, a question or an ending to wait for. */
-function applyReport(db: DatabaseSync, ids: readonly string[], report: RunReport, now: () => Date): { said: Map<string, Reported>; news: boolean } {
+/** Applies the lines that name a work of the run and refuses the others one by one. Returns what each leg takes
+ * from it, by leg id: a line touches only the leg of the work it is about, or of that child's parent. */
+function applyReport(db: DatabaseSync, ids: readonly string[], report: RunReport, now: () => Date): Map<string, Reported> {
   const legs = db.prepare("SELECT id, work_id, routine, run_id, todo_id FROM work_entries WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
     .all(JSON.stringify(ids)) as unknown as OwnLeg[];
-  const said = new Map(legs.map((l): [string, Reported] => [l.id, {}]));
-  const refused = new Set(report.refused);
-  let news = false;
-  for (const line of legs.length > 0 ? report.lines : []) {
-    const why = applyLine(db, legs, line, said, now);
-    if (why !== undefined) refused.add(`its "${line.op}" line ${why}`);
-    else if (line.op === "work" || line.op === "ask" || (line.op === "end" && line.as !== "close")) news = true;
+  const said = new Map(legs.map((l): [string, Reported] => [l.id, { payload: {} }]));
+  const refused = new Map(legs.map((l) => [l.id, new Set(report.refused)]));
+  for (const line of report.lines) {
+    const target = lineTarget(db, legs, line.ref);
+    const why = typeof target === "string" ? target : applyLine(db, legs, line, target, said, now);
+    // A line that names no work of the run could have been about any of them.
+    const about = typeof target === "string" ? legs : legs.filter((l) => l.work_id === target.own);
+    for (const l of about) {
+      if (why !== undefined) refused.get(l.id)!.add(`its "${line.op}" line ${why}`);
+      else if (line.op === "work" || line.op === "ask" || (line.op === "end" && line.as !== "close")) said.get(l.id)!.news = true;
+    }
   }
-  if (refused.size > 0) for (const s of said.values()) s.problem = `Couldn't use all of its report: ${[...refused].join("; ")}`;
-  return { said, news };
+  for (const [id, why] of refused) if (why.size > 0) said.get(id)!.payload.problem = `Couldn't use all of its report: ${[...why].join("; ")}`;
+  return said;
+}
+
+/** The work a line is about: `own` = the run's, `id` = that one or a direct child of it. A text = why there is none. */
+function lineTarget(db: DatabaseSync, legs: readonly OwnLeg[], ref: string | undefined): { id: string; own: string } | string {
+  const own = [...new Set(legs.map((l) => l.work_id))];
+  if (ref === undefined) return own.length === 1 ? { id: own[0]!, own: own[0]! } : "needs a ref, because the run is about several tasks";
+  const named = own.find((id) => db.prepare("SELECT 1 FROM work_refs WHERE work_id = ? AND ref = ?").get(id, ref));
+  if (named) return { id: named, own: named };
+  const child = newestWorkFor(db, ref);
+  return child?.parentId && own.includes(child.parentId) ? { id: child.id, own: child.parentId } : "names a ref that is neither its task nor a follow-up of it";
 }
 
 /** Undefined = applied, else why not: fixed wording, never the report's text. */
-function applyLine(db: DatabaseSync, legs: readonly OwnLeg[], line: WorkLine, said: Map<string, Reported>, now: () => Date): string | undefined {
-  const own = [...new Set(legs.map((l) => l.work_id))];
-  const { ref } = line;
-  if (ref === undefined && own.length > 1) return "needs a ref, because the run is about several tasks";
-  const holder = ref === undefined ? undefined : newestWorkFor(db, ref);
-  const target = ref === undefined ? own[0]!
-    : own.find((id) => db.prepare("SELECT 1 FROM work_refs WHERE work_id = ? AND ref = ?").get(id, ref)) ?? (holder?.parentId && own.includes(holder.parentId) ? holder.id : undefined);
-  if (target === undefined) return "names a ref that is neither its task nor a follow-up of it";
+function applyLine(
+  db: DatabaseSync, legs: readonly OwnLeg[], line: WorkLine, { id: target }: { id: string }, said: Map<string, Reported>, now: () => Date,
+): string | undefined {
   const leg = legs.find((l) => l.work_id === target);
   const { routine } = legs[0]!;
+  /** A leg of its own on a child. No run id: what this run hands on must not carry the child along (`runLegs`). */
+  const childLeg = (status: "ok" | "quiet", payload: Reported["payload"]): void => {
+    settleLeg(db, openLeg(db, target, { routine, status: "running" }, now), status, payload, now);
+  };
   switch (line.op) {
     case "summary":
-      if (!leg) return "is about a follow-up, which has no summary of its own";
-      said.get(leg.id)!.summary = line.text;
+      if (leg) said.get(leg.id)!.payload.summary = line.text;
+      else childLeg("quiet", { summary: line.text }); // told, but nothing about its state changes
       return undefined;
     case "ask": {
       const { title, questions, defaultAt } = line;
@@ -689,15 +705,14 @@ function applyLine(db: DatabaseSync, legs: readonly OwnLeg[], line: WorkLine, sa
       return undefined;
     }
     case "end":
-      if (leg) { said.get(leg.id)!.asks = line.as; return undefined; }
+      if (leg) { said.get(leg.id)!.payload.asks = line.as; return undefined; }
       if (line.as !== "close") return "can only close a follow-up";
-      // No run id: what this run hands on must not carry the follow-up along (`runLegs`).
-      if (workRow(db, target)!.state !== "closed") settleLeg(db, openLeg(db, target, { routine, status: "running", asks: "close" }, now), "ok", {}, now);
+      if (workRow(db, target)!.state !== "closed") childLeg("ok", { asks: "close" });
       return undefined;
     case "work": {
       const { childRef, title, url } = line;
       const known = newestWorkFor(db, childRef);
-      if (known?.parentId && (known.parentId === target || own.includes(known.parentId))) return undefined; // registered before
+      if (known?.parentId === target) return undefined; // registered before
       if (known && (hasAncestor(db, target, known.id) || (known.state !== "closed" && known.parentId))) return "names a ref that already belongs to other work";
       const { project } = workRow(db, target)!;
       // A poll may have found the new ticket before this run ended: that work becomes the child.

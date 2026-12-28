@@ -188,6 +188,28 @@ describe("whose work a line may name", () => {
     expect(legs(ids[0]!)[0]!.payload.asks).toBeUndefined();
   });
 
+  it("touches only the work a line is about in a quiet shared run", () => {
+    const ids = ["a#1", "b#1", "c#1"].map((ref) => bindWork(db, { ref, title: ref }).id);
+    for (const id of ids) settleLeg(db, openLeg(db, id, { routine: "s", asks: "accept" }), "ok");
+    const shared = ids.map((id) => openLeg(db, id, { routine: "s", runId: "r", status: "running" }));
+    settleRunLegs(db, shared, "quiet", { report: { refused: [], lines: [
+      { op: "end", ref: "a#1", as: "read" }, { op: "work", ref: "a#1", childRef: "a#2", title: "Child" }, ask("Pick", { ref: "a#2" }) as never,
+      { op: "work", ref: "c#1", childRef: "a#2", title: "Mine too" }, { op: "work", ref: "c#1", childRef: "c#1", title: "Itself" },
+    ] } });
+    expect(ids.map((id) => legs(id)[1]!.status)).toEqual(["ok", "quiet", "quiet"]);
+    expect(ids.map((id) => getWork(db, id)!.work.ask)).toEqual(["read", "accept", "stuck"]);
+    expect(ids.map((id) => legs(id)[1]!.payload.problem !== undefined)).toEqual([false, false, true]);
+  });
+
+  it("a child's summary is kept on the child and changes no state", async () => {
+    const child = { op: "work", childRef: "o/r#2", title: "Child" };
+    const own = await onTicket(child, { op: "summary", ref: "o/r#2", text: "About the child" }, { op: "end", as: "read" });
+    expect(own.ask).toBe("read");
+    expect(titled("Child")).toMatchObject({ state: "moving", reason: "Not started" });
+    expect(legs(titled("Child").id)).toMatchObject([{ status: "quiet", payload: { summary: "About the child" } }]);
+    expect(legs(titled("Child").id)[0]!.runId).toBeUndefined();
+  });
+
   it("a closed child is not carried along by the run's handoff", () => {
     const [leg] = openRunLegs(db, { routine: "s", runId: "r" });
     settleRunLegs(db, [leg!], "ok", { runId: "r", report: { lines: [{ op: "work", childRef: "c#1", title: "Child" }, { op: "end", ref: "c#1", as: "close" }], refused: [] } });
