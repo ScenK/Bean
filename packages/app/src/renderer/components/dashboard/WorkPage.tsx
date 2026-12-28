@@ -11,7 +11,7 @@ import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
 import { WorkPath } from "./WorkPath.js";
-import { canRetry, filesFor, notesOf, refusedText, sentText } from "./work-page.js";
+import { canRetry, filesFor, notesOf, onItsWay, refusedText, sentText } from "./work-page.js";
 
 type FormKind = "sendBack" | "acceptAndTicket";
 const FORM: Record<FormKind, { hint: string; send: string; empty: string }> = {
@@ -31,7 +31,8 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const w = detail?.work;
   const now = new Date();
   const routines = desk.data?.routines ?? [];
-  const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string } | undefined>(undefined);
+  // `answered` = the entry sent back or retried: the line goes once the work is no longer on its way.
+  const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string; answered?: string } | undefined>(undefined);
   const [form, setForm] = useState<FormKind | undefined>(undefined);
   const [text, setText] = useState(drafts.get(id) ?? "");
   const [title, setTitle] = useState<string | undefined>(undefined);
@@ -52,6 +53,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => { if (form) field.current?.focus(); }, [form]);
   useEffect(() => { inline.current?.querySelector<HTMLElement>("input, button")?.focus(); }, [title === undefined, removing]);
+  useEffect(() => { if (w && message?.answered && !onItsWay(w, message.answered)) setMessage(undefined); }, [w, message]);
   // The button that was pressed may be gone with the state it belonged to.
   useLayoutEffect(() => {
     if (!refocus.current || busy) return;
@@ -70,7 +72,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     setMessage(undefined);
     try {
       const r = await window.bean.workAct(id, action);
-      setMessage("ok" in r ? done(r) : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
+      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
     } catch (err) {
       setMessage({ text: isConnectionLost(err) ? `${stripIpcPrefix(err)} It may have gone through.` : stripIpcPrefix(err) });
     }

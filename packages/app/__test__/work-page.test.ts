@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import type { Routine, WorkEntry, WorkFile, WorkFileKind, WorkLeg, WorkRow } from "@bean/core";
 import { WorkPage } from "../src/renderer/components/dashboard/WorkPage.js";
 import type { Desk } from "../src/renderer/components/dashboard/use-desk.js";
-import { entryView, filesFor, notesOf, refusedText, sentText, sizeText, type Detail } from "../src/renderer/components/dashboard/work-page.js";
+import { entryView, filesFor, notesOf, onItsWay, refusedText, sentText, sizeText, type Detail } from "../src/renderer/components/dashboard/work-page.js";
 
 const now = new Date(2026, 11, 27, 18);
 const at = (hour: number, min = 0, d = 27): string => new Date(2026, 11, d, hour, min).toISOString();
@@ -33,6 +33,13 @@ describe("work page text (#1787)", () => {
     expect(sentText("Dev", { ...ok, started: "started" })).toBe("Sent to Dev. It has started.");
     expect(refusedText("This changed while you were looking")).toBe("This changed while you were looking. Nothing was sent.");
     expect(refusedText("Can't retry: x")).toBe("Can't retry: x.");
+  });
+
+  it("knows whether the work is still on its way after an answer (#1820)", () => {
+    const stalled = row({ ask: "stuck" });
+    delete stalled.entryId;
+    const works = [row({ state: "moving" }), row(), row({ entryId: "e2" }), stalled, row({ state: "closed" })];
+    expect(works.map((w) => onItsWay(w, "e1"))).toEqual([true, true, false, false, false]);
   });
 
   it("notes what changed since, a missing ticket and files that weren't kept", () => {
@@ -165,6 +172,34 @@ describe("WorkPage", () => {
     await act(async () => { root.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
     expect(said()).toBe("Say what should change first.");
     expect(hits).toHaveLength(2);
+  });
+
+  it("drops the line of a send-back or a retry once the work is back, for good (#1820)", async () => {
+    const moving = detail({ work: row({ state: "moving", ask: undefined, entryId: undefined }) });
+    await mount(detail());
+    await click("Send back");
+    type("Bigger");
+    answer = { ok: true, work: row(), started: "started" };
+    await act(async () => { root.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await flush();
+    expect(said()).toBe("Sent to Dev. It has started."); // the row in hand is still the old one
+    got = moving;
+    await poll();
+    expect(said()).toBe("Sent to Dev. It has started.");
+    got = detail({ work: row({ ask: "stuck", stuck: "failed", entryId: "e2" }) });
+    await poll();
+    expect(said()).toBe("");
+    got = moving;
+    await poll();
+    expect(said()).toBe("");
+    got = detail({ work: row({ ask: "stuck", stuck: "failed", entryId: "e2" }) });
+    await poll();
+    await click("Retry");
+    await poll();
+    expect(said()).toBe("Started.");
+    got = detail({ work: row({ entryId: "e3" }) });
+    await poll();
+    expect(said()).toBe("");
   });
 
   it("says when no sprout can take changes, and which work is still open", async () => {

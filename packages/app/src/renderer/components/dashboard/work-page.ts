@@ -31,6 +31,10 @@ export function sentText(to: string, r: Extract<WorkActResult, { ok: true }>): s
   return r.ahead ? `Sent to ${to}, ${r.ahead} task${r.ahead === 1 ? "" : "s"} ahead of it.` : `Sent to ${to}.`;
 }
 
+/** Whether the work is still on its way after `answered` was sent back or retried. A retry, or a refresh that failed, leaves it asking about that same entry. */
+export const onItsWay = (w: Pick<WorkRow, "state" | "entryId">, answered: string): boolean =>
+  w.state === "moving" || (w.state === "waiting" && w.entryId === answered);
+
 /** The lines under the actions. */
 export function notesOf({ work, entries, deliverable, changed = [] }: Detail, routines: readonly Routine[], now: Date): string[] {
   const from = entries.find((e) => e.kind === "leg")?.routine;
