@@ -22,8 +22,9 @@ export interface DeskData {
 
 const readVisit = (): string | undefined => { try { return localStorage.getItem(VISIT_KEY) ?? undefined; } catch { return undefined; } };
 
-/** Reads the works while the window is open: everything while the Desk shows, else only how much waits. */
-export function useDesk(active: boolean, project: string | undefined) {
+/** Reads the works while the window is open: everything unless Runs shows, then only how much waits. */
+export function useDesk(view: "desk" | "library" | "runs", project: string | undefined) {
+  const active = view !== "runs"; // a work's page, also from the Library, needs the sprouts and projects
   const caps = useCapabilities();
   // A core from before #1786 runs workList, but its rows don't name their run: no Desk either.
   const listed = caps.support("workList");
@@ -65,7 +66,7 @@ export function useDesk(active: boolean, project: string | undefined) {
       if (!rest) return;
       const [moving, recent, routines, states] = rest;
       setData({ project, waiting: w, moving, recent, routines, states, at: now, pages });
-      try { localStorage.setItem(VISIT_KEY, now.toISOString()); } catch { /* private mode: every open is the first */ }
+      if (view === "desk") try { localStorage.setItem(VISIT_KEY, now.toISOString()); } catch { /* private mode: every open is the first */ }
     } catch (err) {
       if (mine === seq.current) setError(stripIpcPrefix(err));
     } finally {
@@ -75,7 +76,7 @@ export function useDesk(active: boolean, project: string | undefined) {
   const latest = useRef(refresh);
   latest.current = refresh;
 
-  useEffect(() => { void latest.current(); }, [support, active, project, pages]);
+  useEffect(() => { void latest.current(); }, [support, view, project, pages]);
   useOnAttached(() => { void latest.current(); });
   useEffect(() => {
     const t = setInterval(() => { if (!busy.current) void latest.current(); }, POLL_MS);

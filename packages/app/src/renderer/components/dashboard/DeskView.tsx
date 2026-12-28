@@ -5,7 +5,7 @@ import { spineAt, stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  ACTION_LABELS, clock, CLOSED_BY, doneAt, foldText, headingOf, movingView, showRows, ticketUrl, trackedText, waitingView,
+  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, movingView, showRows, ticketUrl, trackedText, waitingView,
   type DeskAction, type ShownRow,
 } from "./desk.js";
 import type { Desk, DeskSection } from "./use-desk.js";
@@ -254,7 +254,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
     <article key={w.id} class="bean-desk-done" data-row={w.id}>
       <span class="bean-desk-num">{doneAt(w.closedAt ?? w.updatedAt, now)}</span>
       <div class="bean-desk-main">{title(w)}{w.summary ? <span class="bean-desk-dim bean-desk-done-line">{w.summary}</span> : null}</div>
-      <span class="bean-desk-dim"><i class="bean-desk-dot bean-desk-dot--ok" aria-hidden="true" />{w.closeReason ? CLOSED_BY[w.closeReason] : ""}</span>
+      <span class="bean-desk-dim"><i class="bean-desk-dot bean-desk-dot--ok" aria-hidden="true" />{closedBy(w)}</span>
     </article>
   );
 

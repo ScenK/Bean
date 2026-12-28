@@ -18,11 +18,12 @@ export function filesFor({ files, deliverable }: Pick<Detail, "files" | "deliver
   return { media: [...media.filter(video), ...media.filter((f) => !video(f))], reports, listed, earlier: files.filter((f) => f.entryId !== deliverable) };
 }
 
-export const sizeText = (bytes: number): string => (bytes < 100 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+export const sizeText = (bytes: number): string => (bytes < 100 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(bytes < 100 * 1024 * 1024 ? 1 : 0)} MB`);
 
 const CHANGED = /^This changed while you were looking/;
-/** Why the core refused, as a sentence. */
-export const refusedText = (why: string): string => (CHANGED.test(why) ? "This changed while you were looking. Nothing was sent." : /[.!?]$/.test(why) ? why : `${why}.`);
+/** Why the core refused, as a sentence. A ticket goes by its short form. */
+export const refusedText = (why: string): string => (CHANGED.test(why) ? "This changed while you were looking. Nothing was sent."
+  : /[.!?]$/.test(why) ? why : `${why.replace(/^\S+(?= is already open in a newer work$)/, shortRef)}.`);
 
 export function sentText(to: string, r: Extract<WorkActResult, { ok: true }>): string {
   if (r.started === "started") return `Sent to ${to}. It has started.`;

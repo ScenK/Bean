@@ -1,10 +1,15 @@
 # Dashboard panel — digesting routine output
 
-The Dashboard (`renderer/components/dashboard/`) is the read side of routines: the rail lists
-every routine's runs as one newest-first stream, the main column renders the selected run as a
-time spine (design 4a, "night-shift ledger").
+The Dashboard (`renderer/components/dashboard/`) is about **work** (epic #1775, [[project-work-store]]), not runs. Its rail has three views:
 
-**It adds almost no backend.** Runs come from `routinesList()` + `routinesState()` — `RunRecord`
+- **Desk**: what needs you, what is moving, what just finished. The window opens here.
+- **Library**: everything closed, and what it produced.
+- **Runs**: the older read side of routines: every routine's runs as one newest-first stream, the selected one as a time spine
+  (design 4a, "night-shift ledger"). The bullets below that don't name a work view are about this one.
+
+A work has one page, opened from the Desk or the Library; the project filter in the rail covers both.
+
+**Runs adds almost no backend.** Runs come from `routinesList()` + `routinesState()` — `RunRecord`
 carries `startedAt`/`finishedAt`/`status`/`digest`/`steps[]` (with `id`/`round`/`cli`/`verdict`
 on gated runs). The one extra channel is `routinesAttempts(runId)` (#260): full step output from
 bean.db's `routine_step_attempts` plus Bean's own resume command, fetched only when a run's
@@ -101,6 +106,11 @@ Mapping decisions worth keeping:
 - **How it got here (#1788)** (`WorkPath.tsx`, pure `work-path.ts`): nodes go by start time (`WorkRow.createdAt` for a child), so children made with
   nothing between them share a column. The lines need no measuring: all grid rows are equal and the SVG's viewBox counts half rows; `COL`/`GAP` repeat the CSS
   column sizes. A node names its agents from the run's outline, else from the sprout's steps.
+- **Library (#1789)** (`LibraryView.tsx`, pure `library.ts`, `use-library.ts`): filters, search, order and pages are all `workList`'s; the renderer
+  never filters cards itself, or work past the first page would be missed. It stays mounted, `hidden`, behind the page of a work it opened, and reads
+  the pages it held again on Back. It has **no poll**: a timer would move cards under the pointer. Card images come one at a time, once in view, up to
+  1 MB (`cardImage`); a video is never read for a card. A `replaced` work's closing day is the day of the report that replaced it (`closedBy`).
+  Only the Desk itself writes `deskVisit`, so time spent in the Library doesn't shorten "Recently finished".
 - Open the run opens the leg's own run (`landed`): one the history dropped is said, never swapped for the day's newest. Links fall back to that.
 - The Desk is gated on the handshake's `workRows`, not on `workList` alone: older cores run it without `leg`/`stuck`.
 - The Desk's last visit is `localStorage` `bean.dashboard.deskVisit`, read once per window. Spine and agent colours: `shared/marks.ts`.
