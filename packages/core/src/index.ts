@@ -23,6 +23,7 @@ export * from "./work-out.js";
 export * from "./work-files.js";
 export * from "./work-store.js";
 export * from "./work-view.js";
+export * from "./work-actions.js";
 export * from "./sprout-answers.js";
 export * from "./dispatch-store.js";
 export * from "./home-posts.js";

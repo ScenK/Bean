@@ -7,6 +7,7 @@ import { openDb, transaction } from "./db.js";
 import type { Routine } from "./routine-store.js";
 import { hasEnded, isArchived } from "./routine-until.js";
 import { runHold } from "./standing.js";
+import { ENDED_BEFORE_RUN } from "./todo-store.js";
 import { ticketText } from "./watch.js";
 import { filesOf, IMAGE_KINDS, removeWorkFile, type WorkFile } from "./work-files.js";
 import {
@@ -32,21 +33,33 @@ export interface WorkListFilter {
   undeclared?: boolean;
   sort?: "date" | "bytes";
 }
+/** How a `stuck` work got there. `handoff` = its run went well but couldn't hand it on, `report` = part of its report was refused. */
+export type StuckKind = "check" | "cancelled" | "handoff" | "report" | "failed" | "interrupted" | "stopped" | "stalled" | "reopened";
 export interface WorkRow {
   id: string; title: string; project?: string; ref?: string; url?: string;
   state: WorkState; ask?: WorkAsk;
   /** The leg or question that asks. */
   entryId?: string;
   reason?: string; summary?: string;
+  stuck?: StuckKind;
+  /** The leg or question the row is about: what asks or was answered, else what runs or is queued, else the last one. */
+  leg?: { id: string; routine?: string; runId?: string; startedAt: string; finishedAt?: string };
+  /** A leg of it waits in a queue, also beside what asks. */
+  queued?: true;
   /** Where a send-back goes; `problem` completes "which …". */
   sendTo?: { name: string; problem?: string };
   openChildren: { id: string; ref?: string; title: string }[];
   /** `step` counts from 1; `who` = the CLI of that step, else its kind. */
   running?: { who: string; step: number; steps: number; startedAt: string };
-  hold?: { text: string; canForce: boolean };
+  /** `off` = its sprout is turned off, and `text` is a whole sentence. */
+  hold?: { text: string; canForce: boolean; off?: true };
   /** Its newest image. */
   thumb?: { fileId: string; bytes: number };
-  updatedAt: string; closedAt?: string; closeReason?: WorkCloseReason;
+  /** It has a video. */
+  video?: true;
+  /** What its kept files take; absent = it has none. */
+  bytes?: number;
+  createdAt: string; updatedAt: string; closedAt?: string; closeReason?: WorkCloseReason;
 }
 export interface WorkPage {
   items: WorkRow[];
@@ -58,15 +71,32 @@ export interface WorkPage {
   hidden: number;
   /** All kept files together, whatever the filter. */
   bytes: number;
+  /** When the first work was made; absent = there is none. */
+  trackedSince?: string;
   next?: string;
 }
-export type WorkDetail = { work: WorkRow; entries: WorkEntry[]; older: number; children: WorkRow[]; files: WorkFile[] } | { gone: true };
-export type WorkAction =
+export type WorkDetail = {
+  work: WorkRow; entries: WorkEntry[]; older: number; children: WorkRow[]; files: WorkFile[];
+  parent?: { id: string; ref?: string; title: string };
+  /** The leg whose result there is to look at: the newest that handed files in, else the one that is or was asked about. */
+  deliverable?: string;
+  /** What ended after that leg: another sprout on this work (`name`), or a child (`id`, and its ref or title). */
+  changed?: { id?: string; name: string; at: string }[];
+} | { gone: true };
+/** What starts or stops something (`workRunAct`). `entryId` = the leg it is about. */
+export type WorkRunAction =
+  | { kind: "sendBack" | "acceptAndTicket"; entryId: string; text: string }
+  | { kind: "retry" | "runAnyway"; entryId: string }
+  /** `all` = also when its run works on others. */
+  | { kind: "stop"; entryId: string; all?: boolean };
+export type WorkRecordAction =
   | { kind: "accept" | "done"; entryId: string }
   | { kind: "dismiss" | "reopen" }
   | { kind: "rename"; text: string }
   | { kind: "removeFile"; fileId: string };
+export type WorkAction = WorkRecordAction | WorkRunAction;
 export type WorkActResult =
+  /** `ahead` = with `queued`: the tasks that run before it. */
   | { ok: true; work: WorkRow; started?: "started" | "next" | "queued"; ahead?: number }
   | { refused: string; work?: WorkRow; others?: { id: string; title: string }[] };
 
@@ -84,10 +114,11 @@ export const WORK_CHANGED = "This changed while you were looking";
 const liveLegs = (entries: readonly WorkEntry[]): WorkLeg[] =>
   entries.filter((e): e is WorkLeg => e.kind === "leg" && (e.status === "queued" || e.status === "running"));
 
-function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
+export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
+  // Where it was sent back before, also when that can't take it any more: never quietly somewhere else.
+  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined)?.payload.to;
   const from = routines.find((r) => r.name === asking?.routine);
-  const name = (from && asksOf(from).asks?.sendTo)
-    ?? entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.to !== undefined)?.payload.to;
+  const name = before ?? (from && asksOf(from).asks?.sendTo);
   if (name === undefined) return undefined;
   const to = routines.find((r) => r.name === name);
   const problem = !to ? "was deleted" : isArchived(to, now) ? "is archived" : hasEnded(to, now) ? "has ended"
@@ -95,15 +126,37 @@ function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, 
   return { name, ...(problem ? { problem } : {}) };
 }
 
+function stuckKind(w: WorkView, asking: WorkEntry | undefined): StuckKind {
+  if (asking?.kind !== "leg") return w.reason === "Reopened" ? "reopened" : "stalled";
+  const { status, payload } = asking;
+  if (status === "needs-attention") return "check";
+  if (status === "failed" || status === "stopped" || status === "interrupted" || status === "cancelled") return status;
+  return payload.problemAt !== undefined ? "handoff" : "report";
+}
+
+const firstLine = (text: string | undefined): string | undefined =>
+  text?.split("\n").map((l) => l.replace(/^[#>*\s-]+/, "").trim()).find(Boolean)?.slice(0, 200);
+/** A step id starts a sentence; a command or an instruction stays as written. */
+const stepWord = (label: string): string => (/^[a-z][a-z0-9-]*$/.test(label) ? label[0]!.toUpperCase() + label.slice(1) : label);
+
 /** Why the leg is stuck, in words; its own `problem` comes last. */
-function stuckText({ status, payload: { outline = [], problem } }: WorkLeg): string | undefined {
+function stuckText({ status, routine, payload: { outline = [], problem, summary } }: WorkLeg): string | undefined {
+  const last = outline.at(-1);
+  if (status === "cancelled") return problem === ENDED_BEFORE_RUN ? problem : `Removed from ${routine ?? "the"}${routine ? "'s" : ""} queue`;
   const failed = outline.findLast((s) => !s.ok)?.label;
-  const last = outline.at(-1)?.label;
-  const how = status === "failed" ? `${failed ?? "The run"} failed`
-    : status === "needs-attention" ? `Stopped by a check${last ? ` (${last})` : ""}`
-      : status === "stopped" ? `You stopped this${last ? ` at ${last}` : ""}`
+  const said = firstLine(summary);
+  const how = status === "failed" ? `${failed ? stepWord(failed) : "The run"} failed${said ? `: ${said}` : ""}`
+    : status === "needs-attention" ? (last ? `${stepWord(last.label)} said no` : "A check said no")
+      : status === "stopped" ? `You stopped this${last?.step ? ` at step ${last.step}` : ""}`
         : status === "interrupted" ? "Bean stopped before this finished. Nothing was re-run." : undefined;
-  return [how, problem].filter(Boolean).join(" · ") || (status === "cancelled" ? "Cancelled" : undefined);
+  return [how, problem].filter(Boolean).join(" · ") || undefined;
+}
+
+/** What keeps a queued task of `r` from starting. */
+function queueHold(r: Routine, f: WorkFacts, now: Date): WorkRow["hold"] {
+  if (!r.enabled) return { text: `${r.name} is turned off, so this won't start.`, canForce: false, off: true };
+  const hold = runHold(r, f.signals, f.groups, now);
+  return hold && { text: hold.text, canForce: hold.canForce };
 }
 
 function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined, elsewhere: boolean): string | undefined {
@@ -130,27 +183,36 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const step = at && f.routines.find((r) => r.name === run!.routine)?.steps[at.step];
   const queued = live.findLast((l) => l.status === "queued");
   const target = queued && f.routines.find((r) => r.name === queued.routine);
-  const held = target && !run ? runHold(target, f.signals, f.groups, now)
+  const held = target && !run ? queueHold(target, f, now)
     : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false } : undefined;
   // The verdict's own leg first: that is what was accepted or read.
   const answered = entries.findLast((e) => e.kind === "verdict")?.payload.answers;
   const about = asking ?? (w.state === "closed" ? entries.find((e) => e.id === answered) : undefined);
   const summary = (about?.kind === "leg" ? about.payload.summary : undefined)
     ?? entries.findLast((e): e is WorkLeg => e.kind === "leg" && e.payload.summary !== undefined && e.status !== "quiet")?.payload.summary;
+  const leg = about ?? run ?? queued ?? entries.findLast((e) => e.kind === "leg" && e.status !== "quiet") ?? entries.findLast((e) => e.kind === "leg");
   const reason = reasonOf(w, entries, asking, run !== undefined && !at);
   const sendTo = w.state === "waiting" ? sendToOf(entries, asking, f.routines, now) : undefined;
-  const thumb = filesOf(db, w.id).findLast((x) => IMAGE_KINDS.includes(x.kind));
+  const files = filesOf(db, w.id);
+  const thumb = files.findLast((x) => IMAGE_KINDS.includes(x.kind));
   const children = db.prepare("SELECT id, title FROM works WHERE parent_id = ? AND state <> 'closed' ORDER BY rowid").all(w.id) as { id: string; title: string }[];
   return {
-    id: w.id, title: w.title, state: w.state, updatedAt: w.updatedAt,
+    id: w.id, title: w.title, state: w.state, createdAt: w.createdAt, updatedAt: w.updatedAt,
     openChildren: children.map(({ id, title }) => { const r = refs(id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
     ...(w.project !== undefined ? { project: w.project } : {}),
     ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
     ...(w.ask ? { ask: w.ask } : {}), ...(w.entryId ? { entryId: w.entryId } : {}),
     ...(reason ? { reason } : {}), ...(summary ? { summary } : {}), ...(sendTo ? { sendTo } : {}),
     ...(run && at ? { running: { who: step?.kind === "delegate" && step.cli ? step.cli : step?.kind ?? "step", step: at.step + 1, steps: at.steps, startedAt: run.startedAt } } : {}),
-    ...(held ? { hold: { text: held.text, canForce: held.canForce } } : {}),
+    ...(held ? { hold: held } : {}), ...(queued ? { queued: true as const } : {}),
+    ...(w.ask === "stuck" ? { stuck: stuckKind(w, asking) } : {}),
+    ...(leg ? { leg: {
+      id: leg.id, startedAt: leg.startedAt, ...(leg.routine !== undefined ? { routine: leg.routine } : {}),
+      ...(leg.runId !== undefined ? { runId: leg.runId } : {}), ...(leg.finishedAt !== undefined ? { finishedAt: leg.finishedAt } : {}),
+    } } : {}),
     ...(thumb ? { thumb: { fileId: thumb.id, bytes: thumb.bytes } } : {}),
+    ...(files.some((x) => x.kind === "mp4" || x.kind === "webm") ? { video: true as const } : {}),
+    ...(files.length > 0 ? { bytes: files.reduce((n, x) => n + x.bytes, 0) } : {}),
     ...(w.closedAt ? { closedAt: w.closedAt } : {}), ...(w.closeReason ? { closeReason: w.closeReason } : {}),
   };
 }
@@ -235,7 +297,7 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
     .all() as { work_id: string; routine: string; status: string }[];
   const running = new Set(legs.filter((l) => l.status === "running").map((l) => l.work_id));
   const queuedOn = new Map(legs.filter((l) => !running.has(l.work_id)).map((l) => [l.work_id, l.routine]));
-  const held = new Set(facts.routines.filter((r) => runHold(r, facts.signals, facts.groups, now)).map((r) => r.name));
+  const held = new Set(facts.routines.filter((r) => queueHold(r, facts, now)).map((r) => r.name));
   const waitsIn = (w: WorkView): string | undefined => {
     const routine = w.state === "moving" ? queuedOn.get(w.id) : undefined;
     return routine === undefined || held.has(routine) ? undefined : routine;
@@ -259,6 +321,7 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   const after = cursor === undefined ? undefined : parseCursor(cursor, order.name, like);
   const rest = after ? sorted.filter((x) => sign * compare(x.key, after) > 0) : sorted;
   const page = rest.slice(0, WORK_PAGE);
+  const trackedSince = all.at(-1)?.createdAt; // newest first
   return {
     items: page.map(({ w }) => toRow(db, w, facts, now)),
     waiting: count(all.filter((w) => w.state === "waiting").map((w) => w.project)).map(({ key, count: n }) => ({ ...(key !== undefined ? { project: key } : {}), count: n })),
@@ -266,6 +329,7 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
     undeclared: count(undeclared).map(({ key, count: n }) => ({ routine: key, count: n })),
     hidden: filter.undeclared ? 0 : undeclared.length,
     bytes: (db.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM work_files").get() as { n: number }).n,
+    ...(trackedSince !== undefined ? { trackedSince } : {}),
     ...(rest.length > page.length ? { next: JSON.stringify([order.name, ...page.at(-1)!.key]) } : {}),
   };
 }
@@ -281,20 +345,46 @@ export function workGet(dir: string, id: string, facts: WorkFacts, now: Date = n
     left -= Buffer.byteLength(JSON.stringify(entries[from - 1]), "utf8");
     if (left < 0) break;
   }
+  const row = toRow(db, work, facts, now);
+  const files = filesOf(db, id);
+  const children = all.filter((w) => w.parentId === id).reverse().map((w) => toRow(db, w, facts, now)); // in the order they were made
+  const parent = all.find((w) => w.id === work.parentId);
+  const legs = legsOf(entries);
+  const result = legs.findLast((l) => files.some((f) => f.entryId === l.id) || l.payload.notKept?.length)
+    ?? (work.ask === "accept" || work.ask === "read" || work.closeReason === "accepted" || work.closeReason === "read" ? legs.find((l) => l.id === row.leg?.id) : undefined);
   return {
-    work: toRow(db, work, facts, now), entries: entries.slice(from), older: from,
-    children: all.filter((w) => w.parentId === id).reverse().map((w) => toRow(db, w, facts, now)), // in the order they were made
-    files: filesOf(db, id),
+    work: row, entries: entries.slice(from), older: from, children, files,
+    ...(parent ? { parent: { id: parent.id, title: parent.title, ...firstRef(db, parent.id) } } : {}),
+    ...(result ? { deliverable: result.id, changed: endedAfter(result, legs, children.map((c) => ({ id: c.id, name: c.ref ?? c.title, legs: legsOf(entriesOf(db, c.id)) }))) } : {}),
   };
 }
 
+const legsOf = (entries: readonly WorkEntry[]): WorkLeg[] => entries.filter((e): e is WorkLeg => e.kind === "leg");
+function firstRef(db: DatabaseSync, id: string): { ref?: string } {
+  const row = db.prepare("SELECT ref FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1").get(id) as { ref: string } | undefined;
+  return row ? { ref: row.ref } : {};
+}
+
+/** The runs that did something after `result` ended, the last one of each sprout or child. Its own run's other legs are the same result. */
+function endedAfter(result: WorkLeg, own: readonly WorkLeg[], children: readonly { id: string; name: string; legs: readonly WorkLeg[] }[]): { id?: string; name: string; at: string }[] {
+  const later = (legs: readonly WorkLeg[]): WorkLeg[] => legs.filter((l) => result.finishedAt !== undefined && l.finishedAt !== undefined && l.finishedAt > result.finishedAt
+    && l.status !== "quiet" && l.status !== "cancelled" && (l.runId === undefined || l.runId !== result.runId)).sort((a, b) => (a.finishedAt! < b.finishedAt! ? -1 : 1));
+  const mine = new Map(later(own).map((l) => [l.routine ?? "Bean", l.finishedAt!]));
+  return [
+    ...[...mine].map(([name, at]) => ({ name, at })),
+    ...children.flatMap(({ id, name, legs }) => { const at = later(legs).at(-1)?.finishedAt; return at ? [{ id, name, at }] : []; }),
+  ];
+}
+
+export function rowOf(db: DatabaseSync, id: string, facts: WorkFacts, now: Date): WorkRow | undefined {
+  const w = listWorks(db, now).find((x) => x.id === id);
+  return w && toRow(db, w, facts, now);
+}
+
 /** The owner's action, checked against what is true now. A refusal changes nothing. */
-export function workAct(dir: string, id: string, action: WorkAction, facts: WorkFacts, now: () => Date = () => new Date()): WorkActResult {
+export function workAct(dir: string, id: string, action: WorkRecordAction, facts: WorkFacts, now: () => Date = () => new Date()): WorkActResult {
   const db = openDb(dbFile(dir));
-  const view = (of: string): WorkRow | undefined => {
-    const w = listWorks(db, now()).find((x) => x.id === of);
-    return w && toRow(db, w, facts, now());
-  };
+  const view = (of: string): WorkRow | undefined => rowOf(db, of, facts, now());
   if (action.kind === "removeFile") {
     const removed = removeWorkFile(db, dir, id, action.fileId);
     const work = view(id);

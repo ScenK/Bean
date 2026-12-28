@@ -275,7 +275,7 @@ function stepLabel(steps: RoutineStep[], i: number): string {
 
 /** What a work keeps of the steps, in the order they ran. */
 const outlineOf = (steps: RoutineStep[], results: StepResult[]): LegOutlineStep[] => results.map((r) => ({
-  who: r.cli ?? r.kind, label: steps[r.index] ? stepName(steps[r.index]!) : `step ${r.index + 1}`, ok: r.ok,
+  who: r.cli ?? r.kind, label: steps[r.index] ? stepName(steps[r.index]!) : `step ${r.index + 1}`, ok: r.ok, step: r.index + 1,
   ...(r.verdict ? { verdict: r.verdict } : {}), ...(r.round ? { round: r.round } : {}),
 }));
 

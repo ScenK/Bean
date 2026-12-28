@@ -20,7 +20,7 @@ describe("service contract (#807)", () => {
       expect(c?.owner, name).toBe("core");
       expect(c?.owner === "core" ? c.args.length : -1, name).toBe(op.args.length);
     }
-    for (const denied of ["launch", "terminalStart", "chatOpenPath", "dashboardOpenPath", "revealInFinder", "pickProjectFolder"]) expect(Object.hasOwn(REMOTE_OPS, denied)).toBe(false);
+    for (const denied of ["launch", "terminalStart", "chatOpenPath", "dashboardOpenPath", "revealInFinder", "workFileReveal", "pickProjectFolder"]) expect(Object.hasOwn(REMOTE_OPS, denied)).toBe(false);
     // Same guards both sides, except saveNoteImage (#1541): bytes locally, canonical base64 over the wire.
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, ["aGk="])).toBe(true);
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
@@ -214,6 +214,9 @@ describe("service contract (#807)", () => {
       expect(contractRefusal(IPC[k], args, []) === undefined, `${k} ${JSON.stringify(args).slice(0, 80)}`).toBe(ok);
       expect(argsOk(REMOTE_OPS[k]!.args, args), `${k} ${JSON.stringify(args).slice(0, 80)}`).toBe(ok);
     }
+    expect(contractRefusal(IPC.workFileReveal, ["w", "f"], ["pathOpen"])).toBeUndefined(); // #1787: this machine's Finder only
+    expect(contractRefusal(IPC.workFileReveal, ["w", "f"], [])).toMatch(/needs the host's pathOpen capability/);
+    expect(contractRefusal(IPC.workFileReveal, ["w"], ["pathOpen"])).toBeDefined();
     for (const k of ["workList", "workGet", "workAct", "workFile"]) {
       expect(SHELL_REMOTE_OPS).toContain(k);
       expect(LEGACY_V9_OPS).not.toContain(k);

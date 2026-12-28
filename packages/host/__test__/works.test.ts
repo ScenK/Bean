@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, test, vi } from "vitest";
-import { addTodo, dbFile, openLeg, settleLeg, storeFile, WORK_FILE_MAX_BYTES, workFilesDir, type WorkDetail, type WorkFileData, type WorkPage } from "@bean/core";
+import { addTodo, bindWork, dbFile, openLeg, settleLeg, storeFile, WORK_FILE_MAX_BYTES, workFilesDir, type WorkDetail, type WorkFileData, type WorkPage } from "@bean/core";
 import { buildHandshake, CONTRACT_VERSION } from "../src/contract.js";
 import { createHost } from "../src/host.js";
 import { attachStdio, encodeFrame, frameReader, listenRemote } from "../src/remote.js";
@@ -49,6 +49,7 @@ test("reads a live step, a hold, a verdict and a 10 MB file, locally and over th
     await send("attached", { type: "attach", shellId: "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", contract: CONTRACT_VERSION });
     await vi.waitFor(() => expect(host.schedulerLease.held()).toBe(true));
     await addTodo(dbFile(dir), "slow", "Slow task");
+    await new Promise((r) => setTimeout(r, 2)); // works made in the same millisecond have no fixed order
     await addTodo(dbFile(dir), "guarded", "Held task");
     expect((await moving()).queued).toEqual([{ routine: "slow", count: 1 }]);
     expect(await call("routinesRunNow", "slow")).toEqual({ started: true });
@@ -80,6 +81,54 @@ test("reads a live step, a hold, a verdict and a 10 MB file, locally and over th
     db.close();
   } finally {
     stdin.end();
+    for (const fn of quit) fn();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+// #1785: the stop handle is the live run's own, and a stopped run shows as such.
+test("stops the run of a work, only after naming the others it works on, and sends work back", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-works-"));
+  mkdirSync(join(dir, "routines"));
+  const save = (name: string, command: string, more: object = {}): void => writeFileSync(join(dir, "routines", `${name}.json`), JSON.stringify({
+    name, enabled: true, cron: "0 9 1 1 *", todoDriven: true, steps: [{ kind: "command", command }], sinks: {}, ...more,
+  }));
+  save("slow", "sleep 30");
+  save("check", "true", { asks: { for: "accept", sendTo: "dev" } });
+  save("dev", "true");
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), notification: { name: "x", available: () => false, send: vi.fn(async () => {}) },
+    isChatClient: () => false, onQuit: (fn) => quit.push(fn), bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  const { work, routines } = host.handlers;
+  const db = new DatabaseSync(dbFile(dir));
+  try {
+    await vi.waitFor(() => expect(host.schedulerLease.held()).toBe(true));
+    const todo = await addTodo(dbFile(dir), "slow", "Shared task");
+    const other = bindWork(db, { title: "Other" }).id;
+    openLeg(db, other, { routine: "slow", todoId: todo.id });
+    expect(await routines.runNow("slow")).toEqual({ started: true });
+    const row = await vi.waitFor(async () => {
+      const w = (await work.list({ section: "moving" })).items.find((x) => x.title === "Shared task");
+      expect(w?.running).toBeDefined();
+      return w!;
+    }, 10_000);
+    const detail = await work.get(row.id);
+    const entryId = "entries" in detail ? detail.entries.at(-1)!.id : "";
+    expect(await work.act(row.id, { kind: "stop", entryId })).toMatchObject({ others: [{ id: other, title: "Other" }] });
+    expect(await work.act(row.id, { kind: "stop", entryId, all: true })).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect((await work.list({ section: "waiting" })).items.map((w) => [w.title, w.reason]).sort()).toEqual([
+      ["Other", "You stopped this at step 1"], ["Shared task", "You stopped this at step 1"],
+    ]), 10_000);
+
+    const checked = bindWork(db, { title: "Checked" }).id;
+    const leg = openLeg(db, checked, { routine: "check", asks: "accept" });
+    settleLeg(db, leg, "ok");
+    expect(await work.act(checked, { kind: "sendBack", entryId: leg, text: "Use blue" })).toMatchObject({ ok: true, started: "started" });
+    await vi.waitFor(async () => expect(await work.get(checked)).toMatchObject({ work: { ask: "accept", sendTo: { name: "dev" } } }), 10_000);
+  } finally {
+    db.close();
     for (const fn of quit) fn();
     rmSync(dir, { recursive: true, force: true });
   }

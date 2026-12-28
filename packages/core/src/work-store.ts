@@ -41,7 +41,8 @@ export interface Work {
   closedAt?: string;
 }
 
-export interface LegOutlineStep { who: string; label: string; ok: boolean; verdict?: string; round?: number }
+/** `step` = its number in the sprout, from 1. */
+export interface LegOutlineStep { who: string; label: string; ok: boolean; step?: number; verdict?: string; round?: number }
 export interface LegPayload {
   /** The value in force; absent = the sprout declares nothing. */
   asks?: LegAsk;
@@ -76,7 +77,7 @@ export interface QuestionPayload {
 export interface VerdictPayload {
   action: "accepted" | "read" | "dismissed" | "sent-back" | "reopened";
   text?: string;
-  /** The sprout a send-back went to. */
+  /** The sprout a send-back, or the request for a new ticket, went to. */
   to?: string;
   /** The entry it responds to. */
   answers?: string;
@@ -164,6 +165,7 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
       if (handsOn(leg)) result = "pass";
       else if (sentBack) result = "accept";
     }
+    if (result === "read" && sentBack) result = "accept";
     if (result === "pass" && !handsOn(leg) && legs.indexOf(leg) < legs.findLastIndex((l) => l.routine !== routine)) continue;
     results.push({ result, entry: leg });
   }
@@ -598,13 +600,13 @@ export function decideRunHandoffs(db: DatabaseSync, runId: string, missed: reado
 
 // A plain sprout's runs (#1778): no task, so the run itself gets the leg.
 
-/** Opens the `running` legs of a run without a task: on the works the `handoffs` that started it carry,
+/** Opens the `running` legs of a run without a task: on the `works` it retries, on those the `handoffs` that started it carry,
  * and on the one this sprout's last failure left Stuck, so repeats stay one work, titled after the
  * newest run. Else on a new one. Returns the legs' ids. */
 export function openRunLegs(
-  db: DatabaseSync, run: { routine: string; runId: string; project?: string; handoffs?: readonly string[] } & AdmittedAsks, now: () => Date = () => new Date(),
+  db: DatabaseSync, run: { routine: string; runId: string; project?: string; handoffs?: readonly string[]; works?: readonly string[] } & AdmittedAsks, now: () => Date = () => new Date(),
 ): string[] {
-  const { routine, runId, project, handoffs = [], asks, series } = run;
+  const { routine, runId, project, handoffs = [], works: retried = [], asks, series } = run;
   const title = `${routine} · ${now().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`;
   return transaction(db, () => {
     const stuck = (db.prepare(
@@ -619,7 +621,8 @@ export function openRunLegs(
     });
     // Not one the owner renamed.
     if (stuck) db.prepare("UPDATE works SET title = ?1 WHERE id = ?2 AND substr(title, 1, length(?3)) = ?3").run(title, stuck.id, `${routine} · `);
-    const works = new Set([...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
+    const open = retried.filter((id) => (workRow(db, id)?.state ?? "closed") !== "closed");
+    const works = new Set([...open, ...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
     if (works.size === 0) works.add(bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id);
     const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running", asks, series }, now));
     for (const id of handoffs) endHandoff(db, id, now);

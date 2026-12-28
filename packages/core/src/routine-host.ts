@@ -90,8 +90,8 @@ export interface RoutineHostDeps {
 
 export interface RoutineHost {
   /** `todo` (already claimed): run just that todo, as its own bubble/record/digest. `signal` =
-   * the run's Stop (see RoutineRunnerDeps.signal). `handoffs` = the outbox ids it stands for. */
-  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[]) => Promise<RoutineRunResult>;
+   * the run's Stop (see RoutineRunnerDeps.signal). `handoffs` = the outbox ids it stands for. `works` = the works it retries. */
+  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[], works?: readonly string[]) => Promise<RoutineRunResult>;
   /** The ids of the runs going on in this process: a recovery leaves their work alone. */
   liveRunIds: () => string[];
   /** Resolves with the chat sinks' body when `brief` is set (computed even with no chat sink). */
@@ -153,7 +153,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     }
   };
 
-  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[]): Promise<RoutineRunResult> => {
+  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[], works?: readonly string[]): Promise<RoutineRunResult> => {
     const id = routineRunId(routine.name, todo?.id);
     const runId = randomUUID();
     const steps = routine.steps.map(stepName);
@@ -207,7 +207,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     try {
       if (!routine.todoDriven) {
         const project = await sproutWorkProject(dir, routine.name);
-        legs = track(`open the work of sprout "${routine.name}"`, () => openRunLegs(openDb(file), { routine: routine.name, runId, ...asked, ...(project ? { project } : {}), ...(handoffs ? { handoffs } : {}) })) ?? [];
+        legs = track(`open the work of sprout "${routine.name}"`, () => openRunLegs(openDb(file), { routine: routine.name, runId, ...asked, ...(project ? { project } : {}), ...(handoffs ? { handoffs } : {}), ...(works ? { works } : {}) })) ?? [];
       }
       // Inside the try: a claimed todo must end done/failed even when the skills can't load.
       const skills = await deps.loadSkills();
