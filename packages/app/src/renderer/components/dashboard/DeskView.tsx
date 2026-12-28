@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { RoutineStep, WorkAction, WorkActResult, WorkRow } from "@bean/core";
+import { PlainText, plainText } from "../../shared/Markdown.js";
 import { spineAt, stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
@@ -35,9 +36,14 @@ function Thumb({ work }: { work: WorkRow }) {
   }, [file]);
   return (
     <div class="bean-desk-thumb" aria-hidden="true">
-      {src ? <img src={src} alt="" /> : <div class="bean-desk-sheet"><b>{work.title}</b>{work.summary ?? work.reason}</div>}
+      {src ? <img src={src} alt="" /> : <div class="bean-desk-sheet"><b>{work.title}</b>{work.summary ? <PlainText text={work.summary} /> : work.reason}</div>}
     </div>
   );
+}
+
+function SummaryLine({ text }: { text: string }) {
+  const plain = useMemo(() => plainText(text), [text]);
+  return <p class="bean-desk-line" title={plain}>{plain}</p>;
 }
 
 function StepStrip({ steps, at }: { steps: RoutineStep[]; at: number }) {
@@ -208,7 +214,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
   };
   const title = (w: WorkRow) => (
     <h3 class="bean-desk-title">
-      <i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" /><button type="button" onClick={() => show(w)}>{w.title}</button>
+      <button type="button" onClick={() => show(w)}><i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{w.title}</button>
     </h3>
   );
   const where = (w: WorkRow): string => [w.project ?? "No project", w.chat ? "Chat" : w.leg?.routine].filter(Boolean).join(" · ");
@@ -222,7 +228,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
         <div class="bean-desk-main">
           <p class={`bean-desk-word${w.ask === "stuck" ? " bean-desk-word--stuck" : ""}`}>{v.word}</p>
           {title(w)}
-          <p class="bean-desk-line" title={v.line}>{gone ? LEFT : v.line}</p>
+          {!gone && v.line === w.summary ? <SummaryLine text={v.line} /> : <p class="bean-desk-line" title={v.line}>{gone ? LEFT : v.line}</p>}
           {v.more && !gone ? <p class="bean-desk-line">{v.more}</p> : null}
           <p class="bean-desk-dim">{where(w)}</p>
         </div>
@@ -260,7 +266,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
   const recentRow = ({ row: w }: ShownRow) => (
     <article key={w.id} class="bean-desk-done" data-row={w.id}>
       <span class="bean-desk-num">{doneAt(w.closedAt ?? w.updatedAt, now)}</span>
-      <div class="bean-desk-main">{title(w)}{w.summary ? <span class="bean-desk-dim bean-desk-done-line">{w.summary}</span> : null}</div>
+      <div class="bean-desk-main">{title(w)}{w.summary ? <span class="bean-desk-dim bean-desk-done-line"><PlainText text={w.summary} /></span> : null}</div>
       <span class="bean-desk-dim"><i class="bean-desk-dot bean-desk-dot--ok" aria-hidden="true" />{closedBy(w)}</span>
     </article>
   );

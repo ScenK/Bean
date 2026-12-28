@@ -60,8 +60,8 @@ describe("work page text (#1787)", () => {
 
   it("lists who did what, when, with the result", () => {
     const base = { workId: "w", startedAt: at(11), finishedAt: at(11) };
-    const said = (e: WorkEntry): string => { const v = entryView(e, now); return [v.when, v.who, v.result, v.text].filter(Boolean).join(" | "); };
-    expect(said(leg("e", { status: "failed", payload: { summary: "No disk" } }))).toBe("09:00, 1 h 0 min | Check | failed | No disk");
+    const said = (e: WorkEntry): string => { const v = entryView(e, now); return [v.when, v.who, v.result, v.summary, v.text].filter(Boolean).join(" | "); };
+    expect(said(leg("e", { status: "failed", payload: { summary: "No disk", problem: "Not handed on" } }))).toBe("09:00, 1 h 0 min | Check | failed | No disk | Not handed on");
     expect(said({ ...base, id: "v", kind: "verdict", payload: { action: "sent-back", to: "Dev", text: "Bigger" } })).toBe("11:00 | You | sent it back to Dev | Bigger");
     expect(said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "?", options: ["a", "b"] }] } })).toBe("11:00 | Triage | asked 1 question | Size?\n?");
     const settled = (by: "ticket" | "replaced"): string => said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "Which?", options: ["a", "b"] }], settled: { by, at: at(12), ...(by === "ticket" ? { choices: [1] } : {}) } } });
@@ -229,7 +229,7 @@ describe("WorkPage", () => {
   it("walks how it got here by keyboard from one Tab stop; a child opens its own page (#1788)", async () => {
     const child = (id: string): WorkRow => row({ id, ref: `o/r#${id}`, title: "Part", state: "moving", ask: undefined, createdAt: at(11) });
     const outline = [{ who: "claude", label: "implement", ok: true, step: 1 }, { who: "codex", label: "review", ok: false, step: 2, verdict: "FAIL", round: 2 }];
-    await mount(detail({ entries: [leg("e0", { payload: { summary: "Split it", outline } }), leg("e2", { routine: "Merge", startedAt: at(12), finishedAt: at(12) })], older: 5, children: ["1", "2", "3"].map(child) }));
+    await mount(detail({ entries: [leg("e0", { payload: { summary: "**Split** it", outline } }), leg("e2", { routine: "Merge", startedAt: at(12), finishedAt: at(12) })], older: 5, children: ["1", "2", "3"].map(child) }));
     const nodes = (): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>(".bean-work-path button")];
     const key = (k: string): number => { act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); }); return nodes().indexOf(document.activeElement as HTMLButtonElement); };
     expect(root.textContent).toContain("5 earlier steps aren't shown.");
@@ -241,6 +241,7 @@ describe("WorkPage", () => {
     act(() => nodes()[0]!.click());
     const shown = root.querySelector(".bean-work-leg")!.textContent!;
     for (const part of ["Check finished · Claude and Codex", "Split it", "implement Claude · finished", "review Codex · FAIL · round 2"]) expect(shown).toContain(part);
+    expect(root.querySelector(".bean-work-said strong")!.textContent).toBe("Split");
     await poll();
     expect(root.querySelector(".bean-work-leg")!.textContent).toBe(shown);
     act(() => nodes()[2]!.click());

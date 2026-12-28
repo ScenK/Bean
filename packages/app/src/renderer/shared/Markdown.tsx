@@ -74,6 +74,16 @@ export function renderMarkdown(text: string): string {
   return DOMPurify.sanitize(md.parse(text, { async: false }), PURIFY);
 }
 
+/** The words of a Markdown text on one line, for a preview. */
+export function plainText(text: string): string {
+  const html = renderMarkdown(text).replace(/<br>/g, " ");
+  return (new DOMParser().parseFromString(html, "text/html").body.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+export function PlainText({ text }: { text: string }) {
+  return <>{useMemo(() => plainText(text), [text])}</>;
+}
+
 export function Markdown({ text, onToggleTask }: { text: string; onToggleTask?: (index: number) => void }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
   const handleClick = (e: MouseEvent): void => {

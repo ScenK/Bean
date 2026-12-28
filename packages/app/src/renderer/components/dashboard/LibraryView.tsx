@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { WorkRow } from "@bean/core";
+import { PlainText } from "../../shared/Markdown.js";
 import { spineAt } from "../../shared/marks.js";
 import { cardImage, cardLine, emptyText, hiddenText, KINDS, type LibraryFilter } from "./library.js";
 import type { Desk } from "./use-desk.js";
@@ -38,7 +39,7 @@ function CardThumb({ work }: { work: WorkRow }) {
   }, [file]);
   return (
     <span ref={box} class="bean-desk-thumb" aria-hidden="true">
-      {src ? <img src={src} alt="" /> : work.video ? <span class="bean-library-video">▶ Video</span> : <span class="bean-desk-sheet">{work.summary ?? "No summary"}</span>}
+      {src ? <img src={src} alt="" /> : work.video ? <span class="bean-library-video">▶ Video</span> : <span class="bean-desk-sheet">{work.summary ? <PlainText text={work.summary} /> : "No summary"}</span>}
     </span>
   );
 }
