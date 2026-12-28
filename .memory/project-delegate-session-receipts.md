@@ -19,7 +19,7 @@ Receipts (terminal states only — copying mid-run would put two writers on one 
   never in loopback text or the memory transcript.
 - **Discord/Teams** finished card: `Resume (<project name>)` + the command. **Never a path**
   (shared channel) — an unregistered project falls back to the folder basename.
-- **Routines**: Dashboard only. Each `step_attempts` row keeps its session id and the Dashboard
+- **Routines**: the History tab only. Each `step_attempts` row keeps its session id and the tab
   builds the resume command from it (host `host.ts`). The digest carries **no** session/step
   footer — it goes to chatops, notes and notifications, where nobody resumes a session. Don't
   put one back.

@@ -2,7 +2,7 @@ import {
   advancePlan, approveCheckpoint, continueExpiredPlan, isPlanContinuable, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
   type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
-  type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
+  type PlanInvalidation, type PlanProgress, type PlanRefusal, type PlanState, type PlanStep, type PlanStepStatus, type Routine,
 } from "@bean/core";
 import { canonicalPath, type LiveEvent, type LiveOwner, type LiveResumeResult, type LiveSendResult, type LiveStartResult } from "./live-tasks.js";
 import type { ClientId } from "./shell-ops.js";
@@ -10,7 +10,7 @@ import type { ClientId } from "./shell-ops.js";
 // The interactive plan executor (#1455, epic #1449): one confirmed plan per desktop task chat (mount),
 // run host-side over the chat's live pool (live-tasks.ts) and runShellCommand, so neither the renderer
 // nor a remote shell can skip a gate, a checkpoint or the Home refusal. The grant (core plan-grant.ts)
-// is the authority and lives in memory only — a restart drops it, nothing resumes on its own. Every
+// is the authority and lives in memory only — a restart drops it (its progress is kept, #1793), nothing resumes on its own. Every
 // await is followed by a generation check: a pause, Stop or release in between makes the result stale.
 // Its notices ride the mount's `plan` push only — never `deps.notification` / owner DMs.
 
@@ -23,7 +23,7 @@ const COMMAND_TAIL = 4000;
 /** Longest wait between idle checks: a timer sleeps with the laptop, so the wall clock is re-read. */
 const IDLE_CHECK_MS = 60_000;
 
-export type PlanStepStatus = "pending" | "running" | "waiting" | "passed" | "failed" | "skipped";
+export type { PlanStepStatus };
 /** The `plan` push (mount-tagged). `cause` = who moved it last: the shell notifies only on `done` or a
  * `system` pause/failure — never for the user's own Pause or Stop. */
 export interface PlanStateEvent {
@@ -95,6 +95,8 @@ export interface PlanTasksDeps {
   scratchPath?: string;
   /** Why nothing new may start now (a core update's latch), checked before every dispatch. */
   refuseStart?: () => string | undefined;
+  /** Saves how far the plan got on its chat's work (#1793), before each push: the grant itself is never saved. */
+  record?: (thread: string, progress: PlanProgress, projectPath: string) => void;
   push: (mountId: string, event: PlanStateEvent) => void;
   newId: () => string;
   now?: () => number;
@@ -143,6 +145,8 @@ interface Entry {
   /** The command step that settled since the last push (PlanStateEvent.command). */
   settledCommand?: PlanStateEvent["command"];
   noteError?: string;
+  /** The last step it was at (0-based): the grant forgets it once it is done. */
+  at: number;
   /** The next idle check, while the plan waits on the user. */
   idleTimer?: NodeJS.Timeout;
   cause: "user" | "system";
@@ -170,23 +174,38 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   const now = deps.now ?? Date.now;
   const entries = new Map<string, Entry>();
 
+  /** Saves where the plan is (#1793) and returns its steps as the push shows them. */
+  const save = (e: Entry): PlanStateEvent["steps"] => {
+    const g = e.grant;
+    const ended = isPlanEnded(g);
+    const status = (s: PlanStep): PlanStepStatus => {
+      if (!ended && s.id === g.current && g.state === "running") return "running";
+      if (!ended && s.id === g.current && g.state === "checkpoint") return "waiting";
+      const cut = s.id === g.current && g.state === "interrupted" && !g.unstarted;
+      return e.statuses.get(s.id) ?? (cut ? "interrupted" : "pending");
+    };
+    const steps = g.plan.steps.map((s) => ({ id: s.id, status: status(s), rounds: Object.hasOwn(g.settled, s.id) ? g.settled[s.id]! : 0 }));
+    if (g.current !== null) e.at = g.plan.steps.findIndex((s) => s.id === g.current);
+    deps.record?.(e.thread, {
+      planId: g.id, steps: g.plan.steps.map((s) => ({ id: s.id, who: s.kind === "command" ? "command" : s.cli })),
+      statuses: steps.map((s) => s.status), rounds: steps.map((s) => s.rounds), current: e.at, state: g.state, ...(g.expired ? { expired: true as const } : {}),
+    }, g.projectPath);
+    return steps;
+  };
+
   const emit = (k: string, e: Entry): void => {
     watchIdle(k, e);
     const g = e.grant;
     const index = g.current === null ? -1 : g.plan.steps.findIndex((s) => s.id === g.current);
     const ended = isPlanEnded(g);
-    const status = (s: PlanStep): PlanStepStatus => {
-      if (!ended && s.id === g.current && g.state === "running") return "running";
-      if (!ended && s.id === g.current && g.state === "checkpoint") return "waiting";
-      return e.statuses.get(s.id) ?? "pending";
-    };
+    const steps = save(e);
     const reason = g.reason ?? e.noteError;
     const command = e.settledCommand;
     e.settledCommand = undefined;
     deps.push(k, {
       mountId: k, planId: g.id, generation: g.generation, state: g.state,
       stepIndex: ended || index < 0 ? null : index,
-      steps: g.plan.steps.map((s) => ({ id: s.id, status: status(s), rounds: Object.hasOwn(g.settled, s.id) ? g.settled[s.id]! : 0 })),
+      steps,
       ...(e.active ? { active: e.active } : {}),
       ...(e.note ? { note: e.note } : {}),
       ...(command ? { command } : {}),
@@ -495,6 +514,17 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     return { thread };
   };
 
+  const release = (k: string): void => {
+    cancelAdmission(k);
+    const e = entries.get(k);
+    if (!e) return;
+    invalidate(k, e, "release", "system", "The chat closed.");
+    e.cmd?.abort();
+    e.think.abort();
+    if (e.active?.kind === "note") save(e); // all its steps ran, but its last push still waited for the note
+    entries.delete(k);
+  };
+
   return {
     /** A confirmed PlanCard: validated again here (the renderer's copy is untrusted), refused in Home. */
     async start(k: string, raw: unknown): Promise<{ planId: string } | { error: string }> {
@@ -506,7 +536,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const grant = createPlanGrant(plan, { id: deps.newId(), projectPath: plan.projectPath, actorId: DESKTOP_ACTOR, scopeKey: k }, now());
       const e: Entry = {
         grant, thread: a.thread, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
-        sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user",
+        sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user", at: 0,
       };
       entries.set(k, e);
       emit(k, e);
@@ -712,15 +742,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     },
 
     /** The chat was released (closed, evicted, its shell's grace ran out): the plan ends with it. */
-    release(k: string): void {
-      cancelAdmission(k);
-      const e = entries.get(k);
-      if (!e) return;
-      invalidate(k, e, "release", "system", "The chat closed.");
-      e.cmd?.abort();
-      e.think.abort();
-      entries.delete(k);
-    },
+    release,
+
+    /** Bean quits: called before its child processes are killed, or a killed command's exit code would go on record as a failed step. */
+    releaseAll(): void { for (const k of [...entries.keys()]) release(k); },
 
     /** Deliberating, running a command, or writing the note — counts as work for a remote takeover. */
     isWorking,

@@ -229,7 +229,7 @@ Members share the step's scratch folder (per run, or per todo for watch/parallel
 read-only; nothing stops two members writing the same file. Children multiply: up to 16 at once
 (`maxParallel` 4 todos × a 4-wide group). The chat builder (`cleanEdges`) drops `alongside` — groups
 are editor/JSON-only.
-Dashboard (#419): a step's status is its **latest attempt** — `splitSteps` needs you only when the
+History tab (#419): a step's status is its **latest attempt** — `splitSteps` needs you only when the
 run isn't `ok` and no later record of the same id (same todo) passed. `executedPath(run, steps)`
 brackets a group: `[lint ✓ | test ✗ | review ✓]`. Editor diagram: forks/joins meet a bar above/below
 the members.
@@ -260,7 +260,7 @@ the save validator and the editor's inline per-step warnings share them, so a re
 that breaks an edge is flagged before save with the save-time wording. Picking a goto runs
 `withStepIds` first (edges need ids). The builder brief may emit `gate`/`next`/`command`/`cli`;
 `parseBrief` drops a bad edge, never the step. The avatar bubble shows `round N/cap` for a
-looping gate. Dashboard side: see [project-dashboard-panel](project-dashboard-panel.md).
+looping gate. How a run reads: see [convention-sprout-run-history](convention-sprout-run-history.md).
 
 
 **Example flows (#261).** No fixed template: `@bean/core/routine-examples` (node-free) holds a

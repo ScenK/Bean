@@ -274,7 +274,7 @@ button, input, textarea, select, a {
   background: color-mix(in oklch, var(--bean-group-color) 22%, transparent);
 }
 /* Home (#960): pinned above the list, never folds; no star, rename, group or delete. */
-/* A hero card wearing the Dashboard's orb (.bean-dash-orb): a warm wash lit from the orb's corner. */
+/* A hero card wearing the Signals header's orb (.bean-dash-orb): a warm wash lit from the orb's corner. */
 .bean-chat-sidebar-home {
   flex: none;
   display: flex;
@@ -3415,13 +3415,7 @@ div.bean-routines-step-row { cursor: default; }
 .bean-routines-history-entry--needs-attention .bean-routines-history-status { color: var(--bean-accent-text); }
 .bean-routines-history-entry--failed .bean-routines-history-dot { background: var(--bean-error); }
 .bean-routines-history-entry--failed .bean-routines-history-status { color: var(--bean-error); }
-.bean-routines-history-time { background: none; border: 0; padding: 0; font: inherit; color: var(--bean-text); }
-button.bean-routines-history-time { cursor: pointer; }
-button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-decoration: underline; }
-.bean-routines-history .bean-routines-history-digest {
-  margin: 0 0 10px 21px; padding: 10px 12px; border-radius: 10px; background: var(--bean-surface-2);
-  font: 12px/1.5 ui-monospace, monospace; color: var(--bean-text);
-}
+.bean-routines-history-run { display: flex; flex-direction: column; gap: 12px; margin: 0 0 14px 21px; }
 
 /* Settings tab (handoff ticket 5, D5): label 150px | control + dim note, rows divided by the border. */
 .bean-routines-settings { display: flex; flex-direction: column; }
@@ -3537,17 +3531,6 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-delete { align-self: flex-start; margin-top: -6px; }
 
 .bean-routines-history-entry { font-size: 12px; color: var(--bean-text-dim); }
-.bean-routines-history-digest {
-  white-space: pre-wrap;
-  word-break: break-word;
-  font: 11.5px ui-monospace, monospace;
-  color: var(--bean-text);
-  background: var(--bean-surface);
-  border: 1px solid var(--bean-border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  margin-top: 6px;
-}
 
 /* Chat image attachments: bubble thumbnails + composer pending-image chips */
 /* A button, not a bare img — the thumbnail opens the preview, so it must be tabbable and
@@ -3859,14 +3842,14 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 
 /* Keyboard focus must stay visible: a few inputs clear the UA outline for the wrapper look.
    Last rule in the file so it wins the specificity tie with those `outline: none` blocks. */
-:where(button, a, input[type="checkbox"], [tabindex]):focus-visible {
+:where(button, a, input:is([type="checkbox"], [type="radio"]), [tabindex]):focus-visible {
   outline: 2px solid var(--bean-accent-text);
   outline-offset: 2px;
 }
 
 /* Text fields get a soft glow instead of the hard ring. Wrapped fields (composer, search,
    sentence box) glow on the wrapper; the bare input inside stays clean. */
-:where(input:not([type="checkbox"]), textarea, select):focus-visible { outline: none; }
+:where(input:not([type="checkbox"], [type="radio"]), textarea, select):focus-visible { outline: none; }
 :where(.bean-input--boxed, .bean-card-prompt, .bean-routines-watch-command, .bean-routines-watch-url,
   .bean-routines-chip-select, .bean-skills-search, .bean-chat-input-shell, .bean-rb-describe,
   .bean-routines-todo-add) {
@@ -3888,22 +3871,13 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
     0 6px 20px -12px oklch(0.4 0.05 50 / 0.35);
 }
 
-/* --- Dashboard (4a "night-shift ledger"): rail of runs + one time spine ---------------- */
-.bean-dash-row-sub {
-  font: 11px ui-monospace, monospace;
-  color: var(--bean-text-dim);
-  margin-top: 3px;
-}
-.bean-skills-row--selected .bean-dash-row-sub { color: var(--bean-accent-ink); }
+/* --- A run in a sprout's History, and the header, badge and link the Signals view shares ---------- */
 .bean-dash-dot {
   flex: none;
   width: 9px;
   height: 9px;
   border-radius: 50%;
 }
-.bean-dash-dot--ok { background: var(--bean-orb-check-ink); }
-.bean-dash-dot--failed { background: var(--bean-error); }
-.bean-skills-row--selected .bean-dash-dot { box-shadow: 0 0 0 1.5px var(--bean-accent-ink); }
 .bean-dash-row-badge {
   flex: none;
   font: 700 11px ui-monospace, monospace;
@@ -3918,31 +3892,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   color: var(--bean-accent-text);
   background: var(--bean-accent-ink);
 }
-.bean-dash-row-unread {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--bean-accent-text);
-}
-.bean-skills-row--selected .bean-dash-row-unread { background: var(--bean-accent-ink); }
 
-.bean-dash-health {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 10px 6px;
-  border-top: 1px solid var(--bean-border);
-}
-.bean-dash-health-bars { display: flex; gap: 3px; }
-.bean-dash-health-bar {
-  flex: 1;
-  height: 16px;
-  border-radius: 2px;
-}
-.bean-dash-health-bar--ok { background: var(--bean-orb-check-ink); }
-.bean-dash-health-bar--failed { background: var(--bean-error); }
-.bean-dash-health-text { font-size: 12px; line-height: 1.5; color: var(--bean-text-dim); }
 .bean-dash-link {
   align-self: flex-start;
   font: 600 12.5px sans-serif;
@@ -3977,83 +3927,12 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   color: var(--bean-text);
 }
 .bean-dash-header-sub { font-size: 13px; color: var(--bean-text-dim); margin-top: 2px; }
-.bean-dash-accent { color: var(--bean-accent-text); }
 
-/* Each row is its own grid so a run section can be built as a list of rows; the rail
-   column's line fills its row, which is what keeps the spine continuous. */
-.bean-dash-spine { display: flex; flex-direction: column; }
-.bean-dash-spine-row { display: grid; grid-template-columns: 76px 18px 1fr; }
-.bean-dash-time {
-  font: 600 12px/1.4 ui-monospace, monospace;
-  color: var(--bean-text-dim);
-  text-align: right;
-  padding: 16px 14px 0 0;
-}
-.bean-dash-time--call { color: var(--bean-accent-text); font-weight: 700; }
-.bean-dash-time--end { color: var(--bean-text); }
-.bean-dash-time--run {
-  color: var(--bean-text);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding-top: 20px;
-}
-.bean-dash-rail { display: flex; flex-direction: column; align-items: center; }
-.bean-dash-node {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-top: 19px;
-  border-radius: 50%;
-  background: var(--bean-control-border);
-}
-.bean-dash-node--call {
-  width: 11px;
-  height: 11px;
-  background: var(--bean-accent);
-  box-shadow: 0 0 0 4px color-mix(in oklch, var(--bean-accent) 18%, transparent);
-}
-.bean-dash-node--end { background: var(--bean-text); }
-.bean-dash-node--run {
-  width: 11px;
-  height: 11px;
-  border-radius: 3px;
-  background: var(--bean-surface);
-  border: 2px solid var(--bean-control-border);
-  margin-top: 22px;
-}
-.bean-dash-line { flex: 1; width: 1px; background: var(--bean-border); }
-/* The spine ends at the last node — no line dangling below it. */
-.bean-dash-spine > .bean-dash-spine-row:last-child .bean-dash-line { background: none; }
-.bean-dash-body { padding: 12px 0 14px 16px; min-width: 0; }
 
-.bean-dash-run-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-  padding-top: 12px;
-  border-top: 1px solid var(--bean-border);
-}
-.bean-dash-spine-row:first-child .bean-dash-run-head { margin-top: 0; padding-top: 0; border-top: none; }
+.bean-dash-run-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; }
 /* A quiet run's one-line reason, on its own line under the head. */
 .bean-dash-quiet { flex-basis: 100%; }
-.bean-dash-run-time {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--bean-text);
-}
 
-.bean-dash-plain {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 13.5px;
-  color: var(--bean-text);
-}
 .bean-dash-meta { font: 600 11px ui-monospace, monospace; color: var(--bean-text-dim); }
 
 .bean-dash-resolved {
@@ -4129,13 +4008,6 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 }
 .bean-dash-card-actions { display: flex; align-items: center; gap: 8px; }
 
-.bean-dash-here { display: flex; align-items: center; gap: 12px; }
-.bean-dash-here-text {
-  font: 700 12px ui-monospace, monospace;
-  letter-spacing: 0.14em;
-  color: var(--bean-text);
-}
-.bean-dash-here-line { flex: 1; height: 1px; background: var(--bean-border); }
 
 .bean-dash-digest {
   border: 1px solid var(--bean-border);
@@ -4152,9 +4024,8 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   border: none;
   cursor: pointer;
 }
-.bean-dash-digest-row { display: flex; align-items: center; gap: 12px; }
+.bean-dash-digest-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
 .bean-dash-digest-row .bean-btn { flex: none; }
-.bean-dash-footer { font-size: 12.5px; color: var(--bean-text-dim); }
 /* .bean-md sets no font-size, so a digest would inherit the window's 16px while its own
    headings are 13.5px — headings rendering SMALLER than the prose under them. The body sets
    its own size and gives headings a quiet small-caps treatment instead. */
@@ -4180,9 +4051,6 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-dash-digest-body .bean-md > :first-child { margin-top: 0; }
 .bean-dash-notice { font-size: 12.5px; color: var(--bean-error); }
 .bean-dash-notice--ok { color: var(--bean-orb-check-ink); }
-/* Rail hierarchy: routine header, day subheader, then its runs. Indent is the only thing
-   carrying the nesting — the headers reuse the Notes panel's group chrome. */
-.bean-dash-row--nested { margin-left: 14px; }
 
 /* --- Watch triggers + describe-it builder (#173, mockup v2 §2) ------------------------------ */
 /* Unselected only: a selected build/review row takes the normal accent fill, so its ink stays legible. */
@@ -4505,9 +4373,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-flow-group-label { stroke-width: 6px; }
 .bean-flow-cap--stop { color: var(--bean-error); }
 
-/* Dashboard: executed path, needs-attention tone, per-attempt output. */
-.bean-dash-dot--needs-attention,
-.bean-dash-health-bar--needs-attention { background: var(--bean-accent-text); }
+/* A run: executed path, needs-attention tone, per-attempt output. */
 .bean-dash-path { flex-basis: 100%; font: 500 11.5px ui-monospace, monospace; color: var(--bean-text-dim); overflow-wrap: anywhere; }
 .bean-dash-card--attention { border-color: var(--bean-accent-text); }
 .bean-dash-attempt { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--bean-border); }
@@ -4688,8 +4554,10 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-chat-window .bean-status-action:hover:not(:disabled) { text-decoration: underline; }
 .bean-chat-window .bean-status-action:disabled { color: var(--bean-text-dim); cursor: default; }
 
-/* Dashboard Remembered section (#860): the daily memory digest's rows by day, with Forget. */
-.bean-dash-dot--remembered { background: var(--bean-text-dim); }
+/* Persona's Recent view (#860, #1796): the daily memory digest's rows by day, with Forget. */
+.bean-persona-views { align-self: flex-start; flex: none; }
+.bean-persona-day { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.bean-persona-day > h2 { margin: 0; font-size: 15px; color: var(--bean-text); }
 .bean-dash-remembered-group { display: flex; flex-direction: column; gap: 2px; }
 .bean-dash-remembered-row {
   display: flex;
@@ -4701,9 +4569,11 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-dash-remembered-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bean-dash-remembered-text { font-size: 13.5px; line-height: 1.5; color: var(--bean-text); overflow-wrap: anywhere; }
 .bean-dash-remembered-row .bean-dash-meta { overflow-wrap: anywhere; }
-.bean-dash-footer .bean-dash-link { margin-left: 8px; }
 
-/* Dashboard Signals pane (#1670); its rows and notes are the Sprouts editor's coordination ones. */
+/* The Sprouts window's Signals view (#1670, #1796); its rows and notes are the editor's coordination ones. */
+.bean-routines-signals .bean-skills-row-name { font-size: 12.5px; }
+.bean-routines-signals.bean-skills-row--selected { color: var(--bean-text); background: var(--bean-surface-2); outline: 1px solid var(--bean-border); }
+.bean-routines-signals.bean-skills-row--selected .bean-skills-row-name { color: var(--bean-text); }
 .bean-dash-dot--signals { background: var(--bean-text-dim); }
 .bean-dash-signals, .bean-dash-signals-section { display: flex; flex-direction: column; }
 .bean-dash-signals { gap: 18px; outline: none; }
@@ -4896,7 +4766,6 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 }
 .bean-desk-views, .bean-desk-projects { display: flex; flex-direction: column; gap: 2px; }
 .bean-desk-rail-label { font-size: 12px; font-weight: 600; color: var(--bean-text-dim); margin: 22px 10px 4px; }
-.bean-desk-rail-note { padding: 4px 10px; }
 .bean-desk-nav {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; border: 0; background: none;
   padding: 7px 10px; border-radius: 8px; font: 14px/1.5 system-ui, sans-serif; color: var(--bean-text); cursor: pointer;
@@ -4911,11 +4780,6 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-desk-checks-link { border: 0; background: none; padding: 0; text-align: left; font: 12px/1.5 system-ui, sans-serif; color: var(--bean-text-dim); cursor: pointer; overflow-wrap: anywhere; }
 .bean-desk-checks-link:hover { text-decoration: underline; }
 .bean-desk-checks-link--bad { color: var(--bean-error); }
-/* Runs: today's panel. Its list toggle sits in this view's own strip, clear of the rail. */
-.bean-desk-runs { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-top: 32px; }
-.bean-desk-runs[hidden] { display: none; }
-.bean-desk-runs .bean-list-fold-toggle { left: 8px; }
-.bean-desk-runs .bean-skills:not(.bean-skills--folded) > .bean-list-fold-toggle { left: max(8px, calc(33.33% - 20px)); }
 
 .bean-desk { position: relative; min-width: 0; min-height: 0; margin-top: 32px; padding: 0 36px 60px; overflow-y: auto; font-size: 14px; line-height: 1.5; }
 .bean-desk-wrap { max-width: 1040px; margin: 0 auto; }
@@ -5026,6 +4890,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-work-more.bean-chip-menu-trigger { flex: none; border-color: var(--bean-control-border); border-radius: 9px; }
 .bean-work-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .bean-work-inline input { flex: 1; min-width: 180px; font: 14px/1.5 system-ui, sans-serif; color: var(--bean-text); border-color: var(--bean-control-border); }
+.bean-work-pick { flex-basis: 100%; display: flex; flex-direction: column; max-height: 260px; overflow-y: auto; }
 .bean-work-hero { display: grid; grid-template-columns: minmax(0, 1fr) 296px; gap: 24px; margin-top: 20px; align-items: start; }
 .bean-work-result { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .bean-work-media { display: block; box-sizing: border-box; width: 100%; border-radius: 10px; border: 1px solid var(--bean-border); }
@@ -5047,6 +4912,18 @@ video.bean-work-media { background: #000; max-height: 80vh; }
 .bean-work-questions { margin: 0; padding-left: 20px; max-width: 70ch; font-size: 15px; line-height: 1.65; }
 .bean-work-questions > li + li { margin-top: 12px; }
 .bean-work-questions ul { padding-left: 18px; }
+.bean-work-answers { display: flex; flex-direction: column; gap: 18px; max-width: 70ch; }
+.bean-work-answers fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.bean-work-answers legend { padding: 0; margin-bottom: 4px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.bean-work-option { display: flex; align-items: baseline; gap: 9px; padding: 4px 0; cursor: pointer; }
+.bean-work-option input { flex: none; margin: 0; accent-color: var(--bean-accent-text); }
+.bean-work-option input:disabled { cursor: default; }
+.bean-work-option span { min-width: 0; overflow-wrap: anywhere; }
+.bean-work-option small { font-size: 12px; font-weight: 600; color: var(--bean-accent-text); }
+.bean-work-answers textarea { box-sizing: border-box; width: 100%; margin-top: 4px; resize: vertical; font: 13.5px/1.5 system-ui, sans-serif; color: var(--bean-text); border-color: var(--bean-control-border); }
+.bean-work-answers-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.bean-work-answers-foot .bean-btn--ghost { border-color: var(--bean-control-border); }
+.bean-work-answers-foot p { width: 100%; font-weight: 600; }
 .bean-work-status { margin-top: 10px; font-weight: 600; }
 .bean-work-status:focus { outline: none; }
 .bean-work-panel > .bean-work-note { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bean-border); font-size: 12.5px; color: var(--bean-text-dim); }

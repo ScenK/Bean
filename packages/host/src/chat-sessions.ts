@@ -7,7 +7,7 @@ import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutOutcome, type SproutStarted } from "./chat.js";
+import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutOutcome, type SproutStarted, type SproutWork } from "./chat.js";
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
@@ -58,6 +58,8 @@ export interface ChatSessionsDeps {
     => Promise<TodoDispatchAnswer | { reason: string }>;
   /** A restored thread's sprout dispatches, the closed ones marked delivered (#921). */
   sproutOutcomes?: (thread: string) => SproutOutcome[];
+  /** What a finished dispatch's card opens. */
+  sproutWork?: (d: Dispatch) => SproutWork;
   /** Epoch ms, for the task grants' idle clock (tests). */
   now?: () => number;
   /** Gathers Home context for a task chat spun off it (#1328, `buildGatherContext`). Absent = refused. */
@@ -546,7 +548,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const started = sproutThreads.get(thread);
       const k = started !== undefined && mounts.holder(started) !== undefined ? started : deps.threads.holderOf(thread);
       if (k === undefined) return !deps.threads.exists(thread);
-      const event: SproutEvent = { mountId: k, jobId: d.id, status: d.status, text: dispatchContext(d) };
+      const event: SproutEvent = { mountId: k, jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) };
       deps.push(k, "sprout", event);
       return true;
     },

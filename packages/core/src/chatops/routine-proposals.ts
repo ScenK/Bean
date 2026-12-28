@@ -174,7 +174,7 @@ export function describeSinks(
   }
   if (r.sinks.note) out.push("Saved as a note");
   if (r.sinks.notify) out.push(ctx.noNotify ? "Desktop notification — not available on this core" : "Desktop notification");
-  return out.length > 0 ? out : ["Dashboard only (run history)"];
+  return out.length > 0 ? out : ["Sprouts only (run history)"];
 }
 
 /** Schedule pitfalls worth a heads-up on the card: a day-of-month step (e.g. every 3rd day) restarts on

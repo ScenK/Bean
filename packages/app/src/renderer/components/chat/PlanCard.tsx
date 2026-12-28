@@ -1,7 +1,7 @@
 import type { RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { PlanStep } from "@bean/core";
-import type { PlanStepStatus } from "@bean/host";
+import type { InteractivePlan, PlanProgress, PlanStep, PlanStepStatus } from "@bean/core";
+import { interruptedText, isPlanStateOver, restOfPlan } from "@bean/core/plan-progress";
 import { cardHead, cardStatus, type CardTone } from "./CardBubble.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import type { ChatItem } from "../../shared/chat-types.js";
@@ -18,6 +18,32 @@ export const planEnded = (it: PlanItem): boolean =>
 
 /** An expired plan its card can still pick up (#1643). */
 export const planOffered = (it: PlanItem): boolean => it.planId !== undefined && it.run?.continuable === true;
+
+/** The card with where its plan really ended (#1793): a chat that lost the plan (a restart) saved an older state. */
+export function withProgress(it: PlanItem, p: PlanProgress | undefined): PlanItem {
+  if (!p || it.planId !== undefined || it.ranAs !== p.planId || !isPlanStateOver(p.state)) return it;
+  const { active: _a, continuable: _c, reason, ...run } = it.run ?? { generation: 0, cause: "system" as const };
+  const why = p.state === "interrupted" && !p.expired ? interruptedText(p) : reason;
+  return { ...it, state: "started", run: {
+    ...run, state: p.state, stepIndex: null, steps: p.steps.map((s, i) => ({ id: s.id, status: p.statuses[i] ?? "pending", rounds: p.rounds[i] ?? 0 })),
+    ...(p.expired ? { expired: { stepIndex: p.current } } : {}), ...(why !== undefined ? { reason: why } : {}),
+  } };
+}
+
+/** A new plan that goes on from an interrupted one (#1793). `label` = its button, `note` = what to know first. */
+export interface PlanAgain { plan: InteractivePlan; label: string; note: string }
+
+/** What `it` offers: only the chat's last plan, once it was cut off, and not when its card can still be picked up as it is. */
+export function planAgain(it: PlanItem, items: readonly ChatItem[], p: PlanProgress | undefined): PlanAgain | undefined {
+  if (!p || (it.planId ?? it.ranAs) !== p.planId || (p.state !== "interrupted" && p.state !== "failed") || planOffered(it) || !it.plan.steps[p.current]) return undefined;
+  const at = items.findIndex((x) => x.id === it.id);
+  if (items.some((x, i) => i > at && x.kind === "plan" && x.state !== "cancelled" && x.state !== "expired")) return undefined;
+  const { plan, why } = restOfPlan(it.plan, p.current);
+  const step = `step ${p.current + 1}`;
+  // A step that only waited for approval never ran.
+  const partly = p.statuses[p.current] === "pending" ? undefined : `S${step.slice(1)} may already have done some of this.`;
+  return { plan, label: why ? "Run the whole plan again" : `Continue from ${step}`, note: [why, partly].filter(Boolean).join(" ") };
+}
 
 /** The plan's card state as a dot and a word (null while it still waits on Start). */
 export function planCardState(it: PlanItem): [string, CardTone] | null {
@@ -48,7 +74,7 @@ export function failLine(step: PlanStep, steps: readonly PlanStep[]): string | u
 }
 
 const STATUS_WORD: Record<PlanStepStatus, string> = {
-  pending: "", running: "running", waiting: "waiting for you", passed: "done", failed: "failed", skipped: "skipped",
+  pending: "", running: "running", waiting: "waiting for you", passed: "done", failed: "failed", skipped: "skipped", interrupted: "interrupted",
 };
 
 /** One step's live word: `round 2/3` while a loop re-runs it. */
@@ -63,13 +89,16 @@ export function stepWord(step: PlanStep, s: { status: PlanStepStatus; rounds: nu
 /** Bean's propose_plan (#1456): a compact numbered checklist — never StepFlow — that updates in place
  * while the host runs it. Edits go through a reply to Bean (a new card), so there is no inline editor.
  * Commands show in full, verbatim: they run exactly as shown. */
-export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart, onCancel, onContinue, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
+export function PlanCard({ item, projectName, canOpenNote, canGraduate, again, onAgain, onStart, onCancel, onContinue, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
   item: PlanItem;
   projectName: string;
   /** The core lists notes, so the note receipt offers Open. */
   canOpenNote: boolean;
   /** The core runs `planGraduate`, so a finished plan offers Save as Sprout. */
   canGraduate: boolean;
+  /** It was cut off: a new card can go on from there. `onAgain` adds that card; nothing starts. */
+  again?: PlanAgain | undefined;
+  onAgain?: () => void;
   onStart: () => void;
   onCancel: () => void;
   /** Picks up an expired plan at the step that waited for approval; resolves once the core answered. */
@@ -123,6 +152,7 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart,
           </li>
         ) : null}
       </ol>
+      {item.state === "pending" && item.note ? <div class="bean-offer-ask" role="note">{item.note}</div> : null}
       {item.state === "pending" ? (
         <div class="bean-offer-ask" role="note">
           Live agents run with permissions bypassed and may edit the repo's scripts before a command runs. To change the plan, reply to Bean.
@@ -150,6 +180,12 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart,
             <button type="button" class="bean-btn" disabled={continuing}
               onClick={() => { setContinuing(true); void onContinue().finally(() => setContinuing(false)); }}>Continue from step {(run?.expired?.stepIndex ?? 0) + 1}…</button>
           </div>
+        </>
+      ) : null}
+      {again ? (
+        <>
+          {again.note ? <div class="bean-offer-ask" role="note">{again.note}</div> : null}
+          <div class="bean-card-actions"><button type="button" class="bean-btn" onClick={onAgain}>{again.label}</button></div>
         </>
       ) : null}
       {item.sprout ? (

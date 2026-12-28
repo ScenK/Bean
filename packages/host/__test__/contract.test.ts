@@ -109,8 +109,8 @@ describe("additive v9 handshake fields (#1531)", () => {
   });
 
   it("the actions that start or stop work (#1785) are checked field by field", () => {
-    for (const ok of [{ kind: "sendBack", entryId: "e", text: "x" }, { kind: "acceptAndTicket", entryId: "e", text: "x" }, { kind: "retry", entryId: "e" }, { kind: "runAnyway", entryId: "e" }, { kind: "stop", entryId: "e" }, { kind: "stop", entryId: "e", all: true }]) expect(workActionGuard(ok)).toBe(true);
-    for (const bad of [{ kind: "sendBack", entryId: "e" }, { kind: "sendBack", entryId: "e", text: "x", to: "dev" }, { kind: "sendBack", entryId: "e", text: "x".repeat(WORK_TEXT_MAX + 1) }, { kind: "retry" }, { kind: "stop", entryId: "e", all: "yes" }]) expect(workActionGuard(bad)).toBe(false);
+    for (const ok of [{ kind: "sendBack", entryId: "e", text: "x" }, { kind: "acceptAndTicket", entryId: "e", text: "x" }, { kind: "retry", entryId: "e" }, { kind: "runAnyway", entryId: "e" }, { kind: "stop", entryId: "e" }, { kind: "stop", entryId: "e", all: true }, { kind: "answer", entryId: "e", choices: [0, null], note: "x" }, { kind: "answer", entryId: "e", choices: [1] }, { kind: "combine", into: "w" }]) expect(workActionGuard(ok)).toBe(true);
+    for (const bad of [{ kind: "combine" }, { kind: "combine", into: "w", entryId: "e" }, { kind: "sendBack", entryId: "e" }, { kind: "sendBack", entryId: "e", text: "x", to: "dev" }, { kind: "sendBack", entryId: "e", text: "x".repeat(WORK_TEXT_MAX + 1) }, { kind: "retry" }, { kind: "stop", entryId: "e", all: "yes" }, { kind: "answer", entryId: "e" }, { kind: "answer", entryId: "e", choices: ["0"] }, { kind: "answer", entryId: "e", choices: [0.5] }, { kind: "answer", entryId: "e", choices: Array(11).fill(0) }, { kind: "answer", entryId: "e", choices: [0], note: "x".repeat(WORK_TEXT_MAX + 1) }]) expect(workActionGuard(bad)).toBe(false);
   });
 
   it("v10 (#1576): a v9 core is refused; chatBoundSince is advertised, never assumed of a legacy core", () => {

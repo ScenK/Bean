@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type Routine } from "@bean/core";
+import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type PlanProgress, type Routine } from "@bean/core";
 import { createPlanTasks, HOME_PLAN_REFUSED, PLAN_UNSAVED, type PlanStateEvent } from "../src/plan-tasks.js";
 import { buildDelta, buildHandoff, HOME_THREAD_ID, PLAN_IDLE_MS, PROMPT_BYTES, type CommandStepOutcome, type HandoffItem } from "@bean/core";
 import type { LiveOwner } from "../src/live-tasks.js";
@@ -67,6 +67,8 @@ function setup(opts: {
   const archiveNote = vi.fn(async () => opts.archive?.() ?? true);
   const createSprout = vi.fn(async (_r: Routine) => {});
   const pushes: PlanStateEvent[] = [];
+  /** What was saved, each with how many pushes had gone out by then. */
+  const saved: { thread: string; p: PlanProgress; pushed: number }[] = [];
   let holder: number | undefined = CLIENT;
   let ids = 0;
   const plans = createPlanTasks({
@@ -76,6 +78,7 @@ function setup(opts: {
     ...(opts.refuse ? { refuseStart: opts.refuse } : {}),
     enabledClis: opts.clis ?? (() => ["claude", "codex"]),
     projectAllowed: opts.allowed ?? (async (p) => p === P),
+    record: (thread, p) => { saved.push({ thread, p, pushed: pushes.length }); },
     push: (_k, e) => pushes.push(e),
     newId: () => `plan-${++ids}`,
   });
@@ -87,7 +90,7 @@ function setup(opts: {
     plans.observe({ type: "turn", sessionId: id, agent: s.agent, mountId: s.mountId, seq: 1, result, ...extra });
   };
   return {
-    plans, live, sessions, started, sent, commands, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout, pushes, finish,
+    plans, live, sessions, started, sent, commands, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout, pushes, saved, finish,
     last: (): PlanStateEvent => pushes.at(-1)!,
     drop: () => { holder = undefined; },
   };
@@ -1023,5 +1026,67 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     q.commands[0]!.result.resolve({ exitCode: 1, output: "" });
     await flush();
     expect(await q.plans.control(K, "plan-1", "oneMore", q.last().generation, "")).toEqual({ error: expect.any(String) });
+  });
+});
+
+describe("a plan's saved progress (#1793)", () => {
+  it("is written before each push, keeps the last step, and holds nothing that could run", async () => {
+    const t = setup({ decisions: [{ decision: "next", transitionId: "review:pass" }] });
+    await t.plans.start(K, multiHop);
+    await flush();
+    t.finish("s1", "SECRET OUTPUT");
+    await flush();
+    t.commands[0]!.result.resolve({ exitCode: 1, output: "1 failing" });
+    await flush();
+    expect(t.saved.at(-1)!.p).toMatchObject({ current: 0, state: "running", statuses: ["running", "failed", "pending"], rounds: [1, 1, 0] }); // in the loop
+    t.finish("s1", "v2");
+    await flush();
+    t.commands[1]!.result.resolve({ exitCode: 0, output: "ok" });
+    await flush();
+    t.finish("s2", "fine");
+    await flush();
+    expect(t.last().stepIndex).toBeNull();
+    expect(t.saved.map((x) => x.pushed)).toEqual(t.pushes.map((_, i) => i));
+    expect(t.saved.at(-1)).toMatchObject({ thread: TASK, p: { planId: "plan-1", state: "done", current: 2, statuses: ["passed", "passed", "passed"] } });
+    expect(t.saved[0]!.p.steps).toEqual([{ id: "impl", who: "claude" }, { id: "test", who: "command" }, { id: "review", who: "codex" }]);
+    for (const { p } of t.saved) {
+      expect(Object.keys(p).sort()).toEqual(["current", "planId", "rounds", "state", "statuses", "steps"]);
+      expect(JSON.stringify(p)).not.toMatch(/SECRET|implement the parser|pnpm test|\/dev\/bean|s1/);
+      expect(await setup().plans.start(K, p)).toHaveProperty("error"); // never a plan, let alone a grant
+    }
+  });
+
+  it("is finished when its chat closes while the note is being written", async () => {
+    const t = setup({ summarize: () => new Promise(() => {}) });
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "x" }], noteFinale: { title: "N" } });
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    t.plans.release(K);
+    expect(t.saved.at(-1)!.p).toMatchObject({ state: "done", current: 0, statuses: ["passed"] });
+  });
+
+  it("a quit cuts it off before its command is killed, whose exit code then changes nothing", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "x" }] });
+    t.plans.releaseAll();
+    t.commands[0]!.result.resolve({ exitCode: 137, output: "" });
+    await flush();
+    expect(t.commands[0]!.signal.aborted).toBe(true);
+    expect(t.saved.at(-1)!.p).toMatchObject({ state: "interrupted", statuses: ["interrupted"] });
+  });
+
+  it("says a step was cut off by a release, unless it only waited for approval", async () => {
+    const plan: InteractivePlan = { projectPath: P, steps: [{ kind: "command", id: "a", command: "x" }, { kind: "command", id: "b", command: "y", checkpoint: "push" }] };
+    const running = setup();
+    await running.plans.start(K, plan);
+    running.plans.release(K);
+    expect(running.saved.at(-1)!.p).toMatchObject({ state: "interrupted", current: 0, statuses: ["interrupted", "pending"] });
+    const waiting = setup();
+    await waiting.plans.start(K, plan);
+    waiting.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(waiting.saved.at(-1)!.p).toMatchObject({ state: "checkpoint", current: 1, statuses: ["passed", "waiting"] });
+    waiting.plans.release(K);
+    expect(waiting.saved.at(-1)!.p).toMatchObject({ state: "interrupted", current: 1, statuses: ["passed", "pending"] });
   });
 });

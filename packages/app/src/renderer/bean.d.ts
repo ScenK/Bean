@@ -79,8 +79,8 @@ declare global {
        * Finder, HTML and video in their default app, any other file in the configured editor, or
        * reveals it. Invalid or missing = ignored. `inEditor` = the editor for HTML and video too. */
       chatOpenPath(raw: string, mountId: string, inEditor?: boolean): void;
-      /** The same open for a local link in a Dashboard report; relative paths are ignored. */
-      dashboardOpenPath(raw: string): void;
+      /** The same open for a local link in a sprout report; relative paths are ignored. */
+      reportOpenPath(raw: string): void;
       /** Read-only preview for a clicked `file://` or path link in the chat (works on remote cores too). */
       chatPreviewFile(raw: string, mountId: string): Promise<import("../channels.js").ChatFilePreview>;
       onTerminalEvent(cb: (e: TerminalEvent) => void): void;
@@ -138,12 +138,13 @@ declare global {
       onChatShowHome(cb: () => void): void;
       /** Whether this (just opened) chat window should start on Home; consumed by the call. */
       getPendingChatHome(): Promise<boolean>;
-      /** Open the chat window on a Discord/Teams synced chat (a bot live session bubble's click). */
-      openChatSynced(surface: "discord" | "teams", conversationId: string): void;
+      /** Open the chat window on a Discord/Teams synced chat (a bot live session bubble's click), or on a saved
+       * `desktop` chat by its id (a work's Open chat). */
+      openChatSynced(surface: "discord" | "teams" | "desktop", conversationId: string): void;
       /** A synced chat is pending for this window: claim it with getPendingChatSynced. */
       onChatShowSynced(cb: () => void): void;
       /** The synced chat this (just opened) chat window should start on; consumed by the call. */
-      getPendingChatSynced(): Promise<{ surface: "discord" | "teams"; conversationId: string } | undefined>;
+      getPendingChatSynced(): Promise<{ surface: "discord" | "teams" | "desktop"; conversationId: string } | undefined>;
       runInChat(prompt: string, label: string, noteSlug?: string, here?: boolean): void;
       getPendingChatPrompt(): Promise<{ prompt: string; label: string; noteSlug?: string; here?: boolean } | undefined>;
       onChatPrompt(cb: (p: { prompt: string; label: string; noteSlug?: string; here?: boolean }) => void): void;

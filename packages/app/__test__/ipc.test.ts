@@ -1,7 +1,7 @@
 import { describe, expect, it, test, vi } from "vitest";
 import {
   buildThemeHandlers, buildChatopsHandlers, buildLaunchHandler, buildDroppedUrlStore, buildChatPromptStore,
-  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, buildTargetDelivery, openComponentPayload, notificationOpens, registerIpc, type RegisterDeps,
+  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, buildTargetDelivery, openComponentPayload, componentToOpen, notificationOpens, registerIpc, type RegisterDeps,
 } from "../src/ipc.js";
 import { IPC } from "../src/channels.js";
 import type { LaunchSpawnFn } from "@bean/core";
@@ -377,30 +377,30 @@ test("buildUpdateHandlers.check does not clean up when the new result has no ext
 // validated before main acts on them.
 describe("dashboard targets", () => {
   const at = "2026-10-23T06:00:00.000Z";
-  test("keeps only a non-empty routine and an ISO startedAt; an invalid date rejects the target", () => {
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: at, extra: "x" })).toEqual({ routine: "nightly", startedAt: at });
-    expect(parseDashboardTarget({ routine: "nightly" })).toEqual({ routine: "nightly" });
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: "yesterday" })).toBeUndefined();
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: "2026-13-45T99:99" })).toBeUndefined();
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: 0 })).toBeUndefined();
-    expect(parseDashboardTarget({ routine: "" })).toBeUndefined();
-    expect(parseDashboardTarget("nightly")).toBeUndefined();
-    expect(parseDashboardTarget(null)).toBeUndefined();
+  test("keeps only a work, or a run by its id or its start; an invalid part rejects the target", () => {
+    expect(parseDashboardTarget({ work: "w1", extra: "x" })).toEqual({ work: "w1" });
+    expect(parseDashboardTarget({ run: { runId: "r1", extra: "x" } })).toEqual({ run: { runId: "r1" } });
+    expect(parseDashboardTarget({ run: { routine: "nightly", startedAt: at, extra: "x" } })).toEqual({ run: { routine: "nightly", startedAt: at } });
+    for (const bad of [
+      { work: "" }, { work: 1 }, { run: null }, { run: "r1" }, { run: {} }, { run: { runId: "" } }, { run: { runId: 1, routine: "nightly", startedAt: at } },
+      { run: { routine: "nightly" } }, { run: { routine: "nightly", startedAt: "yesterday" } }, { run: { routine: "nightly", startedAt: "2026-13-45T99:99" } },
+      { run: { routine: "nightly", startedAt: 0 } }, { run: { routine: "", startedAt: at } }, { routine: "nightly", startedAt: at }, "nightly", null,
+    ]) expect(parseDashboardTarget(bad), JSON.stringify(bad)).toBeUndefined();
   });
 
   test("openComponent payload pairs by kind: URL for chat, target for dashboard, else dropped", () => {
     expect(openComponentPayload("chat", "https://x.test")).toBe("https://x.test");
     expect(openComponentPayload("chat", { routine: "r" })).toBeUndefined();
-    expect(openComponentPayload("dashboard", { routine: "r", startedAt: at })).toEqual({ routine: "r", startedAt: at });
+    expect(openComponentPayload("dashboard", { run: { runId: "r1" } })).toEqual({ run: { runId: "r1" } });
     expect(openComponentPayload("dashboard", "https://x.test")).toBeUndefined();
     expect(openComponentPayload("routines", "https://x.test")).toBeUndefined();
     expect(openComponentPayload("notes", { routine: "r" })).toBeUndefined();
   });
 
-  test("the Dashboard's Signals view and a sprout's prefilled write (#1668); one bad part rejects the target", () => {
-    expect(openComponentPayload("dashboard", { view: "signals", extra: 1 })).toEqual({ view: "signals" });
-    expect(openComponentPayload("dashboard", { view: "signals", signal: "ci.main" })).toEqual({ view: "signals", signal: "ci.main" });
-    expect(openComponentPayload("dashboard", { view: "signals", signal: "Not a key" })).toBeUndefined();
+  test("the Signals view of Sprouts and a sprout's prefilled write (#1668); one bad part rejects the target", () => {
+    expect(openComponentPayload("routines", { view: "signals", extra: 1 })).toEqual({ view: "signals" });
+    expect(openComponentPayload("routines", { view: "signals", signal: "ci.main" })).toEqual({ view: "signals", signal: "ci.main" });
+    expect(openComponentPayload("routines", { view: "signals", signal: "Not a key" })).toBeUndefined();
     const prefillWrite = { key: "ci.main", value: "red", sourceKind: "step", stepId: "s1" };
     const open = (v: unknown) => openComponentPayload("routines", v);
     expect(open({ routine: "r", extra: 1 })).toEqual({ routine: "r" });
@@ -412,21 +412,36 @@ describe("dashboard targets", () => {
     ]) expect(open(bad), JSON.stringify(bad)).toBeUndefined();
   });
 
+  test("the Dashboard's old signals target opens Sprouts, from a renderer and a notification (#1796)", () => {
+    const target = { view: "signals", signal: "ci.main" };
+    expect(componentToOpen("dashboard", target)).toEqual({ kind: "routines", target });
+    expect(notificationOpens({ open: "dashboard", target })).toEqual({ kind: "routines", target });
+    expect(componentToOpen("dashboard", { view: "signals", signal: "Not a key" })).toEqual({ kind: "dashboard" });
+    expect(componentToOpen("dashboard", { routine: "r" })).toEqual({ kind: "dashboard" });
+    expect(componentToOpen("dashboard", { work: "w1" })).toEqual({ kind: "dashboard", target: { work: "w1" } });
+    // A run to show in Sprouts (#1797): the same run key, and only a true `noWork`.
+    expect(componentToOpen("routines", { run: { runId: "r1", x: 1 }, noWork: true })).toEqual({ kind: "routines", target: { run: { runId: "r1" }, noWork: true } });
+    expect(componentToOpen("routines", { run: { runId: "r1" }, noWork: "yes" })).toEqual({ kind: "routines", target: { run: { runId: "r1" } } });
+    expect(componentToOpen("routines", { run: { runId: 1 }, routine: "r" })).toEqual({ kind: "routines" });
+    expect(componentToOpen("routines", target)).toEqual({ kind: "routines", target });
+  });
+
   test("a target waits for a fresh or loading window, once; a mounted one only gets the push", () => {
     const t = buildTargetDelivery();
     const signals = { view: "signals" as const, signal: "ci" };
     const sprout = { routine: "r", tab: "settings" as const };
-    t.deliver("dashboard", signals);
-    t.deliver("routines", sprout);
-    expect([t.takeDashboard(), t.takeDashboard()]).toEqual([signals, undefined]);
-    expect([t.takeSprouts(), t.takeSprouts()]).toEqual([sprout, undefined]);
+    const work = { work: "w1" };
+    t.deliver("dashboard", work);
+    t.deliver("routines", signals); // Sprouts isn't open yet
+    expect([t.takeDashboard(), t.takeDashboard()]).toEqual([work, undefined]);
+    expect([t.takeSprouts(), t.takeSprouts()]).toEqual([signals, undefined]);
     const push = vi.fn();
     t.deliver("routines", sprout, { loading: false, push });
     expect(push).toHaveBeenCalledExactlyOnceWith(IPC.sproutsTarget, sprout);
     expect(t.takeSprouts()).toBeUndefined();
-    t.deliver("dashboard", signals, { loading: true, push });
-    expect(push).toHaveBeenLastCalledWith(IPC.dashboardTarget, signals);
-    expect(t.takeDashboard()).toEqual(signals);
+    t.deliver("dashboard", work, { loading: true, push });
+    expect(push).toHaveBeenLastCalledWith(IPC.dashboardTarget, work);
+    expect(t.takeDashboard()).toEqual(work);
     push.mockClear();
     t.deliver("chat", "https://x.test", { loading: true, push });
     t.deliver("routines", undefined, { loading: true, push });
@@ -468,9 +483,9 @@ describe("dashboard targets", () => {
     expect(openComponentPayload("dashboard", { kind: "skill", skill: "deploy" })).toBeUndefined();
   });
 
-  test("a notification click opens the run, the Routines panel, or Chat", () => {
-    expect(notificationOpens({ open: "dashboard", target: { routine: "r", startedAt: at } })).toEqual({ kind: "dashboard", target: { routine: "r", startedAt: at } });
-    expect(notificationOpens({ open: "dashboard", target: { routine: 1 } })).toEqual({ kind: "dashboard" });
+  test("a notification click opens what its run did, the Routines panel, or Chat", () => {
+    expect(notificationOpens({ open: "dashboard", target: { run: { runId: "r1" } } })).toEqual({ kind: "dashboard", target: { run: { runId: "r1" } } });
+    expect(notificationOpens({ open: "dashboard", target: { run: { runId: 1 } } })).toEqual({ kind: "dashboard" });
     expect(notificationOpens({ open: "routines" })).toEqual({ kind: "routines" });
     expect(notificationOpens({ open: "home" })).toEqual({ kind: "chat", home: true }); // #961
     expect(notificationOpens(undefined)).toEqual({ kind: "chat" });

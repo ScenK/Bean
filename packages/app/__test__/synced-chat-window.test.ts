@@ -365,6 +365,41 @@ describe("ChatWindow synced chats", () => {
       expect(synced()).toBeNull();
     });
 
+    it("a work's Open chat opens a saved chat by its id, with no live mount (#1792)", async () => {
+      bean.chatThreadList!.mockResolvedValue([{ id: DESK, title: "Fix CI", updatedAt: now, agents: [], starred: false, groupName: null }]);
+      await mount();
+      bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK }));
+      await act(async () => { listeners.onChatShowSynced!(); });
+      await flush();
+      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+    });
+
+    it("looking at a chat marks its agent's answer as seen, and its header closes the work (#1792)", async () => {
+      const row = { id: "w1", title: "Fix CI", state: "waiting", ask: "read", entryId: "leg1", openChildren: [], createdAt: now, updatedAt: now, chat: { threadId: DESK, agent: "codex", startedAt: now } };
+      let visible: DocumentVisibilityState = "hidden";
+      vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visible);
+      bean.workGet = vi.fn(async () => ({ work: row, entries: [] }));
+      bean.workAct = vi.fn(async (_id: string, a: { kind: string }) => ({ ok: true, work: { ...row, state: a.kind === "done" ? "closed" : "moving", ask: undefined } }));
+      bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK }));
+      await mount();
+      // Through "none", so the window reads this core's handshake (it is kept module-wide).
+      bean.handshake = vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] }));
+      await act(async () => { listeners.onCoreStatus!({ kind: "none" }); });
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+      await flush();
+      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+      expect(bean.workAct).not.toHaveBeenCalled(); // the window is hidden: nobody looked
+      visible = "visible";
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await flush();
+      expect(bean.workAct.mock.calls).toEqual([["w1", { kind: "seen", entryId: "leg1" }]]);
+      const done = [...shownChat().querySelectorAll("button")].find((b) => b.textContent === "Done")!;
+      await act(async () => { done.click(); });
+      await flush();
+      expect(bean.workAct.mock.calls).toContainEqual(["w1", { kind: "done" }]);
+      vi.restoreAllMocks();
+    });
+
     it("#1589: while the bot still runs the session the desk steers and stops it there; once it lets go, Continue live", async () => {
       bean.syncedChatList!.mockResolvedValue([dm, { ...thread, live: true, boundDesktopId: DESK }]);
       bean.chatThreadList!.mockResolvedValue([{ id: DESK, title: "Fix CI", updatedAt: now, agents: [], starred: false, groupName: null, linkedTo: "Fix CI" }]);

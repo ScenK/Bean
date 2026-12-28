@@ -142,11 +142,11 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
   recordDestination(db, { surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", parentName: "Guild" });
   recordDestination(db, { surface: "teams", conversationId: "t1", kind: "channel", platformName: "Ops", parentName: "Team" });
   setAlias(db, { surface: "teams", conversationId: "t1" }, "Ops room", () => []);
-  // Persona (#858) and the Dashboard's Remembered day (#860): a memory with a context label, so
+  // Persona (#858) and its Recent view (#860): a memory with a context label, so
   // its muted re: line is measured.
   await appendMemories(db, [{ id: "mem1", text: "Only in staging", context: "deploy cluster", createdAt: new Date().toISOString() }]);
   // #1670: a sprout held on a pinned signal, a refused write and a handoff, for the
-  // Dashboard's Signals pane.
+  // Sprouts window's Signals view.
   const seeded = new Date();
   await writeFile(join(home.homeDir, ".bean", "routines", "deployer.json"), JSON.stringify({
     name: "deployer", group: "Ops", enabled: true, cron: "0 7 * * 1", steps: [{ kind: "chat", instruction: "ship it" }], sinks: {}, requires: [{ mode: "blockIf", key: "ci", is: "red" }],
@@ -220,13 +220,10 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `routines by group / ${theme}`).toEqual([]);
         }
-        // Resumed: the Dashboard scan below reads the sprout as held on its signal.
+        // Resumed: the Signals scan below reads the sprout as held on its signal.
         await win.getByRole("button", { name: "Resume group Ops" }).click();
         await win.getByRole("button", { name: "Resume now" }).click();
         await expect(win.getByRole("button", { name: "Pause group Ops" })).toBeVisible();
-        // Its waiting run, only now: a group's resume skips earlier slots, so the scheduler's next tick (30 s) drops them.
-        const slotAt = new Date().toISOString();
-        upsertHeldSlot(db, { routine: "deployer", cron: "0 7 * * 1", tz: Intl.DateTimeFormat().resolvedOptions().timeZone, slotAt, blockedSince: slotAt });
         await win.locator(".bean-routines-row", { hasText: "weekly" }).click();
         await win.locator(".bean-routines-step").nth(1).locator(".bean-routines-step-row").click();
         for (const theme of ["hearth", "graphite"]) {
@@ -254,22 +251,17 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
           await setTheme(win, theme);
           expect(await win.locator(".bean-routines-step-edit textarea").evaluate((t) => getComputedStyle(t).fontFamily), `prose field font / ${theme}`).not.toMatch(/mono/i);
         }
-      }
-      // #860: the Dashboard opens on a run; scan its Remembered day (the seeded memory) too.
-      if (kind === "dashboard") {
-        await win.getByRole("button", { name: "Runs", exact: true }).click();
-        await expect(win.locator(".bean-dash-title")).toContainText("weekly");
+        // #1797: History, open on a run a gate stopped.
+        await win.getByRole("tab", { name: "History" }).click();
+        await expect(win.locator(".bean-dash-card--attention")).toBeVisible();
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
-          expect(await win.evaluate(SCAN), `dashboard runs / ${theme}`).toEqual([]);
+          expect(await win.evaluate(SCAN), `routines history / ${theme}`).toEqual([]);
         }
-        await win.locator(".bean-dash-dot--remembered").first().click();
-        await expect(win.locator(".bean-dash-remembered-row")).toHaveCount(1);
-        for (const theme of ["hearth", "graphite"]) {
-          await setTheme(win, theme);
-          expect(await win.evaluate(SCAN), `dashboard remembered / ${theme}`).toEqual([]);
-        }
-        // #1670: the Signals pane, its folds open and an edit under way.
+        // #1670: the Signals view, its folds open and an edit under way.
+        // Its waiting run, only now: a group's resume skips earlier slots, so the scheduler's next tick (30 s) drops them.
+        const slotAt = new Date().toISOString();
+        upsertHeldSlot(db, { routine: "deployer", cron: "0 7 * * 1", tz: Intl.DateTimeFormat().resolvedOptions().timeZone, slotAt, blockedSince: slotAt });
         await win.locator("[data-signals-row]").click();
         const pane = win.locator(".bean-dash-signals");
         await expect(pane.getByRole("button", { name: "Run anyway" })).toBeVisible();
@@ -280,19 +272,27 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         await expect(pane.getByRole("button", { name: "Allow…" })).toBeVisible();
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
-          expect(await win.evaluate(SCAN), `dashboard signals / ${theme}`).toEqual([]);
+          expect(await win.evaluate(SCAN), `routines signals / ${theme}`).toEqual([]);
         }
         await pane.getByRole("button", { name: "Edit ci" }).click();
         await expect(pane.getByLabel("Value of ci")).toBeFocused();
         await pane.getByLabel("Value of ci").fill("not valid!");
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
-          expect(await win.evaluate(SCAN), `dashboard signals edit / ${theme}`).toEqual([]);
+          expect(await win.evaluate(SCAN), `routines signals edit / ${theme}`).toEqual([]);
+        }
+      }
+      // #860: Persona's Recent view, with the seeded memory.
+      if (kind === "persona") {
+        await win.getByRole("button", { name: "Recent", exact: true }).click();
+        await expect(win.locator(".bean-dash-remembered-row")).toHaveCount(1);
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `persona recent / ${theme}`).toEqual([]);
         }
       }
       // #1786: the Desk, its folded reports open and a filter on.
       if (kind === "dashboard") {
-        await win.getByRole("button", { name: /^Desk/ }).click();
         await expect(win.locator(".bean-desk-wait")).not.toHaveCount(0);
         await win.getByRole("button", { name: /reports to read/ }).click();
         for (const filter of ["All projects", "demo"]) {
@@ -303,6 +303,14 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
             expect(await win.evaluate(SCAN), `dashboard desk, ${filter} / ${theme}`).toEqual([]);
           }
         }
+        // #1791: a sprout's questions, one answered with something else.
+        await win.getByRole("button", { name: "Answer: Asked with a ticket" }).click();
+        await win.getByRole("radio", { name: "Something else" }).first().check();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard questions / ${theme}`).toEqual([]);
+        }
+        await win.getByRole("button", { name: "Back", exact: true }).click();
         // #1787: a work's page, with its comment form and a step of its path (#1788) open.
         await win.getByRole("button", { name: "Review: Accept me" }).click();
         await expect(win.locator("video.bean-work-media")).toBeVisible();

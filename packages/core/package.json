@@ -25,6 +25,10 @@
       "types": "./dist/routine-examples.d.ts",
       "default": "./dist/routine-examples.js"
     },
+    "./plan-progress": {
+      "types": "./dist/plan-progress.d.ts",
+      "default": "./dist/plan-progress.js"
+    },
     "./version": {
       "types": "./dist/version.d.ts",
       "default": "./dist/version.js"

@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDb, transaction } from "./db.js";
 import { closeTodoDispatches, openDispatch, type DispatchSurface } from "./dispatch-store.js";
 import type { WatchWork } from "./watch.js";
-import { cancelTodoLeg, interruptLegs, openLeg, queueTodoLeg, requeueTodoLeg, settleTodoLeg, startTodoLeg, todoRunReplaced, type LegRun } from "./work-store.js";
+import { cancelTodoLeg, interruptLegs, openLeg, queueTodoLeg, requeueTodoLeg, settleTodoLeg, startTodoLeg, todoRunReplaced, type LegRun, type TicketRef } from "./work-store.js";
 
 export type TodoStatus = "pending" | "running" | "done" | "failed";
 
@@ -61,9 +61,9 @@ export async function addTodo(
   return transaction(db, () => insertTodo(db, { routine, text, createdBy, project }, newId, now));
 }
 
-/** `addTodo` in the caller's transaction. `work` = the ticket it is about, `on` = the id of its work; neither = a work of its own. */
+/** `addTodo` in the caller's transaction. `work` = the ticket it is about, `on` = the id of its work (`ref` = its ticket there); neither = a work of its own. */
 export function insertTodo(
-  db: DatabaseSync, t: { routine: string; text: string; createdBy?: string; project?: string; work?: WatchWork; on?: string },
+  db: DatabaseSync, t: { routine: string; text: string; createdBy?: string; project?: string; work?: WatchWork; on?: string; ref?: TicketRef },
   newId: () => string = randomUUID, now: () => Date = () => new Date(),
 ): TodoItem {
   const text = t.text.trim();
@@ -76,7 +76,7 @@ export function insertTodo(
   };
   db.prepare("INSERT INTO todos (id, routine, text, status, created_at, ord, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
     .run(item.id, item.routine, item.text, item.status, item.createdAt, item.order, t.createdBy ?? null);
-  if (t.on !== undefined) openLeg(db, t.on, { routine: item.routine, todoId: item.id }, now);
+  if (t.on !== undefined) openLeg(db, t.on, { routine: item.routine, todoId: item.id, ref: t.ref ?? undefined }, now);
   else queueTodoLeg(db, item, t.project, now, t.work);
   return item;
 }

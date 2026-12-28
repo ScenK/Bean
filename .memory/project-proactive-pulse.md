@@ -118,7 +118,7 @@
   refused by `chatRoutineProblem`, #1221), steers email/inbox drafts to `email-triage` +
   `feedBrain: true`, and confirm cards show `Seeds & check-ins (<homeDestination>)`.
 - Sprout broadcast sink (`sinks.home`) retired: Pulse (`deliverPulsePost`) is Home's sole writer;
-  raw sprout runs stay in Dashboard (plus optional Note / desktop notification / ChatOps channel).
+  raw sprout runs stay in the sprout's History (plus optional Note / desktop notification / ChatOps channel).
   Legacy `sinks.home` and bare owner-DM chat sinks still load (shape-only validation) but no longer
   fold: Needs fixing until removed ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)).
 - Pause nudge (#1234): still `tools: []`. `sproutBlock` tags ongoing sprouts without `until` as

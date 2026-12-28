@@ -77,6 +77,13 @@ test("reads a live step, a hold, a verdict and a 10 MB file, locally and over th
     const { work } = await call<{ work: { entryId: string } }>("workGet", row.id);
     expect(await call("workAct", row.id, { kind: "accept", entryId: work.entryId })).toMatchObject({ ok: true, work: { closeReason: "accepted" } });
     expect((await host.handlers.work.list({ section: "recent" })).items).toMatchObject([{ id: row.id }]);
+    // #1795: what announced that run finds the same work, by the record's id or by its start.
+    const [record] = (await host.handlers.routines.state()).slow!.history;
+    for (const run of [{ runId: record!.id! }, { routine: "slow", startedAt: record!.startedAt }]) {
+      expect((await call<WorkPage>("workList", { section: "run", run })).items).toMatchObject([{ id: row.id, closeReason: "accepted" }]);
+    }
+    expect((await call<WorkPage>("workList", { section: "run", run: { routine: "slow", startedAt: "2020-01-01T00:00:00.000Z" } })).items).toEqual([]);
+    await expect(call("workList", { section: "run", run: { routine: "slow" } })).rejects.toThrow(/Malformed/);
     expect(existsSync(server.path)).toBe(true);
     db.close();
   } finally {

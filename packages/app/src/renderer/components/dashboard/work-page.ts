@@ -1,5 +1,6 @@
 // Pure logic of the work page (#1787): what it says beside a result, and which files it shows where.
-import type { Routine, WorkActResult, WorkDetail, WorkEntry, WorkFile, WorkRow } from "@bean/core";
+import type { LegOutlineStep, Routine, WorkActResult, WorkDetail, WorkEntry, WorkFile, WorkPlan, WorkRow } from "@bean/core";
+import { agentMark } from "../../shared/marks.js";
 import { atText, elapsed, shortRef } from "./desk.js";
 
 export type Detail = Exclude<WorkDetail, { gone: true }>;
@@ -57,9 +58,21 @@ const LEG = {
 } as const;
 const VERDICT = { accepted: "accepted it", read: "read it", dismissed: "closed it without finishing", "sent-back": "sent it back", reopened: "reopened it" } as const;
 
+const PLAN = { running: "running", paused: "paused", checkpoint: "waiting for your OK", done: "finished", stopped: "stopped by you", failed: "failed", interrupted: "interrupted" } as const;
+export const planWord = ({ payload: { state, expired } }: WorkPlan): string => (expired ? "expired" : PLAN[state]);
+
+/** The steps of a sprout's run, or of a chat's plan with how far each got. */
+export const outlineOf = (e: WorkEntry): LegOutlineStep[] => (e.kind === "leg" ? e.payload.outline ?? []
+  : e.kind !== "plan" ? [] : e.payload.steps.map(({ id, who }, i) => {
+    const status = e.payload.statuses[i] ?? "pending";
+    const round = e.payload.rounds[i] ?? 0;
+    return { who, label: id, ok: status !== "failed", verdict: status === "passed" ? "done" : status === "pending" ? "not started" : status, ...(round > 1 ? { round } : {}) };
+  }));
+
 /** When it started, and how long a run took. */
 export function whenText(e: WorkEntry, now: Date): string {
-  const end = e.kind !== "leg" ? undefined : e.finishedAt ? new Date(e.finishedAt) : e.status === "running" ? now : undefined;
+  const runs = e.kind === "plan" || (e.kind === "leg" && e.status === "running");
+  const end = e.kind !== "leg" && e.kind !== "plan" ? undefined : e.finishedAt ? new Date(e.finishedAt) : runs ? now : undefined;
   const took = end ? elapsed(e.startedAt, end) : "0 min";
   return `${atText(e.startedAt, now).replace(/^at /, "")}${took === "0 min" ? "" : `, ${took}`}`;
 }
@@ -71,10 +84,11 @@ export function entryView(e: WorkEntry, now: Date): { who: string; when: string;
     const { action, to, text } = e.payload;
     return { who: "You", when, result: `${VERDICT[action]}${to ? (action === "accepted" ? ` and asked ${to} for a ticket` : ` to ${to}`) : ""}`, ...(text ? { text } : {}) };
   }
-  const who = e.routine ?? "Bean";
+  if (e.kind === "plan") return { who: "Plan", when, result: planWord(e) };
+  const who = e.routine ?? (e.kind === "leg" && e.payload.agent ? agentMark(e.payload.agent, "").label : "Bean");
   if (e.kind === "question") {
     const n = e.payload.questions.length;
-    return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${!e.payload.settled ? "" : e.payload.settled.by === "replaced" ? ", asked again later" : ", answered"}`, text: [e.payload.title, ...e.payload.questions.map((q, i) => { const got = e.payload.settled?.choices?.[i]; return got === undefined ? q.text : `${q.text} ${q.options[got] ?? ""}`; }), e.payload.settled?.note].filter(Boolean).join("\n") };
+    return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${!e.payload.settled ? "" : e.payload.settled.by === "replaced" ? ", asked again later" : ", answered"}`, text: [e.payload.title, ...e.payload.questions.map((q, i) => { const got = e.payload.settled?.choices?.[i]; return got === undefined ? q.text : `${q.text} ${got === null ? "Something else" : q.options[got] ?? ""}`; }), e.payload.settled?.note].filter(Boolean).join("\n") };
   }
   const text = [e.payload.summary, e.payload.problem].filter(Boolean).join("\n");
   return { who, when, result: LEG[e.status], ...(text ? { text } : {}) };

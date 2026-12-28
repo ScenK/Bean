@@ -88,3 +88,9 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   attempt clears the step's old status, so "failed" is always this attempt's. Stop interrupts the plan's
   `lastTurn` even after a Pause (live-tasks refuses it once that turn is over). An adopted session's
   unknown project path is kept until a fresh project list confirms it (absent = scratch).
+- **Progress across a restart (#1793).** The grant stays memory-only; `emit` saves where the plan is **before** each push, as the one `plan` entry of the
+  chat's work ([[project-work-store]]): step ids, who runs each, statuses, rounds, `current`, state. Never an instruction, command, approval or session.
+  It is a record, not an authority: going on from it is a new pending card (`restOfPlan`, node-free `plan-progress.ts`) through the normal `planStart`.
+  A step left that loops back to, or `continues`, an earlier one can't be split off: the whole plan is offered, with why.
+  On restore the card's `planId` becomes `ranAs`, which only finds the entry; `withProgress` shows it over the older state the chat had saved.
+  A quit calls `releaseAll` **before** `killAllCommands`: else a killed command's exit code goes on record as a failed step.

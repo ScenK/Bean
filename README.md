@@ -38,7 +38,7 @@ Chat with Bean's Brain, or switch straight into `/agy`, `/claude`, `/codex`, or 
 Every coding harness is the real official CLI on your `PATH`, using the sign-ins and plans you already have. No third-party OAuth bridge, no per-token API markup for agent runs, and no middleman service. Bean's own Brain is optional and is the only part billed per use (your OpenAI key).
 
 🌱 **Sprouts — full autonomous orchestration.**
-Far more complete than single-turn harnesses or brittle cron scripts. Trigger on a cron schedule or a zero-token watch (RSS feed or shell command — no model call per check). Mix **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, Bean **chat**, and deterministic **shell** steps in one pipeline. Gate on a `PASS`/`FAIL` verdict to stop, branch, or loop back with failure context; continue sessions across steps; drain parallel to-do queues; deliver only when needed; and let retro steps draft skill improvements for your review.
+Far more complete than single-turn harnesses or brittle cron scripts. Trigger on a cron schedule or a zero-token watch (RSS feed or shell command — no model call per check). Mix **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, Bean **chat**, and deterministic **shell** steps in one pipeline. Gate on a `PASS`/`FAIL` verdict to stop, branch, or loop back with failure context; continue sessions across steps; drain parallel to-do queues; deliver only when needed; and let retro steps draft skill improvements for your review. The **Dashboard** shows the work your sprouts and agents did and what needs you; every run, with its full output and retries, is in the sprout's **History**.
 
 ✅ **You're always in control.**
 Nothing runs without a confirmation card: skill, project, harness/model, exact prompt — all editable. Hit **Confirm & run** or don't.
@@ -76,7 +76,7 @@ Set it up once; it quietly covers everything from the family calendar to the spr
 
 1. **Install Bean.** Pick your platform on the [download page](https://scenk.github.io/Bean/#get).
 2. **Open it.** Bean sits on your desktop as a tiny dockless avatar and menu bar icon.
-   Hover for a box, click for petals — chat, skills, projects, notes, sprouts.
+   Hover for a box, click for petals — chat, skills, projects, notes, sprouts, dashboard.
 3. **Add your Brain key (optional).** Open **Settings**, paste your OpenAI key for Bean's Brain, and pick a model. Bean automatically picks up the official CLIs already on your `PATH`; without a key they still work, but Home — the always-on superagent thread — is less capable.
 4. **Say hi.** That's it. Bean bootstraps everything else on first launch.
 
