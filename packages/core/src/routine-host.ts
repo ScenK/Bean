@@ -17,6 +17,7 @@ import { recordStepAttempt } from "./step-attempts.js";
 import type { RetrySeed } from "./retry-last.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
+import { releaseTemp } from "./signal-writes.js";
 import { loseRunHandoffs, markTodoRun, openRunLegs, settleRunLegs, sproutWorkProject, type LegRun } from "./work-store.js";
 import { openDb } from "./db.js";
 import {
@@ -33,9 +34,14 @@ import {
   type CommandStepRequest, type DelegateStepRequest, type DelegateStepResult, type RoutineRunnerDeps, type RoutineRunResult,
 } from "./routine-runner.js";
 
-/** Gated routines and ones with a `continues` step: a todo's per-todo scratch dirs outlive each
- * step (so a resumed session keeps its workspace); the host removes them when the run ends. */
-export interface RoutineHold { scratch: Set<string> }
+/** What outlives a step; the host removes it when the run ends. */
+export interface RoutineHold {
+  /** Gated routines and ones with a `continues` step: a todo's per-todo scratch dirs, so a resumed
+   * session keeps its workspace. Absent = each step removes its own. */
+  scratch?: Set<string>;
+  /** Copies of handed-in files (work-files.ts), until their leg settles. */
+  staged: Set<string>;
+}
 
 /** Status bubble events — the desktop maps them onto its task-status registry. */
 export type RoutineHostStatus =
@@ -169,8 +175,10 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       return names.length ? ` — ${names.join(", ")} failed` : "";
     };
     // A continued session must find its workspace where the earlier step left it.
-    const hold: RoutineHold | undefined = usesGates(routine.steps) || routine.steps.some((st) => st.continues !== undefined)
-      ? { scratch: new Set() } : undefined;
+    const hold: RoutineHold = {
+      staged: new Set(),
+      ...(usesGates(routine.steps) || routine.steps.some((st) => st.continues !== undefined) ? { scratch: new Set() } : {}),
+    };
     const file = dbFile(dir);
     const runId = randomUUID();
     liveRuns.add(runId);
@@ -271,7 +279,8 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       throw err;
     } finally {
       liveRuns.delete(runId);
-      for (const p of hold?.scratch ?? []) rmSync(p, { recursive: true, force: true });
+      for (const p of hold.staged) releaseTemp(p); // those a leg took are no longer there
+      for (const p of hold.scratch ?? []) rmSync(p, { recursive: true, force: true });
       const status = result?.record.status;
       // A Stop holds only this run: say what's still queued and how to hold it too.
       const queued = result?.stopped && routine.todoDriven

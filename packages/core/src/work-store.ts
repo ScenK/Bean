@@ -11,7 +11,8 @@ import { transaction } from "./db.js";
 import { loadProjects } from "./project-registry.js";
 import { loadRoutines } from "./routine-store.js";
 import { projectForFolder } from "./usage-sections.js";
-import type { RunReport, WorkLine } from "./work-out.js";
+import { filesOf, storeFile, type NotKept, type WorkFile } from "./work-files.js";
+import { capNotKept, type RunReport, type WorkLine } from "./work-out.js";
 
 export type WorkState = "moving" | "waiting" | "closed";
 export type WorkAsk = "decide" | "stuck" | "accept" | "read";
@@ -56,7 +57,8 @@ export interface LegPayload {
   problem?: string;
   /** When its handoff was lost: only a try of its sprout that started later answers that. */
   problemAt?: string;
-  notKept?: { name: string; reason: string }[];
+  /** Files its run handed in that Bean didn't keep. */
+  notKept?: NotKept[];
   /** On a quiet leg: nothing is wrong any more, so it uses up its sprout's failure as an ok leg would. */
   clears?: true;
 }
@@ -636,9 +638,9 @@ export function settleRunLegs(db: DatabaseSync, ids: readonly string[], status: 
 // What a run's commands reported (#1782). It reaches only the works of the run's own legs and their children.
 
 interface OwnLeg { id: string; work_id: string; routine: string; run_id: string | null; todo_id: string | null }
-/** What one leg takes from the report. `news` = it left something for later on that leg's work: a child, a question or an
- * ending to wait for. */
-interface Reported { payload: Pick<LegPayload, "summary" | "asks" | "problem">; news?: true }
+/** What one leg takes from the report. `news` = it left something for later on that leg's work: a child, a question, a
+ * file or an ending to wait for. */
+interface Reported { payload: Pick<LegPayload, "summary" | "asks" | "problem" | "notKept">; news?: true }
 
 /** Ends one run's legs with what it reported. The report goes first: while they run, no work closes over a new question. */
 function settleReported(db: DatabaseSync, ids: readonly string[], status: SettledLegStatus, { report, ...run }: LegRun, now: () => Date): void {
@@ -657,9 +659,10 @@ function applyReport(db: DatabaseSync, ids: readonly string[], report: RunReport
     .all(JSON.stringify(ids)) as unknown as OwnLeg[];
   const said = new Map(legs.map((l): [string, Reported] => [l.id, { payload: {} }]));
   const refused = new Map(legs.map((l) => [l.id, new Set(report.refused)]));
+  const summed = new Map<string, string>(); // the works a summary named → its leg there
   for (const line of report.lines) {
     const target = lineTarget(db, legs, line.ref);
-    const why = typeof target === "string" ? target : applyLine(db, legs, line, target, said, now);
+    const why = typeof target === "string" ? target : applyLine(db, legs, line, target, said, summed, now);
     // A line that names no work of the run could have been about any of them.
     const about = typeof target === "string" ? legs : legs.filter((l) => l.work_id === target.own);
     for (const l of about) {
@@ -667,8 +670,29 @@ function applyReport(db: DatabaseSync, ids: readonly string[], report: RunReport
       else if (line.op === "work" || line.op === "ask" || (line.op === "end" && line.as !== "close")) said.get(l.id)!.news = true;
     }
   }
+  if (report.files) applyFiles(db, legs, report.files, said, summed, now);
   for (const [id, why] of refused) if (why.size > 0) said.get(id)!.payload.problem = `Couldn't use all of its report: ${[...why].join("; ")}`;
   return said;
+}
+
+/** Gives the run's files to its one work, or in a shared run to the one work its summaries name. */
+function applyFiles(
+  db: DatabaseSync, legs: readonly OwnLeg[], { files, notKept }: NonNullable<RunReport["files"]>, said: Map<string, Reported>, summed: ReadonlyMap<string, string>, now: () => Date,
+): void {
+  const shared = new Set(legs.map((l) => l.work_id)).size > 1;
+  const to = !shared ? legs[0]?.id : summed.size === 1 ? [...summed.values()][0] : undefined;
+  if (to === undefined) {
+    const reason = "the run is about several tasks, and it needs a summary line with the ref of exactly one";
+    for (const s of said.values()) s.payload.notKept = capNotKept([...files.map(({ name }) => ({ name, reason })), ...notKept]);
+    return;
+  }
+  const lost = files.filter((f) => !storeFile(db, to, f)).map(({ name }) => ({ name, reason: "it couldn't be stored" }));
+  const left = capNotKept([...notKept, ...lost]);
+  const own = said.get(to);
+  if (own) own.news = true;
+  if (left.length === 0) return;
+  if (own) own.payload.notKept = left;
+  else settleLeg(db, to, "quiet", { notKept: left }, now); // a follow-up's leg, settled with its summary
 }
 
 /** The work a line is about: `own` = the run's, `id` = that one or a direct child of it. A text = why there is none. */
@@ -683,18 +707,21 @@ function lineTarget(db: DatabaseSync, legs: readonly OwnLeg[], ref: string | und
 
 /** Undefined = applied, else why not: fixed wording, never the report's text. */
 function applyLine(
-  db: DatabaseSync, legs: readonly OwnLeg[], line: WorkLine, { id: target }: { id: string }, said: Map<string, Reported>, now: () => Date,
+  db: DatabaseSync, legs: readonly OwnLeg[], line: WorkLine, { id: target }: { id: string }, said: Map<string, Reported>, summed: Map<string, string>, now: () => Date,
 ): string | undefined {
   const leg = legs.find((l) => l.work_id === target);
   const { routine } = legs[0]!;
   /** A leg of its own on a child. No run id: what this run hands on must not carry the child along (`runLegs`). */
-  const childLeg = (status: "ok" | "quiet", payload: Reported["payload"]): void => {
-    settleLeg(db, openLeg(db, target, { routine, status: "running" }, now), status, payload, now);
+  const childLeg = (status: "ok" | "quiet", payload: Reported["payload"]): string => {
+    const id = openLeg(db, target, { routine, status: "running" }, now);
+    settleLeg(db, id, status, payload, now);
+    return id;
   };
   switch (line.op) {
     case "summary":
       if (leg) said.get(leg.id)!.payload.summary = line.text;
-      else childLeg("quiet", { summary: line.text }); // told, but nothing about its state changes
+      // A follow-up is told, but nothing about its state changes.
+      summed.set(target, leg?.id ?? childLeg("quiet", { summary: line.text }));
       return undefined;
     case "ask": {
       const { title, questions, defaultAt } = line;
@@ -848,10 +875,10 @@ export function listWorks(db: DatabaseSync, filter: WorkFilter = {}, cursor?: st
   return { items, total: all.length, ...(rest.length > items.length ? { next: key(items.at(-1)!) } : {}) };
 }
 
-export function getWork(db: DatabaseSync, id: string, now: Date = new Date()): { work: WorkView; refs: { ref: string; url?: string }[]; entries: WorkEntry[] } | undefined {
+export function getWork(db: DatabaseSync, id: string, now: Date = new Date()): { work: WorkView; refs: { ref: string; url?: string }[]; entries: WorkEntry[]; files: WorkFile[] } | undefined {
   const work = openWorks(db, now).get(id) ?? workRow(db, id);
   if (!work) return undefined;
   const refs = (db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid").all(id) as { ref: string; url: string | null }[])
     .map((r) => ({ ref: r.ref, ...(r.url !== null ? { url: r.url } : {}) }));
-  return { work, refs, entries: entriesOf(db, id) };
+  return { work, refs, entries: entriesOf(db, id), files: filesOf(db, id) };
 }

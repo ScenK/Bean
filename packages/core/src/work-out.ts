@@ -3,6 +3,7 @@
 import type { RoutineAsks } from "./coordination-types.js";
 import { parseReport, readBounded, withReportFile } from "./signal-writes.js";
 import { ticketText, toTicket } from "./watch.js";
+import { TOO_MANY, WORK_FILES_MAX, type HandedIn, type NotKept } from "./work-files.js";
 
 export const WORK_OUT_MAX_BYTES = 64 * 1024;
 export const WORK_OUT_MAX_RECORDS = 32;
@@ -17,7 +18,9 @@ export type WorkLine = { ref?: string } & (
 /** What the file held, or why it couldn't be read: Bean's own fixed wording, never the file's text. */
 export type WorkReport = readonly WorkLine[] | { unreadable: string };
 /** What counts of a run's (or task's) reports. `refused` = why a step's whole file was. */
-export interface RunReport { lines: WorkLine[]; refused: string[] }
+export interface RunReport { lines: WorkLine[]; refused: string[]; files?: HandedIn }
+/** One step's latest round. */
+export interface StepReport { ok: boolean; name: string; work: WorkReport; files?: HandedIn }
 
 const ENDS: readonly unknown[] = ["accept", "read", "close", "pass"] satisfies RoutineAsks["for"][];
 const FIELDS: Record<WorkLine["op"], string[]> = {
@@ -100,12 +103,24 @@ export function withWorkOut<T extends object>(dir: string, run: (file: string) =
   });
 }
 
-/** What counts of the latest report of each step: everything of one that ended ok, only the summary of any other. */
-export function runReport(steps: Iterable<{ ok: boolean; name: string; work: WorkReport }>): { report?: RunReport } {
+/** What counts of the latest report of each step: everything of one that ended ok, only the summary and the files of any other. */
+export function runReport(steps: Iterable<StepReport>): { report?: RunReport } {
   const report: RunReport = { lines: [], refused: [] };
-  for (const { ok, name, work } of steps) {
+  const files: HandedIn = { files: [], notKept: [] };
+  for (const { ok, name, work, files: own } of steps) {
+    files.files.push(...(own?.files ?? []));
+    files.notKept.push(...(own?.notKept ?? []));
     if ("unreadable" in work) report.refused.push(`${name}: ${work.unreadable}`);
     else report.lines.push(...work.filter((l) => ok || l.op === "summary"));
   }
-  return report.lines.length + report.refused.length > 0 ? { report } : {};
+  if (files.files.length + files.notKept.length > 0) {
+    const over = files.files.splice(WORK_FILES_MAX).map(({ name }) => ({ name, reason: TOO_MANY }));
+    report.files = { files: files.files, notKept: [...files.notKept, ...over] };
+  }
+  return report.lines.length + report.refused.length > 0 || report.files ? { report } : {};
 }
+
+/** A list the owner can read, and a leg can hold. */
+export const NOT_KEPT_MAX = 20;
+export const capNotKept = (all: readonly NotKept[]): NotKept[] => (all.length <= NOT_KEPT_MAX ? [...all]
+  : [...all.slice(0, NOT_KEPT_MAX), { name: `${all.length - NOT_KEPT_MAX} more`, reason: "not listed" }]);

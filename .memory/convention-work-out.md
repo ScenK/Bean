@@ -29,3 +29,19 @@ printf '%s\n' '{"op":"summary","text":"Merged #12"}' '{"op":"end","as":"accept"}
 
 Checked against [[convention-new-external-surface]]: no network or caller besides the owner's own command; size read with a cap, no symlink or
 pipe followed; closed set of ops and fields; UUID name in a 0700 folder, removed after the step and swept at start. Related: [[project-work-store]], [[convention-signals]].
+
+## Files: `$BEAN_DELIVER_DIR` (`work-files.ts`, #1783)
+
+```sh
+cp walkthrough.mp4 "$BEAN_DELIVER_DIR/"
+```
+
+- A private empty folder per command step. What is in it when the step ends, **however it ends**, is on the leg; the latest round replaces.
+- **Whose.** The run's one work. In a shared run, the one work the run's `summary` lines name by `ref` (a follow-up counts); none or two = nothing kept.
+- **Kept:** `.mp4 .webm .png .jpg .webp .md .html` directly in the folder, regular files with one link, 10 MB each, 20 per leg. The rest is in the
+  leg's `notKept` with Bean's reason; it doesn't make the work Stuck. Checks run on the opened file, never on the path.
+- **Two moves.** The step's end copies to `~/.bean/work/<pid>-<uuid>.part` (async); settling renames to `<file id>.<ext>` and inserts the `work_files` row
+  inside the leg's transaction. The host drops copies no leg took (`RoutineHold.staged`), the start sweeps what a crash left.
+  `sweepWorkFiles` holds a write lock so it can't see a rename whose row isn't committed: keep `storeFile` inside a transaction.
+- A quiet run that hands in files counts as `ok`, like one that asks: its work would be dropped with them.
+- Removing a work or a `work_files` row leaves the file until the next start, unless you remove it too.

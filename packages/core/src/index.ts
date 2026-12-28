@@ -20,6 +20,7 @@ export * from "./note-images.js";
 export * from "./stage-images.js";
 export * from "./todo-store.js";
 export * from "./work-out.js";
+export * from "./work-files.js";
 export * from "./work-store.js";
 export * from "./sprout-answers.js";
 export * from "./dispatch-store.js";

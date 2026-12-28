@@ -20,7 +20,8 @@ import { isDoneEnd, isQuietEnd, stepGroups, stepLanes, stepName } from "./routin
 import { MAX_ANSWERS, answerReceipt, answerStepIndex, answersBlock, isAnswerStep } from "./sprout-answers.js";
 import { stepsHash, type RetrySeed } from "./retry-last.js";
 import type { LegOutlineStep, LegRun } from "./work-store.js";
-import { runReport, type RunReport, type WorkReport } from "./work-out.js";
+import type { HandedIn } from "./work-files.js";
+import { runReport, type RunReport, type StepReport, type WorkReport } from "./work-out.js";
 
 /** The mark on an answer a run handed back once without reaching its step (#1135). */
 const ANSWER_RETURNED = "returned: the run ended before it reached the answer step";
@@ -105,7 +106,7 @@ export interface RoutineRunnerDeps {
    * and `reply`: the whole answer of an agent that said `FAILED:`. */
   delegate: (req: DelegateStepRequest) => Promise<string | DelegateStepResult>;
   /** Runs a command step; resolves with its exit code + output tail, rejects on timeout (the
-   * impl kills the process group; its rejection may carry `work`, like the outcome). Absent = command steps fail with a clear error. */
+   * impl kills the process group; its rejection may carry `work` and `files`, like the outcome). Absent = command steps fail with a clear error. */
   command?: (req: CommandStepRequest) => Promise<CommandStepOutcome>;
   /** Act-now tool pool for chat steps. Routine runs are pre-authorized: no propose_* tools here.
    * Hosts pass only `fetch_url` — unattended steps read untrusted content, so no reminders,
@@ -496,6 +497,7 @@ interface Ran {
   result: StepResult; attempt: StepAttempt;
   signals?: RunSignals;
   work?: WorkReport;
+  files?: HandedIn;
   session?: { cli: CliName; sessionId: string };
 }
 
@@ -518,8 +520,8 @@ async function runSteps(
   results: StepResult[],
   /** Filled with each step's latest round's signals, by step index, in the order they finished. */
   board: Map<number, RunSignals>,
-  /** The same for what each command reported about its work, also of steps that failed. */
-  reports: Map<number, { ok: boolean; name: string; work: WorkReport }>,
+  /** The same for what each command reported about its work or handed in, also of steps that failed. */
+  reports: Map<number, StepReport>,
   instructionSuffix: string,
   labelPrefix: string,
   runId: string,
@@ -577,6 +579,7 @@ async function runSteps(
     const source = { sourceKind: step.kind, ...(step.id ? { stepId: step.id } : {}) };
     let signals: RunSignals | undefined;
     let work: WorkReport | undefined;
+    let files: HandedIn | undefined;
     let raw: string | undefined; // a declared writer's whole reply, for its attempt: `output` loses SIGNAL lines, or is only a failure's reason
     /** Reads and removes a model step's SIGNAL lines; a `FAILED:` answer still fails the step. */
     const takeSignals = (text: string): string => {
@@ -629,7 +632,7 @@ async function runSteps(
         // Ungated, a non-zero exit is a failed step; gated, it's a FAIL verdict the gate routes.
         if (exitCode !== 0 && !step.gate) ok = false;
         signals = judgeBatch(writes, res.writes ?? [], source);
-        work = res.work;
+        ({ work, files } = res);
       } else {
         const skill = resolveSkill(deps, effective.skill);
         if (skill) skillHash = createHash("sha256").update(skill.body).digest("hex");
@@ -685,8 +688,8 @@ async function runSteps(
     } catch (err) {
       ok = false;
       output = err instanceof Error ? err.message : String(err);
-      const { images, reply, work: reported } = (err ?? {}) as { images?: unknown; reply?: unknown; work?: WorkReport };
-      if (effective.kind === "command") work = reported;
+      const { images, reply, ...reported } = (err ?? {}) as { images?: unknown; reply?: unknown; work?: WorkReport; files?: HandedIn };
+      if (effective.kind === "command") ({ work, files } = reported);
       if (writes.length > 0 && typeof reply === "string") raw = reply;
       if (Array.isArray(images) && images.length) ran = { ...ran, images: images.map(String) };
     }
@@ -712,7 +715,7 @@ async function runSteps(
     const model = ran.model ?? (effective.kind === "delegate" ? effective.model
       : effective.kind === "chat" ? effective.model ?? deps.model : undefined);
     return {
-      index, round, ok, output, said, ...(verdict ? { verdict } : {}), ...(chose ? { chose } : {}), ...(signals ? { signals } : {}), ...(work ? { work } : {}),
+      index, round, ok, output, said, ...(verdict ? { verdict } : {}), ...(chose ? { chose } : {}), ...(signals ? { signals } : {}), ...(work ? { work } : {}), ...(files ? { files } : {}),
       // A fresh step's session is never handed on (no later round or step resumes it).
       ...(cli && ran.sessionId && !fresh ? { session: { cli, sessionId: ran.sessionId } } : {}),
       result: {
@@ -757,7 +760,7 @@ async function runSteps(
     board.delete(r.index); // only the latest round counts, and only if it completed
     if (r.ok && r.signals) board.set(r.index, r.signals);
     reports.delete(r.index);
-    if (r.work) reports.set(r.index, { ok: r.ok, name: name(r.index), work: r.work });
+    if (r.work || r.files) reports.set(r.index, { ok: r.ok, name: name(r.index), work: r.work ?? [], ...(r.files ? { files: r.files } : {}) });
     if (!r.ok) allOk = false;
   };
 
