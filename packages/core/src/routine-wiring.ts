@@ -5,7 +5,7 @@ import type { CliName } from "./launcher.js";
 import { dbFile, outboxDir, personaFile, remindersFile, routinesDir, routineStateFile, skillsDir } from "./config.js";
 import type { DelegateSpawnFn } from "./delegate.js";
 import {
-  claimChecks, claimHandoff, commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, dueHandoffs, enqueueHandoffTodo, getHeldSlot, listGroupHolds, listSignals, recoverHandoffs, settleCheckSuccess, settleHandoffs, upsertHeldSlot,
+  claimChecks, claimHandoff, commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, dueHandoffs, endHandoffs, enqueueHandoffTodo, getHeldSlot, listGroupHolds, listSignals, recoverHandoffs, settleCheckSuccess, settleHandoffs, upsertHeldSlot,
 } from "./coordination-store.js";
 import { deliverDispatches, interruptOpenDispatches, type Dispatch } from "./dispatch-store.js";
 import { loadMemories } from "./memory/store.js";
@@ -19,13 +19,15 @@ import { createRoutineScheduler, type RoutineSchedulerDeps } from "./routine-sch
 import { makeRoutineSteps } from "./routine-steps.js";
 import { loadRoutines, loadRoutineStates, saveRoutine, saveRoutineStates, type RoutineWatch } from "./routine-store.js";
 import { sweepBoardOut } from "./signal-writes.js";
+import { sweepWorkFiles } from "./work-files.js";
 import { loadLayeredSkills } from "./skill-library.js";
 import { listStepAttempts, pruneStepAttempts } from "./step-attempts.js";
-import { addTodo, claimTodo, claimTodoById, dropPendingTodos, getTodo, listTodos, recoverInterruptedTodos } from "./todo-store.js";
-import { sproutWorkProject } from "./work-store.js";
+import { claimTodo, claimTodoById, dropPendingTodos, getTodo, listTodos, recoverInterruptedTodos } from "./todo-store.js";
+import { openDb } from "./db.js";
+import { decideRunHandoffs, sproutWorkProject } from "./work-store.js";
 import { pollWatch, type WatchItem } from "./watch.js";
 import { execWatchCommand, fetchText } from "./watch-io.js";
-import { isWatchSeeded, markNewItems, seedWatch, unseenIds } from "./watch-store.js";
+import { isWatchSeeded, markNewItems, queueWatchItems, seedWatch, unseenIds } from "./watch-store.js";
 
 export interface RoutineWiringDeps {
   /** ~/.bean — routines, state, bean.db, outbox and run records all derive from it. */
@@ -165,14 +167,16 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       settleCheckSuccess: (leadId, reason, followerIds, now) => settleCheckSuccess(db, deps.leaseHolder(), leadId, reason, followerIds, now),
       queue: async (e, now) => enqueueHandoffTodo(db, deps.leaseHolder(), e, now, await sproutWorkProject(dir, e.target)),
       settle: (ids, status, reason, now) => settleHandoffs(db, deps.leaseHolder(), ids, status, reason, now),
+      end: (ids, now) => endHandoffs(db, ids, now),
     },
+    decideHandoffs: (runId, missed) => decideRunHandoffs(openDb(db), runId, missed),
     watchSeen: {
       isSeeded: (r, source) => isWatchSeeded(db, r, source),
       seed: (r, source, ids) => seedWatch(db, r, source, ids),
       unseen: (r, ids) => unseenIds(db, r, ids),
       markNew: (r, ids) => markNewItems(db, r, ids),
     },
-    addTodo: async (r, text) => { await addTodo(db, r, text, undefined, undefined, undefined, await sproutWorkProject(dir, r)); },
+    queueItems: async (r, items, seed) => queueWatchItems(db, r, items, { seed, project: await sproutWorkProject(dir, r) }),
     saveRoutine: (r) => saveRoutine(routinesDir(dir), r),
     // The dropped todos' chat receipts were just closed: hand them off now.
     dropPendingTodos: async (r) => { await dropPendingTodos(db, r); void sweep(); },
@@ -202,6 +206,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     } catch (err) {
       console.error("bean: interrupted-todo recovery failed", err);
     }
+    try { sweepWorkFiles(openDb(db), dir); } catch (err) { console.error("bean: clearing files without a work failed", err); }
     if (deps.canSchedule()) {
       try { sweepBoardOut(dir); } catch (err) { console.error("bean: clearing old signal files failed", err); }
       scheduler.start();

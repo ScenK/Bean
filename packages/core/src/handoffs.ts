@@ -5,6 +5,7 @@ import { coordinationOf, type HandoffEdge, type HandoffEvent } from "./coordinat
 import type { RoutineRunResult } from "./routine-runner.js";
 import type { Routine } from "./routine-store.js";
 import { watchSourceKey } from "./watch.js";
+import type { MissedHandoff } from "./work-store.js";
 
 /** Handoffs one chain may make in a row. */
 export const HANDOFF_MAX_HOPS = 5;
@@ -14,6 +15,10 @@ export const HANDOFF_HOLD_MS = 24 * 60 * 60_000;
 /** The two cap refusals: `handoffProblems` finds them by these texts. */
 export const HOP_CAP_REASON = `a chain stops after ${HANDOFF_MAX_HOPS} handoffs in a row`;
 export const RATE_CAP_REASON = `it already fired ${HANDOFF_MAX_PER_HOUR} times within an hour`;
+
+/** A start that only had to wake a queue found it empty: nothing was lost. */
+export const NOTHING_QUEUED_REASON = "nothing queued";
+export const notHanded = (target: string, reason: string): string => `Couldn't hand this to ${target}: ${reason}`;
 
 export const MIXED_MEMBERS_REASON = "tasks from several people led to it, so it can't be queued as one of them";
 
@@ -26,6 +31,8 @@ interface HandoffTask { task?: string; dedupeKey?: string; createdBy?: string }
 
 /** A handoff to record with its run. */
 export interface NewHandoff extends HandoffLineage, HandoffTask { edgeId: string; target: string; action: HandoffEdge["action"]; definitionHash: string; sourceTodoId?: string;
+  /** The tasks that led to it, whose works it carries; absent = the run took none. */
+  todoIds?: string[];
   /** Recorded as refused, with this reason. */
   refused?: string;
 }
@@ -65,6 +72,30 @@ export function firedEdges(routine: Routine, result: RoutineRunResult): HandoffE
 const matchingRoutes = (e: HandoffEdge, on: { route: string; stepId: string }, result: RoutineRunResult): NonNullable<RoutineRunResult["routes"]> =>
   (result.routes ?? []).filter((r) => r.stepId === on.stepId && r.route === on.route && (!r.quiet || e.includeQuiet));
 
+/** The tasks `e` hands on: those that took its route, or that went well and had something new. Undefined = the run took none. */
+function tasksOf(e: HandoffEdge, result: RoutineRunResult): string[] | undefined {
+  if (!result.tasks) return undefined;
+  return [...new Set(typeof e.on === "object" ? matchingRoutes(e, e.on, result).flatMap((r) => r.todoId ?? [])
+    : result.tasks.filter((t) => t.ok && (!t.quiet || e.includeQuiet)).map((t) => t.id))];
+}
+
+const missedOn = (e: HandoffEdge, result: RoutineRunResult, problem: string): MissedHandoff => {
+  const todoIds = tasksOf(e, result);
+  return { ...(todoIds ? { todoIds } : {}), problem };
+};
+/** Edges that fired, but whose handoff couldn't be saved. */
+export const lostHandoffs = (edges: readonly HandoffEdge[], result: RoutineRunResult, reason: string): MissedHandoff[] =>
+  edges.map((e) => missedOn(e, result, notHanded(e.target, reason)));
+
+/** What a run that didn't end well kept from being handed on: the edges it would have fired otherwise. */
+export function keptHandoffs(routine: Routine, result: RoutineRunResult): MissedHandoff[] {
+  const fired = new Set(firedEdges(routine, result).map((e) => e.id));
+  const { stopped, ...rest } = result;
+  const why = stopped ? "the run was stopped" : result.tasks?.some((t) => !t.ok) ? "another task in the same run failed" : "the run needed attention";
+  return firedEdges(routine, { ...rest, record: { ...result.record, status: "ok" } }).filter((e) => !fired.has(e.id))
+    .map((e) => missedOn(e, result, `Not handed to ${e.target}: ${why}`));
+}
+
 /** Whose todos led to `e`: those that took its route, or the whole run's. One member's makes the task theirs,
  * the owner's beside it included; several members' has no one author, so it's refused. */
 function authorOf(e: HandoffEdge, result: RoutineRunResult): { createdBy?: string; refused?: string } {
@@ -76,6 +107,7 @@ function authorOf(e: HandoffEdge, result: RoutineRunResult): { createdBy?: strin
 export function newHandoffs(source: string, edges: readonly HandoffEdge[], result: RoutineRunResult, from: HandoffLineage | undefined, all: readonly Routine[]): NewHandoff[] {
   const [todo, ...more] = result.todoIds ?? [];
   return edges.map((e) => ({
+    ...(result.tasks ? { todoIds: tasksOf(e, result)! } : {}),
     edgeId: e.id, target: e.target, action: e.action, definitionHash: handoffHash(e, all.find((r) => r.name === e.target)),
     correlationId: from?.correlationId ?? result.record.id!, hopCount: (from?.hopCount ?? 0) + 1,
     ...(todo !== undefined && more.length === 0 ? { sourceTodoId: todo } : {}),

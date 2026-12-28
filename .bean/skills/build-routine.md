@@ -25,6 +25,8 @@ unattended with the user's existing CLI logins.
   as JSON lines **or** one JSON array, each item `{"id": "<stable unique id>", "text": "<one line a human reads>"}`.
   - `id` must stay the same for the same item across runs (a URL or key, never a timestamp).
   - `text` should start with the item's URL or key, then its title, e.g. `"https://github.com/o/r/pull/12 Fix the flaky test"`.
+  - Optional `work`, only when each item is about one ticket and the source gives it: `{"ref": "o/r#12", "title": "…", "url": "https://…"}`,
+    plus `"parent": {"ref", "title", "url"}` for its epic. `ref` must be written the same way by every watch on that ticket.
 - Exit 0 with empty output = nothing there right now. Any non-zero exit = a failed check.
 - Prefer the CLI named in the brief (`via`) and its built-in JSON output (`--json` + `--jq`, `jq`).
 

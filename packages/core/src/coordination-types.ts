@@ -18,6 +18,17 @@ export interface SignalGuard { mode: "blockIf" | "needs"; key: string; is: strin
 export type HandoffEdge = { id: string; target: string; includeQuiet?: boolean; on?: "ok" | { route: string; stepId: string } }
   & ({ action: "start" } | { action: "check" } | { action: "queue"; task: string; dedupeKey?: string });
 
+/** What a sprout's successful run asks its owner to do with the work. `sendTo` = the sprout that takes
+ * the changes when the owner sends it back; `series` = only the newest unread report counts. */
+export interface RoutineAsks { for: "accept" | "read" | "close" | "pass"; sendTo?: string; series?: true }
+
+export const ASK_LABELS: Readonly<Record<RoutineAsks["for"], string>> = {
+  accept: "Ask me to accept it",
+  read: "Give me a report to read",
+  pass: "Leave it open for the next sprout",
+  close: "Close it, nothing for me to do",
+};
+
 /** One signal as stored. All times ISO. While `pinned` the owner's value holds (until `pinExpiresAt`;
  * absent = until unpinned) and automated writes land in `shadow`. */
 export interface SignalEntry {
@@ -187,10 +198,24 @@ export function coordinationOf(r: Routine): { writes: SignalWriteDecl[]; require
 /** Everything wrong with `r`'s coordination fields; `[]` = fine. Any entry stops its automatic runs. */
 export const describeCoordinationErrors = (r: Routine): string[] => coordinationOf(r).errors;
 
+/** `r.asks` when well-formed, or what's wrong with it. It loads as written, so nothing else may read it
+ * raw. A broken one stops no run: it counts as nothing declared. */
+export function asksOf(r: Routine): { asks?: RoutineAsks; error?: string } {
+  const v: unknown = r.asks;
+  if (v === undefined || v === null) return {};
+  if (!isObj(v)) return { error: "asks is malformed" };
+  const error = typeof v.for !== "string" || !Object.hasOwn(ASK_LABELS, v.for) ? 'needs for: "accept", "read", "close" or "pass"'
+    : v.sendTo !== undefined && (typeof v.sendTo !== "string" || !v.sendTo.trim()) ? "needs sendTo to be a sprout's name"
+      : v.series !== undefined && v.series !== true ? "needs series to be true when set"
+        : v.series && v.for !== "read" ? 'can have series only with for: "read"'
+          : extra(v, ["for", "sendTo", "series"]);
+  return error ? { error: `asks ${error}` } : { asks: v as unknown as RoutineAsks };
+}
+
 /** Every sprout's own errors, plus what only shows across sprouts, as warnings: several writers of
  * one signal, a guard on a signal nobody sets, a handoff loop or one to a missing sprout, and a sprout
- * nothing starts. A task queued on a sprout that takes none, or a check of one without a watch, is an error,
- * though it stops no run. */
+ * nothing starts. A task queued on or changes sent to a sprout that takes none, a check of one without a watch,
+ * and a broken `asks` are errors, though they stop no run. */
 export function coordinationCatalogProblems(routines: readonly Routine[]): CoordinationProblem[] {
   const all = routines.map((r) => ({ r, c: coordinationOf(r) }));
   const targets = targetsOf(all);
@@ -208,12 +233,17 @@ export function coordinationCatalogProblems(routines: readonly Routine[]): Coord
     for (const t of targets.get(r.name)!) if (!targets.has(t)) warnings.push(`hands off to ${t}, which doesn't exist`);
     const loop = loopFrom(r.name, targets);
     if (loop) warnings.push(`hands off in a loop: ${loop.join(" → ")}`);
+    const { asks, error: badAsks } = asksOf(r);
+    const sendTo = asks?.sendTo === undefined ? undefined : routines.find((x) => x.name === asks.sendTo);
+    if (asks?.sendTo !== undefined && !sendTo) warnings.push(`sends changes to ${asks.sendTo}, which doesn't exist`);
     if (r.triggered === true && !started.has(r.name)) warnings.push("nothing starts this yet");
     const wrongTargets = (action: HandoffEdge["action"], wrong: (t: Routine) => boolean): string[] =>
       [...new Set(c.then.filter((e) => e.action === action).map((e) => e.target))].filter((t) => all.some((x) => x.r.name === t && wrong(x.r)));
     const errors = [
       ...wrongTargets("queue", (t) => t.todoDriven !== true).map((t) => `queues tasks on ${t}, which doesn't take tasks`),
       ...wrongTargets("check", (t) => !t.watch).map((t) => `checks ${t}, which has no watch`),
+      ...(sendTo && sendTo.todoDriven !== true ? [`sends changes to ${sendTo.name}, which doesn't take tasks`] : []),
+      ...(badAsks ? [badAsks] : []),
     ];
     return [
       ...[...c.errors, ...errors].map((text) => ({ routine: r.name, severity: "error" as const, text })),

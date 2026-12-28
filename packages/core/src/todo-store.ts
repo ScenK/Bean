@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb, transaction } from "./db.js";
 import { closeTodoDispatches, openDispatch, type DispatchSurface } from "./dispatch-store.js";
-import { cancelTodoLeg, interruptLegs, queueTodoLeg, requeueTodoLeg, settleTodoLeg, startTodoLeg, todoRunReplaced, type LegRun } from "./work-store.js";
+import type { WatchWork } from "./watch.js";
+import { cancelTodoLeg, interruptLegs, openLeg, queueTodoLeg, requeueTodoLeg, settleTodoLeg, startTodoLeg, todoRunReplaced, type LegRun } from "./work-store.js";
 
 export type TodoStatus = "pending" | "running" | "done" | "failed";
 
@@ -56,21 +57,27 @@ export async function addTodo(
   newId: () => string = randomUUID, now: () => Date = () => new Date(),
   createdBy?: string, project?: string,
 ): Promise<TodoItem> {
-  const trimmed = text.trim();
-  if (!trimmed) throw new Error("todo text is required");
-  if (!routine.trim()) throw new Error("todo sprout is required");
   const db = openDb(file);
+  return transaction(db, () => insertTodo(db, { routine, text, createdBy, project }, newId, now));
+}
+
+/** `addTodo` in the caller's transaction. `work` = the ticket it is about, `on` = the id of its work; neither = a work of its own. */
+export function insertTodo(
+  db: DatabaseSync, t: { routine: string; text: string; createdBy?: string; project?: string; work?: WatchWork; on?: string },
+  newId: () => string = randomUUID, now: () => Date = () => new Date(),
+): TodoItem {
+  const text = t.text.trim();
+  if (!text) throw new Error("todo text is required");
+  if (!t.routine.trim()) throw new Error("todo sprout is required");
+  const max = db.prepare("SELECT COALESCE(MAX(ord), 0) AS m FROM todos WHERE routine = ?").get(t.routine) as unknown as { m: number };
   const item: TodoItem = {
-    id: newId(), routine, text: trimmed, status: "pending", createdAt: now().toISOString(), order: 0,
-    ...(createdBy ? { createdBy } : {}),
+    id: newId(), routine: t.routine, text, status: "pending", createdAt: now().toISOString(), order: max.m + 1,
+    ...(t.createdBy ? { createdBy: t.createdBy } : {}),
   };
-  transaction(db, () => {
-    const max = db.prepare("SELECT COALESCE(MAX(ord), 0) AS m FROM todos WHERE routine = ?").get(routine) as unknown as { m: number };
-    item.order = max.m + 1;
-    db.prepare("INSERT INTO todos (id, routine, text, status, created_at, ord, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(item.id, item.routine, item.text, item.status, item.createdAt, item.order, createdBy ?? null);
-    queueTodoLeg(db, item, project, now);
-  });
+  db.prepare("INSERT INTO todos (id, routine, text, status, created_at, ord, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(item.id, item.routine, item.text, item.status, item.createdAt, item.order, t.createdBy ?? null);
+  if (t.on !== undefined) openLeg(db, t.on, { routine: item.routine, todoId: item.id }, now);
+  else queueTodoLeg(db, item, t.project, now, t.work);
   return item;
 }
 
@@ -110,6 +117,18 @@ export function queueTodoDispatch(
 /** The routine's pending todos — what a new one would wait behind. */
 export function pendingTodoCount(file: string, routine: string): number {
   return (openDb(file).prepare("SELECT COUNT(*) AS n FROM todos WHERE routine = ? AND status = 'pending'").get(routine) as unknown as { n: number }).n;
+}
+
+/** How many pending todos of its sprout run before this one. */
+export function todosAhead(file: string, id: string): number {
+  return (openDb(file).prepare(
+    "SELECT COUNT(*) AS n FROM todos t JOIN todos me ON me.id = ? WHERE t.routine = me.routine AND t.status = 'pending' AND (t.ord, t.created_at) < (me.ord, me.created_at)",
+  ).get(id) as unknown as { n: number }).n;
+}
+
+/** Puts a pending todo first in its sprout's queue. */
+export function frontTodo(file: string, id: string): void {
+  openDb(file).prepare("UPDATE todos SET ord = (SELECT MIN(t.ord) - 1 FROM todos t WHERE t.routine = todos.routine) WHERE id = ? AND status = 'pending'").run(id);
 }
 
 export async function listTodos(file: string, routine: string): Promise<TodoItem[]> {

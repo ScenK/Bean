@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearWatch, countSeen, describeRoutineError, discoverFeedUrl, isWatchSeeded, loadRoutineStates, markNewItems,
   parseCommandOutput, parseFeed, pollWatch, saveRoutineStates, seedWatch, watchDigest, watchSourceKey, WATCH_SEEN_CAP,
@@ -55,6 +55,33 @@ describe("parseCommandOutput", () => {
   it("rejects output that breaks the contract", () => {
     expect(() => parseCommandOutput("hello")).toThrow(/line 1 is not JSON/);
     expect(() => parseCommandOutput('{"text":"no id"}')).toThrow(/id/);
+  });
+});
+
+describe("an item's work", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  beforeEach(() => { warn.mockClear(); });
+  afterAll(() => { warn.mockRestore(); });
+  const work = (w: unknown) => parseCommandOutput(JSON.stringify({ id: "1", text: "one", work: w }))[0]!.work;
+
+  it("is kept with its parent; null fields count as absent", () => {
+    const full = { ref: "o/r#2", title: "Child", url: "https://x.example/2", parent: { ref: "o/r#1", title: "Epic" } };
+    expect(work(full)).toEqual(full);
+    expect(work({ ref: "r".repeat(200), title: "é".repeat(200), url: null, parent: null })).toEqual({ ref: "r".repeat(200), title: "é".repeat(200) });
+    expect(parseCommandOutput('{"id":"1","text":"one","work":null}')).toEqual([{ id: "1", text: "one" }]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not an object", "o/r#1"], ["no ref", { title: "t" }], ["a blank ref", { ref: " ", title: "t" }],
+    ["a long ref", { ref: "r".repeat(201), title: "t" }], ["a control character", { ref: "a\u0007b", title: "t" }], ["a line break", { ref: "a\nb", title: "t" }],
+    ["no title", { ref: "a" }], ["a long title", { ref: "a", title: "t".repeat(201) }],
+    ["http", { ref: "a", title: "t", url: "http://x.example" }], ["a script url", { ref: "a", title: "t", url: "javascript:alert(1)" }], ["no url", { ref: "a", title: "t", url: "x" }],
+    ["a bad parent", { ref: "a", title: "t", parent: { ref: "b" } }],
+  ])("is dropped with one warning when malformed (%s); the item stays", (_name, bad) => {
+    const line = (id: string) => JSON.stringify({ id, text: "one", work: bad });
+    expect(parseCommandOutput(`${line("1")}\n${line("2")}`)).toEqual([{ id: "1", text: "one" }, { id: "2", text: "one" }]);
+    expect(warn).toHaveBeenCalledOnce();
   });
 });
 
