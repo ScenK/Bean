@@ -41,6 +41,16 @@ export const shortRef = (ref: string): string => ref.match(/#[^#]+$/)?.[0] ?? re
 /** Its ticket's link, when a browser can open it. */
 export const ticketUrl = (w: WorkRow): string | undefined => (w.url && /^https?:\/\//i.test(w.url) ? w.url : undefined);
 
+/** A work's title as it is shown. A chat's is the first thing said in it, so the agent it was for goes, and a
+ * GitHub link is cut to its number. A number the title's own cut may have shortened stays a link. */
+export function titleOf(w: Pick<WorkRow, "title" | "chat">): string {
+  if (!w.chat) return w.title;
+  return w.title
+    .replace(/^(?:[@＠](?:bean|claude|codex|opencode|agy)(?![\w./-])\s*)+/i, "")
+    .replace(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull|discussions)\/(\d+)(?![\d…])(?:[/?#][\w/?#=&%-]*)?/gi, "#$1")
+    .trim() || w.title;
+}
+
 export interface RowView { word: string; line: string; more?: string; actions: DeskAction[] }
 
 const STUCK: Record<NonNullable<WorkRow["stuck"]>, { word: string; actions: DeskAction[] }> = {

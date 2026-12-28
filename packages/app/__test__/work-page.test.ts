@@ -136,7 +136,7 @@ describe("WorkPage", () => {
   const desk = { data: { routines: [sprout("Check")], get states() { return states; } }, projects: [], refresh: async () => {} } as unknown as Desk;
   const mount = async (d: unknown, id = "w"): Promise<void> => {
     got = d;
-    act(() => render(h(WorkPage, { id, desk, back: () => {}, open: (x: string) => opened.push(x), openRun: (t: unknown) => ran.push(t) }), root));
+    act(() => render(h(WorkPage, { id, desk, from: "Desk", back: () => {}, open: (x: string) => opened.push(x), openRun: (t: unknown) => ran.push(t) }), root));
     await flush();
   };
 

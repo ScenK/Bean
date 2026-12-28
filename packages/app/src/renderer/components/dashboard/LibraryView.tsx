@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { WorkRow } from "@bean/core";
 import { PlainText } from "../../shared/Markdown.js";
 import { spineAt } from "../../shared/marks.js";
+import { titleOf } from "./desk.js";
 import { cardImage, cardLine, emptyText, hiddenText, KINDS, type LibraryFilter } from "./library.js";
 import type { Desk } from "./use-desk.js";
 import { useLibrary } from "./use-library.js";
@@ -128,7 +129,7 @@ export function LibraryView({ desk, project, hidden, showAll, open }: {
               <li key={w.id}>
                 <button type="button" class="bean-library-card" data-work={w.id} onClick={() => { opened.current = w.id; open(w.id); }}>
                   <CardThumb work={w} />
-                  <b><i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{w.title}</b>
+                  <b><i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{titleOf(w)}</b>
                   <span class="bean-desk-dim">{cardLine(w, list!.filter.sort === "bytes")}</span>
                 </button>
               </li>

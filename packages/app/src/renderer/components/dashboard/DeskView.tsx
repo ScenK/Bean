@@ -6,7 +6,7 @@ import { spineAt, stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, idleText, movingView, openSignal, showRows, ticketUrl, trackedText, undrawn, undrawnText, waitingView,
+  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, idleText, movingView, openSignal, showRows, ticketUrl, titleOf, trackedText, undrawn, undrawnText, waitingView,
   type DeskAction, type ShownRow,
 } from "./desk.js";
 import { StopConfirm } from "./StopConfirm.js";
@@ -37,7 +37,7 @@ function Thumb({ work }: { work: WorkRow }) {
   }, [file]);
   return (
     <div class="bean-desk-thumb" aria-hidden="true">
-      {src ? <img src={src} alt="" /> : <div class="bean-desk-sheet"><b>{work.title}</b>{work.summary ? <PlainText text={work.summary} /> : work.reason}</div>}
+      {src ? <img src={src} alt="" /> : <div class="bean-desk-sheet"><b>{titleOf(work)}</b>{work.summary ? <PlainText text={work.summary} /> : work.reason}</div>}
     </div>
   );
 }
@@ -205,7 +205,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
   };
 
   const button = (w: WorkRow, action: DeskAction, look: string, gone = false) => {
-    const label = `${ACTION_LABELS[action]}: ${w.title}`;
+    const label = `${ACTION_LABELS[action]}: ${titleOf(w)}`;
     if (action === "ticket") return <a key={action} class={`bean-btn ${look} bean-desk-ticket`} href={ticketUrl(w)} aria-label={label}>{ACTION_LABELS[action]}</a>;
     return (
       <button key={action} type="button" class={look === "link" ? "bean-desk-link" : `bean-btn ${look}`} aria-label={label} aria-disabled={gone || Boolean(away) || busy === w.id} onClick={() => { if (!gone) press(w, action); }}>
@@ -215,7 +215,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
   };
   const title = (w: WorkRow) => (
     <h3 class="bean-desk-title">
-      <button type="button" onClick={() => show(w)}><i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{w.title}</button>
+      <button type="button" onClick={() => show(w)}><i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{titleOf(w)}</button>
     </h3>
   );
   const where = (w: WorkRow): string => [w.project ?? "No project", w.chat ? "Chat" : w.leg?.routine].filter(Boolean).join(" · ");
