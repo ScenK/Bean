@@ -32,6 +32,14 @@ describe("the path of a work (#1788)", () => {
     expect(path(rounds, [row("c", { createdAt: at(11, 30) })])).toEqual([["r1+r2"], ["c"], ["r3"]]);
   });
 
+  it("folds the turns of one agent in a chat, under its name (#1792)", () => {
+    const turn = (id: string, agent: "codex" | "claude", hour: number): WorkLeg => ({ ...leg(id, "", hour, { payload: { agent } }), routine: undefined });
+    const entries = [turn("a", "codex", 9), turn("b", "codex", 10), turn("c", "claude", 11)];
+    expect(path(entries)).toEqual([["a+b"], ["c"]]);
+    const [first] = buildPath({ work: row("w"), entries, children: [] });
+    expect(stepView(first![0]!, [], "Bean", now)).toMatchObject({ title: "Codex ×2", agents: [{ label: "Codex" }] });
+  });
+
   it("leaves quiet runs out, so rounds fold across them, but keeps one that needs the owner", () => {
     const quiet = leg("q", "Check", 10, { status: "quiet" });
     expect(path([leg("a", "Dev", 9), quiet, leg("b", "Dev", 11)])).toEqual([["a+b"]]);

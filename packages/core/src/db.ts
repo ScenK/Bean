@@ -644,6 +644,8 @@ CREATE TABLE IF NOT EXISTS works (
   updated_at    TEXT NOT NULL,
   closed_at     TEXT
 );
+-- A chat has one work (#1792).
+CREATE UNIQUE INDEX IF NOT EXISTS works_thread ON works(thread_id) WHERE thread_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS work_refs (
   ref     TEXT NOT NULL,
   work_id TEXT NOT NULL,

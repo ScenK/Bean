@@ -666,12 +666,13 @@ app.whenReady().then(async () => {
   };
   // e2e hook, as beanBringBack: neither a system-wide key nor the menu bar is reachable from Playwright.
   (globalThis as { beanOpenChat?: () => void }).beanOpenChat = openChat;
-  // A bot live session bubble's click: the chat window on that synced chat. The target is stored and
+  // A bot live session bubble's click: the chat window on that synced chat; `desktop` = a saved chat by its id (a work's
+  // Open chat, #1792), which needs no live mount. The target is stored and
   // the push only says "claim it" — a window whose mount effect hasn't subscribed yet claims it on
   // mount instead, so the click is never lost in between (.memory/project-e2e-ipc-ready-race.md).
-  let pendingSynced: { surface: "discord" | "teams"; conversationId: string } | undefined;
+  let pendingSynced: { surface: "discord" | "teams" | "desktop"; conversationId: string } | undefined;
   ipcMain.on(IPC.openChatSynced, (_e, surface: unknown, conversationId: unknown) => {
-    if ((surface !== "discord" && surface !== "teams") || typeof conversationId !== "string") return;
+    if ((surface !== "discord" && surface !== "teams" && surface !== "desktop") || typeof conversationId !== "string") return;
     openComponent("chat");
     const chat = componentWindows.get("chat");
     if (!chat || chat.isDestroyed()) return; // no core: Add a core opened instead

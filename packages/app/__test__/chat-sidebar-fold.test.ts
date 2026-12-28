@@ -641,3 +641,22 @@ test("a chat whose latest card waits on you shows the Awaiting your OK ring, und
   expect(line("both").querySelector(".bean-chat-sidebar-awaiting")).toBeNull();
   expect(line("idle").querySelector(".bean-chat-sidebar-awaiting, .bean-chat-sidebar-dot, .bean-chat-sidebar-spinner")).toBeNull();
 });
+
+test("deleting a chat with a work asks first and says the work stays (#1792); one without just goes", async () => {
+  const row = (id: string, work?: true) => ({ id, title: id, updatedAt: new Date().toISOString(), agents: [] as string[], starred: false, groupName: null, ...(work ? { work } : {}) });
+  const none = new Set<string>();
+  const onDelete = vi.fn();
+  const ask = vi.fn(() => false);
+  vi.stubGlobal("confirm", ask);
+  await act(async () => {
+    render(h(ChatSidebar, { threads: [row("plain"), row("worked", true)], synced: [], activeId: undefined, busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, onNew: () => {}, onOpen: () => {}, onDelete, onStar: async () => {}, onRename: async () => {} }), root);
+  });
+  const remove = (id: string) => act(async () => { root.querySelector<HTMLButtonElement>(`[data-row="${id}"] .bean-chat-sidebar-row-delete`)!.click(); });
+  await remove("plain");
+  await remove("worked");
+  expect(ask.mock.calls).toEqual([["Delete this chat? Its work stays in the Dashboard."]]);
+  ask.mockReturnValue(true);
+  await remove("worked");
+  expect(onDelete.mock.calls).toEqual([["plain"], ["worked"]]);
+  vi.unstubAllGlobals();
+});

@@ -8,6 +8,7 @@ import {
   liveTurnKey, liveFinalTurn, liveEndTurn,
 } from "@bean/core";
 import type { BoundAckResult, BoundLiveState, BoundRenderEvent, CliModels, CliName, HandoffItem, LiveCli, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, ResumableRun } from "@bean/core";
+import type { ChatTurnEnd, ChatTurnStart } from "./chat-work.js";
 import type { ClientId } from "./shell-ops.js";
 
 // Desktop live agent sessions: Claude Code / Codex / opencode / agy streaming into the chat window —
@@ -240,6 +241,9 @@ export interface LiveTasksDeps {
   onThreadAgent?: (b: LiveBinding, agent: ThreadAgentState) => void;
   /** A linked chat's session's render event for its Discord thread (#1586); `n` counts up per session. */
   onBoundEvent?: (b: LiveBinding, sessionId: string, n: number, event: BoundRenderEvent) => void;
+  /** A turn began or ended (#1792) — told before the event that says so. Neither comes for a turn cut by the host's quit. */
+  onTurnBegin?: (turn: ChatTurnStart) => void;
+  onTurnEnd?: (runId: string, end: ChatTurnEnd) => void;
   engine?: (req: LiveSessionRequest, cbs: LiveSessionCallbacks, spawnFn?: LiveSessionSpawnFn, idleTimeoutMs?: number) => LiveSessionHandle;
   idleTimeoutMs?: number;
 }
@@ -280,6 +284,8 @@ interface Session {
   pid?: number;
   /** A turn is running (the opening one, or a send). */
   busy?: boolean;
+  /** The turn told to `onTurnBegin` and not ended yet. */
+  turnRun?: string;
   /** Per-turn CLIs only: a send was accepted mid-turn, so the running turn's end isn't idle — their
    * next turn (spawned right after) takes the whole queue, merged, and its onTurnStart clears this.
    * claude isn't counted: it may inject a mid-turn send into the running turn, merge several into
@@ -417,6 +423,22 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     else if (body.type === "ended") forward(sessionId, s, { type: "ended", reason: body.reason });
   };
 
+  /** The agent is on a turn. Any sign of one lands here, so a turn already told is left alone. */
+  const beginTurn = (sessionId: string, s: Session): void => {
+    s.busy = true;
+    if (s.turnRun !== undefined || s.stopping) return;
+    const threadId = s.mountId ? undefined : s.bound?.desktopId;
+    if (!s.mountId && threadId === undefined) return;
+    s.turnRun = liveTurnKey(sessionId, s.turns + 1);
+    deps.onTurnBegin?.({ runId: s.turnRun, agent: s.agent, projectPath: s.projectPath, at: threadId === undefined ? { mountId: s.mountId } : { threadId } });
+  };
+  const endTurn = (s: Session, end: ChatTurnEnd): void => {
+    const run = s.turnRun;
+    if (run === undefined) return;
+    delete s.turnRun;
+    deps.onTurnEnd?.(run, end);
+  };
+
   // Only reached from the engine's onExit, i.e. once the child is confirmed dead — so the run
   // record can go now (same reasoning as delegate-tasks' emit()).
   const ended = (sessionId: string, err?: Error): void => {
@@ -424,6 +446,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     if (!s) return;
     sessions.delete(sessionId);
     releaseRun(deps.dir, sessionId);
+    endTurn(s, err ? { status: "failed", summary: err.message } : s.stopping ? { status: "stopped" } : { status: "failed", summary: "The session ended before it answered." });
     const b = bindingOf(s);
     const cliId = s.cliId ?? s.resumeId;
     if (b && cliId) lastEnded.set(b.desktopId, { generation: b.generation, cliId });
@@ -475,7 +498,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   const accepted = (sessionId: string, s: Session, wasBusy: boolean): void => {
     if (wasBusy && s.agent !== "claude") s.queued = true;
     if (s.agent === "claude") s.unread = (s.unread ?? 0) + 1;
-    s.busy = true;
+    beginTurn(sessionId, s);
     trackPid(sessionId, s);
     publish();
   };
@@ -517,7 +540,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     });
     const wire = resolveWireModel(deps.cliModels(), agent, s.model, s.effort);
     // Before the engine: it may dispatch the opening turn (and report it consumed) inside the call.
-    if (prompt) s.origins.push(origin);
+    if (prompt) {
+      s.origins.push(origin);
+      beginTurn(sessionId, s);
+    }
     try {
       s.handle = engine(
         {
@@ -538,13 +564,13 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           },
         },
         {
-          onOutput: (line) => { if (sessions.get(sessionId) === s && !s.stopping) { s.busy = true; emit(sessionId, s, { type: "output", line }); } },
-          onText: (text) => { if (sessions.get(sessionId) === s && !s.stopping) { s.busy = true; emit(sessionId, s, { type: "text", text }); } },
+          onOutput: (line) => { if (sessions.get(sessionId) === s && !s.stopping) { beginTurn(sessionId, s); emit(sessionId, s, { type: "output", line }); } },
+          onText: (text) => { if (sessions.get(sessionId) === s && !s.stopping) { beginTurn(sessionId, s); emit(sessionId, s, { type: "text", text }); } },
           // Per-turn CLIs start a queued (merged) turn right after the last one's end; claude reports it
           // when the next turn's first event lands.
           onTurnStart: () => {
             if (sessions.get(sessionId) !== s) return;
-            s.busy = true;
+            beginTurn(sessionId, s);
             s.queued = false; // the queue is this turn
             if (!s.stopping) emit(sessionId, s, { type: "turn-start" });
           },
@@ -553,7 +579,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
             if (s.unread) s.unread = Math.max(0, s.unread - count);
             // A consumed message is owed a reply: busy until the turn carrying it completes (claude can
             // echo one in the result→init gap, before its turn's first event relights busy).
-            s.busy = true;
+            beginTurn(sessionId, s);
             // Only the desk's own sends clear its "Not read yet" (#1585); an unknown origin counts as the desk's.
             const desk = count - s.origins.splice(0, count).filter((o) => o === "discord").length;
             if (!s.stopping && desk > 0) emit(sessionId, s, { type: "consumed", count: desk });
@@ -561,6 +587,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           },
           onTurnComplete: (t) => {
             if (sessions.get(sessionId) !== s) return;
+            endTurn(s, { status: t.interrupted ? "stopped" : t.failed ? "failed" : "ok", summary: t.result });
             s.busy = s.queued;
             s.queued = false;
             s.turns++;
@@ -964,6 +991,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     forceKillAll(): void {
       for (const s of sessions.values()) {
         s.stopping = true;
+        delete s.turnRun; // left running on record: the next boot calls it interrupted
         if (typeof s.handle?.pid === "number") killTree(s.handle.pid, "SIGKILL");
       }
       killPendingGroups();

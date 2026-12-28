@@ -58,6 +58,8 @@ export interface RoutineWiringDeps {
   seeds?: RoutineHostDeps["seeds"];
   /** The scheduler lease (safety-one-scheduler-per-data-dir): gates every automatic fire. */
   canSchedule: () => boolean;
+  /** Runs of this process that aren't sprouts (a chat's agents, #1792): the start's recovery leaves them alone. */
+  liveChatRuns?: () => string[];
   /** Our id in that lease: signal writes re-check it inside their own transaction. */
   leaseHolder: () => string;
   alarm: NonNullable<RoutineSchedulerDeps["alarm"]>;
@@ -201,7 +203,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       console.error("bean: interrupted-dispatch recovery failed", err);
     }
     try {
-      const n = await recoverInterruptedTodos(db, undefined, host.liveRunIds());
+      const n = await recoverInterruptedTodos(db, undefined, [...host.liveRunIds(), ...(deps.liveChatRuns?.() ?? [])]);
       if (n > 0) console.warn(`bean: marked ${n} interrupted todo(s) as failed`);
     } catch (err) {
       console.error("bean: interrupted-todo recovery failed", err);

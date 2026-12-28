@@ -205,6 +205,7 @@ export function ChatPanel({
   onUnlink,
   incognito,
   onToggleIncognito,
+  onWorkDone,
   home,
   continueButton,
   continued,
@@ -362,6 +363,8 @@ export function ChatPanel({
   // Off the record: nothing from this chat is remembered at close.
   incognito: boolean;
   onToggleIncognito: () => void;
+  /** Closes the chat's work (#1792); absent = none is open, or an agent is on it. */
+  onWorkDone?: () => void;
   /** Home (#960): its empty state, and Off the record opens a separate chat. */
   home?: boolean;
   /** Continue in Discord's header button (ContinueDiscord), when this chat may offer it. */
@@ -1218,6 +1221,9 @@ export function ChatPanel({
             ) : null}
           </span>
         ) : continueButton}
+        {onWorkDone ? (
+          <button type="button" class="bean-chat-continue" title="Close this chat's work in the Dashboard" onClick={onWorkDone}>Done</button>
+        ) : null}
         {pty ? <button
           type="button"
           class={`bean-chat-term-toggle${terminalOpen ? " bean-chat-term-toggle--on" : ""}`}

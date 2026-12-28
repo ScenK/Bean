@@ -165,7 +165,7 @@ describe("createDelegateTasks", () => {
     const id = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
     expect(id).toBe("task-1");
     expect(h.req()).toEqual({ cli: "opencode", projectPath: "/p", prompt: "go", fileLinks: true });
-    expect(h.sent).toEqual([{ taskId: "task-1", type: "started", projectPath: "/p", instruction: "do it" }]);
+    expect(h.sent).toEqual([{ taskId: "task-1", type: "started", cli: "opencode", projectPath: "/p", instruction: "do it" }]);
   });
 
   it("emits a deferred failed event when no CLI is available", async () => {
@@ -311,7 +311,7 @@ describe("createDelegateTasks", () => {
     const idA = await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it" });
     const idB = await h.tasks.start({ projectPath: "/p", prompt: "two", instruction: "do it again" });
     expect(h.reqs.map((r) => r.prompt)).toEqual(["one", "two"]);
-    expect(h.sent).toContainEqual({ taskId: idB, type: "started", projectPath: "/p", instruction: "do it again" });
+    expect(h.sent).toContainEqual({ taskId: idB, type: "started", cli: "claude", projectPath: "/p", instruction: "do it again" });
     expect(readdirSync(join(dir, "runs")).sort()).toEqual([`${idA}.json`, `${idB}.json`]);
     h.captured[0]!.onDone("first");
     expect(h.sent).toContainEqual({ taskId: idA, type: "done", result: "first" });

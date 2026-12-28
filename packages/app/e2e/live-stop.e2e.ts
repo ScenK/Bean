@@ -33,11 +33,12 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
   await writeFile(join(bin, "claude"), FAKE_CLAUDE, "utf8");
   await chmod(join(bin, "claude"), 0o755);
   const stub = await startStubOpenAI();
-  const app = await launchBean({
+  const env = {
     HOME: home.homeDir,
     OPENAI_BASE_URL: stub.url,
     PATH: [bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
-  });
+  };
+  let app = await launchBean(env);
   const lines = async (): Promise<string[]> =>
     (await readFile(join(home.homeDir, "claude-stdin.txt"), "utf8").catch(() => "")).split("\n").filter(Boolean);
   const interrupts = async (): Promise<number> => (await lines()).filter((l) => l.includes('"subtype":"interrupt"')).length;
@@ -49,7 +50,8 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     ]) as [Page, unknown];
     await chat.waitForLoadState("domcontentloaded");
 
-    const composer = chat.locator(".bean-input--composer");
+    await chat.getByRole("button", { name: "New task chat" }).click(); // Home's agents are no work (#1792)
+    const composer = chat.locator(".bean-chat:not([hidden]) .bean-input--composer");
     const banner = chat.locator(".bean-agent-banner");
     const stop = banner.getByRole("button", { name: "Stop" });
     const footers = chat.getByText("— turn interrupted");
@@ -103,6 +105,23 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
 
     // Every line reached one claude process.
     expect(new Set((await lines()).map((l) => l.split(" ")[0])).size).toBe(1);
+
+    // #1792: the chat is one work, whatever its turns; Bean stopping cut the running one, and its row still opens the chat.
+    await app.close();
+    app = await launchBean(env);
+    const pet = await app.firstWindow();
+    const [dashboard] = await Promise.all([
+      app.waitForEvent("window"),
+      pet.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("dashboard")),
+    ]) as [Page, unknown];
+    const row = dashboard.locator(".bean-desk-wait");
+    await expect(row).toContainText("Interrupted", { timeout: 15_000 });
+    await expect(row).toHaveCount(1);
+    const [reopened] = await Promise.all([app.waitForEvent("window"), row.getByRole("button", { name: /^Open chat/ }).click()]) as [Page, unknown];
+    await expect(reopened.getByText("Working on turn 3")).toBeVisible();
+    await reopened.getByRole("button", { name: "Done", exact: true }).click();
+    await dashboard.mouse.move(1, 1); // off the row: the Desk keeps what is under the pointer
+    await expect(row).toHaveCount(0, { timeout: 15_000 });
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }

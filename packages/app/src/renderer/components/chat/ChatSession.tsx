@@ -7,6 +7,8 @@ import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactio
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
+import { useOnAttached } from "../../shared/core-read.js";
+import { focusComposer } from "./focus-composer.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
@@ -36,7 +38,7 @@ import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/c
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
 import type {
-  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource,
+  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
@@ -561,6 +563,8 @@ export function ChatSession({
   const incognitoRef = useRef(false);
   incognitoRef.current = incognito;
   const removedNoticeRef = useRef<string | undefined>(undefined);
+  const readWorkRef = useRef<() => void>(() => {});
+  const workRef = useRef<WorkRow | undefined>(undefined);
   // Sent from the toggle itself, not an effect: a close right after the click must not beat it.
   const toggleIncognito = (): void => {
     // Home never goes off the record: its control opens a separate, off-the-record chat.
@@ -1031,6 +1035,7 @@ export function ChatSession({
         if (ack?.unbound) unbind();
         else if (ack && turns) ackKeys(turns.map((x) => x.key));
         if (ack) setThreads((prev) => withSaveAck(prev, ack, items));
+        if (ack?.work && !workRef.current) readWorkRef.current(); // its first turn began before the chat was saved
         if (ack && spinOff && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(ack.id, ack.title); }
         return true;
       }, (err: unknown) => {
@@ -2563,6 +2568,7 @@ export function ChatSession({
   };
 
   const onLiveEvent = (e: LiveEvent): void => {
+    if (e.type !== "output" && e.type !== "text") readWorkRef.current();
     const agent = e.agent;
     const l = livesRef.current[agent];
     // A fresh start claims only its own `started` (requestId = its key), never an older same-agent one
@@ -3272,6 +3278,7 @@ export function ChatSession({
   };
 
   const applyDelegateEvent = (e: DelegateEvent): void => {
+    if (e.type !== "output") readWorkRef.current();
     const adopted = adoptContinued(itemsRef.current, e, newId());
     if (adopted) {
       const buffered = pendingDelegateEventsRef.current.get(e.taskId) ?? [];
@@ -3357,6 +3364,42 @@ export function ChatSession({
   const caps = useCapabilities();
   const canOpenNote = caps.support("listNotes") === "yes";
   const canGraduate = caps.support("planGraduate") === "yes";
+  // This chat's work in the Dashboard (#1792), read while the chat is on screen: looking at it is what marks
+  // an agent's finished turn as seen, and the header's Done closes it.
+  const [work, setWork] = useState<WorkRow | undefined>(undefined);
+  workRef.current = work;
+  const workSeq = useRef(0);
+  const canWork = caps.support("workGet") === "yes";
+  const readWork = (): void => {
+    const id = threadRef.current?.id;
+    const mine = ++workSeq.current;
+    if (unsavableRef.current) { setWork(undefined); return; } // off the record: its work is gone
+    if (hiddenRef.current || document.visibilityState !== "visible" || id === undefined || homeRef.current || !canWork) return;
+    const take = (w: WorkRow | undefined): void => {
+      if (goneRef.current || mine !== workSeq.current) return;
+      setWork(w);
+      if (w?.ask !== "read" || !w.entryId || hiddenRef.current || document.visibilityState !== "visible") return;
+      window.bean.workAct(w.id, { kind: "seen", entryId: w.entryId }).then((r) => { if ("ok" in r && r.work && mine === workSeq.current && !goneRef.current) setWork(r.work); }, () => {});
+    };
+    window.bean.workGet(id).then((got) => take(got && !("gone" in got) ? got.work : undefined), () => {});
+  };
+  readWorkRef.current = readWork;
+  useEffect(readWork, [hidden, threadRef.current?.id, incognito, canWork]);
+  useOnAttached(readWork);
+  useEffect(() => {
+    const again = (): void => readWorkRef.current();
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("focus", again);
+    return () => { document.removeEventListener("visibilitychange", again); window.removeEventListener("focus", again); };
+  }, []);
+  const finishWork = (w: WorkRow): void => {
+    window.bean.workAct(w.id, { kind: "done" }).then((r) => {
+      if (goneRef.current) return;
+      if ("refused" in r) addStatus(r.refused, "error");
+      else focusComposer();
+      readWorkRef.current();
+    }, (err: unknown) => { if (!goneRef.current) addStatus(stripIpcPrefix(err), "error"); });
+  };
   const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items) || plan?.run?.state === "running";
   useEffect(() => onWorking(working ? threadRef.current?.id : undefined), [working]);
   const isLive = openNow.length > 0;
@@ -3940,6 +3983,7 @@ export function ChatSession({
         onUnlink={canOpenNote ? () => { unresolvedNoteSlugRef.current = undefined; setLinkedNote(undefined); } : undefined}
         incognito={incognito}
         onToggleIncognito={toggleIncognito}
+        onWorkDone={work && work.state !== "closed" && !work.chat?.running ? () => finishWork(work) : undefined}
         home={home}
         continueButton={(
           <ContinueDiscord

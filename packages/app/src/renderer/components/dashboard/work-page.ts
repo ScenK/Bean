@@ -1,5 +1,6 @@
 // Pure logic of the work page (#1787): what it says beside a result, and which files it shows where.
 import type { Routine, WorkActResult, WorkDetail, WorkEntry, WorkFile, WorkRow } from "@bean/core";
+import { agentMark } from "../../shared/marks.js";
 import { atText, elapsed, shortRef } from "./desk.js";
 
 export type Detail = Exclude<WorkDetail, { gone: true }>;
@@ -71,7 +72,7 @@ export function entryView(e: WorkEntry, now: Date): { who: string; when: string;
     const { action, to, text } = e.payload;
     return { who: "You", when, result: `${VERDICT[action]}${to ? (action === "accepted" ? ` and asked ${to} for a ticket` : ` to ${to}`) : ""}`, ...(text ? { text } : {}) };
   }
-  const who = e.routine ?? "Bean";
+  const who = e.routine ?? (e.kind === "leg" && e.payload.agent ? agentMark(e.payload.agent, "").label : "Bean");
   if (e.kind === "question") {
     const n = e.payload.questions.length;
     return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${!e.payload.settled ? "" : e.payload.settled.by === "replaced" ? ", asked again later" : ", answered"}`, text: [e.payload.title, ...e.payload.questions.map((q, i) => { const got = e.payload.settled?.choices?.[i]; return got === undefined ? q.text : `${q.text} ${got === null ? "Something else" : q.options[got] ?? ""}`; }), e.payload.settled?.note].filter(Boolean).join("\n") };

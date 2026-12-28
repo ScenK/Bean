@@ -76,4 +76,17 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   (`routineRunId`) is the same for the sprout's next run.
 - A plain sprout's retry passes `works` to `openRunLegs`; without it a run a handoff had started would open a new work and leave this one Stuck.
 
+## A chat's agents (#1792)
+
+- One work per saved chat (`origin: "chat"`, unique `thread_id`), one leg per **turn** of a live session or per delegate run, never one per session:
+  so a restart interrupts only what was running. `deriveChat` gives its state: a turn that started after another ended supersedes it, the 48 h stall
+  never applies, and seeing a failure doesn't clear it. The row carries `chat` and **no** `leg`; everything that acts on a run refuses it.
+- Host `chat-work.ts` writes the legs. A turn can begin before its chat's first save: it waits in memory until `onSaved`, and an off-the-record chat never
+  saves, so nothing of it is written. Home has no work. A detached linked session (`mountId` `""`) finds its chat through `bound.desktopId`.
+- In `live-tasks` every sign of a turn goes through `beginTurn`, and the turn ends on record **before** its event is pushed: the window reads the work on
+  hearing it. `forceKillAll` forgets the open turn on purpose, so a quit leaves it `running` for the next boot to call interrupted.
+- `recoverInterruptedTodos` must be given `liveChatRuns` too: the lease can be won while chat agents run.
+- The chat's row and its work change together: delete and prune unlink it (a delete also closes it), off the record removes it, a rename renames it.
+  The prune passes over a chat with open work, in `searchableDesktopChats` too.
+
 What a command step reports about its work: [[convention-work-out]].

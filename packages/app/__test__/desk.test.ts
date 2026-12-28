@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import type { Routine, WorkDetail, WorkListFilter, WorkPage, WorkRow } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import { DashboardWindow } from "../src/renderer/components/dashboard/DashboardWindow.js";
-import { checksOf, foldText, headingOf, movingView, recentSince, runOf, showRows, trackedText, undrawn, undrawnText, waitingView } from "../src/renderer/components/dashboard/desk.js";
+import { checksOf, closedBy, foldText, headingOf, idleText, movingView, recentSince, runOf, showRows, trackedText, undrawn, undrawnText, waitingView } from "../src/renderer/components/dashboard/desk.js";
 
 const now = new Date(2026, 11, 27, 14, 32);
 const at = (d: number, hour: number, min = 0): string => new Date(2026, 11, d, hour, min).toISOString();
@@ -119,6 +119,27 @@ describe("showRows", () => {
   });
 });
 
+describe("a chat's work (#1792)", () => {
+  const chat = (id: string, extra: Partial<WorkRow> = {}, running = false): WorkRow =>
+    work(id, { leg: undefined, chat: { threadId: `${id}-chat`, agent: "codex", startedAt: at(27, 14, 27), ...(running ? { running: true as const } : {}) }, ...extra });
+
+  it("offers its chat, and Done while no agent works in it", () => {
+    expect(waitingView(chat("a", { ask: "read", reason: "Codex finished" }), now)).toEqual({ word: "Ready to read", line: "Codex finished", actions: ["openChat", "done"] });
+    expect(waitingView(chat("a", { ask: "stuck", stuck: "interrupted", reason: "Bean stopped" }), now)).toMatchObject({ word: "Interrupted", actions: ["openChat", "done"] });
+    expect(movingView(chat("a", { state: "moving", reason: "Codex is working" }, true), now)).toEqual({ line: "Codex is working · 5 min", actions: ["openChat"] });
+    expect(movingView(chat("a", { state: "moving", reason: "Your turn" }), now)).toEqual({ line: "Your turn", actions: ["openChat", "done"] });
+    expect(closedBy(chat("a", { state: "closed", closeReason: "accepted" }))).toBe("Done");
+  });
+
+  it("folds after an idle day, never while an agent works, and its answers aren't reports", () => {
+    const old = { state: "moving" as const, updatedAt: at(26, 14, 32) };
+    const folded = (rows: WorkRow[]) => showRows([], rows, false, new Set(), false, now).filter((r) => r.folded).map((r) => r.row.id);
+    expect(folded([chat("idle", old), chat("busy", old, true), chat("fresh", { state: "moving" }), work("sprout", old)])).toEqual(["idle"]);
+    expect(folded(["a", "b", "c", "d"].map((id) => chat(id, { ask: "read" })))).toEqual([]);
+    expect([idleText(1), idleText(9)]).toEqual(["1 idle chat", "9 idle chats"]);
+  });
+});
+
 describe("Dashboard window", () => {
   const hits: unknown[][] = [];
   let lists: Record<WorkListFilter["section"] & string, WorkRow[]>;
@@ -186,6 +207,24 @@ describe("Dashboard window", () => {
     expect(text(".bean-desk-heading") + text(".bean-desk-sub")).toBe("Nothing in Atlas needs you.1 in other projects. Show all");
     await click("Show all");
     expect(rows("waiting")).toEqual(["a"]);
+  });
+
+  it("a chat's row opens its chat by id and closes with Done; idle ones open from one line (#1792)", async () => {
+    const chat = { threadId: "t1", agent: "codex" as const, startedAt: at(27, 11) };
+    lists.waiting = [work("a", { ask: "read", entryId: "a-leg", leg: undefined, chat })];
+    lists.moving = [work("b", { state: "moving", leg: undefined, chat, updatedAt: "2026-01-01T00:00:00.000Z" })];
+    const opened: unknown[][] = [];
+    const bean = window.bean;
+    (window as unknown as { bean: unknown }).bean = new Proxy({}, { get: (_t, k: string) => (k === "openChatSynced" ? (...args: unknown[]) => { opened.push(args); } : bean[k as keyof typeof bean]) });
+    await mount();
+    await click("Open chat: a");
+    expect(opened).toEqual([["desktop", "t1"]]);
+    await click("Done: a");
+    expect(rows("moving")).toEqual(["idle"]);
+    await click("▸ 1 idle chat");
+    expect(rows("moving")).toEqual(["idle", "b"]);
+    await click("Done: b");
+    expect(hits).toEqual([["workAct", "a", { kind: "done", entryId: "a-leg" }], ["workAct", "b", { kind: "done" }]]);
   });
 
   it("a refresh under the pointer moves no row, and the heading stays true", async () => {

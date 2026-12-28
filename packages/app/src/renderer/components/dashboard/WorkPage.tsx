@@ -10,7 +10,7 @@ import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js
 import { scheduleZone } from "../routines/core-zone.js";
 import { AnswerForm, unsentDraft } from "./AnswerForm.js";
 import { deadlineText } from "./answers.js";
-import { closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
+import { ACTION_LABELS, closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
@@ -134,8 +134,23 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     </form>
   );
 
+  /** A chat's work (#1792): it goes on in its chat, and closes here or there. */
+  const chatPanel = (r: WorkRow, chat: NonNullable<WorkRow["chat"]>, said: ComponentChildren) => (
+    <>
+      <h2>{stateWord(r, now)}</h2>
+      {r.state === "closed" ? null : <p>{(r.state === "waiting" ? waitingView(r, now) : movingView(r, now)).line}</p>}
+      {said}
+      <div class="bean-work-acts">
+        {chat.threadId ? button(ACTION_LABELS.openChat, () => window.bean.openChatSynced("desktop", chat.threadId!), false, Boolean(away)) : null}
+        {r.state === "closed" ? (chat.threadId ? button("Reopen", reopen) : null)
+          : chat.running ? null : button(ACTION_LABELS.done, () => void act({ kind: "done", ...(seen.current ? { entryId: seen.current } : {}) }, () => ({ text: "Done. It's in the Library.", undo: true })))}
+      </div>
+    </>
+  );
+
   /** `said` = the summary, when the result itself is something else. */
   const asks = (r: WorkRow, said: ComponentChildren, question: WorkQuestion | undefined) => {
+    if (r.chat) return chatPanel(r, r.chat, said);
     const view = r.state === "waiting" ? waitingView(r, now) : undefined;
     const canSend = r.sendTo !== undefined && !r.sendTo.problem;
     if (r.ask === "accept") {
@@ -215,7 +230,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
               </ol>
             ) : null}
             {media.length > 0 ? files(media) : reports.length > 0 ? files(reports)
-              : w.summary ? <div class="bean-work-prose"><Markdown text={w.summary} /></div> : question || forms.length > 0 ? null : <p class="bean-desk-dim">No files and no summary were handed in.</p>}
+              : w.summary ? <div class="bean-work-prose"><Markdown text={w.summary} /></div> : question || forms.length > 0 || w.chat ? null : <p class="bean-desk-dim">No files and no summary were handed in.</p>}
             {list(listed)}
           </div>
           <aside class="bean-work-panel" aria-label="Decide">
@@ -254,11 +269,12 @@ export function WorkPage({ id, desk, back, open, openRun }: {
             ) : null}
             {away || error ? <p class="bean-desk-dim">{away ?? <>{w ? "Couldn't refresh." : error} <button type="button" class="bean-desk-link" onClick={() => void refresh()}>Retry</button></>}</p> : null}
           </div>
-          {w ? (
+          {w && (!w.chat?.threadId || detail!.files.length > 0) ? (
             <ChipMenu chipLabel="More" ariaLabel="More actions" chipClass="bean-btn bean-btn--ghost bean-work-more" disabled={off} menuWidth={260}>
               {(close) => (
                 <div class="bean-chip-menu-list" role="group" aria-label="More actions">
-                  <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setTitle(w.title); }}>Rename</button>
+                  {/* A chat's work goes by the chat's name. */}
+                  {w.chat?.threadId ? null : <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setTitle(w.title); }}>Rename</button>}
                   {detail!.files.map((f) => <button key={f.id} type="button" class="bean-chip-menu-row" onClick={() => { close(); setRemoving(f); }}>Remove file: {f.name}</button>)}
                 </div>
               )}

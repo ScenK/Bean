@@ -21,7 +21,7 @@ import {
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
   type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
-  type LiveCli,
+  type LiveCli, projectForFolder, hasChatWork,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -53,6 +53,7 @@ import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
 import { buildBoardHandlers } from "./coordination.js";
 import { buildWorkHandlers } from "./works.js";
+import { createChatWork } from "./chat-work.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -269,6 +270,12 @@ export async function createHost(deps: HostDeps) {
     path === scratchDir(dir) || (await loadProjects(projectsFile(dir))).some((p) => p.path === path);
   const loadSkills = (): ReturnType<typeof loadLayeredSkills> => loadLayeredSkills(skillsDir(projectDir), skillsDir(dir));
 
+  // What chats' agents do, on their works (#1792); `threads` is built below, before any chat.
+  const chatWork = createChatWork({
+    dbFile: db,
+    threadOf: (k) => threads.pinnedOf(k),
+    projectName: async (path) => projectForFolder(path, await loadProjects(projectsFile(dir)))?.name,
+  });
   const delegateTasks = createDelegateTasks({
     resolvedPath,
     dir,
@@ -284,6 +291,12 @@ export async function createHost(deps: HostDeps) {
     skillBrowser: async (name) => (await loadSkills()).find((s) => s.name === name)?.browser === true,
     send: (event) => {
       applyDelegateJob(taskStatus, event);
+      // Before the push: the window reads the work on hearing it.
+      if (event.type === "started") {
+        if (event.mountId && event.cli) chatWork.begin({ runId: event.taskId, agent: event.cli, projectPath: event.projectPath, at: { mountId: event.mountId } });
+      } else if (event.type === "done") chatWork.end(event.taskId, { status: "ok", summary: event.result });
+      else if (event.type === "failed") chatWork.end(event.taskId, { status: "failed", summary: event.message });
+      else if (event.type === "cancelled") chatWork.end(event.taskId, { status: "stopped" });
       if (event.mountId) push(event.mountId, "delegate", event);
     },
     newId: () => randomUUID(),
@@ -319,6 +332,8 @@ export async function createHost(deps: HostDeps) {
     modelOffered: (cli, model) => cliOffersModel(cliModels, cli, model),
     projectAllowed,
     newId: () => randomUUID(),
+    onTurnBegin: chatWork.begin,
+    onTurnEnd: chatWork.end,
     send: (event) => {
       applyLiveJob(taskStatus, event);
       // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.
@@ -413,6 +428,7 @@ export async function createHost(deps: HostDeps) {
   };
   const routines = createRoutineWiring({
     dir,
+    liveChatRuns: chatWork.running,
     builtinDir: projectDir,
     converse: runtime.converse,
     rankByMeaning: runtime.rankByMeaning,
@@ -749,7 +765,7 @@ export async function createHost(deps: HostDeps) {
   const threads = buildChatThreadHandlers({
     dbFile: db, saveDesktopChat, getDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, searchDesktopChats,
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
-    deleteDesktopChat: (file, id) => { deleteDesktopChat(file, id); liveTasks.sweepBound(); },
+    deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); },
     listDesktopChats: (file) => { const list = listDesktopChats(file); liveTasks.sweepBound(); return list; }, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
     mainLog,
     mirror: homeMirror,
@@ -757,6 +773,8 @@ export async function createHost(deps: HostDeps) {
     // `bots` is set further down; until then (and if the read fails) a bound chat reads as reachable.
     discordDelivery: (conversationId) => ({ offline: !bots.status().discord.running, waiting: countOutbox(outboxDir(dir), "discord", conversationId) }),
     onDrained: () => homeBubble?.refresh(),
+    onSaved: chatWork.saved,
+    hasWork: (id) => hasChatWork(db, id),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
   });
   homeHolder = () => threads.holderOf(HOME_THREAD_ID);
@@ -849,7 +867,7 @@ export async function createHost(deps: HostDeps) {
       },
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
-    onRelease: deps.onChatRelease,
+    onRelease: (k) => { chatWork.release(k); deps.onChatRelease?.(k); },
     refuseStart,
     track,
     // Lease holder only, like a bot's tap: the holder's start closes any other host's open dispatch.

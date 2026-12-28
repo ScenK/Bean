@@ -216,6 +216,7 @@ export async function workRunAct(dir: string, id: string, action: WorkRunAction,
   const act = async (): Promise<Refusal | Started> => {
     const w = listWorks(db, now()).find((x) => x.id === id);
     if (!w) return { why: "This work is gone" };
+    if (w.origin === "chat") return { why: "Go on with this work in its chat" };
     const entries = entriesOf(db, id);
     const leg = legOf(entries, action.entryId);
     if (action.kind === "sendBack" || action.kind === "acceptAndTicket" || action.kind === "answer") {

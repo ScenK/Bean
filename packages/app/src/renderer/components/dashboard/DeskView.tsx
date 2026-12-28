@@ -5,7 +5,7 @@ import { spineAt, stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, movingView, showRows, ticketUrl, trackedText, undrawn, undrawnText, waitingView,
+  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, idleText, movingView, showRows, ticketUrl, trackedText, undrawn, undrawnText, waitingView,
   type DeskAction, type ShownRow,
 } from "./desk.js";
 import type { Desk, DeskSection } from "./use-desk.js";
@@ -61,7 +61,7 @@ const startedText = (r: { started?: "started" | "next" | "queued"; ahead?: numbe
   r.started === "next" ? "It runs next." : r.started === "queued" ? (r.ahead ? `Queued, ${r.ahead} task${r.ahead === 1 ? "" : "s"} ahead of it.` : "Queued.") : done;
 
 /** Where the Desk was when a work's page took its place: Back returns there. */
-export interface DeskPlace { work: string; scroll: number; readsOpen: boolean }
+export interface DeskPlace { work: string; scroll: number; readsOpen: boolean; idleOpen: boolean }
 
 /** What needs you, what is moving, what just finished (#1786). */
 export function DeskView({ desk, project, showAll, from, open }: {
@@ -75,6 +75,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
   const [, redraw] = useState(0);
   const [message, setMessage] = useState("");
   const [readsOpen, setReadsOpen] = useState(from?.readsOpen ?? false);
+  const [idleOpen, setIdleOpen] = useState(from?.idleOpen ?? false);
   const [confirm, setConfirm] = useState<{ id: string; entryId: string; others: string[] } | undefined>(undefined);
   const acting = useRef(false);
   const [busy, setBusy] = useState("");
@@ -92,7 +93,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
     (row?.querySelector<HTMLElement>(".bean-desk-title button") ?? heading.current)?.focus({ preventScroll: true });
     if (root.current?.parentElement) root.current.parentElement.scrollTop = from.scroll;
   }, []);
-  const show = (w: WorkRow): void => open({ work: w.id, scroll: root.current?.parentElement?.scrollTop ?? 0, readsOpen });
+  const show = (w: WorkRow): void => open({ work: w.id, scroll: root.current?.parentElement?.scrollTop ?? 0, readsOpen, idleOpen });
   type Drawn = { project: string | undefined; pages: Record<DeskSection, number>; rows: Record<DeskSection, ShownRow[]>; queued: Counts; undeclared: Counts };
   const drawn = useRef<Drawn | undefined>(undefined);
   const holdsTo = (): number => Math.max(...[hover.current, focus.current?.keyboard ? focus.current.section : undefined].map((s) => (s ? SECTIONS.indexOf(s) : -1)));
@@ -185,6 +186,11 @@ export function DeskView({ desk, project, showAll, from, open }: {
       show(w);
       return;
     }
+    if (action === "openChat") {
+      if (w.chat?.threadId) window.bean.openChatSynced("desktop", w.chat.threadId);
+      return;
+    }
+    if (action === "done") { void act(w, { kind: "done", ...(w.entryId ? { entryId: w.entryId } : {}) }, "Done."); return; }
     if (action === "dismiss") { void act(w, { kind: "dismiss" }, "Closed without finishing."); return; }
     if (action === "ticket" || !w.leg) return;
     void act(w, { kind: ACTS[action], entryId: w.leg.id }, action === "stop" ? "Stopping it." : "Started.");
@@ -204,7 +210,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
       <i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" /><button type="button" onClick={() => show(w)}>{w.title}</button>
     </h3>
   );
-  const where = (w: WorkRow): string => [w.project ?? "No project", w.leg?.routine].filter(Boolean).join(" · ");
+  const where = (w: WorkRow): string => [w.project ?? "No project", w.chat ? "Chat" : w.leg?.routine].filter(Boolean).join(" · ");
   const LEFT = "This has moved on.";
 
   const waitingRow = ({ row: w, gone }: ShownRow) => {
@@ -220,7 +226,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
           <p class="bean-desk-dim">{where(w)}</p>
         </div>
         <div class="bean-desk-actions">
-          {v.actions.map((a, i) => button(w, a, i > 0 || a === "dismiss" || w.ask === "read" ? "bean-btn--ghost" : "", gone))}
+          {v.actions.map((a, i) => button(w, a, i > 0 || a === "dismiss" || (w.ask === "read" && !w.chat) ? "bean-btn--ghost" : "", gone))}
         </div>
       </article>
     );
@@ -289,6 +295,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
   const time = desk.data ? ` Showing ${clock(desk.data.at)}.` : "";
   const fresh = shown && data ? undrawn(SECTIONS.map((s) => ({ rows: shown.rows[s], next: data[s].items }))) : 0;
   const reads = shown?.rows.waiting.filter((r) => r.folded) ?? [];
+  const idle = shown?.rows.moving.filter((r) => r.folded) ?? [];
   const sum = (c: Counts): number => c.reduce((n, x) => n + x.count, 0);
   return (
     <main class="bean-desk">
@@ -317,7 +324,13 @@ export function DeskView({ desk, project, showAll, from, open }: {
             ))}
             {section("moving", "In progress", data.moving.items.length + sum(data.moving.queued), (
               <>
-                {shown.rows.moving.map(movingRow)}
+                {shown.rows.moving.filter((r) => !r.folded).map(movingRow)}
+                {idle.length > 0 ? (
+                  <div class="bean-desk-fold" data-row="idle">
+                    <button type="button" class="bean-desk-link" aria-expanded={idleOpen} onClick={() => setIdleOpen(!idleOpen)}>{idleOpen ? "▾" : "▸"} {idleText(idle.length)}</button>
+                  </div>
+                ) : null}
+                {idleOpen ? idle.map(movingRow) : null}
                 {shown.queued.map((q) => <p key={q.routine} class="bean-desk-count">{q.count} queued for {q.routine}</p>)}
                 {shown.rows.moving.length + shown.queued.length === 0 ? <p class="bean-desk-dim">Nothing is running.</p> : null}
               </>

@@ -3,7 +3,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { dbFile } from "./config.js";
 import { asksOf, type GroupHold, type SignalEntry } from "./coordination-types.js";
+import type { CliName } from "./launcher.js";
 import { openDb, transaction } from "./db.js";
+import { LIVE_AGENT_NAMES } from "./handoff.js";
 import type { Routine } from "./routine-store.js";
 import { hasEnded, isArchived } from "./routine-until.js";
 import { runHold } from "./standing.js";
@@ -11,7 +13,7 @@ import { ENDED_BEFORE_RUN } from "./todo-store.js";
 import { ticketText } from "./watch.js";
 import { filesOf, IMAGE_KINDS, removeWorkFile, type WorkFile } from "./work-files.js";
 import {
-  addVerdict, entriesOf, listWorks, openWorkFor,
+  addVerdict, entriesOf, listWorks, openWorkFor, seeChatLegs,
   type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkState, type WorkVerdict, type WorkView,
 } from "./work-store.js";
 
@@ -44,6 +46,9 @@ export interface WorkRow {
   stuck?: StuckKind;
   /** The leg or question the row is about: what asks or was answered, else what runs or is queued, else the last one. */
   leg?: { id: string; routine?: string; runId?: string; startedAt: string; finishedAt?: string };
+  /** A chat's work (#1792); it has no `leg`. `threadId` = the chat, absent once that was deleted. `agent` = whose turn the row
+   * is about, `running` = it is still going. */
+  chat?: { threadId?: string; agent: CliName; startedAt: string; running?: true };
   /** With `decide`: the sprout that asked takes an `answer`. Absent also from an older core. */
   answerable?: true;
   /** A leg of it waits in a queue, also beside what asks. */
@@ -94,7 +99,9 @@ export type WorkRunAction =
   /** `all` = also when its run works on others. */
   | { kind: "stop"; entryId: string; all?: boolean };
 export type WorkRecordAction =
-  | { kind: "accept" | "done"; entryId: string }
+  /** `done` on a chat's work closes it and needs no `entryId`. `seen` = its owner looked at the chat after that turn ended. */
+  | { kind: "accept" | "seen"; entryId: string }
+  | { kind: "done"; entryId?: string }
   | { kind: "dismiss" | "reopen" }
   | { kind: "rename"; text: string }
   | { kind: "removeFile"; fileId: string };
@@ -180,6 +187,23 @@ function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry 
   return last && liveLegs(entries).length === 0 ? `${last.routine} finished. Waiting for the next sprout.` : undefined;
 }
 
+/** What a chat's row says instead of a run. */
+function chatFacts(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined): Pick<WorkRow, "chat" | "reason"> {
+  const legs = legsOf(entries);
+  const running = legs.findLast((l) => l.status === "running");
+  const leg = asking?.kind === "leg" ? asking : running ?? legs.at(-1);
+  if (!leg?.payload.agent) return {};
+  const name = LIVE_AGENT_NAMES[leg.payload.agent];
+  const said = firstLine(leg.payload.summary);
+  const reason = w.state === "closed" ? undefined : w.ask === "read" ? `${name} finished`
+    : w.ask !== "stuck" ? (running ? `${name} is working` : "Your turn")
+      : leg.status === "interrupted" ? `Bean stopped before ${name} finished. Nothing was re-run.` : `${name} failed${said ? `: ${said}` : ""}`;
+  return {
+    chat: { agent: leg.payload.agent, startedAt: leg.startedAt, ...(w.threadId ? { threadId: w.threadId } : {}), ...(running ? { running: true as const } : {}) },
+    ...(reason ? { reason } : {}),
+  };
+}
+
 function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow {
   const entries = entriesOf(db, w.id);
   const asking = entries.find((e) => e.id === w.entryId);
@@ -187,7 +211,8 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const refs = (id: string): { ref: string; url: string | null } | undefined => refOf.get(id) as { ref: string; url: string | null } | undefined;
   const ref = refs(w.id);
   const live = liveLegs(entries);
-  const run = live.findLast((l) => l.status === "running");
+  const chat = w.origin === "chat" ? chatFacts(w, entries, entries.find((e) => e.id === w.entryId)) : undefined;
+  const run = chat ? undefined : live.findLast((l) => l.status === "running");
   const at = run?.runId === undefined ? undefined : f.running(run.runId);
   const step = at && f.routines.find((r) => r.name === run!.routine)?.steps[at.step];
   const queued = live.findLast((l) => l.status === "queued");
@@ -200,7 +225,7 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const summary = (about?.kind === "leg" ? about.payload.summary : undefined)
     ?? entries.findLast((e): e is WorkLeg => e.kind === "leg" && e.payload.summary !== undefined && e.status !== "quiet")?.payload.summary;
   const leg = about ?? run ?? queued ?? entries.findLast((e) => e.kind === "leg" && e.status !== "quiet") ?? entries.findLast((e) => e.kind === "leg");
-  const reason = reasonOf(w, entries, asking, run !== undefined && !at);
+  const reason = chat ? chat.reason : reasonOf(w, entries, asking, run !== undefined && !at);
   const sendTo = w.state === "waiting" ? sendToOf(entries, asking, f.routines, now) : undefined;
   const files = filesOf(db, w.id);
   const thumb = files.findLast((x) => IMAGE_KINDS.includes(x.kind));
@@ -216,7 +241,8 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
     ...(held ? { hold: held } : {}), ...(queued ? { queued: true as const } : {}),
     ...(asking?.kind === "question" && asking.routine !== undefined && !taskProblem(asking.routine, f.routines, now) ? { answerable: true as const } : {}),
     ...(w.ask === "stuck" ? { stuck: stuckKind(w, asking) } : {}),
-    ...(leg ? { leg: {
+    ...(chat?.chat ? { chat: chat.chat } : {}),
+    ...(leg && !chat ? { leg: {
       id: leg.id, startedAt: leg.startedAt, ...(leg.routine !== undefined ? { routine: leg.routine } : {}),
       ...(leg.runId !== undefined ? { runId: leg.runId } : {}), ...(leg.finishedAt !== undefined ? { finishedAt: leg.finishedAt } : {}),
     } } : {}),
@@ -344,11 +370,13 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   };
 }
 
-export function workGet(dir: string, id: string, facts: WorkFacts, now: Date = new Date()): WorkDetail {
+/** `idOrChat` = the work's id, or that of the chat it belongs to. */
+export function workGet(dir: string, idOrChat: string, facts: WorkFacts, now: Date = new Date()): WorkDetail {
   const db = openDb(dbFile(dir));
   const all = listWorks(db, now);
-  const work = all.find((w) => w.id === id);
+  const work = all.find((w) => w.id === idOrChat || w.threadId === idOrChat);
   if (!work) return { gone: true };
+  const { id } = work;
   const entries = entriesOf(db, id);
   let from = entries.length;
   for (let left = WORK_ENTRIES_BYTES; from > 0 && entries.length - from < WORK_ENTRIES; from--) {
@@ -406,12 +434,20 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
     if (!w) return { why: "This work is gone" };
     const last = entriesOf(db, id).findLast((e) => e.kind === "verdict")?.payload;
     const give = (verdict: VerdictPayload): undefined => { addVerdict(db, id, verdict, now); };
+    if (action.kind === "done" && w.origin === "chat") {
+      if (w.state === "closed") return w.closeReason === "accepted" ? undefined : { why: "This work is already closed" };
+      if (action.entryId !== undefined && action.entryId !== w.entryId) return { why: WORK_CHANGED };
+      if (liveLegs(entriesOf(db, id)).length > 0) return { why: "An agent is still working in this chat" };
+      return give({ action: "accepted", ...(w.entryId ? { answers: w.entryId } : {}) });
+    }
     switch (action.kind) {
+      case "seen":
+        return w.origin === "chat" && seeChatLegs(db, id, action.entryId, now) ? undefined : { why: WORK_CHANGED };
       case "accept":
       case "done": {
         const [ask, verdict] = action.kind === "accept" ? ["accept", "accepted"] as const : ["read", "read"] as const;
         if (w.state === "closed" && w.closeReason === verdict && last?.answers === action.entryId) return undefined;
-        if (w.ask !== ask || w.entryId !== action.entryId) return { why: WORK_CHANGED };
+        if (w.ask !== ask || action.entryId === undefined || w.entryId !== action.entryId) return { why: WORK_CHANGED };
         return give({ action: verdict, answers: action.entryId });
       }
       case "dismiss":
@@ -423,9 +459,11 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
           const newer = openWorkFor(db, ref);
           if (newer) return { why: `${ref} is already open in a newer work`, about: newer };
         }
+        if (w.origin === "chat" && !w.threadId) return { why: "Its chat was deleted" };
         return give({ action: "reopened" });
       }
       case "rename": {
+        if (w.threadId) return { why: "This work goes by its chat's name: rename the chat" };
         const title = ticketText(action.text.replace(/\s+/g, " "));
         if (!title) return { why: "A title needs 1 to 200 characters" };
         db.prepare("UPDATE works SET title = ? WHERE id = ?").run(title, id);
