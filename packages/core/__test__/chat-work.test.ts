@@ -207,6 +207,17 @@ describe("a chat's plan (#1793)", () => {
     expect(row()).toMatchObject({ ask: "stuck", stuck: "interrupted", entryId: id, reason: "Interrupted at step 3 of 3. Nothing is running." });
   });
 
+  it("a quit during an agent's step still says which step, also once the recovery ends that agent's turn", () => {
+    const { id } = start();
+    begin("claude");
+    to(id, at(0, { state: "interrupted", statuses: ["interrupted", "pending", "pending"] }));
+    interruptLegs(openDb(file), [], now);
+    expect(row()).toMatchObject({ ask: "stuck", entryId: id, reason: "Interrupted at step 1 of 3. Nothing is running." });
+    const later = begin("claude"); // the owner went on without the plan
+    interruptLegs(openDb(file), [], now);
+    expect(row()).toMatchObject({ ask: "stuck", entryId: later.legId, reason: "Bean stopped before Claude Code finished. Nothing was re-run." });
+  });
+
   it("a restart at a checkpoint says the step never started, and one after a failed check keeps that", () => {
     const { id } = start();
     to(id, at(2, { state: "checkpoint", statuses: ["passed", "passed", "waiting"] }));

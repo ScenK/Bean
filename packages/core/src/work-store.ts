@@ -209,8 +209,9 @@ function deriveChat(entries: readonly WorkEntry[]): DerivedState {
   const plan = turns.findLast((t): t is WorkPlan => t.kind === "plan" && t.finishedAt === undefined);
   if (plan) return plan.payload.state === "running" ? { state: "moving", live: true } : { state: "waiting", ask: "decide", entryId: plan.id, live: true };
   const live = turns.some((t) => t.kind === "leg" && isLive(t));
-  const inPlan = (t: WorkLeg | WorkPlan): boolean => t.kind === "leg"
-    && turns.some((p) => p.kind === "plan" && t.startedAt >= p.startedAt && t.finishedAt! <= p.finishedAt!);
+  // A plan that was cut off may end before its agent's turn does: a quit leaves that turn to the next start's recovery.
+  const inPlan = (t: WorkLeg | WorkPlan): boolean => t.kind === "leg" && turns.some((p) => p.kind === "plan" && t.startedAt >= p.startedAt
+    && (t.finishedAt! <= p.finishedAt! || (t.startedAt < p.finishedAt! && (p.payload.state === "interrupted" || p.payload.state === "failed"))));
   // A turn that started later went on from there.
   const open = turns.filter((t, i) => t.finishedAt !== undefined && !turns.slice(i + 1).some((o) => o.startedAt >= t.finishedAt!) && !inPlan(t));
   const endOf = (t: WorkLeg | WorkPlan): string => (t.kind === "leg" ? t.status : t.payload.state === "done" ? "ok" : t.payload.state);

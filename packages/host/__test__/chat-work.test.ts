@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { dbFile, deleteDesktopChat, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
+import { dbFile, deleteDesktopChat, interruptLegs, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
 import { createChatWork } from "../src/chat-work.js";
 import { createLiveTasks, type LiveBinding } from "../src/live-tasks.js";
+import { createPlanTasks } from "../src/plan-tasks.js";
 
 const CHAT = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const facts: WorkFacts = { routines: [], signals: [], groups: [], running: () => undefined };
@@ -131,6 +133,29 @@ describe("a plan (#1793)", () => {
     expect(work.running()).toEqual([]);
     work.plan(CHAT, at({ state: "done", statuses: ["passed"] }), "/proj"); // its note was undone: pushed again
     expect(legs()).toEqual(["plan"]);
+  });
+
+  it("cut off by a quit during a live agent's step says which step after the restart", async () => {
+    save();
+    const tasks = createLiveTasks({
+      dir, enabledClis: () => ["codex"], cliModels: () => [], projectAllowed: async () => true, newId: () => "s1", send: () => {},
+      onTurnBegin: work.begin, onTurnEnd: work.end,
+      engine: () => ({ pid: undefined, send: () => true, stop: () => {}, interrupt: () => true }) as never,
+    });
+    const unused = async (): Promise<never> => { throw new Error("not in this plan"); };
+    const plans = createPlanTasks({
+      live: tasks, holder: () => 1, threadOf: () => CHAT, enabledClis: () => ["codex"], projectAllowed: async () => true,
+      runCommand: unused, evaluate: unused, summarize: unused, saveNote: unused, archiveNote: unused, record: work.plan, push: () => {}, newId: () => "p1",
+    });
+    await plans.start("m1", { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }, { kind: "command", id: "b", command: "true" }] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(legs()).toEqual(["plan", "running"]);
+    plans.releaseAll(); // the host's order on quit
+    tasks.forceKillAll();
+    await new Promise((r) => setTimeout(r, 5));
+    interruptLegs(new DatabaseSync(dbFile(dir)));
+    expect(detail()!.work).toMatchObject({ ask: "stuck", reason: "Interrupted at step 1 of 2. Nothing is running." });
+    expect(legs()).toEqual(["plan", "interrupted"]);
   });
 
   it("leaves nothing once its chat went off the record, also when that is saved again", () => {

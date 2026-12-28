@@ -89,7 +89,7 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
 - The chat's row and its work change together: delete and prune unlink it (a delete also closes it), off the record removes it, a rename renames it.
   The prune passes over a chat with open work, in `searchableDesktopChats` too.
 - A plan (#1793) is one `plan` entry (`run_id` = its plan id), updated in place. While it is on it alone gives the chat's state, and once over it speaks for
-  the turns that ran inside it. `chatWork.plan` adds it only as the plan begins, so a chat that went off the record gets nothing back. `interruptLegs`
+  the turns that ran inside it; one cut off speaks also for a turn that ended later (a quit ends the plan, the next start's recovery its turn). `chatWork.plan` adds it only as the plan begins, so a chat that went off the record gets nothing back. `interruptLegs`
   ends plans **after** legs, so the plan is what asks. See [[project-interactive-plans]].
 
 What a command step reports about its work: [[convention-work-out]].
