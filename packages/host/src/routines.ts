@@ -157,7 +157,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       if (card && (prior === undefined ? undefined : JSON.stringify(prior)) !== card.prior) return "changed";
       // Not sent = a shell from before `asks`: it must not drop what it doesn't know.
       const asks: RoutineAsks | null | undefined = sent === undefined ? prior?.asks : sent;
-      const routine: Routine = { ...approved, ...(asks ? { asks } : {}) };
+      const routine: Routine = { ...approved, ...(asks !== undefined && asks !== null ? { asks } : {}) };
       const priorEnded = prior !== undefined && !prior.enabled && hasEnded(prior, now);
       // A later end only comes back with the switch (#983): saved while still off, the next Enable
       // would skip the restore below and a watch would keep its old seen-set.

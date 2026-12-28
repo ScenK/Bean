@@ -284,6 +284,8 @@ describe("asks (#1781)", () => {
     expect(asks(prior, { asks: { for: "read", series: true } })).toEqual({ for: "read", series: true, sendTo: "dev" });
     expect(asks(undefined, { asks: { for: "accept", sendTo: "evil" } })).toEqual({ for: "accept" });
     expect(asks(undefined, {})).toBeUndefined();
+    expect(asks(prior, { asks: null })).toEqual({ for: "accept", sendTo: "dev" }); // a draft can't clear it either
+    expect(inheritRoutineFields(undefined, raw({ asks: null })).routine).not.toHaveProperty("asks");
     expect(prior.asks).toEqual({ for: "accept", sendTo: "dev" });
   });
 });

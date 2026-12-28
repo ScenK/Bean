@@ -360,6 +360,17 @@ describe("a series of reports (#1781)", () => {
     expect(state(going)).toBe("waiting:stuck");
   });
 
+  it("closes as replaced also when another sprout's leg on that work just closes, on either side of it", () => {
+    const [before, after] = [make(), make()];
+    const dev = open(before, "dev");
+    issue({ status: "ok", work: before });
+    settle(dev);
+    issue({ status: "ok", work: after });
+    run(after, "dev");
+    issue({ status: "ok" });
+    expect([state(before), state(after)]).toEqual(["closed:replaced", "closed:replaced"]);
+  });
+
   it("without `series`, every report waits", () => {
     const works = [make(), make()];
     for (const w of works) run(w, "news", "read");

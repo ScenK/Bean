@@ -118,7 +118,7 @@ const unanswered = (own: readonly WorkLeg[]): WorkLeg[] => own.filter((l, i) => 
 });
 
 /** Strongest first. */
-const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "close", "replaced"] as const;
+const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "replaced", "close"] as const;
 type Result = (typeof STRENGTH)[number];
 
 /** `entries` in the order they were added. That order, not the finishing order, decides what is later. */

@@ -449,6 +449,7 @@ export function inheritRoutineFields(
   prior: Routine | undefined, draft: Routine,
 ): { routine: Routine; convertsTrigger?: true; problem?: string } {
   const { triggered: asked, ...rest } = draft as unknown as Record<string, unknown>;
+  if (rest.asks === null) delete rest.asks; // only the editor's save clears it
   const from = (prior ?? {}) as Record<string, unknown>;
   const kept = ["projects", "feedBrain", "group", "writes", "requires", "then", "asks"]
     .filter((f) => rest[f] === undefined && from[f] !== undefined).map((f) => [f, from[f]]);

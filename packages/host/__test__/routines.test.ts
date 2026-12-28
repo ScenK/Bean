@@ -259,6 +259,10 @@ test("a save without `asks` (an older shell) keeps the stored one; null clears i
   expect(stored).toEqual({ ...routine, cron: "0 7 * * *", asks: { for: "accept", sendTo: "dev" } });
   await h.save({ ...routine, asks: { for: "read" } });
   expect(stored.asks).toEqual({ for: "read" });
+  for (const asks of [false, ""]) { // malformed reaches the save's own check, never dropped here
+    await h.save({ ...routine, asks } as unknown as Routine);
+    expect(stored.asks).toBe(asks);
+  }
   await h.save({ ...routine, asks: null });
   expect(stored).toEqual(routine);
 });
