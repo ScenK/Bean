@@ -11,7 +11,7 @@ import { scheduleZone } from "../routines/core-zone.js";
 import { AnswerForm, unsentDraft } from "./AnswerForm.js";
 import { deadlineText } from "./answers.js";
 import { CombineBox } from "./CombineBox.js";
-import { ACTION_LABELS, closedBy, movingView, openSignal, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
+import { ACTION_LABELS, closedBy, movingView, openSignal, shortRef, stateWord, ticketUrl, titleOf, waitingView } from "./desk.js";
 import { StopConfirm } from "./StopConfirm.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
@@ -29,8 +29,8 @@ const TEXT_MAX = 4000; // the host's WORK_TEXT_MAX
 const drafts = new Map<string, string>();
 
 /** One work: its result, what you can decide about it, and how it got here (#1787). */
-export function WorkPage({ id, desk, back, open, openRun }: {
-  id: string; desk: Desk; back: () => void; open: (id: string) => void; openRun: (t: DashboardRunTarget) => void;
+export function WorkPage({ id, desk, from, back, open, openRun }: {
+  id: string; desk: Desk; /** Where Back goes. */ from: string; back: () => void; open: (id: string) => void; openRun: (t: DashboardRunTarget) => void;
 }) {
   const { detail: got, error, away, refresh } = useWork(id);
   const detail = got && !("gone" in got) ? got : undefined;
@@ -277,22 +277,24 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     );
   };
 
-  const word = w ? stateWord(w, now) : "";
   return (
     <main class="bean-desk bean-work" onClick={openLink}>
       <div class="bean-desk-wrap">
-        <button type="button" class="bean-desk-link bean-work-back" onClick={back}>Back</button>
         <div class="bean-work-top">
           <div class="bean-desk-main">
-            <p class={`bean-desk-word${w?.ask === "stuck" ? " bean-desk-word--stuck" : ""}`}>{word}</p>
-            <h1 class="bean-desk-heading" tabIndex={-1} ref={heading}>{w ? w.title : got ? "This work is gone" : error ? "Couldn't load this work" : "Loading…"}</h1>
-            {w ? (
-              <p class="bean-desk-dim bean-work-where">
-                <span><i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{w.project ?? "No project"}</span>
-                {w.ref ? <span>{ticketUrl(w) ? <a class="bean-work-ref" href={ticketUrl(w)}>{shortRef(w.ref)}</a> : shortRef(w.ref)}</span> : null}
-                {detail?.parent ? <span>Part of {workLink(detail.parent)}</span> : null}
-              </p>
-            ) : null}
+            <p class="bean-work-crumbs">
+              <button type="button" class="bean-work-back" aria-label={`Back to ${from}`} onClick={back}><span aria-hidden="true">‹</span> {from}</button>
+              {w ? (
+                <>
+                  <span><i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{w.project ?? "No project"}</span>
+                  {detail?.parent ? <span>Part of {workLink(detail.parent)}</span> : null}
+                  {w.ref ? <span>{ticketUrl(w) ? <a class="bean-work-ref" href={ticketUrl(w)}>{shortRef(w.ref)}</a> : shortRef(w.ref)}</span> : null}
+                  {/* The panel says it; shown only where that is below the result. */}
+                  <span class={`bean-desk-word${w.ask === "stuck" ? " bean-desk-word--stuck" : ""}`}>{stateWord(w, now)}</span>
+                </>
+              ) : null}
+            </p>
+            <h1 class="bean-desk-heading" tabIndex={-1} ref={heading}>{w ? titleOf(w) : got ? "This work is gone" : error ? "Couldn't load this work" : "Loading…"}</h1>
             {away || error ? <p class="bean-desk-dim">{away ?? <>{w ? "Couldn't refresh." : error} <button type="button" class="bean-desk-link" onClick={() => void refresh()}>Retry</button></>}</p> : null}
           </div>
           {w && (!w.chat?.threadId || detail!.files.length > 0) ? (

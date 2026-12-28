@@ -113,7 +113,7 @@ export function DashboardWindow() {
           </main>
         ) : work !== undefined ? (
           <WorkPage
-            key={work} id={work} desk={desk} back={() => openWork(works.slice(0, -1))} open={(id) => openWork([...works, id])}
+            key={work} id={work} desk={desk} from={works.length > 1 ? "Previous work" : several ? "This run" : view === "library" ? "Library" : "Desk"} back={() => openWork(works.slice(0, -1))} open={(id) => openWork([...works, id])}
             openRun={(t) => void window.bean.openComponent("routines", { run: t })}
           />
         ) : several ? (

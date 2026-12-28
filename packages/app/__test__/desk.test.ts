@@ -6,7 +6,7 @@ import type { Routine, WorkDetail, WorkListFilter, WorkPage, WorkRow } from "@be
 import type { RoutineStateView } from "@bean/host";
 import type { DashboardTarget } from "../src/channels.js";
 import { DashboardWindow } from "../src/renderer/components/dashboard/DashboardWindow.js";
-import { checksOf, closedBy, foldText, headingOf, idleText, movingView, recentSince, runOf, showRows, trackedText, undrawn, undrawnText, waitingView } from "../src/renderer/components/dashboard/desk.js";
+import { checksOf, closedBy, foldText, headingOf, idleText, movingView, recentSince, runOf, showRows, titleOf, trackedText, undrawn, undrawnText, waitingView } from "../src/renderer/components/dashboard/desk.js";
 
 const now = new Date(2026, 11, 27, 14, 32);
 const at = (d: number, hour: number, min = 0): string => new Date(2026, 11, d, hour, min).toISOString();
@@ -26,6 +26,17 @@ describe("Desk text (#1786)", () => {
     expect(headingOf(waiting, "Atlas")).toEqual({ text: "Nothing in Atlas needs you", elsewhere: 3 });
     expect(headingOf([], undefined).text).toBe("Nothing needs you");
     expect(headingOf([{ count: 1 }], undefined).text).toBe("1 thing needs you");
+  });
+
+  it("a chat's title loses the agent it was for and shortens GitHub links; any other title stays", () => {
+    const chat = { startedAt: at(27, 9) };
+    const shown = (title: string): string => titleOf(work("w", { title, chat }));
+    expect(shown("@claude https://github.com/ScenK/Bean/discussions/1768 因为我们…")).toBe("#1768 因为我们…");
+    expect(shown("@claude @codex看 https://github.com/o/r/pull/12/files#diff-1，对吗")).toBe("看 #12，对吗");
+    expect(shown("see https://github.com/o/r/issues/17…")).toBe("see https://github.com/o/r/issues/17…");
+    expect(shown("@claude")).toBe("@claude");
+    expect(shown("@claude-fan mail")).toBe("@claude-fan mail");
+    expect(titleOf(work("w", { title: "@claude https://github.com/o/r/pull/1" }))).toBe("@claude https://github.com/o/r/pull/1");
   });
 
   it("every waiting state has its word and actions", () => {
@@ -340,7 +351,7 @@ describe("Dashboard window", () => {
     expect(document.activeElement?.tagName).toBe("H1");
     await click("w1");
     expect(text("h1")).toBe("w1");
-    await click("Back");
+    await click("Back to This run");
     expect(text("h1")).toBe("This run worked on 5 things");
     await go({ work: "done" });
     expect(text("h1")).toBe("done");

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { WorkPage } from "@bean/core";
 import type { DashboardRunTarget } from "../../../channels.js";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
-import { shortRef, stateWord, things } from "./desk.js";
+import { shortRef, stateWord, things, titleOf } from "./desk.js";
 
 /** What one run worked on, when that is several things (#1795). Read again each time it shows: Back comes here after a verdict. */
 export function RunWorks({ run, open }: { run: DashboardRunTarget; open: (id: string) => void }) {
@@ -28,7 +28,7 @@ export function RunWorks({ run, open }: { run: DashboardRunTarget; open: (id: st
         <ul class="bean-work-list">
           {page?.items.map((w) => (
             <li key={w.id} class="bean-work-listed">
-              <button type="button" class="bean-desk-link bean-work-ref" onClick={() => open(w.id)}>{w.ref ? `${shortRef(w.ref)} ` : ""}{w.title}</button>
+              <button type="button" class="bean-desk-link bean-work-ref" onClick={() => open(w.id)}>{w.ref ? `${shortRef(w.ref)} ` : ""}{titleOf(w)}</button>
               <span class="bean-desk-dim">{stateWord(w, now)}</span>
             </li>
           ))}

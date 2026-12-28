@@ -34,6 +34,8 @@ A run is read in its sprout's History, in the Sprouts window (#1797): [[conventi
   The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.
   **Stop** (#1855) names the running leg from `detail.entries` (`runningLeg`), never `work.leg`: on a Stuck work that is the run that failed. Shown only with `work.running`; a run that works on others is confirmed as on the Desk (`StopConfirm`).
   Files load as blobs by file id, so a poll never restarts a video. HTML is only listed: `workFileReveal` (host-bound) takes ids, main finds the path and answers a boolean.
+  The state is said once, by the panel; the crumbs above the title repeat it only under 900 px, where the panel is below the result.
+- **Draw a work's title with `titleOf`** (`desk.ts`), never `w.title`: a chat's is its raw first message. Rename and combine use the stored one.
 - **A work's `summary` is Markdown**: show it with `<Markdown>`, or `<PlainText>` in a one-line preview, never raw. A leg's `problem`, questions and what the owner typed are plain text.
 - **Answers (#1791)** (`AnswerForm.tsx`, pure `answers.ts`): drafts live by question id while the window is open. A question settled some other way stays
   on the page, locked, while it has a draft that isn't the answer that settled it (`wasSent`: a send whose reply was lost did go through).

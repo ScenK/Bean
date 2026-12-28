@@ -169,7 +169,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await win.getByLabel("What should change?").fill("Make it bigger");
     await win.keyboard.press("Escape");
     await expect(win.getByLabel("What should change?")).toHaveCount(0);
-    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await win.getByRole("button", { name: /^Back to / }).click();
     const opener = win.getByRole("button", { name: "Review: Accept me" });
     await expect(opener).toBeInViewport();
     await opener.click();
@@ -189,14 +189,14 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await expect(win.locator(".bean-desk-heading")).toHaveText("Its child");
     const setSize = (width: number): Promise<void> => app.evaluate(({ BrowserWindow }, w) => { BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith("/dashboard.html"))!.setSize(w, 780); }, width);
     await setSize(320);
-    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await win.getByRole("button", { name: /^Back to / }).click();
     await expect(steps).toHaveCount(4);
     await expect.poll(() => win.evaluate(() => {
       const [box, desk] = [document.querySelector(".bean-work-path-box")!, document.querySelector(".bean-desk")!];
       return [box.scrollWidth > box.clientWidth, box.scrollLeft + box.clientWidth >= box.scrollWidth - 1, desk.scrollWidth <= desk.clientWidth];
     })).toEqual([true, true, true]);
     await setSize(1200);
-    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await win.getByRole("button", { name: /^Back to / }).click();
 
     // Reopen, accept, undo, and accept with a ticket.
     await win.getByRole("button", { name: "Was accepted" }).click();
@@ -241,7 +241,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     expect(scrolled).toBeGreaterThan(0);
     await last.click();
     await expect(win.locator(".bean-work .bean-desk-heading")).toHaveText("Library work 120");
-    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await win.getByRole("button", { name: /^Back to / }).click();
     await expect(last).toBeFocused();
     expect(await library.evaluate((el) => el.scrollTop)).toBe(scrolled);
     await setSize(320);
@@ -271,7 +271,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await expect(win.getByRole("status")).toHaveText("Sent to held, 4 tasks ahead of it.");
     await expect(panel).toContainText("On hold: needs quota = ok (never set)");
     await expect(radios).toHaveCount(0);
-    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await win.getByRole("button", { name: /^Back to / }).click();
     await expect(waiting.filter({ hasText: "Asked with a ticket" })).toHaveCount(0);
 
     // #1794: an unlinked run joins the ticket it belongs to: one path, and the old id opens that work.
@@ -287,7 +287,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await expect(win.locator(".bean-desk-heading")).toHaveText("Its child");
     await expect(steps).toHaveText([/^weekly ×2/, /^You decide/]); // both runs, and what waits
     expect(await win.evaluate(async (id) => { const d = await (window as unknown as Bean).bean.workGet(id); return "gone" in d ? "" : d.work.title; }, failedId)).toBe("Its child");
-    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await win.getByRole("button", { name: /^Back to / }).click();
     await expect(waiting.filter({ hasText: "Its child" })).toHaveCount(1);
 
     // Open the run lands on the leg's own in its sprout's History, not on the newest: it is the open one, in view.
