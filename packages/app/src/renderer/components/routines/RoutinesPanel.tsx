@@ -549,10 +549,10 @@ export function RoutinesPanel() {
   /** Asks before going to `name` drops unsaved edits. Only for what the owner clicks to navigate: restore, pause and errors go through `select`. */
   const leaveDraft = (name: string): boolean =>
     name === selected || !unsaved || confirm(`Open "${name}"?\n\nYour unsaved changes to ${draft.name ? `"${draft.name}"` : "the new sprout"} will be lost.`);
-  /** Whether it opened. A new sprout has no row to come back to, so its draft is asked about. */
+  /** Whether it opened. A blank-form draft has no row to come back to, so it's asked about; a description waits behind the view. */
   const openSignals = (): boolean => {
     if (creating && !leaveDraft("Signals")) return false;
-    setCreating(false); setDescribing(false); setSelectedBuild(undefined); setError(""); setInterrupted(undefined); setSignalsOpen(true); setSignalFocus(undefined);
+    setCreating(false); setSelectedBuild(undefined); setError(""); setInterrupted(undefined); setSignalsOpen(true); setSignalFocus(undefined);
     void refresh();
     return true;
   };
@@ -1199,7 +1199,11 @@ export function RoutinesPanel() {
           </div>
         ) : null}
         {describing ? (
-          <div class="bean-skills-row bean-routines-row bean-routines-row--build bean-skills-row--selected">
+          <div
+            class={`bean-skills-row bean-routines-row bean-routines-row--build${signalsOpen ? "" : " bean-skills-row--selected"}`} data-describing-row
+            role="button" tabIndex={0} aria-pressed={!signalsOpen} onClick={startNew}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startNew(); } }}
+          >
             <span class="bean-routines-row-mark" aria-hidden="true">✦</span>
             <div class="bean-skills-row-main">
               <div class="bean-skills-row-name">New sprout</div>
@@ -1249,28 +1253,32 @@ export function RoutinesPanel() {
       </div>
 
       <div class="bean-skills-detail">
+        {/* Stays mounted behind Signals: it owns what was typed. */}
+        {describing ? (
+          <div style={{ display: signalsOpen ? "none" : "contents" }}>
+            <DescribePane
+              initial={briefSeed}
+              taken={routines.map((r) => r.name)}
+              skills={skills}
+              projects={projects}
+              projectsReady={catalogReady}
+              clis={clis}
+              models={models}
+              onCancel={() => { setDescribing(false); setBriefSeed(undefined); }}
+              onBlank={startBlank}
+              onBuild={startBuild}
+              onOpenEditor={openDraftInEditor}
+              onDrafting={setDrafting}
+              canWrite={canWrite}
+            />
+          </div>
+        ) : null}
         {signalsOpen ? (
           <>
             {error ? <div class="bean-status bean-status--error" role="alert">{error}</div> : null}
             <SignalsView routines={routines} states={states} zone={zone} away={away} focus={signalFocus} onFocused={() => setSignalFocus(undefined)} refresh={refresh} />
           </>
-        ) : describing ? (
-          <DescribePane
-            initial={briefSeed}
-            taken={routines.map((r) => r.name)}
-            skills={skills}
-            projects={projects}
-            projectsReady={catalogReady}
-            clis={clis}
-            models={models}
-            onCancel={() => { setDescribing(false); setBriefSeed(undefined); }}
-            onBlank={startBlank}
-            onBuild={startBuild}
-            onOpenEditor={openDraftInEditor}
-            onDrafting={setDrafting}
-            canWrite={canWrite}
-          />
-        ) : buildView ? (
+        ) : describing ? null : buildView ? (
           <>
           {error ? <div class="bean-status bean-status--error">{error}</div> : null}
           <BuildPane

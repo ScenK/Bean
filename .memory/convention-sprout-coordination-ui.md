@@ -12,7 +12,8 @@
   and asks before leaving another sprout's unsaved edits.
 - **Signals view (#1670, #1796)** (`SignalsView.tsx`; wording and edits in the pure `signals.ts`), opened by `{ view: "signals", signal? }`
   or its rail row, which is hidden until something uses signals (`boardList` probed with `limit: 1`). It covers the editor:
-  the open sprout and its unsaved edits stay behind it, and only a *new* sprout's draft is asked about.
+  the open sprout and its unsaved edits stay behind it, as does a sprout being described (`DescribePane` owns
+  what was typed, so it stays mounted, hidden); only a blank-form draft is asked about.
   An edit is checked against the entry seen when it opened (`Edit.seen`), never the polled one; editing a pinned
   signal sends `pin` again, because `set` would end the pin. Its status line speaks only for the owner's own
   actions, never a poll. An unknown key's deep link ("Set it now") opens an edit at version 0.

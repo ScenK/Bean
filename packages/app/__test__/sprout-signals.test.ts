@@ -253,6 +253,32 @@ describe("Signals in Sprouts", () => {
     expect(desc().value).toBe("not saved");
   });
 
+  test("a sprout being described waits behind the view, by the rail and by a link", async () => {
+    const root = await mount([deploy, probe], { deploy: state(), probe: state() });
+    bean.routinesDraftBrief = vi.fn(async () => ({ brief: { name: "drafted", trigger: "schedule", cron: "0 8 * * *", steps: [], sinks: {}, missing: [] }, tools: [] }));
+    await press(root, "+ New sprout");
+    const fill = (sel: string, value: string): Promise<void> => act(async () => {
+      const el = root.querySelector<HTMLInputElement>(sel)!;
+      el.value = value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }) as Promise<void>;
+    await fill(".bean-rb-sentence", "watch the build");
+    await press(root, "Draft ↵");
+    await fill(".bean-rb-name", "renamed");
+    for (const go of [() => open(root), () => link({ view: "signals", signal: "ci" })]) {
+      await go();
+      expect(root.querySelector(".bean-dash-title")!.textContent).toBe("Signals");
+      expect(root.querySelector<HTMLElement>(".bean-rb")!.parentElement!.style.display).toBe("none");
+      expect(root.querySelectorAll(".bean-skills-row--selected")).toHaveLength(1);
+      await act(async () => root.querySelector<HTMLElement>("[data-describing-row]")!.click());
+      await settle();
+      expect(root.querySelector(".bean-dash-title")).toBeNull();
+      expect(root.querySelector<HTMLElement>(".bean-rb")!.parentElement!.style.display).toBe("contents");
+      expect(root.querySelector<HTMLTextAreaElement>(".bean-rb-sentence")!.value).toBe("watch the build");
+      expect(root.querySelector<HTMLInputElement>(".bean-rb-name")!.value).toBe("renamed");
+    }
+  });
+
   test("a failed read says so with Retry, never an empty list", async () => {
     board.fail = true;
     const root = await mount([deploy], { deploy: state() });
