@@ -90,7 +90,8 @@ export interface VerdictPayload {
   answers?: string;
 }
 
-interface EntryBase { id: string; workId: string; runId?: string; todoId?: string; routine?: string; startedAt: string; finishedAt?: string }
+/** `side` = the works it was on when they were combined (#1794), the first one first, joined by "/"; absent = added since. */
+interface EntryBase { id: string; workId: string; runId?: string; todoId?: string; routine?: string; startedAt: string; finishedAt?: string; side?: string }
 export type WorkLeg = EntryBase & { kind: "leg"; status: LegStatus; payload: LegPayload };
 export type WorkQuestion = EntryBase & { kind: "question"; payload: QuestionPayload };
 export type WorkVerdict = EntryBase & { kind: "verdict"; payload: VerdictPayload };
@@ -134,8 +135,33 @@ const unanswered = (own: readonly WorkLeg[]): WorkLeg[] => own.filter((l, i) => 
 const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "replaced", "close"] as const;
 type Result = (typeof STRENGTH)[number];
 
-/** `entries` in the order they were added. That order, not the finishing order, decides what is later. */
+/** Neither came from the other half of a combined work. */
+export const sameSide = (a: WorkEntry, b: WorkEntry): boolean => (a.side ?? "").endsWith(b.side ?? "") || (b.side ?? "").endsWith(a.side ?? "");
+
+/** One path per side of a combined work (#1794), each with what was added since; any other work is one path. */
+function pathsOf(entries: readonly WorkEntry[]): (readonly WorkEntry[])[] {
+  const sides = [...new Set(entries.map((e) => e.side ?? ""))];
+  if (sides.length < 2) return [entries];
+  return sides.filter((s) => !sides.some((o) => o !== s && o.endsWith(s))).map((s) => entries.filter((e) => s.endsWith(e.side ?? "")));
+}
+
+/** `entries` in the order they were added. That order, not the finishing order, decides what is later.
+ * A combined work asks for whatever one of its paths asks for, so combining settles nothing by itself. */
 export function deriveState(entries: readonly WorkEntry[]): DerivedState {
+  const all = pathsOf(entries).map(derivePath);
+  if (all.length === 1) return all[0]!;
+  const live = all.some((d) => d.live);
+  // "Reopened" names no entry: what the other path asks says more.
+  const rank = (d: DerivedState): number => (d.entryId === undefined ? STRENGTH.length : STRENGTH.findIndex((s) => s === d.ask));
+  const place = (d: DerivedState): number => entries.findIndex((e) => e.id === d.entryId);
+  const waiting = all.filter((d) => d.state === "waiting").sort((a, b) => rank(a) - rank(b) || place(b) - place(a))[0];
+  if (waiting) return { ...waiting, live };
+  const moving = all.filter((d) => d.state === "moving").sort((a, b) => ((a.since ?? "") < (b.since ?? "") ? 1 : -1))[0];
+  if (moving) return { ...moving, live };
+  return all.find((d) => d.closeReason !== "replaced") ?? all[0]!;
+}
+
+function derivePath(entries: readonly WorkEntry[]): DerivedState {
   const verdicts = entries.filter((e) => e.kind === "verdict");
   const last = verdicts.at(-1);
   const action = last?.payload.action;
@@ -232,7 +258,7 @@ interface WorkRow {
 }
 interface EntryRow {
   id: string; work_id: string; kind: string; run_id: string | null; todo_id: string | null; routine: string | null;
-  status: string | null; started_at: string; finished_at: string | null; payload: string;
+  status: string | null; started_at: string; finished_at: string | null; payload: string; side: string | null;
 }
 
 function toWork(r: WorkRow): Work {
@@ -251,7 +277,7 @@ function toEntry(r: EntryRow): WorkEntry {
     id: r.id, workId: r.work_id, kind: r.kind, startedAt: r.started_at, payload: JSON.parse(r.payload),
     ...(r.run_id !== null ? { runId: r.run_id } : {}), ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
     ...(r.routine !== null ? { routine: r.routine } : {}), ...(r.status !== null ? { status: r.status } : {}),
-    ...(r.finished_at !== null ? { finishedAt: r.finished_at } : {}),
+    ...(r.finished_at !== null ? { finishedAt: r.finished_at } : {}), ...(r.side !== null ? { side: r.side } : {}),
   } as WorkEntry;
 }
 
@@ -433,6 +459,36 @@ export function addVerdict(db: DatabaseSync, workId: string, verdict: VerdictPay
   const id = addEntry(db, workId, at, { kind: "verdict", finished: true, payload: verdict });
   recompute(db, workId, at, reopen);
   return id;
+}
+
+/** Moves all of `id` into the open work `into`, and closes it (#1794). Runs in the caller's transaction.
+ * Returns why not, having written nothing. */
+export function combineWorks(db: DatabaseSync, id: string, into: string, now: () => Date = () => new Date()): string | undefined {
+  const [from, to] = [workRow(db, id), workRow(db, into)];
+  if (!from) return "This work is gone";
+  if (!to) return "The other work is gone";
+  if (from.state === "closed") return from.combinedInto === into ? undefined : "This work is already closed";
+  if (to.state === "closed") return "The other work is already closed";
+  if (from.origin !== "sprout" || to.origin !== "sprout") return "Only work from sprouts can be combined";
+  if (hasAncestor(db, id, into) || hasAncestor(db, into, id)) return "One of these is part of the other";
+  if ([id, into].some((w) => entriesOf(db, w).some((e) => e.kind === "leg" && isLive(e)))) return "One of these has a run that is queued or going on. Combine them once it has finished";
+  if (openQuestions(db, id).length > 0 && openQuestions(db, into).length > 0) return "Both have open questions. Answer one of them first";
+  const at = now().toISOString();
+  // Before the entries move: what each side was told so far stays with it.
+  db.prepare("UPDATE work_entries SET side = COALESCE(side || '/', '') || work_id WHERE work_id IN (?, ?)").run(id, into);
+  db.prepare("UPDATE work_entries SET work_id = ? WHERE work_id = ?").run(into, id);
+  db.prepare("UPDATE work_files SET work_id = ? WHERE work_id = ?").run(into, id);
+  // Added again, not updated: a work goes by its first ref, and that stays `into`'s own.
+  const refs = db.prepare("DELETE FROM work_refs WHERE work_id = ? RETURNING ref, url").all(id) as { ref: string; url: string | null }[];
+  for (const r of refs) db.prepare("INSERT INTO work_refs (ref, work_id, url) VALUES (?, ?, ?)").run(r.ref, into, r.url);
+  db.prepare("UPDATE works SET parent_id = ? WHERE parent_id = ?").run(into, id);
+  // What `into` lacks it takes over, so a parent keeps its follow-up, and has it once.
+  db.prepare("UPDATE works SET parent_id = COALESCE(parent_id, ?), project = COALESCE(project, ?) WHERE id = ?").run(from.parentId ?? null, from.project ?? null, into);
+  db.prepare("UPDATE works SET parent_id = NULL WHERE id = ?1 AND parent_id = (SELECT parent_id FROM works WHERE id = ?2)").run(id, into);
+  db.prepare("UPDATE works SET combined_into = ? WHERE combined_into = ?").run(into, id);
+  db.prepare("UPDATE works SET state = 'closed', ask = NULL, close_reason = 'combined', combined_into = ?, updated_at = ?, closed_at = ? WHERE id = ?").run(into, at, at, id);
+  recompute(db, into, at);
+  return undefined;
 }
 
 // A sprout's queued tasks (#1777): each has a leg from the moment it is queued. todo-store and the
@@ -747,7 +803,7 @@ export function openRunLegs(
     });
     // Not one the owner renamed.
     if (stuck) db.prepare("UPDATE works SET title = ?1 WHERE id = ?2 AND substr(title, 1, length(?3)) = ?3").run(title, stuck.id, `${routine} · `);
-    const open = retried.filter((id) => (workRow(db, id)?.state ?? "closed") !== "closed");
+    const open = retried.map((id) => workRow(db, id)?.combinedInto ?? id).filter((id) => (workRow(db, id)?.state ?? "closed") !== "closed");
     const works = new Set([...open, ...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
     if (works.size === 0) works.add(bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id);
     const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running", asks, series }, now));
@@ -904,11 +960,13 @@ function dropQuietWork(db: DatabaseSync, legId: string): void {
 /** The leg's sprout failed on this work, and nothing of it went well since. */
 function followsFailure(db: DatabaseSync, id: string): boolean {
   const row = db.prepare("SELECT work_id FROM work_entries WHERE id = ?").get(id) as { work_id: string } | undefined;
-  const legs = row ? entriesOf(db, row.work_id).filter((e) => e.kind === "leg") : [];
-  const at = legs.findIndex((l) => l.id === id);
-  const own = legs.slice(0, Math.max(at, 0)).filter((l) => l.routine === legs[at]!.routine && !isLive(l) && counts(l));
-  const last = own.at(-1);
-  return last !== undefined && (isStuck(last) || unanswered(own).length > 0);
+  return row !== undefined && pathsOf(entriesOf(db, row.work_id)).some((path) => {
+    const legs = path.filter((e) => e.kind === "leg");
+    const at = legs.findIndex((l) => l.id === id);
+    const own = legs.slice(0, Math.max(at, 0)).filter((l) => l.routine === legs[at]!.routine && !isLive(l) && counts(l));
+    const last = own.at(-1);
+    return last !== undefined && (isStuck(last) || unanswered(own).length > 0);
+  });
 }
 
 /** Catches legs up with todos an older build changed on this file: gone = cancelled, finished = its result. */

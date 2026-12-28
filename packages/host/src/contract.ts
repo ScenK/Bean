@@ -207,6 +207,7 @@ export const workActionGuard: Guard = either(
   guard.exact({ kind: oneOf("stop"), entryId: str, all: opt(bool) }),
   guard.exact({ kind: oneOf("dismiss", "reopen") }),
   guard.exact({ kind: oneOf("rename"), text: workText }),
+  guard.exact({ kind: oneOf("combine"), into: str }),
   guard.exact({ kind: oneOf("removeFile"), fileId: str }),
 );
 

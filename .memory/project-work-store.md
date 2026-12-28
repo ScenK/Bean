@@ -76,6 +76,16 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   (`routineRunId`) is the same for the sprout's next run.
 - A plain sprout's retry passes `works` to `openRunLegs`; without it a run a handoff had started would open a new work and leave this one Stuck.
 
+## Combined works (#1794)
+
+- `combineWorks` moves entries, files, refs and children, and stamps every entry of **both** works with its `side` (`work_entries.side`). An entry added later has none.
+  `deriveState` derives each side with what was added since (`pathsOf`) and takes the strongest: a verdict or a newer run of one side never answers the other's,
+  so combining closes nothing by itself. A send-back still open on one side makes later runs ask to accept. Code that looks back over a work's entries for a verdict or an
+  earlier run of a sprout must go by side too (`sameSide`, `pathsOf`).
+- `combined_into` always names the work that is open now, also after a second combine. Only `workGet` follows it; an action on the old id is refused, so a stale Close
+  can't close the other work. The page goes by `detail.work.id`, not the id it was opened with.
+- `WorkRow.combinable` offers it (an older core would answer `ok` to an action it doesn't know).
+
 ## A chat's agents (#1792)
 
 - One work per saved chat (`origin: "chat"`, unique `thread_id`), one leg per **turn** of a live session or per delegate run, never one per session:

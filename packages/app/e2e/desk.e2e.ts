@@ -274,6 +274,22 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await win.getByRole("button", { name: "Back", exact: true }).click();
     await expect(waiting.filter({ hasText: "Asked with a ticket" })).toHaveCount(0);
 
+    // #1794: an unlinked run joins the ticket it belongs to: one path, and the old id opens that work.
+    await win.getByRole("button", { name: "Open: Failed" }).click();
+    await win.getByRole("button", { name: "More actions" }).click();
+    await win.getByRole("button", { name: "Combine with…" }).click();
+    await win.getByLabel("Search open work").fill("Its child");
+    await win.locator(".bean-work-pick button", { hasText: "#11 Its child" }).click();
+    await expect(win.locator(".bean-work-inline")).toContainText('Moves this path into "Its child". This can\'t be undone.');
+    const failedId = await win.evaluate(async () => (await (window as unknown as Bean).bean.workList({ section: "waiting", q: "Failed" })).items.find((w) => w.title === "Failed")!.id);
+    await win.getByRole("button", { name: "Combine", exact: true }).click();
+    await expect(win.getByRole("status")).toHaveText('Combined with "Its child".');
+    await expect(win.locator(".bean-desk-heading")).toHaveText("Its child");
+    await expect(steps).toHaveText([/^weekly ×2/, /^You decide/]); // both runs, and what waits
+    expect(await win.evaluate(async (id) => { const d = await (window as unknown as Bean).bean.workGet(id); return "gone" in d ? "" : d.work.title; }, failedId)).toBe("Its child");
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(waiting.filter({ hasText: "Its child" })).toHaveCount(1);
+
     // Open the run lands on the leg's own in Runs.
     await win.getByRole("button", { name: "Open: Checked" }).click();
     await steps.first().click();

@@ -80,6 +80,7 @@ it("says what the sprout does at its deadline on the core's clock, and when that
 
 describe("WorkPage", () => {
   const hits: unknown[][] = [];
+  let open: WorkRow[] = [];
   let got: unknown;
   let answer: unknown;
   let files: Record<string, () => Promise<unknown>>;
@@ -105,6 +106,7 @@ describe("WorkPage", () => {
     (window as unknown as { bean: unknown }).bean = new Proxy({}, {
       get: (_t, key: string) => {
         if (key === "workGet") return async () => got;
+        if (key === "workList") return async (f: { section: string }) => ({ items: f.section === "waiting" ? open : [] });
         if (key === "workFile") return async (_w: string, id: string) => files[id]!();
         if (key === "workAct" || key === "openComponent") return async (...a: unknown[]) => { hits.push([key, ...a]); return answer; };
         if (key === "workFileReveal") return async (...a: unknown[]) => { hits.push([key, ...a]); return there; };
@@ -402,5 +404,30 @@ describe("WorkPage", () => {
     await click("Rename");
     await click("Save");
     expect(hits.map((x) => x[2])).toEqual([{ kind: "removeFile", fileId: "f-a.png" }, { kind: "rename", text: "Run once" }]);
+  });
+
+  it("combines with the work that is picked, only after asking, and goes on as that one (#1794)", async () => {
+    files = { "f-a.png": async () => ({ mime: "image/png", data: "" }) };
+    await mount(detail());
+    await click("More actions");
+    expect(find("Combine with…")).toBeUndefined(); // an older core, or a run is going on
+    await click("More actions");
+    got = detail({ work: row({ combinable: true }) });
+    await poll();
+    open = [row({ combinable: true }), row({ id: "busy", title: "Busy" }), row({ id: "t", title: "Ticket", ref: "o/r#5", combinable: true })];
+    await click("More actions");
+    await click("Combine with…");
+    await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    const picks = [...root.querySelectorAll<HTMLElement>(".bean-work-pick button")];
+    expect(picks.map((b) => b.textContent)).toEqual(["#5 TicketNo project · Ready to accept"]);
+    await act(async () => picks[0]!.click());
+    expect(root.querySelector(".bean-work-inline")!.textContent).toContain('Moves this path into "Ticket". This can\'t be undone.');
+    expect(hits).toEqual([]);
+    got = detail({ work: row({ id: "t", title: "Ticket" }), files: [file("a.png")] });
+    await click("Combine");
+    expect(root.querySelector("h1")!.textContent).toBe("Ticket");
+    expect(said()).toBe('Combined with "Ticket".');
+    await click("Accept");
+    expect(hits).toEqual([["workAct", "w", { kind: "combine", into: "t" }], ["workAct", "t", { kind: "accept", entryId: "e1" }]]);
   });
 });

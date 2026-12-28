@@ -14,7 +14,7 @@ import { ENDED_BEFORE_RUN } from "./todo-store.js";
 import { ticketText } from "./watch.js";
 import { filesOf, IMAGE_KINDS, removeWorkFile, type WorkFile } from "./work-files.js";
 import {
-  addVerdict, entriesOf, listWorks, openWorkFor, seeChatLegs,
+  addVerdict, combineWorks, entriesOf, listWorks, openWorkFor, sameSide, seeChatLegs,
   type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkPlan, type WorkState, type WorkVerdict, type WorkView,
 } from "./work-store.js";
 
@@ -52,6 +52,8 @@ export interface WorkRow {
   chat?: { threadId?: string; agent?: CliName; startedAt: string; running?: true };
   /** With `decide`: the sprout that asked takes an `answer`. Absent also from an older core. */
   answerable?: true;
+  /** It can be combined with other work (#1794). Absent also from an older core. */
+  combinable?: true;
   /** A leg of it waits in a queue, also beside what asks. */
   queued?: true;
   /** Where a send-back goes; `problem` completes "which …". */
@@ -105,6 +107,8 @@ export type WorkRecordAction =
   | { kind: "done"; entryId?: string }
   | { kind: "dismiss" | "reopen" }
   | { kind: "rename"; text: string }
+  /** Moves its path into the work `into`, which is what the answer shows. */
+  | { kind: "combine"; into: string }
   | { kind: "removeFile"; fileId: string };
 export type WorkAction = WorkRecordAction | WorkRunAction;
 export type WorkActResult =
@@ -135,7 +139,7 @@ export function taskProblem(name: string, routines: readonly Routine[], now: Dat
 
 export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
   // Where it was sent back before, also when that can't take it any more: never quietly somewhere else.
-  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined)?.payload.to;
+  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined && (!asking || sameSide(e, asking)))?.payload.to;
   const from = routines.find((r) => r.name === asking?.routine);
   const name = before ?? (from && asksOf(from).asks?.sendTo);
   if (name === undefined) return undefined;
@@ -263,6 +267,7 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
     ...(run && at ? { running: { who: step?.kind === "delegate" && step.cli ? step.cli : step?.kind ?? "step", step: at.step + 1, steps: at.steps, startedAt: run.startedAt } } : {}),
     ...(held ? { hold: held } : {}), ...(queued ? { queued: true as const } : {}),
     ...(asking?.kind === "question" && asking.routine !== undefined && !taskProblem(asking.routine, f.routines, now) ? { answerable: true as const } : {}),
+    ...(w.origin === "sprout" && w.state !== "closed" && live.length === 0 ? { combinable: true as const } : {}),
     ...(w.ask === "stuck" ? { stuck: stuckKind(w, asking) } : {}),
     ...(chat?.chat ? { chat: chat.chat } : {}),
     ...(leg && !chat ? { leg: {
@@ -393,11 +398,12 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   };
 }
 
-/** `idOrChat` = the work's id, or that of the chat it belongs to. */
+/** `idOrChat` = the work's id, or that of the chat it belongs to. One that was combined answers with the work it is in now. */
 export function workGet(dir: string, idOrChat: string, facts: WorkFacts, now: Date = new Date()): WorkDetail {
   const db = openDb(dbFile(dir));
   const all = listWorks(db, now);
-  const work = all.find((w) => w.id === idOrChat || w.threadId === idOrChat);
+  const asked = all.find((w) => w.id === idOrChat || w.threadId === idOrChat);
+  const work = asked?.combinedInto === undefined ? asked : all.find((w) => w.id === asked.combinedInto);
   if (!work) return { gone: true };
   const { id } = work;
   const entries = entriesOf(db, id);
@@ -484,7 +490,12 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
           if (newer) return { why: `${ref} is already open in a newer work`, about: newer };
         }
         if (w.origin === "chat" && !w.threadId) return { why: "Its chat was deleted" };
+        if (w.combinedInto) return { why: "This was combined with other work", about: w.combinedInto };
         return give({ action: "reopened" });
+      }
+      case "combine": {
+        const why = combineWorks(db, id, action.into, now);
+        return why === undefined ? undefined : { why };
       }
       case "rename": {
         if (w.threadId) return { why: "This work goes by its chat's name: rename the chat" };
@@ -495,7 +506,7 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
       }
     }
   });
-  const work = view(refused?.about ?? id);
+  const work = view(refused ? refused.about ?? id : action.kind === "combine" ? action.into : id);
   if (refused) return { refused: refused.why, ...(work ? { work } : {}) };
   return { ok: true, work: work! };
 }
