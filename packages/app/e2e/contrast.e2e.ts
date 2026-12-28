@@ -303,13 +303,28 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
             expect(await win.evaluate(SCAN), `dashboard desk, ${filter} / ${theme}`).toEqual([]);
           }
         }
-        // #1787: a work's page, with its comment form open.
+        // #1787: a work's page, with its comment form and a step of its path (#1788) open.
         await win.getByRole("button", { name: "Review: Accept me" }).click();
         await expect(win.locator("video.bean-work-media")).toBeVisible();
         await win.getByRole("button", { name: "Send back" }).click();
+        await win.locator(".bean-work-path button").first().click();
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `dashboard work page / ${theme}`).toEqual([]);
+        }
+        // #1789: the Library, with a filter that finds something and a search that doesn't.
+        await win.getByRole("button", { name: "Library", exact: true }).click();
+        await win.getByRole("button", { name: "Not finished", exact: true }).click();
+        await expect(win.locator(".bean-library-card")).toHaveCount(1);
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard library / ${theme}`).toEqual([]);
+        }
+        await win.getByLabel("Search titles and summaries").fill("nope");
+        await expect(win.getByRole("button", { name: "Search all projects" })).toBeVisible();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard library, no match / ${theme}`).toEqual([]);
         }
       }
       // #505: the history sidebar inline (default width) is covered above; narrow the window and

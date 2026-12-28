@@ -6,6 +6,7 @@ import type { DashboardRunTarget } from "../../../channels.js";
 const DAY_MS = 24 * 3_600_000;
 
 const day = (d: Date): string => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+export const dayText = (iso: string): string => day(new Date(iso));
 export const clock = (d: Date): string => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 const sameDay = (a: Date, b: Date): boolean => a.toDateString() === b.toDateString();
 /** "at 12:04", or "Dec 25, 12:04" on another day. */
@@ -86,9 +87,17 @@ export function movingView(w: WorkRow, now: Date, who?: string): { line: string;
   return { line: w.reason ?? "Waiting for the next sprout.", actions: [] };
 }
 
-export const CLOSED_BY: Record<WorkCloseReason, string> = {
-  accepted: "You accepted it", read: "You read it", auto: "Closed on its own", dismissed: "Closed without finishing", replaced: "A newer report took its place", combined: "Combined with other work",
+const CLOSED_BY: Record<Exclude<WorkCloseReason, "replaced">, string> = {
+  accepted: "You accepted it", read: "You read it", auto: "Closed by itself", dismissed: "Closed without finishing", combined: "Combined with other work",
 };
+/** How a closed work ended. A replaced report closes as the newer one comes in, so its closing day is that one's. */
+export const closedBy = (w: WorkRow): string =>
+  !w.closeReason ? "Closed" : w.closeReason !== "replaced" ? CLOSED_BY[w.closeReason]
+    : w.closedAt ? `Replaced by ${dayText(w.closedAt)}'s · not read` : "Replaced by a newer report · not read";
+
+/** Where a work stands, in a few words. */
+export const stateWord = (w: WorkRow, now: Date): string =>
+  w.state === "waiting" ? waitingView(w, now).word : w.state === "closed" ? closedBy(w) : "In progress";
 
 /** The run a leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
 export function runOf(leg: { routine?: string; runId?: string; startedAt: string }, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {

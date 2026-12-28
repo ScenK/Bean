@@ -145,6 +145,7 @@ describe("rows", () => {
     const newest = addFile(leg, "b.jpg", "jpg", "xyz");
     addFile(leg, "c.mp4", "mp4");
     expect(row(child.parentId!)).toMatchObject({ ref: "o/r#1", url: "https://x/1", summary: "Done", openChildren: [{ id: child.id, ref: "o/r#2", title: "Child" }], thumb: { fileId: newest, bytes: 3 } });
+    expect(row(child.id)).not.toHaveProperty("bytes");
     expect(workGet(dir, child.parentId!, facts)).toMatchObject({ older: 0, entries: [{ id: leg }], children: [{ id: child.id }], files: [{ name: "a.png" }, { name: "b.jpg" }, { name: "c.mp4" }] });
     act(child.id, { kind: "dismiss" });
     expect(row(child.parentId!).openChildren).toEqual([]);
@@ -219,6 +220,37 @@ describe("lists", () => {
     });
     expect(seen).toHaveLength(ids.length);
     expect([...seen].sort()).toEqual([...ids].sort());
+  });
+
+  it("page each Library filter and the search past the first page while work closes, and count only what they hide", () => {
+    const end = (w: string, k: string) => {
+      if (k === "unfinished") { addQuestion(db, w, { title: "Q", questions: [] }, {}, now); addVerdict(db, w, { action: "dismissed" }, now); }
+      else if (k === "accepted") addVerdict(db, w, { action: "accepted", answers: run(w, "a", "accept") }, now);
+      else if (k === "reports") addVerdict(db, w, { action: "read", answers: run(w, "a", "read") }, now);
+      else run(w, k === "none" ? "butler" : "a", k === "none" ? undefined : "close");
+    };
+    const kinds = ["accepted", "reports", "auto", "unfinished"] as const;
+    const ids: Record<string, string[]> = {};
+    // One transaction: a commit per write would take seconds.
+    db.exec("BEGIN");
+    for (let i = 0; i < WORK_PAGE + 5; i++) for (const k of [...kinds, "none"] as const) {
+      const w = make(`${k} ${i}`, i % 2 ? { project: "P" } : {});
+      end(w, k);
+      (ids[k] ??= []).unshift(w);
+    }
+    db.exec("COMMIT");
+    const closeOne = () => { for (const k of ["accepted", "unfinished"]) end(make("late"), k); };
+    for (const kind of kinds) {
+      const before = pages({ section: "library", kind });
+      expect(before.slice(-ids[kind]!.length), kind).toEqual(ids[kind]);
+      expect(pages({ section: "library", kind }, closeOne), kind).toEqual(before);
+    }
+    expect(pages({ section: "library", kind: "decisions" }).filter((id) => ids["unfinished"]!.includes(id))).toEqual(ids["unfinished"]);
+    expect(pages({ section: "library", q: "REPORTS" }, closeOne)).toEqual(ids["reports"]);
+    const hidden = (f: Partial<WorkListFilter>) => list({ section: "library", ...f }).hidden;
+    expect([hidden({}), hidden({ project: "P" }), hidden({ kind: "auto" }), hidden({ kind: "accepted" }), hidden({ q: "none 104" }), hidden({ undeclared: true })])
+      .toEqual([WORK_PAGE + 5, 52, WORK_PAGE + 5, 0, 1, 0]);
+    expect(pages({ section: "library", kind: "auto", undeclared: true }).sort()).toEqual([...ids["auto"]!, ...ids["none"]!].sort());
   });
 
   it("sort by size, sum the files, and refuse a cursor of another order", () => {

@@ -10,7 +10,7 @@ import { checksOf, foldText, headingOf, movingView, recentSince, runOf, showRows
 const now = new Date(2026, 11, 27, 14, 32);
 const at = (d: number, hour: number, min = 0): string => new Date(2026, 11, d, hour, min).toISOString();
 const work = (id: string, extra: Partial<WorkRow> = {}): WorkRow => ({
-  id, title: id, state: "waiting", openChildren: [], updatedAt: at(27, 12),
+  id, title: id, state: "waiting", openChildren: [], createdAt: at(27, 9), updatedAt: at(27, 12),
   leg: { id: `${id}-leg`, routine: "Dev", runId: `${id}-run`, startedAt: at(27, 11), finishedAt: at(27, 12, 4) }, ...extra,
 });
 const sprout = (name: string, extra: Partial<Routine> = {}): Routine => ({ name, enabled: true, sinks: {}, steps: [{ kind: "chat", instruction: "go" }], ...extra });
@@ -231,12 +231,14 @@ describe("Dashboard window", () => {
     await mount();
     await click("Review: a");
     expect(text("h1")).toBe("a");
+    await click("DevFinished");
     await click("Open the run");
     expect(text(".bean-dash-digest-body")).toContain("EARLY REPORT");
     expect(root.textContent).not.toContain("LATE REPORT");
     // One the history no longer has is said, never swapped for another run of that day.
     await click("Desk");
     await click("Review: gone");
+    await click("DevFinished");
     await click("Open the run");
     await poll(); await poll(); await poll();
     expect(text(".bean-desk-runs")).toContain("That run isn't in the history anymore.");

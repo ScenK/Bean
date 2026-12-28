@@ -55,7 +55,11 @@ export interface WorkRow {
   hold?: { text: string; canForce: boolean; off?: true };
   /** Its newest image. */
   thumb?: { fileId: string; bytes: number };
-  updatedAt: string; closedAt?: string; closeReason?: WorkCloseReason;
+  /** It has a video. */
+  video?: true;
+  /** What its kept files take; absent = it has none. */
+  bytes?: number;
+  createdAt: string; updatedAt: string; closedAt?: string; closeReason?: WorkCloseReason;
 }
 export interface WorkPage {
   items: WorkRow[];
@@ -189,10 +193,11 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const leg = about ?? run ?? queued ?? entries.findLast((e) => e.kind === "leg" && e.status !== "quiet") ?? entries.findLast((e) => e.kind === "leg");
   const reason = reasonOf(w, entries, asking, run !== undefined && !at);
   const sendTo = w.state === "waiting" ? sendToOf(entries, asking, f.routines, now) : undefined;
-  const thumb = filesOf(db, w.id).findLast((x) => IMAGE_KINDS.includes(x.kind));
+  const files = filesOf(db, w.id);
+  const thumb = files.findLast((x) => IMAGE_KINDS.includes(x.kind));
   const children = db.prepare("SELECT id, title FROM works WHERE parent_id = ? AND state <> 'closed' ORDER BY rowid").all(w.id) as { id: string; title: string }[];
   return {
-    id: w.id, title: w.title, state: w.state, updatedAt: w.updatedAt,
+    id: w.id, title: w.title, state: w.state, createdAt: w.createdAt, updatedAt: w.updatedAt,
     openChildren: children.map(({ id, title }) => { const r = refs(id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
     ...(w.project !== undefined ? { project: w.project } : {}),
     ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
@@ -206,6 +211,8 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
       ...(leg.runId !== undefined ? { runId: leg.runId } : {}), ...(leg.finishedAt !== undefined ? { finishedAt: leg.finishedAt } : {}),
     } } : {}),
     ...(thumb ? { thumb: { fileId: thumb.id, bytes: thumb.bytes } } : {}),
+    ...(files.some((x) => x.kind === "mp4" || x.kind === "webm") ? { video: true as const } : {}),
+    ...(files.length > 0 ? { bytes: files.reduce((n, x) => n + x.bytes, 0) } : {}),
     ...(w.closedAt ? { closedAt: w.closedAt } : {}), ...(w.closeReason ? { closeReason: w.closeReason } : {}),
   };
 }

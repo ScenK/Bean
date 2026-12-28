@@ -1,11 +1,32 @@
 import { test, expect, type Page } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { appendMemories, dbFile } from "@bean/core";
+import { DatabaseSync } from "node:sqlite";
+import { addVerdict, appendMemories, bindWork, dbFile, openLeg, settleLeg, storeFile, workFilesDir } from "@bean/core";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome, seedWorks } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
 
 type Bean = { bean: Window["bean"] };
+
+/** #1789: more finished work than one page holds, from days ago; the oldest has an image. */
+async function seedLibrary(homeDir: string): Promise<void> {
+  const dir = join(homeDir, ".bean");
+  const image = join(workFilesDir(dir), "i");
+  await writeFile(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  const db = new DatabaseSync(dbFile(dir));
+  db.exec("BEGIN");
+  for (let n = 1; n <= 120; n++) {
+    const at = () => new Date(Date.now() - (60 + n) * 3_600_000);
+    const { id } = bindWork(db, { title: `Library work ${n}`, project: "demo" }, at);
+    const leg = openLeg(db, id, { routine: "weekly", status: "running", asks: "accept" }, at);
+    settleLeg(db, leg, "ok", { summary: `What run ${n} found.` }, at);
+    if (n === 120) storeFile(db, leg, { path: image, name: "shot.png", kind: "png", bytes: 70 });
+    addVerdict(db, id, { action: "accepted", answers: leg }, at);
+  }
+  db.exec("COMMIT");
+  db.close();
+}
 
 /** #1787: the video plays, seeks and pauses. */
 async function playsAndSeeks(win: Page): Promise<void> {
@@ -25,11 +46,12 @@ async function playsAndSeeks(win: Page): Promise<void> {
 }
 
 // #1786: real works through the real core: every state's line and actions, one action of each kind, and
-// the layout down to the narrowest window. #1787: a work's page: look at the result, send it back, accept, undo. The rows' own logic is in __test__/desk*.test.ts.
+// the layout down to the narrowest window. #1787: a work's page: look at the result, send it back, accept, undo. #1789: the Library. The rows' own logic is in __test__/desk*.test.ts.
 test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 px, and opens work to accept or send back; Remembered's Forget reaches Persona", async () => {
   test.setTimeout(90_000);
   const home = await makeBeanHome();
   await seedWorks(home);
+  await seedLibrary(home.homeDir);
   const stub = await startStubOpenAI();
   const now = new Date().toISOString();
   await appendMemories(dbFile(join(home.homeDir, ".bean")), [
@@ -122,7 +144,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     const fetched: string[] = [];
     win.on("request", (r) => { if (/^https?:/.test(r.url())) fetched.push(r.url()); });
     await win.getByRole("button", { name: "Review: Accept me" }).click();
-    await expect(win.getByRole("heading", { level: 1 })).toHaveText("Accept me");
+    await expect(win.locator(".bean-desk-heading")).toHaveText("Accept me");
     await playsAndSeeks(win);
     await expect(win.locator(".bean-work-prose h1")).toHaveText("Validation report");
     expect([await win.title(), await win.locator(".bean-work-prose :is(img, script)").count(), fetched]).toEqual([expect.not.stringContaining("hacked"), 0, []]);
@@ -146,12 +168,29 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await expect(win.getByLabel("What should change?")).toHaveValue("Make it bigger");
     await panel.getByRole("button", { name: "Send back" }).last().click();
     await expect(win.getByRole("status")).toHaveText("Sent to held, 2 tasks ahead of it.");
-    await expect(win.locator(".bean-work-path")).toContainText("You sent it back to held");
+    // #1788: the path, walked by keyboard. At 320 px it scrolls in its own box, from the newest node.
+    const steps = win.locator(".bean-work-path button");
+    await expect(steps).toHaveText([/^weeklyFinished/, /^#11 Its child/, /^YouSent back/, /^heldQueued/]);
+    await steps.last().focus();
+    await win.keyboard.press("ArrowLeft");
+    await win.keyboard.press("Enter");
+    await expect(win.locator(".bean-work-leg")).toContainText("You sent it back to held");
+    await win.keyboard.press("ArrowLeft");
+    await win.keyboard.press("Enter");
+    await expect(win.locator(".bean-desk-heading")).toHaveText("Its child");
+    const setSize = (width: number): Promise<void> => app.evaluate(({ BrowserWindow }, w) => { BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith("/dashboard.html"))!.setSize(w, 780); }, width);
+    await setSize(320);
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(steps).toHaveCount(4);
+    await expect.poll(() => win.evaluate(() => {
+      const [box, desk] = [document.querySelector(".bean-work-path-box")!, document.querySelector(".bean-desk")!];
+      return [box.scrollWidth > box.clientWidth, box.scrollLeft + box.clientWidth >= box.scrollWidth - 1, desk.scrollWidth <= desk.clientWidth];
+    })).toEqual([true, true, true]);
+    await setSize(1200);
     await win.getByRole("button", { name: "Back", exact: true }).click();
 
     // Reopen, accept, undo, and accept with a ticket.
     await win.getByRole("button", { name: "Was accepted" }).click();
-    await win.getByRole("button", { name: "More actions" }).click();
     await win.getByRole("button", { name: "Reopen" }).click();
     await panel.getByRole("button", { name: "Accept", exact: true }).click();
     await expect(win.getByRole("status")).toHaveText("Accepted. It's in the Library. Undo");
@@ -160,10 +199,50 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await win.getByLabel("What should the new ticket fix?").fill("The small gap");
     await panel.getByRole("button", { name: "Accept and open the ticket" }).click();
     await expect(win.getByRole("status")).toHaveText("Accepted. held was asked to open the ticket.");
+
+    // #1789: what was just accepted is in the Library, and the filters and the search ask the core.
+    await win.getByRole("button", { name: "Library", exact: true }).click();
+    const cards = win.locator(".bean-library-card b");
+    const facts = win.locator(".bean-library-facts");
+    await expect(cards.first()).toHaveText("Was accepted");
+    await expect(facts).toContainText("2 with no ending set are hidden.");
+    await facts.getByRole("button", { name: "Show" }).click();
+    await expect(cards.filter({ hasText: "Undeclared" })).toHaveCount(2);
+    await facts.getByRole("button", { name: "Hide" }).click();
+    await expect(cards.filter({ hasText: "Undeclared" })).toHaveCount(0);
+    await win.getByRole("button", { name: "Reports", exact: true }).click();
+    await expect(cards).toHaveText(["Was read"]);
+    await win.getByRole("button", { name: "elsewhere", exact: true }).click();
+    await win.getByLabel("Search titles and summaries").fill("was");
+    await expect(win.getByRole("status")).toHaveText('Nothing matches "was" in elsewhere. Search all projects');
+    await win.getByRole("button", { name: "Search all projects" }).click();
+    await expect(cards).toHaveText(["Was read"]);
+    await win.getByRole("button", { name: "All", exact: true }).click();
+    await win.getByLabel("Search titles and summaries").fill("");
+    // It reads on as it scrolls; Back returns to the same place, card and filter.
+    const library = win.locator(".bean-library");
+    await expect(async () => {
+      await library.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await expect(cards.filter({ hasText: "Library work" })).toHaveCount(120, { timeout: 500 });
+    }).toPass({ timeout: 15_000 });
+    const last = win.locator(".bean-library-card", { hasText: "Library work 120" });
+    await last.scrollIntoViewIfNeeded(); // its image loads once it is in view
+    await expect(last.locator("img")).toBeVisible();
+    const scrolled = await library.evaluate((el) => el.scrollTop);
+    expect(scrolled).toBeGreaterThan(0);
+    await last.click();
+    await expect(win.locator(".bean-work .bean-desk-heading")).toHaveText("Library work 120");
     await win.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(last).toBeFocused();
+    expect(await library.evaluate((el) => el.scrollTop)).toBe(scrolled);
+    await setSize(320);
+    expect(await library.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await setSize(1200);
+    await win.getByRole("button", { name: /^Desk/ }).click();
 
     // Open the run lands on the leg's own in Runs.
     await win.getByRole("button", { name: "Open: Checked" }).click();
+    await steps.first().click();
     await win.getByRole("button", { name: /^Open the run: nightly/ }).click();
     await expect(win.locator(".bean-desk")).toHaveCount(0);
     await expect(win.getByRole("button", { name: "Runs", exact: true })).toHaveAttribute("aria-current", "page");

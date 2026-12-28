@@ -6,11 +6,12 @@ import { ChipMenu } from "../../shared/ChipMenu.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { spineAt } from "../../shared/marks.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
-import { CLOSED_BY, movingView, runOf, shortRef, ticketUrl, waitingView } from "./desk.js";
+import { closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
-import { canRetry, entryView, filesFor, notesOf, refusedText, sentText } from "./work-page.js";
+import { WorkPath } from "./WorkPath.js";
+import { canRetry, filesFor, notesOf, refusedText, sentText } from "./work-page.js";
 
 type FormKind = "sendBack" | "acceptAndTicket";
 const FORM: Record<FormKind, { hint: string; send: string; empty: string }> = {
@@ -30,7 +31,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const w = detail?.work;
   const now = new Date();
   const routines = desk.data?.routines ?? [];
-  const [message, setMessage] = useState<{ text: string; undo?: true } | undefined>(undefined);
+  const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string } | undefined>(undefined);
   const [form, setForm] = useState<FormKind | undefined>(undefined);
   const [text, setText] = useState(drafts.get(id) ?? "");
   const [title, setTitle] = useState<string | undefined>(undefined);
@@ -69,7 +70,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     setMessage(undefined);
     try {
       const r = await window.bean.workAct(id, action);
-      setMessage("ok" in r ? done(r) : { text: refusedText(r.refused) });
+      setMessage("ok" in r ? done(r) : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
     } catch (err) {
       setMessage({ text: isConnectionLost(err) ? `${stripIpcPrefix(err)} It may have gone through.` : stripIpcPrefix(err) });
     }
@@ -172,7 +173,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
         </>
       );
     }
-    return r.state === "closed" ? <><h2>{r.closeReason ? CLOSED_BY[r.closeReason] : "Closed"}</h2>{said}</> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{said}</>;
+    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{said}</>;
   };
 
   const page = () => {
@@ -205,36 +206,19 @@ export function WorkPage({ id, desk, back, open, openRun }: {
             {form && (w.ask !== "accept" || !w.sendTo || w.sendTo.problem) && text ? formBox(w, form) : null}
             <p class="bean-work-status" role="status" tabIndex={-1} ref={status}>
               {message?.text}{message?.undo && w.state === "closed" ? <> <button type="button" class="bean-desk-link" aria-disabled={off} onClick={reopen}>Undo</button></> : null}
+              {message?.newer ? <> <button type="button" class="bean-desk-link" onClick={() => open(message.newer!)}>Open it</button></> : null}
             </p>
             {notes.map((n) => <p key={n} class="bean-work-note">{n}</p>)}
           </aside>
         </div>
-        <section class="bean-desk-section">
-          <h2 class="bean-desk-label">How it got here</h2>
-          {detail.older > 0 ? <p class="bean-desk-dim">{detail.older} earlier {detail.older === 1 ? "step isn't" : "steps aren't"} shown.</p> : null}
-          <ol class="bean-work-path">
-            {detail.entries.map((e) => {
-              const v = entryView(e, now);
-              const run = e.kind === "leg" && e.runId ? runOf(e, desk.data?.states ?? {}) : undefined;
-              return (
-                <li key={e.id}>
-                  <span class="bean-desk-num">{v.when}</span>
-                  <div class="bean-desk-main">
-                    <p><b>{v.who}</b> {v.result}{run ? <> · <button type="button" class="bean-desk-link" aria-label={`Open the run: ${v.who}, ${v.when}`} onClick={() => openRun(run)}>Open the run</button></> : null}</p>
-                    {v.text ? <p class="bean-work-said">{v.text}</p> : null}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
+        <WorkPath detail={detail} routines={routines} states={desk.data?.states ?? {}} open={open} openRun={openRun} />
         {media.length > 0 ? report(reports) : null}
         {earlier.length > 0 ? <Earlier count={earlier.length}>{() => <>{files(old.media)}{report(old.reports)}{list(old.listed)}</>}</Earlier> : null}
       </>
     );
   };
 
-  const word = !w ? "" : w.state === "waiting" ? waitingView(w, now).word : w.state === "closed" ? (w.closeReason ? CLOSED_BY[w.closeReason] : "Closed") : "In progress";
+  const word = w ? stateWord(w, now) : "";
   return (
     <main class="bean-desk bean-work">
       <div class="bean-desk-wrap">
@@ -257,7 +241,6 @@ export function WorkPage({ id, desk, back, open, openRun }: {
               {(close) => (
                 <div class="bean-chip-menu-list" role="group" aria-label="More actions">
                   <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setTitle(w.title); }}>Rename</button>
-                  {w.state === "closed" ? <button type="button" class="bean-chip-menu-row" onClick={() => { close(); reopen(); }}>Reopen</button> : null}
                   {detail!.files.map((f) => <button key={f.id} type="button" class="bean-chip-menu-row" onClick={() => { close(); setRemoving(f); }}>Remove file: {f.name}</button>)}
                 </div>
               )}
