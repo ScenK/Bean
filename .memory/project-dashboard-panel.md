@@ -50,7 +50,7 @@ A run is read in its sprout's History, in the Sprouts window (#1797): [[conventi
 - Selecting a run that is going lists its finished steps (#1855, `RunSteps.tsx`): `routinesAttempts`, read only while it is selected and again with each poll, filtered to the leg's
   `todoId` (one run can take several tasks). A failed read keeps what is shown.
 - Open the run goes to the leg's own run in Sprouts: one the history dropped is said, never swapped for the newest. Not offered while the run is going, which Sprouts
-  has no record of; a leg can end before its run does.
+  has no record of; a leg can end before its run does, and its steps stay readable here until then.
 - The Desk's last visit is `localStorage` `bean.dashboard.deskVisit`, read once per window. Spine and agent colours: `shared/marks.ts`.
 
 **Adding any new component window touches five places** — miss one and it fails at a different

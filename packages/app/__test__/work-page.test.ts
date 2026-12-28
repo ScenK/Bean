@@ -326,6 +326,7 @@ describe("WorkPage", () => {
 
     it("has no link to the run until that is over, also when this task ended first", async () => {
       await mount(moving());
+      steps = async () => [step("plan", "t1", "Mine"), step("plan", "t2", "The next task's")];
       await pick();
       expect(shown()).not.toContain("Open the run");
       states = { Check: { running: true, history: [] } };
@@ -333,6 +334,12 @@ describe("WorkPage", () => {
       await poll();
       expect(shown()).toContain("finished");
       expect(shown()).not.toContain("Open the run");
+      expect(outputs()).toEqual(["Mine"]);
+      // Another run is going, and this one was dropped from the history: it isn't taken for the one that is going.
+      states = { Check: { running: true, history: [{ id: "r9", startedAt: at(13) }] } };
+      const before = reads.length;
+      await poll();
+      expect([shown().includes("Open the run"), outputs(), reads.length]).toEqual([true, [], before]);
       // Another run is going, but this one has its record.
       states = { Check: { running: true, history: [{ id: "r2", startedAt: at(10, 59) }] } };
       await poll();
