@@ -168,7 +168,7 @@ export interface RunRecord {
    * rounds, or the run's last gate decision was FAIL. */
   status: RunStatus;
   digest: string;
-  /** `chose`: a route step's picked label — set only on route steps, so the Dashboard can mark the
+  /** `chose`: a route step's picked label — set only on route steps, so the History tab can mark the
    * decision without mistaking a free-text `VERDICT:` line for one.
    * `reusedFrom`: a retry's reused step (#1499) — the `startedAt` of the run that produced it. */
   steps: { kind: StepKind; id?: string; cli?: CliName; round?: number; verdict?: string; chose?: string; ok: boolean; summary: string; reusedFrom?: string }[];

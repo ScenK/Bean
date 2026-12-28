@@ -4,6 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { SproutRunPlan } from "@bean/core";
 import type { CardRecordState } from "@bean/core/card-record";
+import { sproutResultLine } from "../src/renderer/components/chat/chat-thread.js";
 import { SproutRunCard } from "../src/renderer/components/chat/SproutRunCard.js";
 
 const plan = { routine: "Bean Release", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: true, queuesNew: false } as SproutRunPlan;
@@ -38,6 +39,17 @@ test("a refused, interrupted or unknown end never reads as done; its sentence st
   const unknown = mount("done", "Started — see the Dashboard for how it went", "unknown");
   expect(status(unknown)).toBe("Outcome unknown (idle)");
   expect(unknown.textContent).toContain("see the Dashboard");
+});
+
+test("a finished card opens what the run did, and says when that waits on the owner (#1795)", () => {
+  const root = document.createElement("div");
+  const opened: unknown[] = [];
+  (window as unknown as { bean: unknown }).bean = { openComponent: async (...args: unknown[]) => { opened.push(args); } };
+  act(() => render(h(SproutRunCard, { plan, state: "done", result: sproutResultLine("ok", true), outcome: "finished", open: { work: "w1" }, canForce: true, onTrigger: () => {}, onDismiss: () => {} }), root));
+  expect(status(root)).toBe("Finished, waiting on your Desk (done)");
+  expect(root.textContent!.match(/Finished/g)).toHaveLength(1);
+  root.querySelector("button")!.click();
+  expect(opened).toEqual([["dashboard", { work: "w1" }]]);
 });
 
 test("a pending sprout card shows what a tap does and its two buttons", () => {

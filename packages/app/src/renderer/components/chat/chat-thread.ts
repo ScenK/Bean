@@ -1,4 +1,5 @@
 import type { LiveCli } from "@bean/core";
+import type { SproutEvent } from "@bean/host";
 import { sproutFailureAsk } from "@bean/core/prompt";
 import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
@@ -341,7 +342,7 @@ export function restoreItems(saved: unknown): ChatItem[] {
 
 /** A sprout report (#1715) has no file to drop: it points back to its run. */
 export const pdfAskAgain = (name: string): string => `📄 ${name} isn't attached anymore — ${isReportFile(name)
-  ? "open that run in the Dashboard and press Discuss again" : "drop it again"} to keep asking about it.`;
+  ? "open that run in its sprout's History and press Discuss again" : "drop it again"} to keep asking about it.`;
 
 /** The document a restored chat last attached (its placeholder), so the chat can ask for it again —
  * unless that ask is already in the transcript (a re-restore of a chat that was saved since). */
@@ -378,11 +379,11 @@ const awaitsEnd = (it: ChatItem): it is (SproutItem | TodoItem) & { jobId: strin
   Boolean((it.kind === "sprout" && it.state === "running") || (it.kind === "todo" && (it.state === "running" || it.state === "queued")))
   && (it as { jobId?: string }).jobId !== undefined;
 /** A sprout run's end, as its card and the chat learn it (main's `SproutOutcome` with a status). */
-export interface SproutEnd { jobId: string; status: string; text: string }
+export type SproutEnd = Pick<SproutEvent, "jobId" | "text" | "open" | "asks"> & { status: string }
 
-/** The card's outcome line for a run's end. */
-export function sproutResultLine(status: string): string {
-  return status === "ok" ? "Finished" : status === "needs-attention" ? "Needs attention"
+/** The card's outcome line for a run's end. `asks` = its work waits on something it asked. */
+export function sproutResultLine(status: string, asks = false): string {
+  return status === "ok" ? `Finished${asks ? ", waiting on your Desk" : ""}` : status === "needs-attention" ? "Needs attention"
     : status === "interrupted" ? "Interrupted — Bean restarted before it finished, nothing was re-run" : "Failed";
 }
 
@@ -410,7 +411,7 @@ export function applySproutEnd(items: ChatItem[], end: SproutEnd): { items: Chat
   const match = items.find((it) => awaitsEnd(it) && it.jobId === end.jobId) as SproutItem | TodoItem | undefined;
   if (!match) return { items };
   return {
-    items: items.map((it) => (it === match ? { ...match, state: "done" as const, result: sproutResultLine(end.status) } : it)),
+    items: items.map((it) => (it === match ? { ...match, state: "done" as const, result: sproutResultLine(end.status, end.asks), ...(end.open ? { open: end.open } : {}) } : it)),
     loopback: sproutLoopback(match.kind === "sprout" ? match.plan.routine : match.todo.routine, end),
   };
 }
@@ -419,7 +420,7 @@ export function applySproutEnd(items: ChatItem[], end: SproutEnd): { items: Chat
  * (and loops back, oldest first), one still running stays, and one main has no record of (pruned,
  * or another core's) can't say how it went. */
 export function settleRestoredSprouts(
-  items: ChatItem[], outcomes: ReadonlyArray<{ jobId: string; status?: string; text?: string }> | undefined,
+  items: ChatItem[], outcomes: ReadonlyArray<Partial<SproutEnd> & { jobId: string }> | undefined,
 ): { items: ChatItem[]; loopbacks: ReturnType<typeof sproutLoopback>[]; changed: boolean } {
   let next = items;
   const loopbacks: ReturnType<typeof sproutLoopback>[] = [];
@@ -433,7 +434,7 @@ export function settleRestoredSprouts(
       next = next.map((x) => (x.id === it.id ? { ...it, state: "done" as const, result: SPROUT_UNKNOWN } : x));
       continue;
     }
-    const r = applySproutEnd(next, { jobId: o.jobId, status: o.status!, text: o.text ?? "" });
+    const r = applySproutEnd(next, { ...o, status: o.status!, text: o.text ?? "" });
     next = r.items;
     if (r.loopback) loopbacks.push(r.loopback);
   }

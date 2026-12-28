@@ -539,7 +539,7 @@ const PROPOSE_SIGNAL: ToolSpec = {
   description:
     "Set or clear one of the signals the user's sprouts check before they run (background_work and " +
     "read_sprout show them), when the user asks for exactly that. Bean works out which sprouts it lets " +
-    "run or holds, and the user confirms a card; nothing changes until they do. Pinning a signal is done in Dashboard.",
+    "run or holds, and the user confirms a card; nothing changes until they do. Pinning a signal is done in Sprouts.",
   parameters: {
     type: "object",
     properties: {

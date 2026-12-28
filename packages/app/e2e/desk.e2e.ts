@@ -47,7 +47,7 @@ async function playsAndSeeks(win: Page): Promise<void> {
 
 // #1786: real works through the real core: every state's line and actions, one action of each kind, and
 // the layout down to the narrowest window. #1787: a work's page: look at the result, send it back, accept, undo. #1789: the Library. The rows' own logic is in __test__/desk*.test.ts.
-test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 px, and opens work to accept or send back; Remembered's Forget reaches Persona", async () => {
+test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 px, and opens work to accept or send back; Persona's Recent forgets a fact", async () => {
   test.setTimeout(90_000);
   const home = await makeBeanHome();
   await seedWorks(home);
@@ -87,7 +87,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
 
     const moving = win.locator('[data-section="moving"]');
     await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" })).toContainText("On hold: needs quota = ok (never set)");
-    await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" }).locator(".bean-desk-actions button")).toHaveText(["Run anyway"]);
+    await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" }).locator(".bean-desk-actions button")).toHaveText(["Run anyway", "See the signal"]);
     await expect(moving.locator(".bean-desk-row", { hasText: "Task 2 for off" })).toContainText("off is turned off, so this won't start.");
     await expect(moving.locator(".bean-desk-row", { hasText: "Its child" })).toContainText("Waiting for the next sprout.");
     const recent = win.locator('[data-section="recent"]');
@@ -274,37 +274,46 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await win.getByRole("button", { name: "Back", exact: true }).click();
     await expect(waiting.filter({ hasText: "Asked with a ticket" })).toHaveCount(0);
 
-    // Open the run lands on the leg's own in Runs.
+    // #1794: an unlinked run joins the ticket it belongs to: one path, and the old id opens that work.
+    await win.getByRole("button", { name: "Open: Failed" }).click();
+    await win.getByRole("button", { name: "More actions" }).click();
+    await win.getByRole("button", { name: "Combine with…" }).click();
+    await win.getByLabel("Search open work").fill("Its child");
+    await win.locator(".bean-work-pick button", { hasText: "#11 Its child" }).click();
+    await expect(win.locator(".bean-work-inline")).toContainText('Moves this path into "Its child". This can\'t be undone.');
+    const failedId = await win.evaluate(async () => (await (window as unknown as Bean).bean.workList({ section: "waiting", q: "Failed" })).items.find((w) => w.title === "Failed")!.id);
+    await win.getByRole("button", { name: "Combine", exact: true }).click();
+    await expect(win.getByRole("status")).toHaveText('Combined with "Its child".');
+    await expect(win.locator(".bean-desk-heading")).toHaveText("Its child");
+    await expect(steps).toHaveText([/^weekly ×2/, /^You decide/]); // both runs, and what waits
+    expect(await win.evaluate(async (id) => { const d = await (window as unknown as Bean).bean.workGet(id); return "gone" in d ? "" : d.work.title; }, failedId)).toBe("Its child");
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(waiting.filter({ hasText: "Its child" })).toHaveCount(1);
+
+    // Open the run lands on the leg's own in its sprout's History, not on the newest: it is the open one, in view.
     await win.getByRole("button", { name: "Open: Checked" }).click();
     await steps.first().click();
-    await win.getByRole("button", { name: /^Open the run: nightly/ }).click();
-    await expect(win.locator(".bean-desk")).toHaveCount(0);
-    await expect(win.getByRole("button", { name: "Runs", exact: true })).toHaveAttribute("aria-current", "page");
-    // On that run, not the day's newest: its digest is the open one, in view.
-    await expect(win.locator(".bean-dash-title")).toContainText("nightly");
-    await expect(win.getByRole("button", { name: /DIGEST · RUN 1/ })).toHaveAttribute("aria-expanded", "true");
-    await expect(win.getByRole("button", { name: /DIGEST · RUN 2/ })).toHaveAttribute("aria-expanded", "false");
-    await expect(win.locator(".bean-dash-run-head").nth(1)).toBeInViewport();
-    expect(await win.evaluate(() => document.querySelector(".bean-desk-app")!.getBoundingClientRect().top)).toBe(0); // only the pane scrolled
-    // The rail's height was held while the pointer was on a row: it is free again.
-    expect(await win.evaluate(() => document.querySelector<HTMLElement>(".bean-desk-rail")!.style.height)).toBe("");
+    const [sprouts] = await Promise.all([app.waitForEvent("window"), win.getByRole("button", { name: /^Open the run: nightly/ }).click()]);
+    await expect(sprouts.locator(".bean-routines-name-text")).toHaveText("nightly");
+    const runs = sprouts.locator(".bean-routines-history-entry");
+    await expect(runs.nth(1)).toHaveAttribute("open", "");
+    await expect(runs.nth(0)).not.toHaveAttribute("open", "");
+    await expect(runs.nth(1).locator(".bean-dash-digest-body")).toBeInViewport();
+    await sprouts.close();
 
-    // #860: Remembered lists today's rows the owner may see, read live from the memory list; Forget is the
-    // shared per-row delete, so Persona loses the row too.
-    const rememberedRow = win.locator(".bean-dash-row", { has: win.locator(".bean-dash-dot--remembered") });
-    await expect(rememberedRow).toHaveCount(1); // today only: no entry for a day without rows
-    await rememberedRow.click();
-    await expect(win.locator(".bean-dash-title")).toContainText("Remembered");
-    const memories = win.locator(".bean-dash-remembered-row");
+    // #860, #1796: Persona's Recent lists today's facts the owner may see; Forget is the shared per-row delete.
+    const [persona] = await Promise.all([app.waitForEvent("window"), avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("persona"))]);
+    await persona.waitForLoadState("domcontentloaded");
+    await persona.getByRole("button", { name: "Recent", exact: true }).click();
+    await expect(persona.locator(".bean-persona-day h2")).toHaveText(["Today"]); // no entry for a day without rows
+    const memories = persona.locator(".bean-dash-remembered-row");
     await expect(memories).toHaveCount(1); // another member's private row is not shown
     await expect(memories.first()).toContainText("Only in staging");
     await expect(memories.first()).toContainText("re: deploy cluster");
-    await expect(win.locator(".bean-dash-remembered-group .bean-field-label")).toHaveText("Chats with Bean");
+    await expect(persona.locator(".bean-dash-remembered-group .bean-field-label")).toHaveText("Chats with Bean");
     await memories.first().getByRole("button", { name: "Forget" }).click();
-    await expect(rememberedRow).toHaveCount(0);
-    await expect(win.locator(".bean-dash-title")).not.toContainText("Remembered");
-    const [persona] = await Promise.all([app.waitForEvent("window"), avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("persona"))]);
-    await persona.waitForLoadState("domcontentloaded");
+    await expect(memories).toHaveCount(0);
+    await persona.getByRole("button", { name: "Persona", exact: true }).click();
     await expect(persona.locator(".bean-memory-input")).toHaveCount(2);
     await expect(persona.locator('[data-memory-id="today"]')).toHaveCount(0);
   } finally {

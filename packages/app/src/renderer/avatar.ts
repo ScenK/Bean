@@ -37,7 +37,7 @@ const quickActions = (beanName: string): { kind: ComponentKind; name: string; de
   { kind: "projects", name: "Projects", desc: "Your projects" },
   { kind: "notes", name: "Notes", desc: "Saved talks & ideas" },
   { kind: "routines", name: "Sprouts", desc: "Agents that run on their own" },
-  { kind: "dashboard", name: "Dashboard", desc: "What ran while you were away" },
+  { kind: "dashboard", name: "Dashboard", desc: "What needs you, and what's moving" },
 ];
 const color = (i: number): string => TILE_COLORS[i % TILE_COLORS.length]!;
 
@@ -346,6 +346,14 @@ if (el && orbSlot && hint && bloom && bubbles) {
       window.bean.listNotes().then((notes) => {
         const tile = menu.querySelector('.bean-petal--menu[data-kind="notes"]');
         if (notes.length > 0 && tile) tile.insertAdjacentHTML("beforeend", `<span class="bean-petal-badge bean-petal-badge--end">${notes.length}</span>`);
+      }, () => {});
+    }
+    // Dashboard tile badge: how much waits for the owner.
+    if (supportNow("workList") === "yes") {
+      window.bean.workList({ section: "waiting" }).then(({ waiting }) => {
+        const n = waiting.reduce((sum, w) => sum + w.count, 0);
+        const tile = menu.querySelector('.bean-petal--menu[data-kind="dashboard"]');
+        if (n > 0 && tile) tile.insertAdjacentHTML("beforeend", `<span class="bean-petal-badge bean-petal-badge--end">${n}</span>`);
       }, () => {});
     }
     // Sprouts tile badge: every sprout but archived ones — on-demand sprouts are off yet still in

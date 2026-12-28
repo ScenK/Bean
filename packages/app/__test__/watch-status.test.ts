@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Routine } from "@bean/core";
-import { intervalShort, intervalText, watchDashboardText, watchRowSub, watchStatusLine, windowTooShortNote } from "../src/renderer/components/routines/watch-status.js";
+import { intervalShort, intervalText, watchNextText, watchRowSub, watchStatusLine, windowTooShortNote } from "../src/renderer/components/routines/watch-status.js";
 import type { RoutineStateView } from "@bean/host";
 
 const now = new Date("2026-09-28T12:00:00Z");
@@ -34,10 +34,10 @@ describe("watch status wording", () => {
   });
 
   it("dashboard: watching / running / error only after the alarm", () => {
-    expect(watchDashboardText(r(), st({ lastPoll: ago(2) }), now)).toBe("watching for new items · checked 2m ago");
-    expect(watchDashboardText(r(), st({ queue: { running: 1, pending: 1 } }), now)).toBe("running 1 item now · 1 queued");
-    expect(watchDashboardText(r(), st({ lastPoll: ago(2), pollError: "x", pollFailures: 2 }), now)).toContain("watching");
-    expect(watchDashboardText(r({ watch: { kind: "feed", url: "https://f" } }), st({ lastPoll: ago(18), pollError: "x", pollFailures: 3 }), now))
+    expect(watchNextText(r(), st({ lastPoll: ago(2) }), now)).toBe("watching for new items · checked 2m ago");
+    expect(watchNextText(r(), st({ queue: { running: 1, pending: 1 } }), now)).toBe("running 1 item now · 1 queued");
+    expect(watchNextText(r(), st({ lastPoll: ago(2), pollError: "x", pollFailures: 2 }), now)).toContain("watching");
+    expect(watchNextText(r({ watch: { kind: "feed", url: "https://f" } }), st({ lastPoll: ago(18), pollError: "x", pollFailures: 3 }), now))
       .toBe("can't check the feed · failing since 18m ago");
   });
 });
@@ -69,7 +69,7 @@ describe("watch window wording", () => {
     expect(watchStatusLine(w, st({ lastPoll: before(180) }), at14).text)
       .toBe("Checks every 15 min, 20:00–06:00 · next check 20:00 · last checked 3h ago");
     expect(watchRowSub(w, st()).text).toBe("Watch · 15m · 20:00–06:00 · ⚡ todo-driven");
-    expect(watchDashboardText(w, st({ lastPoll: before(180) }), at14)).toBe("next check 20:00 · checked 3h ago");
+    expect(watchNextText(w, st({ lastPoll: before(180) }), at14)).toBe("next check 20:00 · checked 3h ago");
     expect(watchStatusLine(win({ from: "09:00", to: "17:00" }), st({ lastPoll: before(2) }), at14).text)
       .toBe("Checks every 15 min, 09:00–17:00 · last checked 2m ago");
   });

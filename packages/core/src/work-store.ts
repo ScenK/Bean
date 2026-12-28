@@ -43,6 +43,9 @@ export interface Work {
   closedAt?: string;
 }
 
+/** The ticket an entry is about: a combined work (#1794) has several. Null = none, it came from work without one; absent = its work's own. */
+export type TicketRef = string | null;
+
 /** `step` = its number in the sprout, from 1. */
 export interface LegOutlineStep { who: string; label: string; ok: boolean; step?: number; verdict?: string; round?: number }
 export interface LegPayload {
@@ -68,6 +71,7 @@ export interface LegPayload {
   agent?: CliName;
   /** The owner has seen how this turn of a chat's agent ended. */
   seen?: true;
+  ref?: TicketRef;
 }
 /** What a leg keeps of its sprout's `asks` as its run was admitted. */
 export type AdmittedAsks = Pick<LegPayload, "asks" | "series">;
@@ -80,6 +84,7 @@ export interface QuestionPayload {
   questions: { text: string; options: string[]; recommended?: number }[];
   defaultAt?: string;
   settled?: QuestionSettlement;
+  ref?: TicketRef;
 }
 export interface VerdictPayload {
   action: "accepted" | "read" | "dismissed" | "sent-back" | "reopened";
@@ -90,7 +95,8 @@ export interface VerdictPayload {
   answers?: string;
 }
 
-interface EntryBase { id: string; workId: string; runId?: string; todoId?: string; routine?: string; startedAt: string; finishedAt?: string }
+/** `side` = the works it was on when they were combined (#1794), the first one first, joined by "/"; absent = added since. */
+interface EntryBase { id: string; workId: string; runId?: string; todoId?: string; routine?: string; startedAt: string; finishedAt?: string; side?: string }
 export type WorkLeg = EntryBase & { kind: "leg"; status: LegStatus; payload: LegPayload };
 export type WorkQuestion = EntryBase & { kind: "question"; payload: QuestionPayload };
 export type WorkVerdict = EntryBase & { kind: "verdict"; payload: VerdictPayload };
@@ -134,8 +140,33 @@ const unanswered = (own: readonly WorkLeg[]): WorkLeg[] => own.filter((l, i) => 
 const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "replaced", "close"] as const;
 type Result = (typeof STRENGTH)[number];
 
-/** `entries` in the order they were added. That order, not the finishing order, decides what is later. */
+/** Neither came from the other half of a combined work. */
+export const sameSide = (a: WorkEntry, b: WorkEntry): boolean => (a.side ?? "").endsWith(b.side ?? "") || (b.side ?? "").endsWith(a.side ?? "");
+
+/** One path per side of a combined work (#1794), each with what was added since; any other work is one path. */
+function pathsOf(entries: readonly WorkEntry[]): (readonly WorkEntry[])[] {
+  const sides = [...new Set(entries.map((e) => e.side ?? ""))];
+  if (sides.length < 2) return [entries];
+  return sides.filter((s) => !sides.some((o) => o !== s && o.endsWith(s))).map((s) => entries.filter((e) => s.endsWith(e.side ?? "")));
+}
+
+/** `entries` in the order they were added. That order, not the finishing order, decides what is later.
+ * A combined work asks for whatever one of its paths asks for, so combining settles nothing by itself. */
 export function deriveState(entries: readonly WorkEntry[]): DerivedState {
+  const all = pathsOf(entries).map(derivePath);
+  if (all.length === 1) return all[0]!;
+  const live = all.some((d) => d.live);
+  // "Reopened" names no entry: what the other path asks says more.
+  const rank = (d: DerivedState): number => (d.entryId === undefined ? STRENGTH.length : STRENGTH.findIndex((s) => s === d.ask));
+  const place = (d: DerivedState): number => entries.findIndex((e) => e.id === d.entryId);
+  const waiting = all.filter((d) => d.state === "waiting").sort((a, b) => rank(a) - rank(b) || place(b) - place(a))[0];
+  if (waiting) return { ...waiting, live };
+  const moving = all.filter((d) => d.state === "moving").sort((a, b) => ((a.since ?? "") < (b.since ?? "") ? 1 : -1))[0];
+  if (moving) return { ...moving, live };
+  return all.find((d) => d.closeReason !== "replaced") ?? all[0]!;
+}
+
+function derivePath(entries: readonly WorkEntry[]): DerivedState {
   const verdicts = entries.filter((e) => e.kind === "verdict");
   const last = verdicts.at(-1);
   const action = last?.payload.action;
@@ -232,7 +263,7 @@ interface WorkRow {
 }
 interface EntryRow {
   id: string; work_id: string; kind: string; run_id: string | null; todo_id: string | null; routine: string | null;
-  status: string | null; started_at: string; finished_at: string | null; payload: string;
+  status: string | null; started_at: string; finished_at: string | null; payload: string; side: string | null;
 }
 
 function toWork(r: WorkRow): Work {
@@ -251,7 +282,7 @@ function toEntry(r: EntryRow): WorkEntry {
     id: r.id, workId: r.work_id, kind: r.kind, startedAt: r.started_at, payload: JSON.parse(r.payload),
     ...(r.run_id !== null ? { runId: r.run_id } : {}), ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
     ...(r.routine !== null ? { routine: r.routine } : {}), ...(r.status !== null ? { status: r.status } : {}),
-    ...(r.finished_at !== null ? { finishedAt: r.finished_at } : {}),
+    ...(r.finished_at !== null ? { finishedAt: r.finished_at } : {}), ...(r.side !== null ? { side: r.side } : {}),
   } as WorkEntry;
 }
 
@@ -263,6 +294,10 @@ function workRow(db: DatabaseSync, id: string): Work | undefined {
 export function entriesOf(db: DatabaseSync, workId: string): WorkEntry[] {
   return (db.prepare("SELECT * FROM work_entries WHERE work_id = ? ORDER BY rowid").all(workId) as unknown as EntryRow[]).map(toEntry);
 }
+
+/** The work's ticket `about`, else its own. */
+export const ticketOf = (db: DatabaseSync, workId: string, about?: TicketRef): { ref: string; url: string | null } | undefined =>
+  db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY ref IS ? DESC, rowid LIMIT 1").get(workId, about ?? null) as { ref: string; url: string | null } | undefined;
 
 /** The open work that holds `ref`. */
 export function openWorkFor(db: DatabaseSync, ref: string): string | undefined {
@@ -336,12 +371,12 @@ function addEntry(
 /** Adds a leg, queued or already running. Returns its id. */
 export function openLeg(
   db: DatabaseSync, workId: string,
-  leg: { routine: string; status?: "queued" | "running"; runId?: string; todoId?: string } & AdmittedAsks,
+  leg: { routine: string; status?: "queued" | "running"; runId?: string; todoId?: string; ref?: TicketRef } & AdmittedAsks,
   now: () => Date = () => new Date(),
 ): string {
   const at = now().toISOString();
-  const { asks, series, status = "queued", ...rest } = leg;
-  const id = addEntry(db, workId, at, { ...rest, kind: "leg", status, payload: { asks, series } });
+  const { asks, series, ref, status = "queued", ...rest } = leg;
+  const id = addEntry(db, workId, at, { ...rest, kind: "leg", status, payload: { asks, series, ref } });
   recompute(db, workId, at);
   return id;
 }
@@ -410,6 +445,12 @@ export function addQuestion(
 const openQuestions = (db: DatabaseSync, workId: string): string[] =>
   (db.prepare("SELECT id FROM work_entries WHERE work_id = ? AND kind = 'question' AND finished_at IS NULL").all(workId) as { id: string }[]).map((q) => q.id);
 
+/** The ticket a question was asked about. */
+const askedOn = (db: DatabaseSync, id: string): TicketRef => (db.prepare(
+  `SELECT CASE WHEN json_type(payload, '$.ref') IS NULL THEN (SELECT ref FROM work_refs WHERE work_id = work_entries.work_id ORDER BY rowid LIMIT 1)
+     ELSE json_extract(payload, '$.ref') END AS ref FROM work_entries WHERE id = ?`,
+).get(id) as { ref: string | null }).ref;
+
 /** The first caller wins. False = already settled, or no such question. */
 export function settleQuestion(db: DatabaseSync, id: string, settled: Omit<QuestionSettlement, "at">, now: () => Date = () => new Date()): boolean {
   const at = now().toISOString();
@@ -433,6 +474,39 @@ export function addVerdict(db: DatabaseSync, workId: string, verdict: VerdictPay
   const id = addEntry(db, workId, at, { kind: "verdict", finished: true, payload: verdict });
   recompute(db, workId, at, reopen);
   return id;
+}
+
+/** Moves all of `id` into the open work `into`, and closes it (#1794). Runs in the caller's transaction.
+ * Returns why not, having written nothing. */
+export function combineWorks(db: DatabaseSync, id: string, into: string, now: () => Date = () => new Date()): string | undefined {
+  const [from, to] = [workRow(db, id), workRow(db, into)];
+  if (!from) return "This work is gone";
+  if (!to) return "The other work is gone";
+  if (from.state === "closed") return from.combinedInto === into ? undefined : "This work is already closed";
+  if (to.state === "closed") return "The other work is already closed";
+  if (from.origin !== "sprout" || to.origin !== "sprout") return "Only work from sprouts can be combined";
+  if (hasAncestor(db, id, into) || hasAncestor(db, into, id)) return "One of these is part of the other";
+  if ([id, into].some((w) => entriesOf(db, w).some((e) => e.kind === "leg" && isLive(e)))) return "One of these has a run that is queued or going on. Combine them once it has finished";
+  if (openQuestions(db, id).length > 0 && openQuestions(db, into).length > 0) return "Both have open questions. Answer one of them first";
+  const at = now().toISOString();
+  // Before the entries move: what each side was told so far stays with it, and so does its ticket.
+  db.prepare(
+    `UPDATE work_entries SET side = COALESCE(side || '/', '') || work_id, payload = CASE WHEN json_type(payload, '$.ref') IS NULL
+       THEN json_set(payload, '$.ref', (SELECT ref FROM work_refs WHERE work_id = work_entries.work_id ORDER BY rowid LIMIT 1)) ELSE payload END WHERE work_id IN (?, ?)`,
+  ).run(id, into);
+  db.prepare("UPDATE work_entries SET work_id = ? WHERE work_id = ?").run(into, id);
+  db.prepare("UPDATE work_files SET work_id = ? WHERE work_id = ?").run(into, id);
+  // Added again, not updated: a work goes by its first ref, and that stays `into`'s own.
+  const refs = db.prepare("DELETE FROM work_refs WHERE work_id = ? RETURNING ref, url").all(id) as { ref: string; url: string | null }[];
+  for (const r of refs) db.prepare("INSERT INTO work_refs (ref, work_id, url) VALUES (?, ?, ?)").run(r.ref, into, r.url);
+  db.prepare("UPDATE works SET parent_id = ? WHERE parent_id = ?").run(into, id);
+  // What `into` lacks it takes over, so a parent keeps its follow-up, and has it once.
+  db.prepare("UPDATE works SET parent_id = COALESCE(parent_id, ?), project = COALESCE(project, ?) WHERE id = ?").run(from.parentId ?? null, from.project ?? null, into);
+  db.prepare("UPDATE works SET parent_id = NULL WHERE id = ?1 AND parent_id = (SELECT parent_id FROM works WHERE id = ?2)").run(id, into);
+  db.prepare("UPDATE works SET combined_into = ? WHERE combined_into = ?").run(into, id);
+  db.prepare("UPDATE works SET state = 'closed', ask = NULL, close_reason = 'combined', combined_into = ?, updated_at = ?, closed_at = ? WHERE id = ?").run(into, at, at, id);
+  recompute(db, into, at);
+  return undefined;
 }
 
 // A sprout's queued tasks (#1777): each has a leg from the moment it is queued. todo-store and the
@@ -464,22 +538,22 @@ function liveTodoLegs(db: DatabaseSync, todoId: string): { id: string; status: "
 export function queueTodoLeg(
   db: DatabaseSync, todo: LegTodo, project?: string, now: () => Date = () => new Date(), ticket?: Pick<WorkBinding, "ref" | "title" | "url" | "parent">,
 ): void {
-  const last = db.prepare(`SELECT work_id FROM work_entries WHERE ${LAST_TRY} ORDER BY rowid`).all(todo.id) as { work_id: string }[];
+  const last = db.prepare(`SELECT work_id, json_extract(payload, '$.ref') AS ref FROM work_entries WHERE ${LAST_TRY} ORDER BY rowid`).all(todo.id) as { work_id: string; ref: TicketRef }[];
   const works = last.flatMap((l) => workRow(db, l.work_id) ?? []).map((w) => openOrFollow(db, w, todo.routine, project, now).id);
   if (works.length === 0) {
     const title = [...todo.text.trim().split("\n", 1)[0]!.trim()].slice(0, TASK_TITLE_MAX).join("");
     works.push(bindWork(db, { ...(ticket ?? { title }), routine: todo.routine, ...(project ? { project } : {}) }, now).id);
   }
-  joinTodo(db, todo, works, now);
+  joinTodo(db, todo, works, now, (id) => ticket?.ref ?? last.find((l) => l.work_id === id)?.ref);
   // Its ticket came back through a poll: whatever was asked there has its answer.
-  if (ticket) for (const id of works) for (const q of openQuestions(db, id)) settleQuestion(db, q, { by: "ticket" }, now);
+  if (ticket) for (const id of works) for (const q of openQuestions(db, id)) if (askedOn(db, q) === ticket.ref) settleQuestion(db, q, { by: "ticket" }, now);
 }
 
-/** A `queued` leg for the todo on each of `works` that has none waiting. */
-function joinTodo(db: DatabaseSync, todo: Pick<LegTodo, "id" | "routine">, works: readonly string[], now: () => Date): void {
+/** A `queued` leg for the todo on each of `works` that has none waiting; `refOn` = the ticket it is about there. */
+function joinTodo(db: DatabaseSync, todo: Pick<LegTodo, "id" | "routine">, works: readonly string[], now: () => Date, refOn: (workId: string) => TicketRef | undefined): void {
   const at = now();
   const waiting = db.prepare("SELECT 1 FROM work_entries WHERE work_id = ? AND todo_id = ? AND kind = 'leg' AND status = 'queued'");
-  for (const id of new Set(works)) if (!waiting.get(id, todo.id)) openLeg(db, id, { routine: todo.routine, todoId: todo.id }, () => at);
+  for (const id of new Set(works)) if (!waiting.get(id, todo.id)) openLeg(db, id, { routine: todo.routine, todoId: todo.id, ref: refOn(id) ?? undefined }, () => at);
 }
 
 /** A claimed todo's queued leg runs. False = it has none. */
@@ -619,10 +693,16 @@ function handedWorks(db: DatabaseSync, eventIds: readonly string[], routine: str
   return [...new Set(rows.flatMap((r) => workRow(db, r.work_id) ?? []).map((w) => openOrFollow(db, w, routine, project, now).id))];
 }
 
+/** The ticket these handoffs are about on that work. */
+const handedRef = (db: DatabaseSync, eventIds: readonly string[], workId: string): TicketRef | undefined => (db.prepare(
+  `SELECT json_extract(e.payload, '$.ref') AS ref FROM handoff_legs h JOIN work_entries e ON e.id = h.entry_id
+   WHERE h.event_id IN (SELECT value FROM json_each(?)) AND e.work_id = ? AND ref IS NOT NULL ORDER BY e.rowid LIMIT 1`,
+).get(JSON.stringify(eventIds), workId) as { ref: string } | undefined)?.ref;
+
 /** A handoff's task gets a leg on each work it carries, beside those it has when it was `merged` into a waiting one. */
 export function handTodoOn(db: DatabaseSync, eventId: string, todo: LegTodo, merged: boolean, project: string | undefined, now: () => Date): void {
   const works = handedWorks(db, [eventId], todo.routine, project, now);
-  if (works.length > 0) joinTodo(db, todo, works, now);
+  if (works.length > 0) joinTodo(db, todo, works, now, (id) => handedRef(db, [eventId], id));
   else if (!merged) queueTodoLeg(db, todo, project, now);
   endHandoff(db, eventId, now);
 }
@@ -747,10 +827,17 @@ export function openRunLegs(
     });
     // Not one the owner renamed.
     if (stuck) db.prepare("UPDATE works SET title = ?1 WHERE id = ?2 AND substr(title, 1, length(?3)) = ?3").run(title, stuck.id, `${routine} · `);
-    const open = retried.filter((id) => (workRow(db, id)?.state ?? "closed") !== "closed");
+    const open = retried.map((id) => workRow(db, id)?.combinedInto ?? id).filter((id) => (workRow(db, id)?.state ?? "closed") !== "closed");
     const works = new Set([...open, ...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
+    /** A retry is about the ticket of the run it retries: the one that asks. */
+    const retriedRef = (id: string): TicketRef | undefined => {
+      if (!open.includes(id)) return undefined;
+      const entries = entriesOf(db, id);
+      const { entryId } = deriveState(entries);
+      return entries.find((e): e is WorkLeg => e.kind === "leg" && e.id === entryId)?.payload.ref ?? undefined;
+    };
     if (works.size === 0) works.add(bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id);
-    const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running", asks, series }, now));
+    const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running", asks, series, ref: handedRef(db, handoffs, id) ?? retriedRef(id) }, now));
     for (const id of handoffs) endHandoff(db, id, now);
     return legs;
   });
@@ -767,7 +854,7 @@ export function settleRunLegs(db: DatabaseSync, ids: readonly string[], status: 
 
 // What a run's commands reported (#1782). It reaches only the works of the run's own legs and their children.
 
-interface OwnLeg { id: string; work_id: string; routine: string; run_id: string | null; todo_id: string | null }
+interface OwnLeg { id: string; work_id: string; routine: string; run_id: string | null; todo_id: string | null; ref: TicketRef }
 /** What one leg takes from the report. `news` = it left something for later on that leg's work: a child, a question, a
  * file or an ending to wait for. */
 interface Reported { payload: Pick<LegPayload, "summary" | "asks" | "problem" | "notKept">; news?: true }
@@ -787,7 +874,7 @@ function settleReported(db: DatabaseSync, ids: readonly string[], status: Settle
 function applyReport(db: DatabaseSync, ids: readonly string[], report: RunReport, clock: () => Date): Map<string, Reported> {
   const at = clock();
   const now = (): Date => at; // one time for the whole report, or its question could land between two of its tickets
-  const legs = db.prepare("SELECT id, work_id, routine, run_id, todo_id FROM work_entries WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
+  const legs = db.prepare("SELECT id, work_id, routine, run_id, todo_id, json_extract(payload, '$.ref') AS ref FROM work_entries WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
     .all(JSON.stringify(ids)) as unknown as OwnLeg[];
   const said = new Map(legs.map((l): [string, Reported] => [l.id, { payload: {} }]));
   const refused = new Map(legs.map((l) => [l.id, new Set(report.refused)]));
@@ -859,8 +946,9 @@ function applyLine(
       const { title, questions, defaultAt } = line;
       const before = openQuestions(db, target);
       const { run_id: runId, todo_id: todoId } = leg ?? legs[0]!;
-      addQuestion(db, target, { title, questions, ...(defaultAt ? { defaultAt } : {}) }, { routine, ...(runId ? { runId } : {}), ...(todoId ? { todoId } : {}) }, now);
-      for (const q of before) settleQuestion(db, q, { by: "replaced" }, now);
+      const ref = line.ref ?? leg?.ref ?? undefined;
+      const asked = addQuestion(db, target, { title, questions, ...(defaultAt ? { defaultAt } : {}), ...(ref !== undefined ? { ref } : {}) }, { routine, ...(runId ? { runId } : {}), ...(todoId ? { todoId } : {}) }, now);
+      for (const q of before) if (askedOn(db, q) === askedOn(db, asked)) settleQuestion(db, q, { by: "replaced" }, now);
       return undefined;
     }
     case "end":
@@ -904,11 +992,13 @@ function dropQuietWork(db: DatabaseSync, legId: string): void {
 /** The leg's sprout failed on this work, and nothing of it went well since. */
 function followsFailure(db: DatabaseSync, id: string): boolean {
   const row = db.prepare("SELECT work_id FROM work_entries WHERE id = ?").get(id) as { work_id: string } | undefined;
-  const legs = row ? entriesOf(db, row.work_id).filter((e) => e.kind === "leg") : [];
-  const at = legs.findIndex((l) => l.id === id);
-  const own = legs.slice(0, Math.max(at, 0)).filter((l) => l.routine === legs[at]!.routine && !isLive(l) && counts(l));
-  const last = own.at(-1);
-  return last !== undefined && (isStuck(last) || unanswered(own).length > 0);
+  return row !== undefined && pathsOf(entriesOf(db, row.work_id)).some((path) => {
+    const legs = path.filter((e) => e.kind === "leg");
+    const at = legs.findIndex((l) => l.id === id);
+    const own = legs.slice(0, Math.max(at, 0)).filter((l) => l.routine === legs[at]!.routine && !isLive(l) && counts(l));
+    const last = own.at(-1);
+    return last !== undefined && (isStuck(last) || unanswered(own).length > 0);
+  });
 }
 
 /** Catches legs up with todos an older build changed on this file: gone = cancelled, finished = its result. */

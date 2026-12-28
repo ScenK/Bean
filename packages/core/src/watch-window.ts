@@ -1,6 +1,6 @@
 // packages/core/src/watch-window.ts
 // Node-free (exported as `@bean/core/watch-window`) so the scheduler, the Routines panel, and
-// the Dashboard all read the same window math.
+// the History tab all read the same window math.
 
 /** Local-time window a watch's scheduled polls run in. `from` inclusive, `to` exclusive;
  * absent `to` = until midnight; `from > to` crosses midnight. Manual checks ignore it. */

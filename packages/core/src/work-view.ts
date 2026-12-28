@@ -14,7 +14,7 @@ import { ENDED_BEFORE_RUN } from "./todo-store.js";
 import { ticketText } from "./watch.js";
 import { filesOf, IMAGE_KINDS, removeWorkFile, type WorkFile } from "./work-files.js";
 import {
-  addVerdict, entriesOf, listWorks, openWorkFor, seeChatLegs,
+  addVerdict, combineWorks, entriesOf, listWorks, openWorkFor, sameSide, seeChatLegs, ticketOf,
   type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkPlan, type WorkState, type WorkVerdict, type WorkView,
 } from "./work-store.js";
 
@@ -24,8 +24,12 @@ export const WORK_ENTRIES = 200;
 export const WORK_ENTRIES_BYTES = 8 * 1024 * 1024;
 const RECENT_MS = 24 * 3_600_000;
 
+/** A run by its record's id, or as the history has it. */
+export type RunKey = { runId: string } | { routine: string; startedAt: string };
 export interface WorkListFilter {
-  section: "waiting" | "moving" | "recent" | "library";
+  /** `run` = every work the run `run` names had a leg on or asked something on, whatever its state. */
+  section: "waiting" | "moving" | "recent" | "library" | "run";
+  run?: RunKey;
   project?: string;
   /** Searches titles, refs and summaries. */
   q?: string;
@@ -52,6 +56,8 @@ export interface WorkRow {
   chat?: { threadId?: string; agent?: CliName; startedAt: string; running?: true };
   /** With `decide`: the sprout that asked takes an `answer`. Absent also from an older core. */
   answerable?: true;
+  /** It can be combined with other work (#1794). Absent also from an older core. */
+  combinable?: true;
   /** A leg of it waits in a queue, also beside what asks. */
   queued?: true;
   /** Where a send-back goes; `problem` completes "which …". */
@@ -59,8 +65,8 @@ export interface WorkRow {
   openChildren: { id: string; ref?: string; title: string }[];
   /** `step` counts from 1; `who` = the CLI of that step, else its kind. */
   running?: { who: string; step: number; steps: number; startedAt: string };
-  /** `off` = its sprout is turned off, and `text` is a whole sentence. */
-  hold?: { text: string; canForce: boolean; off?: true };
+  /** `off` = its sprout is turned off, and `text` is a whole sentence. `signal` = the one it waits on (absent also from an older core). */
+  hold?: { text: string; canForce: boolean; off?: true; signal?: string };
   /** Its newest image. */
   thumb?: { fileId: string; bytes: number };
   /** It has a video. */
@@ -105,6 +111,8 @@ export type WorkRecordAction =
   | { kind: "done"; entryId?: string }
   | { kind: "dismiss" | "reopen" }
   | { kind: "rename"; text: string }
+  /** Moves its path into the work `into`, which is what the answer shows. */
+  | { kind: "combine"; into: string }
   | { kind: "removeFile"; fileId: string };
 export type WorkAction = WorkRecordAction | WorkRunAction;
 export type WorkActResult =
@@ -135,7 +143,7 @@ export function taskProblem(name: string, routines: readonly Routine[], now: Dat
 
 export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
   // Where it was sent back before, also when that can't take it any more: never quietly somewhere else.
-  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined)?.payload.to;
+  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined && (!asking || sameSide(e, asking)))?.payload.to;
   const from = routines.find((r) => r.name === asking?.routine);
   const name = before ?? (from && asksOf(from).asks?.sendTo);
   if (name === undefined) return undefined;
@@ -175,7 +183,7 @@ function stuckText({ status, routine, payload: { outline = [], problem, summary 
 function queueHold(r: Routine, f: WorkFacts, now: Date): WorkRow["hold"] {
   if (!r.enabled) return { text: `${r.name} is turned off, so this won't start.`, canForce: false, off: true };
   const hold = runHold(r, f.signals, f.groups, now);
-  return hold && { text: hold.text, canForce: hold.canForce };
+  return hold && { text: hold.text, canForce: hold.canForce, ...(hold.signal !== undefined ? { signal: hold.signal } : {}) };
 }
 
 function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined, elsewhere: boolean): string | undefined {
@@ -230,9 +238,8 @@ function chatFacts(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry
 function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow {
   const entries = entriesOf(db, w.id);
   const asking = entries.find((e) => e.id === w.entryId);
-  const refOf = db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1");
-  const refs = (id: string): { ref: string; url: string | null } | undefined => refOf.get(id) as { ref: string; url: string | null } | undefined;
-  const ref = refs(w.id);
+  // A question's own ticket: "Open the ticket" is where its answer goes.
+  const ref = ticketOf(db, w.id, asking?.kind === "question" ? asking.payload.ref : undefined);
   const live = liveLegs(entries);
   const chat = w.origin === "chat" ? chatFacts(w, entries, entries.find((e) => e.id === w.entryId)) : undefined;
   const run = chat ? undefined : live.findLast((l) => l.status === "running");
@@ -240,8 +247,10 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const step = at && f.routines.find((r) => r.name === run!.routine)?.steps[at.step];
   const queued = live.findLast((l) => l.status === "queued");
   const target = queued && f.routines.find((r) => r.name === queued.routine);
+  const next = w.onHold && f.routines.find((r) => r.name === w.onHold!.target);
+  const nextSignal = next && queueHold(next, f, now)?.signal;
   const held = target && !run ? queueHold(target, f, now)
-    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false } : undefined;
+    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false, ...(nextSignal !== undefined ? { signal: nextSignal } : {}) } : undefined;
   // The verdict's own leg first: that is what was accepted or read.
   const answered = entries.findLast((e) => e.kind === "verdict")?.payload.answers;
   const about = asking ?? (w.state === "closed" ? entries.find((e) => e.id === answered) : undefined);
@@ -255,7 +264,7 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const children = db.prepare("SELECT id, title FROM works WHERE parent_id = ? AND state <> 'closed' ORDER BY rowid").all(w.id) as { id: string; title: string }[];
   return {
     id: w.id, title: w.title, state: w.state, createdAt: w.createdAt, updatedAt: w.updatedAt,
-    openChildren: children.map(({ id, title }) => { const r = refs(id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
+    openChildren: children.map(({ id, title }) => { const r = ticketOf(db, id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
     ...(w.project !== undefined ? { project: w.project } : {}),
     ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
     ...(w.ask ? { ask: w.ask } : {}), ...(w.entryId ? { entryId: w.entryId } : {}),
@@ -263,6 +272,7 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
     ...(run && at ? { running: { who: step?.kind === "delegate" && step.cli ? step.cli : step?.kind ?? "step", step: at.step + 1, steps: at.steps, startedAt: run.startedAt } } : {}),
     ...(held ? { hold: held } : {}), ...(queued ? { queued: true as const } : {}),
     ...(asking?.kind === "question" && asking.routine !== undefined && !taskProblem(asking.routine, f.routines, now) ? { answerable: true as const } : {}),
+    ...(w.origin === "sprout" && w.state !== "closed" && live.length === 0 ? { combinable: true as const } : {}),
     ...(w.ask === "stuck" ? { stuck: stuckKind(w, asking) } : {}),
     ...(chat?.chat ? { chat: chat.chat } : {}),
     ...(leg && !chat ? { leg: {
@@ -305,7 +315,7 @@ function compare(a: Key, b: Key): number {
  * starts where the last one ended. */
 function orderOf(db: DatabaseSync, { section, sort }: WorkListFilter): { name: string; down: boolean; key: (w: WorkView) => Key } {
   if (section === "waiting") return { name: "ask", down: false, key: (w) => [ASK_ORDER[w.ask!], w.createdAt, w.id] };
-  if (section === "moving") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
+  if (section === "moving" || section === "run") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
   if (sort !== "bytes") return { name: "closed", down: true, key: (w) => [w.closedAt ?? "", w.id] };
   const sizes = new Map((db.prepare("SELECT work_id, SUM(bytes) AS n FROM work_files GROUP BY work_id").all() as { work_id: string; n: number }[]).map((r) => [r.work_id, r.n]));
   return { name: "bytes", down: true, key: (w) => [sizes.get(w.id) ?? 0, w.closedAt ?? "", w.id] };
@@ -344,7 +354,7 @@ function kindFilter(db: DatabaseSync, kind: NonNullable<WorkListFilter["kind"]>)
   }
 }
 
-/** One page of a section. `cursor` is the previous page's `next`. */
+/** One page of a section. `cursor` is the previous page's `next`. A `run` without its `runId` finds nothing: its caller looks that up. */
 export function workList(dir: string, filter: WorkListFilter, cursor: string | undefined, facts: WorkFacts, now: Date = new Date()): WorkPage {
   const db = openDb(dbFile(dir));
   const { section, project, q, kind } = filter;
@@ -366,12 +376,15 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   if (Number.isNaN(since)) throw new Error("since must be a time");
   const found = q?.trim() ? searchWorks(db, q) : undefined;
   const ofKind = kind && kindFilter(db, kind);
-  const matching = inProject.filter((w) => (section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
+  const { run } = filter;
+  const ofRun = section === "run" && run && "runId" in run
+    ? new Set((db.prepare("SELECT work_id FROM work_entries WHERE run_id = ? AND kind IN ('leg', 'question')").all(run.runId) as { work_id: string }[]).map((r) => r.work_id)) : undefined;
+  const matching = inProject.filter((w) => (section === "run" ? ofRun?.has(w.id) : section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
     && (since === undefined || Date.parse(w.closedAt ?? "") >= since) && (!ofKind || ofKind(w)) && (!found || found(w)));
 
   const noEnding = section === "recent" || section === "library" ? undeclaredWorks(db) : new Map<string, string>();
   const undeclared = matching.flatMap((w) => noEnding.get(w.id) ?? []);
-  const listed = matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
+  const listed = section === "run" ? matching : matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
 
   const order = orderOf(db, filter);
   const sign = order.down ? -1 : 1;
@@ -393,11 +406,12 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   };
 }
 
-/** `idOrChat` = the work's id, or that of the chat it belongs to. */
+/** `idOrChat` = the work's id, or that of the chat it belongs to. One that was combined answers with the work it is in now. */
 export function workGet(dir: string, idOrChat: string, facts: WorkFacts, now: Date = new Date()): WorkDetail {
   const db = openDb(dbFile(dir));
   const all = listWorks(db, now);
-  const work = all.find((w) => w.id === idOrChat || w.threadId === idOrChat);
+  const asked = all.find((w) => w.id === idOrChat || w.threadId === idOrChat);
+  const work = asked?.combinedInto === undefined ? asked : all.find((w) => w.id === asked.combinedInto);
   if (!work) return { gone: true };
   const { id } = work;
   const entries = entriesOf(db, id);
@@ -484,7 +498,12 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
           if (newer) return { why: `${ref} is already open in a newer work`, about: newer };
         }
         if (w.origin === "chat" && !w.threadId) return { why: "Its chat was deleted" };
+        if (w.combinedInto) return { why: "This was combined with other work", about: w.combinedInto };
         return give({ action: "reopened" });
+      }
+      case "combine": {
+        const why = combineWorks(db, id, action.into, now);
+        return why === undefined ? undefined : { why };
       }
       case "rename": {
         if (w.threadId) return { why: "This work goes by its chat's name: rename the chat" };
@@ -495,7 +514,7 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
       }
     }
   });
-  const work = view(refused?.about ?? id);
+  const work = view(refused ? refused.about ?? id : action.kind === "combine" ? action.into : id);
   if (refused) return { refused: refused.why, ...(work ? { work } : {}) };
   return { ok: true, work: work! };
 }

@@ -51,7 +51,7 @@ describe("planSproutRun", () => {
       action: "check", actionLine: "Checks https://x.test/rss now, even outside its window", queuesNew: true,
     } });
     // A check's result doesn't come back to the chat, so its card doesn't say it does.
-    expect(planSproutRun(notifyWatch, 0, true)).toMatchObject({ plan: { action: "check", actionLine: "Checks its command now", queuesNew: false, resultsTo: "Dashboard only" } });
+    expect(planSproutRun(notifyWatch, 0, true)).toMatchObject({ plan: { action: "check", actionLine: "Checks its command now", queuesNew: false, resultsTo: "Sprouts only" } });
     expect(planSproutRun(queueWatch, 2, true)).toMatchObject({ plan: { action: "run", actionLine: "Works through 2 queued todos" } });
     expect(planSproutRun({ ...queueWatch, enabled: false }, 0, true)).toEqual({ blocked: "off" });
     expect(planSproutRun({ ...queueWatch, enabled: false }, 0, false)).toEqual({ blocked: "review" });

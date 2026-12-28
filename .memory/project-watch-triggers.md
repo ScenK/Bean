@@ -23,7 +23,7 @@ Decisions worth keeping:
   ticks overlap once a long run keeps one tick awaiting. Due routines execute *after* the tick's
   poll pass so one long run can't stall other watches. `lastPoll`/`pollError` persist;
   the consecutive-failure count is in memory (alarm = one desktop notification at 3; the panel
-  status line is the guarantee, the Dashboard shows the error only after 3).
+  status line is the guarantee, the History tab shows the error only after 3).
 - Watch-fired todo runs: project-less delegate steps get `scratchDir/<todo id>` (removed after).
   Project steps never wait on a busy project (#385 removed the lock and the deferral).
 - **Builder** (desktop only): brief = plain `/v1/responses` call with no tools (not a
@@ -55,5 +55,5 @@ Decisions worth keeping:
   before each poll; a skipped poll stamps nothing. Draining queued todos and manual checks
   (Check now, and Run now on an empty queue, which calls Check now) ignore it. Not part of
   `watchSourceKey`, so window edits never re-seed. All window math is in node-free
-  `core/watch-window.ts` (`@bean/core/watch-window`) so scheduler, panel, and Dashboard agree.
+  `core/watch-window.ts` (`@bean/core/watch-window`) so scheduler, panel, and History tab agree.
   The interval > window case is a non-blocking panel note (`windowTooShortNote`), not a save error.

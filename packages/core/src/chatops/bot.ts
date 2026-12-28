@@ -1957,7 +1957,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (!facts) return;
       const held = (await Promise.all(routines.map(async (r) => ({ name: r.name, hold: (await facts(r)).held })))).filter((h) => h.hold);
       const shown = held.slice(0, 20).map((h) => `${h.name} is held: ${h.hold!.text}`);
-      if (held.length > shown.length) shown.push(`…and ${held.length - shown.length} more — see Dashboard`);
+      if (held.length > shown.length) shown.push(`…and ${held.length - shown.length} more — see Sprouts`);
       await deps.routines!.notifyOwner(shown.length > 0 ? shown.join("\n") : "Nothing holds your sprouts right now.");
     } catch (err) {
       console.error("bean: sending hold details failed:", err instanceof Error ? err.message : String(err));

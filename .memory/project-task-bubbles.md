@@ -18,10 +18,9 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
   `converse()` model errors (`ConverseResult.error`), chatops bot crashes, reminder delivery.
   Terminal launches stay untracked (convention-launch-hands-off-to-terminal).
 - **A finished routine bubble navigates (#379).** Done/failed/needs-attention routine bubbles don't
-  expand: one click dismisses and opens that run in the Dashboard (`openComponent("dashboard",
-  { routine, startedAt })`). `TaskJob.runStartedAt` is the run record's `startedAt`, carried on core's
-  `finish` event; the sprout is `TaskJob.routine`, not `name` (may be a queued task's text, #1772); the bubble id is reused per routine, so `start` and `finish` set it explicitly
-  (never inherit the previous run's). Absent = the run wasn't recorded (threw).
+  expand: one click dismisses and opens the work of that run in the Dashboard (`{ run: { runId } }`, #1795). `TaskJob.runId` comes
+  with core's `start` event, so the run's record needn't be written yet; the bubble id is reused per routine, and each start sets it.
+  A routine bubble without one (the lease notices) expands instead.
 - **A chat's delegate/live bubble opens its chat.** `TaskJob.mountId` (set by the host from the
   delegate/live event) makes the click call `openChatMount` → main focuses the chat window and pushes
   `showChatMount` → `ChatWindow` opens that mount's thread like a sidebar pick (a hidden chat with

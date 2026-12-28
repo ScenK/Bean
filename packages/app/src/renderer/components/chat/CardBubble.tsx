@@ -1,5 +1,6 @@
 import type { ComponentChildren, JSX } from "preact";
 import type { CardRecordState } from "@bean/core/card-record";
+import type { DashboardTarget } from "../../../channels.js";
 import { AgentAvatar } from "../../shared/AgentAvatar.js";
 
 type Agent = Parameters<typeof AgentAvatar>[0]["agent"];
@@ -39,9 +40,17 @@ const OUTCOME: Partial<Record<CardRecordState, [string, CardTone]>> = {
 /** A settled sprout/todo run's status (`sproutOutcome`) and whether its result line adds anything. */
 export function outcomeStatus(outcome: CardRecordState, result?: string): { status: JSX.Element; detail?: string } {
   const [label, tone] = OUTCOME[outcome] ?? [outcome, "idle" as const];
+  if (result?.startsWith(`${label}, `)) return { status: cardStatus(result, tone) }; // "Finished, waiting on your Desk"
   const detail = result && result.toLowerCase() !== label.toLowerCase() ? result : undefined;
   return { status: cardStatus(label, tone, detail), ...(detail ? { detail } : {}) };
 }
+
+/** A settled run's way to what it did (#1795). */
+export const openRow = (open: DashboardTarget | undefined): JSX.Element | null => (open ? (
+  <div class="bean-card-actions">
+    <button type="button" class="bean-btn bean-btn--ghost" onClick={() => void window.bean.openComponent("dashboard", open)}>Open in Dashboard</button>
+  </div>
+) : null);
 
 /** A confirm card's tap whose connection dropped after it went out (#1540): it may have run, so the
  * card never offers it again — it points at where to look instead. */

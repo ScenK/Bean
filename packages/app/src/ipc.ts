@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
+import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type SproutTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { terminalLink, type TerminalTasks } from "./terminal-tasks.js";
 import { chatPathTarget, openChatPath } from "./chat-open-path.js";
 import type { ChatopsBot, ChatopsState } from "@bean/host";
@@ -36,31 +36,40 @@ export function buildDroppedUrlStore(): { set: (drop: ChatDrop) => void; get: ()
 }
 
 // A Dashboard target crosses from a renderer (bubble click) or a notification's `meta` — both
-// untrusted shapes. Keep only a non-empty routine name and, if present, an ISO `startedAt` — or the
-// Signals view and a signal key; a present-but-invalid part rejects the whole target rather than being coerced.
+// untrusted shapes. Keep only a work's id or a run (its id, or a routine name and an ISO `startedAt`);
+// a present-but-invalid part rejects the whole target rather than being coerced.
 export function parseDashboardTarget(v: unknown): DashboardTarget | undefined {
   if (typeof v !== "object" || v === null) return undefined;
-  const { routine, startedAt, view, signal } = v as Record<string, unknown>;
-  if (view === "signals") {
-    if (signal === undefined) return { view };
-    return typeof signal === "string" && SIGNAL_KEY_RE.test(signal) ? { view, signal } : undefined;
-  }
+  const { work, run } = v as Record<string, unknown>;
+  if (work !== undefined) return typeof work === "string" && work ? { work } : undefined;
+  if (typeof run !== "object" || run === null) return undefined;
+  const { runId, routine, startedAt } = run as Record<string, unknown>;
+  if (runId !== undefined) return typeof runId === "string" && runId ? { run: { runId } } : undefined;
   if (typeof routine !== "string" || !routine) return undefined;
-  if (startedAt === undefined) return { routine };
   const iso = typeof startedAt === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(startedAt) && !Number.isNaN(Date.parse(startedAt));
-  return iso ? { routine, startedAt } : undefined;
+  return iso ? { run: { routine, startedAt } } : undefined;
 }
 
 const SPROUT_TABS = ["recipe", "queue", "history", "settings"] as const;
 
-/** A Sprouts target from a renderer, held to the same rule: any invalid part rejects it all. */
+/** A Sprouts target from a renderer (a sprout, a run, or the Signals view and a signal's key), held to the same rule: any
+ * invalid part rejects it all. */
 export function parseSproutsTarget(v: unknown): SproutsTarget | undefined {
   if (typeof v !== "object" || v === null) return undefined;
+  const { view, signal, run, noWork } = v as Record<string, unknown>;
+  if (view === "signals") {
+    if (signal === undefined) return { view };
+    return typeof signal === "string" && SIGNAL_KEY_RE.test(signal) ? { view, signal } : undefined;
+  }
+  if (run !== undefined) {
+    const target = parseDashboardTarget({ run });
+    return target && "run" in target ? { ...target, ...(noWork === true ? { noWork } : {}) } : undefined;
+  }
   const { routine, tab: rawTab, prefillWrite: w } = v as Record<string, unknown>;
   if (typeof routine !== "string" || !routine) return undefined;
   const tab = SPROUT_TABS.find((t) => t === rawTab);
   if (rawTab !== undefined && !tab) return undefined;
-  const target: SproutsTarget = { routine, ...(tab ? { tab } : {}) };
+  const target: SproutTarget = { routine, ...(tab ? { tab } : {}) };
   if (w === undefined) return target;
   if (typeof w !== "object" || w === null) return undefined;
   const { key, value, sourceKind, stepId } = w as Record<string, unknown>;
@@ -101,8 +110,8 @@ const isDroppedImage = (v: unknown): v is DroppedImage => {
     && (data === undefined || (typeof data === "string" && data.length === Math.ceil(size / 3) * 4));
 };
 
-/** `openComponent`'s second argument, by kind: a dropped URL, images or a skill only for chat, a run
- * or signal target only for the dashboard, a sprout one only for Sprouts; anything else is dropped. */
+/** `openComponent`'s second argument, by kind: a dropped URL, images or a skill only for chat, a work or
+ * run target only for the dashboard, a sprout, run or signals one only for Sprouts; anything else is dropped. */
 export function openComponentPayload(kind: ComponentKind, payload: unknown): ComponentPayload | undefined {
   if (kind === "chat") {
     if (typeof payload === "string") return payload;
@@ -119,16 +128,21 @@ export function openComponentPayload(kind: ComponentKind, payload: unknown): Com
   return undefined;
 }
 
-/** Where a desktop notification's click lands, from its `meta`: a routine digest opens its run in
- * the Dashboard (or Home, when it also posted there — #961), a watch alarm the Routines panel,
+/** The window to open and what to open in it. Signals was a view of the Dashboard (#1796): its old target goes to Sprouts. */
+export function componentToOpen(kind: ComponentKind, payload: unknown): { kind: ComponentKind; target?: ComponentPayload } {
+  const signals = kind === "dashboard" ? parseSproutsTarget(payload) : undefined;
+  if (signals && "view" in signals) return { kind: "routines", target: signals };
+  const target = openComponentPayload(kind, payload);
+  return target !== undefined ? { kind, target } : { kind };
+}
+
+/** Where a desktop notification's click lands, from its `meta`: a routine digest opens what its run
+ * worked on in the Dashboard (or Home, when it also posted there — #961), a watch alarm the Routines panel,
  * a reminder (#1344) Home too, anything else Chat. */
-export function notificationOpens(meta: Record<string, unknown> | undefined): { kind: ComponentKind; target?: DashboardTarget; home?: true } {
+export function notificationOpens(meta: Record<string, unknown> | undefined): { kind: ComponentKind; target?: ComponentPayload; home?: true } {
   if (meta?.open === "routines") return { kind: "routines" };
   if (meta?.open === "home") return { kind: "chat", home: true };
-  if (meta?.open === "dashboard") {
-    const target = parseDashboardTarget(meta.target);
-    return target ? { kind: "dashboard", target } : { kind: "dashboard" };
-  }
+  if (meta?.open === "dashboard") return componentToOpen("dashboard", meta.target);
   return { kind: "chat" };
 }
 
@@ -371,8 +385,8 @@ export interface RegisterDeps extends ChatopsHandlerDeps {
   terminalTasks: Pick<TerminalTasks, "start" | "write" | "resize" | "ack" | "stop" | "stopMount" | "runningCommand">;
   /** Whether a client is the chat window. */
   isChatClient: (clientId: number) => boolean;
-  /** The Dashboard window: the only sender that may open a report's local link. */
-  isDashboardClient: (clientId: number) => boolean;
+  /** The Sprouts window: the only sender that may open a report's local link. */
+  isSproutsClient: (clientId: number) => boolean;
 }
 
 /** The Electron IPC adapter for a local core: every core and host-bound channel (channels.ts) to its host
@@ -483,8 +497,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     if (key !== undefined) openLocal(raw, host.liveProjectOf(key), inEditor === true);
   });
   // A report has no project, so a relative path is refused.
-  ipcMain.on(IPC.dashboardOpenPath, (e, raw: unknown) => {
-    if (deps.isDashboardClient(e.sender.id)) openLocal(raw, undefined);
+  ipcMain.on(IPC.reportOpenPath, (e, raw: unknown) => {
+    if (deps.isSproutsClient(e.sender.id)) openLocal(raw, undefined);
   });
   ipcMain.handle(IPC.chatPreviewFile, (e, raw: unknown, mountId: unknown) => host.chat.previewFile(e.sender.id, mountId, raw));
   ipcMain.handle(IPC.availableClis, () => host.availableClis());
@@ -676,7 +690,7 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.handle(IPC.installUpdate, () => updateHandlers.install());
   ipcMain.on(IPC.openUpdateReleasePage, () => updateHandlers.openReleasesPage());
 
-  ipcMain.handle(IPC.openComponent, (_e, kind: ComponentKind, payload?: unknown) => deps.openComponent(kind, openComponentPayload(kind, payload)));
+  ipcMain.handle(IPC.openComponent, (_e, kind: ComponentKind, payload?: unknown) => { const to = componentToOpen(kind, payload); return deps.openComponent(to.kind, to.target); });
   ipcMain.handle(IPC.getPendingDroppedUrl, () => deps.getPendingDroppedUrl());
   ipcMain.handle(IPC.getPendingDashboardTarget, () => deps.getPendingDashboardTarget());
   ipcMain.handle(IPC.getPendingSproutsTarget, () => deps.getPendingSproutsTarget());

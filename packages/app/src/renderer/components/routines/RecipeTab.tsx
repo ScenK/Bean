@@ -162,8 +162,8 @@ export function RecipeTab(props: RecipeTabProps) {
         : sinkTargets.length > 0
           ? <span>Posts a digest to <b>{sinkTargets.join(", ")}</b>{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
           : draft.feedBrain
-            ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in Dashboard.</span>
-            : "No digest sink — results stay in the Dashboard."}
+            ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in History.</span>
+            : "No digest sink — results stay in History."}
     </span>
   );
 
@@ -441,8 +441,8 @@ export function RecipeTab(props: RecipeTabProps) {
           ) : draft.feedBrain && homeDms ? (
             <div class="bean-routines-sink-row bean-routines-sink-suboption bean-routines-sink-hint bean-routines-home-dms">
               {dmCopies
-                ? `Check-ins go to your chat with ${beanName} and ${dmCopies}. Full runs stay in Dashboard.`
-                : `Check-ins go to your chat with ${beanName}. Full runs stay in Dashboard.`}
+                ? `Check-ins go to your chat with ${beanName} and ${dmCopies}. Full runs stay in History.`
+                : `Check-ins go to your chat with ${beanName}. Full runs stay in History.`}
             </div>
           ) : null}
           <label class="bean-routines-sink-row">

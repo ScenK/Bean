@@ -114,7 +114,7 @@ export const CHANNEL_CONTRACT = {
   terminalRunning: bound("pty", str, opt(str)),
   terminalOpenLink: bound("pty", str, str),
   chatOpenPath: bound("pathOpen", str, str, opt(bool)),
-  dashboardOpenPath: bound("pathOpen", str),
+  reportOpenPath: bound("pathOpen", str),
   chatPreviewFile: core(str, str),
   terminalEvent: bound("pty", terminalEvent),
   availableClis: core(),

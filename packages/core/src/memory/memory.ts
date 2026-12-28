@@ -214,7 +214,7 @@ export function memoriesBlock(
 
 const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, " ").trim();
 
-/** Where a memory came from, as the digest and the Dashboard's Remembered card name it: a channel
+/** Where a memory came from, as the digest and Persona's Recent name it: a channel
  * (`labels` = current destination names, else the capture-time title), the owner's DMs, a
  * project, or the rest of Bean's chats. */
 export function memorySource(m: Memory, labels: ReadonlyMap<string, string> = new Map()): string {

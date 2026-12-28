@@ -8,6 +8,7 @@ import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useCoreRead } from "../../shared/core-read.js";
 import { coreOffline, coreStatusNow, useCoreStatus } from "../../shared/core-status.js";
 import { ReadFailed } from "../../shared/ReadFailed.js";
+import { RecentView } from "./RecentView.js";
 
 const ago = (iso: string): string => {
   const min = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -21,7 +22,7 @@ const SAMPLE_VOICE = "“Done — left two notes on the retry loop. Want me to o
 
 type Mode = "view" | "edit";
 
-interface MemoryView { mem: Memory[]; projs: Project[]; batch?: MemoryBatch; dream?: DreamDigest; owners: string[] }
+interface MemoryView { mem: Memory[]; projs: Project[]; batch?: MemoryBatch; dream?: DreamDigest; owners?: string[] }
 
 /** The memory reads (#1533): only `listMemories` is required — a failed optional read shows less, never
  * holds the panel on "Loading". */
@@ -33,10 +34,11 @@ const loadMemory = async (): Promise<MemoryView> => {
     window.bean.getLastDream().catch(() => undefined),
     window.bean.memoryOwnerIds().catch(() => undefined),
   ]);
-  return { mem, projs, batch, dream, owners: owners ?? [] };
+  return { mem, projs, batch, dream, owners };
 };
 
 export function PersonaPanel() {
+  const [recent, setRecent] = useState(false);
   const [mode, setMode] = useState<Mode>("view");
   const [draftName, setDraftName] = useState("");
   const [draftTags, setDraftTags] = useState<PersonaTag[]>([]);
@@ -102,6 +104,16 @@ export function PersonaPanel() {
   }, []);
   useEffect(() => { if (batch) justRef.current?.scrollIntoView({ block: "nearest" }); }, [batch?.at]);
 
+  // Recent follows what is saved meanwhile. A failed read waits for its Retry (or the reattach).
+  const poll = useRef(() => {});
+  poll.current = () => { if (!away && memRead.state === "ready" && !memRead.refreshing) void memRead.reload(); };
+  useEffect(() => {
+    if (!recent) return;
+    poll.current();
+    const t = setInterval(() => poll.current(), 5000);
+    return () => clearInterval(t);
+  }, [recent]);
+
   const startEdit = (): void => {
     if (!persona) return;
     setDraftName(persona.name);
@@ -155,6 +167,11 @@ export function PersonaPanel() {
   const forget = (ids: string[]): void => {
     setMemories((prev) => prev.filter((m) => !ids.includes(m.id)));
     void run(() => window.bean.deleteMemories(ids));
+  };
+  /** Recent's: rejects when it failed. What is stored is read again either way. */
+  const forgetRecent = async (id: string): Promise<void> => {
+    setMemories((prev) => prev.filter((m) => m.id !== id));
+    try { await window.bean.deleteMemories([id]); } finally { await memRead.reload(); }
   };
   // Typing goes to a draft, not the row: changing the row's category regroups it, which would
   // remount the focused input mid-word. The row moves only on commit (blur/Enter).
@@ -274,8 +291,29 @@ export function PersonaPanel() {
   const ownerGroups = sections.owner;
   const hasYou = ownerGroups.some((g) => g.category === OWNER_CATEGORY);
 
+  const views = (
+    <div class="bean-rb-seg bean-rb-seg--small bean-persona-views" role="group" aria-label="Persona views">
+      {([["Persona", false], ["Recent", true]] as const).map(([label, on]) => (
+        <button key={label} type="button" class={`bean-rb-seg-btn${recent === on ? " bean-rb-seg-btn--on" : ""}`} aria-pressed={recent === on} onClick={() => setRecent(on)}>{label}</button>
+      ))}
+    </div>
+  );
+  if (recent) {
+    return (
+      <div class="bean-persona">
+        {views}
+        {away ? <div class="bean-memory-empty" role="status">{away}</div> : null}
+        {memRead.state === "unsupported" ? <div class="bean-memory-empty">{memRead.message}</div>
+          : memRead.state === "error" ? <ReadFailed message={`Couldn't read memories: ${memRead.message}`} retry={memRead.retry} />
+          : !memView ? <div class="bean-memory-empty">Loading memories…</div>
+          : !memView.owners ? <ReadFailed message="Couldn't read which memories are yours." retry={() => void memRead.reload()} />
+          : <RecentView memories={memories} ownerIds={memView.owners} canForget={canWriteMem} forget={forgetRecent} />}
+      </div>
+    );
+  }
+
   if (!persona) {
-    if (personaRead.state === "error") return <div class="bean-persona"><ReadFailed message={personaRead.message} retry={personaRead.retry} /></div>;
+    if (personaRead.state === "error") return <div class="bean-persona">{views}<ReadFailed message={personaRead.message} retry={personaRead.retry} /></div>;
     return (
       <div class="bean-panel-empty">{personaRead.state === "unsupported" ? personaRead.message : away ?? "Loading persona…"}</div>
     );
@@ -283,6 +321,7 @@ export function PersonaPanel() {
 
   return (
     <div class="bean-persona">
+      {views}
       <div class="bean-persona-label">NAME</div>
       {mode === "view" ? (
         <div class="bean-persona-name">{persona.name}</div>

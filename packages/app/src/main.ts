@@ -221,7 +221,7 @@ app.whenReady().then(async () => {
   let remoteTray: RemoteTray | undefined;
   const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
   const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
-  const isDashboardClient = (clientId: number): boolean => componentWindows.get("dashboard")?.webContents.id === clientId;
+  const isSproutsClient = (clientId: number): boolean => componentWindows.get("routines")?.webContents.id === clientId;
   const push = createPush({
     clientOfMount: (mountId) => host?.handlers.chat.clientOf(mountId) ?? remoteMounts.get(mountId),
     client: (id) => webContents.fromId(id),
@@ -846,7 +846,7 @@ app.whenReady().then(async () => {
         shell: shellOps,
         terminalTasks: terminals,
         isChatClient,
-        isDashboardClient,
+        isSproutsClient,
         onLaunchError: (req, err) => {
           const label = req.mode === "open" ? "open the project in your editor" : `launch (${req.mode})`;
           dialog.showErrorBox("Bean", `Couldn't ${label}: ${err.message}`);
