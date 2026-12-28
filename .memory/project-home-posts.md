@@ -23,7 +23,7 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
 - Only the scheduler-lease holder inserts (`RoutineHostDeps.holdsLease` = the wiring's
   `canSchedule`), re-checked right before the insert: the brief's model call can outlive the lease. Stopped runs reach no sink, so they insert nothing.
 - Body capped at `HOME_POST_MAX_CHARS` (= the renderer's `THREAD_TEXT_MAX`, keep in step) with a
-  "full digest in Dashboard" tail, so a drained post is never cut twice.
+  "full digest in Sprouts" tail, so a drained post is never cut twice.
 - Pending = `drained_at IS NULL` and unexpired. Each insert keeps only the newest
   `HOME_PENDING_CAP` undrained rows and prunes drained rows after 30 days, so a core no shell ever
   drains stays bounded.

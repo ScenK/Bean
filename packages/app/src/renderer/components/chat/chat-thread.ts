@@ -342,7 +342,7 @@ export function restoreItems(saved: unknown): ChatItem[] {
 
 /** A sprout report (#1715) has no file to drop: it points back to its run. */
 export const pdfAskAgain = (name: string): string => `📄 ${name} isn't attached anymore — ${isReportFile(name)
-  ? "open that run in the Dashboard and press Discuss again" : "drop it again"} to keep asking about it.`;
+  ? "open that run in its sprout's History and press Discuss again" : "drop it again"} to keep asking about it.`;
 
 /** The document a restored chat last attached (its placeholder), so the chat can ask for it again —
  * unless that ask is already in the transcript (a re-restore of a chat that was saved since). */

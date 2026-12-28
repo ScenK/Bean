@@ -14,7 +14,7 @@ const openingText = (w: WatchWindow, now: Date, zone: ScheduleZone | undefined):
 const unknownWindowNote = (w: WatchWindow | undefined, zone: ScheduleZone | undefined): string =>
   w && zone?.unknown ? ` · ${UNKNOWN_TZ}` : "";
 
-// Wording for watch routines, shared by the Routines panel (2d) and the Dashboard (2e). Pure so
+// Wording for watch routines, shared by the Routines panel (2d) and its History (2e). Pure so
 // it's unit-tested; the panels only render it.
 
 export const ALARM_AFTER = 3; // mirrors core routine-scheduler.ts — the panel escalates when the alarm fires
@@ -119,9 +119,9 @@ export function watchRowSub(r: Routine, s: RoutineStateView | undefined): { text
   return { text: `${base} · ${r.steps.length === 0 ? "notify only" : "⚡ todo-driven"}`, bad: false };
 }
 
-/** Dashboard nextRunText for a watch (2e): what it's waiting for, the queue while it works, and
+/** History's nextRunText for a watch (2e): what it's waiting for, the queue while it works, and
  * the error only once the 3-failure alarm has fired. */
-export function watchDashboardText(r: Routine, s: RoutineStateView | undefined, now: Date, zone?: ScheduleZone): string {
+export function watchNextText(r: Routine, s: RoutineStateView | undefined, now: Date, zone?: ScheduleZone): string {
   const timeZone = zone?.timeZone;
   if (failureCount(s) >= ALARM_AFTER) {
     return `can't check the ${r.watch?.kind === "feed" ? "feed" : "source"} · failing since ${agoText(s?.lastPoll, now)}`;

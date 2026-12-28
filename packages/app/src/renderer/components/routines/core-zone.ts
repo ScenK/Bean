@@ -90,7 +90,7 @@ export function nextRunView(cron: string, now: Date, zone: ScheduleZone): { ok: 
   }
 }
 
-/** The Dashboard's "next run 09:00 devbox time (Asia/Tokyo) (20:00 here)". Throws on a bad cron. */
+/** The History tab's "next run 09:00 devbox time (Asia/Tokyo) (20:00 here)". Throws on a bad cron. */
 export function nextRunShort(cron: string, now: Date, zone: ScheduleZone): string {
   const next = nextRun(cron, now, zone.timeZone);
   return `next run ${wallClock(next, zone.timeZone).hhmm}${zoneTail(zone)}${hereSuffix(next, zone)}`;

@@ -108,7 +108,7 @@ export const stateWord = (w: WorkRow, now: Date): string =>
 /** Opens the signal a work on hold waits on. */
 export const openSignal = (w: WorkRow): void => { if (w.hold?.signal !== undefined) void window.bean.openComponent("routines", { view: "signals", signal: w.hold.signal }); };
 
-/** The run a leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
+/** The run a leg belongs to. Its record's own start, when the history still has it: Sprouts finds a run by that. */
 export function runOf(leg: { routine?: string; runId?: string; startedAt: string }, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {
   if (!leg.routine) return undefined;
   const record = leg.runId ? states[leg.routine]?.history.find((r) => r.id === leg.runId) : undefined;
@@ -174,7 +174,7 @@ export function checksOf(routines: readonly Routine[], states: Record<string, Ro
 /** What the first open says, with the day the first work was made. */
 export function trackedText(since: string | undefined, now: Date): string {
   const from = since ? new Date(since) : now;
-  return `Work is tracked from ${sameDay(from, now) ? "today, " : ""}${day(from)}. Earlier runs are under Runs.`;
+  return `Work is tracked from ${sameDay(from, now) ? "today, " : ""}${day(from)}. Earlier runs are in each sprout's History.`;
 }
 
 /** `since` for "Recently finished": the last visit, at least the last 24 hours. */
