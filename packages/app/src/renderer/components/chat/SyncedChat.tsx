@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Fragment } from "preact";
 import type { DeskRefusal } from "@bean/core";
+import { CopyButton } from "../../shared/CopyButton.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -8,7 +9,7 @@ import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatListing } from "@bean/host";
 import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
-import { syncedRowKeys, useTranslations } from "./translate.js";
+import { messageText, syncedRowKeys, useTranslations } from "./translate.js";
 
 /** Renderer copy of core's MAX_DESK_TEXT (desk.ts) — the renderer can't import core values. */
 export const MAX_DESK_TEXT = 4000;
@@ -252,12 +253,13 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
         {rows.map((r, i) => {
           const key = keys[i]!;
           if (r.role === "status") return <div key={key} class="bean-status bean-status--info">{r.text}</div>;
-          // Translate only (#1323), in an archived or bot-stopped chat too: the hover bar and the card under the bubble.
+          // Translate (#1323) and Copy (#1847), in an archived or bot-stopped chat too: the hover bar and the card under the bubble.
           const t = translations.shown.get(key);
-          const actions = r.text.trim() ? (
+          const actions = messageText(r.text) !== undefined ? (
             <div class="bean-reactions">
               <div class="bean-reactions-card" role="group" aria-label="Message actions">
                 <TranslateButton on={!!t} onClick={() => translations.toggle(key, r.text)} />
+                <CopyButton class="bean-reaction bean-reaction--icon bean-reaction--copy" label="Copy" text={r.text} />
               </div>
             </div>
           ) : null;
@@ -283,7 +285,7 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
               <div class="bean-chat-stack">
                 <div class={`bean-bubble bean-bubble--bean${actions ? " bean-reactable" : ""}`}>
                   <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
-                  <Markdown text={r.text} />
+                  <Markdown text={r.text} copyCode />
                   {actions}
                 </div>
                 {translation}

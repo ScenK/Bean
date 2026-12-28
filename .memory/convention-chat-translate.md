@@ -12,3 +12,6 @@ rides `normalizeForSave` into `desktop_chats` and `chatTurns` into the model's h
   user bubble's card is its **next sibling** in the transcript (no wrapper), because e2e selectors
   like `.bean-chat-divider + .bean-bubble--user` depend on user bubbles being direct children. The
   card never carries a `bean-bubble*` class.
+- Copy (#1847) sits beside it and takes the same text (`messageText()`: none for a bare image/document
+  send, its history markers included). A code block's Copy is `Markdown`'s chat-only `copyCode`: added to
+  the DOM after sanitizing, never to the HTML string, and undone when the prop goes off.

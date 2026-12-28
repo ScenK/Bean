@@ -6,16 +6,19 @@ import { coreTooOld, isRemoteUnsupported } from "../../shared/remote-refusal.js"
 /** A bubble's Translate (#1323): transient renderer state only. Translations live outside `ChatItem`,
  * so `normalizeForSave` never saves them and `chatTurns` never sends them to the model. */
 
-/** The text a bubble's Translate sends, or undefined when it offers none. */
+// Only a bare image/document send's stand-in text and the markers history keeps for its files.
+const STAND_IN = /^(?:\s|\((?:image|PDF|file)\)|\[(?:image|PDF|File) attached[^\]\n]*\])*$/;
+/** A message's own text, or undefined when there's nothing to translate or copy. */
+export const messageText = (text: string | undefined): string | undefined => (text === undefined || STAND_IN.test(text) ? undefined : text);
+
+/** The text a bubble's Translate sends and its Copy copies, or undefined when it offers neither. */
 export function translatableText(it: ChatItem): string | undefined {
   let text: string | undefined;
   if (it.kind === "user") text = it.display ?? it.text;
   else if (it.kind === "reply") text = it.streaming ? undefined : it.display ?? it.text;
   else if (it.kind === "post") text = it.text;
   else if (it.kind === "dm") text = it.role === "status" ? undefined : it.text;
-  // A bare image/document send's stand-in text is nothing to translate.
-  if (!text?.trim() || text === "(image)" || text === "(PDF)" || text === "(file)") return undefined;
-  return text;
+  return messageText(text);
 }
 
 /** Stable per-row keys for a synced transcript: `/new` and compaction drop leading rows, so an index

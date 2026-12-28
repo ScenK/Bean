@@ -22,6 +22,7 @@ async function openChat(app: ElectronApplication): Promise<Page> {
 // #1323: Translate on a bubble's hover bar shows a transient card under it (Home post + DM rows, a
 // reply with a table and a file:/// link, a user bubble), toggles it off, maps a failure to copy with
 // Try again, drops a hidden call's late answer, and never reaches desktop_chats or the next turn.
+// #1847: Copy beside it, and on a code block.
 test("chat translate: cards under every bubble kind, retry, stale drop, never saved or sent", async () => {
   const home = await makeBeanHome({ autoMemory: false });
   const file = dbFile(join(home.homeDir, ".bean"));
@@ -110,7 +111,8 @@ test("chat translate: cards under every bubble kind, retry, stale drop, never sa
     await expect(shown.locator(".bean-translation", { hasText: "STALE" })).toHaveCount(0);
 
     // The next turn's model history and the saved chat carry none of it.
-    stub.queue({ content: "You're welcome." });
+    const thanks = `You're welcome.\n\n\`\`\`sh\necho ${"long ".repeat(60)}end\n\`\`\``;
+    stub.queue({ content: thanks });
     await composer.fill("thanks");
     await composer.press("Enter");
     await expect(shown.locator(".bean-bubble--bean").filter({ hasText: "You're welcome." })).toBeVisible();
@@ -120,6 +122,29 @@ test("chat translate: cards under every bubble kind, retry, stale drop, never sa
     const saved = (): string => JSON.stringify(new DatabaseSync(file).prepare("SELECT items_json FROM desktop_chats").all());
     await expect.poll(saved).toContain("You're welcome.");
     for (const t of ["FRESH", "构建", "状态？", "合并了三个"]) expect(saved()).not.toContain(t);
+
+    // Copy (#1847): the message's Markdown, or one block's code; its button stays put as the code scrolls.
+    // The clipboard is a stand-in, so a local run never overwrites the developer's own.
+    await chat.evaluate(() => {
+      const w = window as unknown as { copied: string[] };
+      w.copied = [];
+      navigator.clipboard.writeText = async (t) => { w.copied.push(t); };
+    });
+    const answer = shown.locator(".bean-bubble--bean").filter({ hasText: "You're welcome." });
+    await answer.hover();
+    await answer.locator(".bean-reaction--copy").click();
+    await expect(answer.locator(".bean-reaction--copy")).toHaveText("Copied");
+    const copyCode = answer.locator(".bean-code-copy");
+    await answer.locator("pre").evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+    expect(await answer.locator("pre").evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await answer.locator("pre").hover();
+    await expect(copyCode).toHaveCSS("opacity", "1");
+    const [box, button] = [(await answer.locator("pre").boundingBox())!, (await copyCode.boundingBox())!];
+    expect(button.x).toBeGreaterThan(box.x);
+    expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width);
+    await copyCode.click();
+    await expect(copyCode).toHaveText("Copied");
+    expect(await chat.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([thanks, `echo ${"long ".repeat(60)}end`]);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
