@@ -51,6 +51,8 @@ file + exact title — never a substring):
   hit the 30 s default. The same spec red on several unrelated PRs is not a flake: compare its passing time.
   Seen (#1722): state seeded before launch that the scheduler's next tick (30 s) cleans up — the spec passed only
   when it got there first. Seed it right before it's read, and prove the fix with a 31 s wait in between.
+  Seen (#1826): a key press lost right after a panel opened — a passive `useEffect` moved focus a frame after the
+  panel was visible. Move focus in `useLayoutEffect`; test it without `act()`, which flushes passive effects.
 - No `retries` in `playwright.config.ts`: the avatar startup race
   ([project-e2e-ipc-ready-race.md](project-e2e-ipc-ready-race.md)) looked like a flake and was a
   real bug — quarantine keeps that signal as an issue instead of hiding it.
