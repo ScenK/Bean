@@ -75,6 +75,9 @@ describe("rows", () => {
       return row(w).reason;
     });
     expect(reasons).toEqual(["Review failed: boom", "Review said no", "You stopped this at step 2", "Bean stopped before this finished. Nothing was re-run."]);
+    const offline = make(); // the runner's fallback digest, when no model could write one
+    run(offline, "stock-sync", undefined, "failed", { outline: [{ who: "command", label: "ask-supplier", ok: false, step: 1 }], summary: 'supplier unreachable\n\nSprout "stock-sync" failed.' });
+    expect(row(offline).reason).toBe("Ask-supplier failed: supplier unreachable");
     const cancelled = make();
     run(cancelled, "dev", undefined, "cancelled", { problem: "Removed from the queue" });
     expect(row(cancelled)).toMatchObject({ stuck: "cancelled", reason: "Removed from dev's queue" });

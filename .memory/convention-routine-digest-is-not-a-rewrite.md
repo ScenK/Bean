@@ -22,6 +22,10 @@ Rules now encoded in `routine-runner.ts`:
   touches the deliverable. It lives in `routine-runner.ts` (with `cleanStep`) so the runner doesn't
   import `routine-chat-brief.ts`, which imports the runner — keep that direction.
 
+- No model for the digest → `composeDigest`'s plain fallback. A failed run's opens with the last
+  failed step's error (#1818), above any "Needs attention" line: the Desk row shows only the
+  digest's first line.
+
 - Agent-generated images (#1410): a delegate step's `images` ride apart from its output — as
   `StepResult.images`, plus `🖼 <path>` lines appended to the **reported** output only, after the
   verdict/route were read (the attempt, gate feedback and command chaining keep the raw output).
