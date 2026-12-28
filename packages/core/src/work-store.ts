@@ -660,7 +660,9 @@ function settleReported(db: DatabaseSync, ids: readonly string[], status: Settle
 
 /** Applies the lines that name a work of the run and refuses the others one by one. Returns what each leg takes
  * from it, by leg id: a line touches only the leg of the work it is about, or of that child's parent. */
-function applyReport(db: DatabaseSync, ids: readonly string[], report: RunReport, now: () => Date): Map<string, Reported> {
+function applyReport(db: DatabaseSync, ids: readonly string[], report: RunReport, clock: () => Date): Map<string, Reported> {
+  const at = clock();
+  const now = (): Date => at; // one time for the whole report, or its question could land between two of its tickets
   const legs = db.prepare("SELECT id, work_id, routine, run_id, todo_id FROM work_entries WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
     .all(JSON.stringify(ids)) as unknown as OwnLeg[];
   const said = new Map(legs.map((l): [string, Reported] => [l.id, { payload: {} }]));

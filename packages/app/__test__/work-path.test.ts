@@ -16,6 +16,12 @@ describe("the path of a work (#1788)", () => {
     expect(path([leg("triage", "Triage", 9), leg("check", "Check", 13)], kids)).toEqual([["triage"], ["c1", "c2", "c3"], ["check"], ["gap"]]);
   });
 
+  it("puts a question before the children that started with it, and those side by side", () => {
+    const question: WorkEntry = { id: "q", workId: "w", kind: "question", routine: "Triage", startedAt: at(10), payload: { title: "Pick", questions: [] } };
+    const kids = ["c1", "c2", "c3"].map((id) => row(id, { createdAt: at(10) }));
+    expect(path([leg("triage", "Triage", 9), question], kids)).toEqual([["triage"], ["q"], ["c1", "c2", "c3"]]);
+  });
+
   it("goes by when a run started, not when it was queued; what started together keeps its order", () => {
     expect(path([leg("queued-first", "Dev", 12), leg("a", "Check", 10), verdict("b", 10)])).toEqual([["a"], ["b"], ["queued-first"]]);
   });

@@ -210,6 +210,20 @@ describe("whose work a line may name", () => {
     expect(legs(titled("Child").id)[0]!.runId).toBeUndefined();
   });
 
+  it("gives everything new in one report the same time; a ticket with its own work keeps its earlier one", () => {
+    let ms = Date.UTC(2026, 11, 27);
+    const clock = () => new Date(ms++);
+    const found = bindWork(db, { ref: "o/r#4", title: "Found" }, clock);
+    const [leg] = openRunLegs(db, { routine: "s", runId: "r" }, clock);
+    const own = works().find((w) => w.id !== found.id)!.id;
+    const ticket = (n: number) => ({ op: "work" as const, childRef: `o/r#${n}`, title: `T${n}` });
+    settleRunLegs(db, [leg!], "ok", { report: { lines: [ticket(2), ask("Pick") as never, ticket(3), ticket(4)], refused: [] } }, clock);
+    const { startedAt } = entries(own).find((e) => e.kind === "question")!;
+    expect([titled("T2"), titled("T3")].map((w) => [w.parentId, w.createdAt])).toEqual([[own, startedAt], [own, startedAt]]);
+    expect(titled("Found")).toMatchObject({ parentId: own, createdAt: found.createdAt });
+    expect(found.createdAt < startedAt).toBe(true);
+  });
+
   it("a closed child is not carried along by the run's handoff", () => {
     const [leg] = openRunLegs(db, { routine: "s", runId: "r" });
     settleRunLegs(db, [leg!], "ok", { runId: "r", report: { lines: [{ op: "work", childRef: "c#1", title: "Child" }, { op: "end", ref: "c#1", as: "close" }], refused: [] } });
