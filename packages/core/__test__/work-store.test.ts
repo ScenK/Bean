@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDb, openDb } from "../src/db.js";
 import {
-  addQuestion, addVerdict, bindWork, getWork, listWorks, openLeg, settleLeg, settleQuestion, startLeg,
+  addQuestion, addVerdict, bindWork, deriveState, entriesOf, getWork, listWorks, openLeg, settleLeg, settleQuestion, startLeg,
   type LegAsk, type LegPayload, type SettledLegStatus,
 } from "../src/work-store.js";
 
@@ -168,10 +168,17 @@ describe("verdicts", () => {
     expect(state(w)).toBe("moving");
     const review = run(w, "review", "close");
     expect(state(w)).toBe("waiting:accept");
-    addVerdict(db, w, { action: "accepted", answers: review }, now);
-    expect(state(w)).toBe("closed:accepted");
-    addVerdict(db, w, { action: "reopened" }, now);
+    for (let i = 0; i < 2; i++) {
+      addVerdict(db, w, { action: "accepted", answers: review }, now);
+      expect(state(w)).toBe("closed:accepted");
+      addVerdict(db, w, { action: "reopened" }, now);
+      expect(get(w)).toMatchObject({ ask: "accept", entryId: review });
+    }
+    // Another sprout's leg doesn't answer that ask; a new one of its own does, and the old send-back no longer counts.
+    run(w, "dev");
     expect(get(w)).toMatchObject({ ask: "accept", entryId: review });
+    run(w, "review");
+    expect(state(w)).toBe("closed:auto");
   });
   it("a leg still running at a send-back counts when it settles", () => {
     const w = make();
@@ -213,6 +220,41 @@ describe("verdicts", () => {
       run(w, "a");
       expect(state(w)).toBe("closed:auto");
     }
+  });
+});
+
+describe("reopening a dismissed work with a leg still going", () => {
+  const reopened = () => {
+    const w = make();
+    const old = open(w, "a");
+    addVerdict(db, w, { action: "dismissed" }, now);
+    addVerdict(db, w, { action: "reopened" }, now);
+    return { w, old };
+  };
+  const derived = (w: string) => deriveState(entriesOf(db, w));
+
+  it.each<LegAsk | undefined>([undefined, "close", "pass", "read", "accept"])("asks until a new leg, also when the old one ends with %s", (asks) => {
+    const { w, old } = reopened();
+    expect(derived(w)).toEqual({ state: "waiting", ask: "stuck", reason: "Reopened", live: true });
+    expect(state(w)).toBe("waiting:stuck");
+    settle(old, "ok", asks ? { asks } : undefined);
+    expect(derived(w)).toEqual({ state: "waiting", ask: "stuck", reason: "Reopened", live: false });
+    const next = open(w, "a");
+    expect(state(w)).toBe("moving");
+    settle(next);
+    expect(state(w)).toBe("closed:auto");
+  });
+  it("a new leg takes over while the old one still runs", () => {
+    const { w, old } = reopened();
+    run(w, "b");
+    expect(state(w)).toBe("moving");
+    settle(old);
+    expect(state(w)).toBe("closed:auto");
+  });
+  it("names the old leg when it fails", () => {
+    const { w, old } = reopened();
+    settle(old, "failed", { problem: "boom" });
+    expect(get(w)).toMatchObject({ ask: "stuck", entryId: old, reason: "boom" });
   });
 });
 

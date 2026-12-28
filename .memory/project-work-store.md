@@ -7,6 +7,10 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   belongs in the caller's `BEGIN IMMEDIATE`, with the todo or run it records.
 - "Later" means **added later** (rowid), not finished later, so two sprouts give the same state in either finishing order.
 - A closed work is sticky: only a `reopened` verdict lifts it. Late results are stored and change nothing.
+- A send-back makes `close` and undeclared legs ask to accept only until the next verdict. After accept + reopen, just the leg
+  that was accepted still asks (#1799).
+- Reopened with no ask to bring back, a work stays Stuck ("Reopened") until a leg is **added**. An older leg still going can only
+  replace that with its own failure, never close the work.
 - `settleLeg` may be called again (handoff decided, late result). It keeps the first `finished_at`; a leg settled before a
   verdict stays answered by it.
 - The 48-hour stall is **never stored**: `listWorks`/`getWork` apply it on read, so don't query `works.state` for a list.
