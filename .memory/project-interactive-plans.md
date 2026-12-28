@@ -99,3 +99,5 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   A step left that loops back to, or `continues`, an earlier one can't be split off: the whole plan is offered, with why.
   On restore the card's `planId` becomes `ranAs`, which only finds the entry; `withProgress` shows it over the older state the chat had saved.
   A quit calls `releaseAll` **before** `killAllCommands`: else a killed command's exit code goes on record as a failed step.
+- **Use another agent (#1850).** `PlanBar` offers it only on a `reassignable` pause, when the core lists `planReassign` and another live agent is on. The card
+  keeps the new agents in its own plan (`withReassigned`, before the dispatch rows) and `run.reassigned` for "(was …)", so both survive a restore.
