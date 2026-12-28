@@ -1,11 +1,15 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { WorkAction, WorkActResult, WorkFile, WorkRow } from "@bean/core";
+import type { WorkAction, WorkActResult, WorkFile, WorkQuestion, WorkRow } from "@bean/core";
 import type { DashboardRunTarget } from "../../../channels.js";
+import { useCapabilities } from "../../shared/capabilities.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { spineAt } from "../../shared/marks.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
+import { scheduleZone } from "../routines/core-zone.js";
+import { AnswerForm, unsentDraft } from "./AnswerForm.js";
+import { deadlineText } from "./answers.js";
 import { closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
@@ -30,8 +34,9 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const detail = got && !("gone" in got) ? got : undefined;
   const w = detail?.work;
   const now = new Date();
+  const zone = scheduleZone(useCapabilities());
   const routines = desk.data?.routines ?? [];
-  // `answered` = the entry sent back or retried: the line goes once the work is no longer on its way.
+  // `answered` = the entry sent back, answered or retried: the line goes once the work is no longer on its way.
   const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string; answered?: string } | undefined>(undefined);
   const [form, setForm] = useState<FormKind | undefined>(undefined);
   const [text, setText] = useState(drafts.get(id) ?? "");
@@ -72,7 +77,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     setMessage(undefined);
     try {
       const r = await window.bean.workAct(id, action);
-      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
+      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "answer" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
     } catch (err) {
       setMessage({ text: isConnectionLost(err) ? `${stripIpcPrefix(err)} It may have gone through.` : stripIpcPrefix(err) });
     }
@@ -130,7 +135,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   );
 
   /** `said` = the summary, when the result itself is something else. */
-  const asks = (r: WorkRow, said: ComponentChildren) => {
+  const asks = (r: WorkRow, said: ComponentChildren, question: WorkQuestion | undefined) => {
     const view = r.state === "waiting" ? waitingView(r, now) : undefined;
     const canSend = r.sendTo !== undefined && !r.sendTo.problem;
     if (r.ask === "accept") {
@@ -156,8 +161,9 @@ export function WorkPage({ id, desk, back, open, openRun }: {
       return (
         <>
           <h2>{view!.line}</h2>
+          {question?.payload.defaultAt ? <p>{deadlineText(question.routine ?? "Bean", question.payload.defaultAt, zone, now)}</p> : null}
           <div class="bean-work-acts">
-            {ticketUrl(r) ? <a class="bean-btn bean-desk-ticket" href={ticketUrl(r)}>Open the ticket</a> : null}
+            {ticketUrl(r) ? <a class={`bean-btn${r.answerable ? " bean-btn--ghost" : ""} bean-desk-ticket`} href={ticketUrl(r)}>Open the ticket</a> : null}
             {button("Close without finishing", dismiss)}
           </div>
         </>
@@ -188,13 +194,20 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     const files = (list: readonly WorkFile[]) => list.map((f) => <FileView key={f.id} workId={id} file={f} />);
     const report = (list: readonly WorkFile[]) => list.map((f) => <section key={f.id} class="bean-desk-section"><h2 class="bean-desk-label">{f.name}</h2><FileView workId={id} file={f} /></section>);
     const list = (of: readonly WorkFile[]) => (of.length > 0 ? <ul class="bean-work-list">{of.map((f) => <ListedFile key={f.id} workId={id} file={f} />)}</ul> : null);
-    const question = w.ask === "decide" ? detail.entries.find((e) => e.id === w.entryId) : undefined;
+    const questions = detail.entries.filter((e) => e.kind === "question");
+    const question = w.ask === "decide" ? questions.find((q) => q.id === w.entryId) : undefined;
+    // One that was settled while an answer was being typed stays, locked.
+    const forms = questions.filter((q) => (q === question ? w.answerable : unsentDraft(q)));
     const old = filesFor({ files: earlier.map((f) => ({ ...f, entryId: "" })), deliverable: "" });
     return (
       <>
         <div class="bean-work-hero">
           <div class="bean-work-result">
-            {question?.kind === "question" ? (
+            {forms.map((q) => (
+              <AnswerForm key={q.id} question={q} off={off} say={(said) => setMessage({ text: said })}
+                send={(answers, sent) => act({ kind: "answer", entryId: q.id, ...answers }, (r) => { sent(); return { text: sentText(q.routine ?? "Bean", r) }; })} />
+            ))}
+            {question && !w.answerable ? (
               <ol class="bean-work-questions">
                 {question.payload.questions.map((q, i) => (
                   <li key={i}>{q.text}<ul>{q.options.map((o, j) => <li key={j}>{o}{q.recommended === j ? " (recommended)" : ""}</li>)}</ul></li>
@@ -202,11 +215,11 @@ export function WorkPage({ id, desk, back, open, openRun }: {
               </ol>
             ) : null}
             {media.length > 0 ? files(media) : reports.length > 0 ? files(reports)
-              : w.summary ? <div class="bean-work-prose"><Markdown text={w.summary} /></div> : question ? null : <p class="bean-desk-dim">No files and no summary were handed in.</p>}
+              : w.summary ? <div class="bean-work-prose"><Markdown text={w.summary} /></div> : question || forms.length > 0 ? null : <p class="bean-desk-dim">No files and no summary were handed in.</p>}
             {list(listed)}
           </div>
           <aside class="bean-work-panel" aria-label="Decide">
-            {asks(w, media.length + reports.length > 0 && w.summary ? <Markdown text={w.summary} /> : null)}
+            {asks(w, media.length + reports.length > 0 && w.summary ? <Markdown text={w.summary} /> : null, question)}
             {/* What was typed stays in reach when the work has moved on meanwhile. */}
             {form && (w.ask !== "accept" || !w.sendTo || w.sendTo.problem) && text ? formBox(w, form) : null}
             <p class="bean-work-status" role="status" tabIndex={-1} ref={status}>

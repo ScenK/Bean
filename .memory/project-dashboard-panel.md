@@ -105,6 +105,8 @@ Mapping decisions worth keeping:
   Desk, and a run or Signals link still lands on Runs. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
   The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.
   Files load as blobs by file id, so a poll never restarts a video. HTML is only listed: `workFileReveal` (host-bound) takes ids, main finds the path and answers a boolean.
+- **Answers (#1791)** (`AnswerForm.tsx`, pure `answers.ts`): drafts live by question id while the window is open. A question settled some other way stays
+  on the page, locked, while it has a draft that isn't the answer that settled it (`wasSent`: a send whose reply was lost did go through).
 - **How it got here (#1788)** (`WorkPath.tsx`, pure `work-path.ts`): nodes go by start time (`WorkRow.createdAt` for a child), so children made with
   nothing between them share a column. The lines need no measuring: all grid rows are equal and the SVG's viewBox counts half rows; `COL`/`GAP` repeat the CSS
   column sizes. A node names its agents from the run's outline, else from the sprout's steps.

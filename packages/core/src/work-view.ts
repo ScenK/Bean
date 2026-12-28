@@ -44,6 +44,8 @@ export interface WorkRow {
   stuck?: StuckKind;
   /** The leg or question the row is about: what asks or was answered, else what runs or is queued, else the last one. */
   leg?: { id: string; routine?: string; runId?: string; startedAt: string; finishedAt?: string };
+  /** With `decide`: the sprout that asked takes an `answer`. Absent also from an older core. */
+  answerable?: true;
   /** A leg of it waits in a queue, also beside what asks. */
   queued?: true;
   /** Where a send-back goes; `problem` completes "which …". */
@@ -86,6 +88,8 @@ export type WorkDetail = {
 /** What starts or stops something (`workRunAct`). `entryId` = the leg it is about. */
 export type WorkRunAction =
   | { kind: "sendBack" | "acceptAndTicket"; entryId: string; text: string }
+  /** `entryId` = the question. One choice per question, null = something else, which `note` then says. */
+  | { kind: "answer"; entryId: string; choices: (number | null)[]; note?: string }
   | { kind: "retry" | "runAnyway"; entryId: string }
   /** `all` = also when its run works on others. */
   | { kind: "stop"; entryId: string; all?: boolean };
@@ -114,15 +118,20 @@ export const WORK_CHANGED = "This changed while you were looking";
 const liveLegs = (entries: readonly WorkEntry[]): WorkLeg[] =>
   entries.filter((e): e is WorkLeg => e.kind === "leg" && (e.status === "queued" || e.status === "running"));
 
+/** Why this sprout can't be given a task: completes "which …". */
+export function taskProblem(name: string, routines: readonly Routine[], now: Date): string | undefined {
+  const to = routines.find((r) => r.name === name);
+  return !to ? "was deleted" : isArchived(to, now) ? "is archived" : hasEnded(to, now) ? "has ended"
+    : to.todoDriven !== true || to.steps.length === 0 ? "doesn't take tasks" : undefined;
+}
+
 export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
   // Where it was sent back before, also when that can't take it any more: never quietly somewhere else.
   const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined)?.payload.to;
   const from = routines.find((r) => r.name === asking?.routine);
   const name = before ?? (from && asksOf(from).asks?.sendTo);
   if (name === undefined) return undefined;
-  const to = routines.find((r) => r.name === name);
-  const problem = !to ? "was deleted" : isArchived(to, now) ? "is archived" : hasEnded(to, now) ? "has ended"
-    : to.todoDriven !== true || to.steps.length === 0 ? "doesn't take tasks" : undefined;
+  const problem = taskProblem(name, routines, now);
   return { name, ...(problem ? { problem } : {}) };
 }
 
@@ -205,6 +214,7 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
     ...(reason ? { reason } : {}), ...(summary ? { summary } : {}), ...(sendTo ? { sendTo } : {}),
     ...(run && at ? { running: { who: step?.kind === "delegate" && step.cli ? step.cli : step?.kind ?? "step", step: at.step + 1, steps: at.steps, startedAt: run.startedAt } } : {}),
     ...(held ? { hold: held } : {}), ...(queued ? { queued: true as const } : {}),
+    ...(asking?.kind === "question" && asking.routine !== undefined && !taskProblem(asking.routine, f.routines, now) ? { answerable: true as const } : {}),
     ...(w.ask === "stuck" ? { stuck: stuckKind(w, asking) } : {}),
     ...(leg ? { leg: {
       id: leg.id, startedAt: leg.startedAt, ...(leg.routine !== undefined ? { routine: leg.routine } : {}),

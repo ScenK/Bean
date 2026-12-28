@@ -22,7 +22,8 @@ printf '%s\n' '{"op":"summary","text":"Merged #12"}' '{"op":"end","as":"accept"}
   in Bean's own words, never the file's text, and the work shows as Stuck: a lost question must not close silently.
 - **Applied when the leg settles**, before it (`settleReported`), so no work closes between the old state and a new question.
 - **Closing a child adds a leg** that asks `close`; it is no verdict. What another sprout still asks there, or a failure, stays the owner's.
-- **A question** is settled only by a poll item with that ref (`queueTodoLeg`, `by: "ticket"`) or a newer question (`by: "replaced"`).
+- **A question** is settled only by the owner's answer in Bean (`by: "desk"`, #1791), a poll item with that ref (`queueTodoLeg`, `by: "ticket"`) or a
+  newer question (`by: "replaced"`). `defaultAt` is only shown: the sprout itself acts on it.
 - A quiet run that registers a child, asks, or ends as anything but `close` counts as `ok`: a quiet leg's work would be dropped.
   Judge that, and a refusal, **per work**: in a shared run a line about one work must not settle or flag the others.
 - *Retry last step* reuses the earlier steps' output, not their report: put `end` in the last step.

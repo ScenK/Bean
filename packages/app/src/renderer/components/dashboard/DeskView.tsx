@@ -181,7 +181,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
   };
 
   const press = (w: WorkRow, action: DeskAction): void => {
-    if (action === "open" || action === "review" || action === "read") {
+    if (action === "open" || action === "answer" || action === "review" || action === "read") {
       show(w);
       return;
     }

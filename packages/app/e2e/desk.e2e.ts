@@ -72,7 +72,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
       [...el.querySelectorAll(".bean-desk-line")].map((l) => l.textContent).join(" | "), [...el.querySelectorAll(".bean-desk-actions > *")].map((b) => b.textContent).join(", "),
     ]));
     expect(rows).toEqual([
-      ["Asked with a ticket", "Needs your answer", "weekly has 3 questions", "Open the ticket"],
+      ["Asked with a ticket", "Needs your answer", "held has 3 questions", "Answer"],
       ["Asked without one", "Needs your answer", "weekly has 1 question", "Open"],
       ["Stalled", "Stalled", expect.stringMatching(/^Nothing has picked this up for 2 days\. Last: weekly finished \w+ \d+, \d\d:\d\d\.$/), "Open"],
       ["Checked", "Stopped by a check", "Review said no", "Open"],
@@ -248,6 +248,31 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     expect(await library.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await setSize(1200);
     await win.getByRole("button", { name: /^Desk/ }).click();
+
+    // #1791: a sprout's questions, by keyboard, with a ring on the radio. Filling them in sends nothing.
+    await win.getByRole("button", { name: "Answer: Asked with a ticket" }).click();
+    const radios = win.getByRole("radio");
+    await expect(radios).toHaveCount(9);
+    expect(await radios.evaluateAll((all) => all.some((r) => (r as HTMLInputElement).checked))).toBe(false);
+    await win.locator(".bean-desk-heading").focus();
+    await expect(async () => {
+      await win.keyboard.press("Tab");
+      await expect(radios.first()).toBeFocused({ timeout: 100 });
+    }).toPass({ timeout: 10_000 });
+    expect(await radios.first().evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
+    await win.keyboard.press("ArrowDown");
+    await expect(radios.nth(1)).toBeChecked();
+    await expect(win.locator(".bean-work-answers")).toContainText("1 of 3 answered");
+    await win.getByRole("button", { name: "Use all recommended" }).focus();
+    await win.keyboard.press("Enter");
+    await expect(win.getByRole("status")).toHaveText("Filled in. Nothing is sent yet.");
+    await expect(win.getByRole("button", { name: "Send answers" })).toBeFocused();
+    await win.keyboard.press("Enter");
+    await expect(win.getByRole("status")).toHaveText("Sent to held, 4 tasks ahead of it.");
+    await expect(panel).toContainText("On hold: needs quota = ok (never set)");
+    await expect(radios).toHaveCount(0);
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(waiting.filter({ hasText: "Asked with a ticket" })).toHaveCount(0);
 
     // Open the run lands on the leg's own in Runs.
     await win.getByRole("button", { name: "Open: Checked" }).click();

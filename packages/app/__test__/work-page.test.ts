@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { Routine, WorkEntry, WorkFile, WorkFileKind, WorkLeg, WorkRow } from "@bean/core";
+import type { QuestionSettlement, Routine, WorkEntry, WorkFile, WorkFileKind, WorkLeg, WorkQuestion, WorkRow } from "@bean/core";
+import { deadlineText } from "../src/renderer/components/dashboard/answers.js";
 import { WorkPage } from "../src/renderer/components/dashboard/WorkPage.js";
 import type { Desk } from "../src/renderer/components/dashboard/use-desk.js";
 import { entryView, filesFor, notesOf, onItsWay, refusedText, sentText, sizeText, type Detail } from "../src/renderer/components/dashboard/work-page.js";
@@ -67,6 +68,14 @@ describe("work page text (#1787)", () => {
     expect(settled("ticket")).toBe("11:00 | Triage | asked 1 question, answered | Size?\nWhich? b");
     expect(settled("replaced")).toBe("11:00 | Triage | asked 1 question, asked again later | Size?\nWhich?");
   });
+});
+
+it("says what the sprout does at its deadline on the core's clock, and when that has passed (#1791)", () => {
+  const local = { timeZone: undefined, label: "local time", unknown: false, differs: false };
+  expect(deadlineText("Triage", new Date(2027, 0, 2, 9).toISOString(), local, now)).toBe("Triage says it will use its recommended answers on Jan 2, 09:00.");
+  expect(deadlineText("Triage", "2027-01-02T00:00:00Z", { timeZone: "Asia/Tokyo", label: "box time (Asia/Tokyo)", unknown: false, differs: false }, now))
+    .toBe("Triage says it will use its recommended answers on Jan 2, 09:00 box time (Asia/Tokyo).");
+  expect(deadlineText("Triage", at(9), local, now)).toBe("That time has passed. Triage hasn't reported back yet.");
 });
 
 describe("WorkPage", () => {
@@ -251,6 +260,81 @@ describe("WorkPage", () => {
     got = detail({ work: row({ ask: "stuck", stuck: "handoff" }) });
     await poll();
     expect(find("Retry")).toBeUndefined();
+  });
+
+  describe("answering (#1791)", () => {
+    const ask = (id: string, extra: Partial<WorkQuestion["payload"]> = {}): WorkQuestion => ({ id, workId: "w", kind: "question", routine: "Triage", startedAt: at(9), payload: {
+      title: "Q", questions: [{ text: "Size?", options: ["S", "L"], recommended: 1 }, { text: "Colour?", options: ["Red", "Blue"], recommended: 0 }], ...extra,
+    } });
+    const page = (q: WorkQuestion, settled?: Omit<QuestionSettlement, "at">): Detail => detail(settled
+      ? { work: row({ state: "moving", ask: undefined, entryId: undefined }), entries: [{ ...q, payload: { ...q.payload, settled: { ...settled, at: new Date().toISOString() } } }] }
+      : { work: row({ ask: "decide", entryId: q.id, answerable: true, reason: "Triage has 2 questions" }), entries: [q] });
+    const radios = (): HTMLInputElement[] => [...root.querySelectorAll<HTMLInputElement>("input[type=radio]")];
+    const picked = (): number[] => radios().flatMap((r, i) => (r.checked ? [i] : []));
+    const pick = (i: number): void => act(() => radios()[i]!.click());
+    const form = (): string => root.querySelector(".bean-work-answers")!.textContent!;
+
+    it("starts empty, fills in the recommended options without sending, and sends what is picked", async () => {
+      await mount(page(ask("a1")));
+      expect([picked(), form().includes("0 of 2 answered")]).toEqual([[], true]);
+      await click("Send answers");
+      expect([hits, said(), document.activeElement === radios()[0]]).toEqual([[], "0 of 2 answered.", true]);
+      await click("Use all recommended");
+      expect([picked(), hits, said(), document.activeElement === find("Send answers")]).toEqual([[1, 3], [], "Filled in. Nothing is sent yet.", true]);
+      pick(5); // something else, for the second
+      expect(form()).toContain("1 of 2 answered");
+      type(" Green ");
+      expect(form()).not.toContain("answered");
+      answer = { ok: true, work: row({ state: "moving" }), started: "started" };
+      got = page(ask("a1"), { by: "desk", choices: [1, null], note: "Question 2: Green" });
+      await click("Send answers");
+      expect(hits).toEqual([["workAct", "w", { kind: "answer", entryId: "a1", choices: [1, null], note: "Question 2: Green" }]]);
+      expect(said()).toBe("Sent to Triage. It has started.");
+      expect(root.querySelector(".bean-work-answers")).toBeNull();
+    });
+
+    it("offers no shortcut when a question has no recommendation", async () => {
+      await mount(page(ask("a2", { questions: [{ text: "Size?", options: ["S", "L"], recommended: 0 }, { text: "Colour?", options: ["Red", "Blue"] }] })));
+      expect(find("Use all recommended")).toBeUndefined();
+    });
+
+    it("keeps what was typed over Back, and locks it once the ticket settles the question", async () => {
+      const copied: string[] = [];
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s: string) => { copied.push(s); } } });
+      await mount(page(ask("a3")));
+      pick(0);
+      pick(5);
+      type("Green");
+      act(() => render(null, root));
+      await mount(page(ask("a3")));
+      expect([picked(), root.querySelector("textarea")!.value]).toEqual([[0, 5], "Green"]);
+      act(() => root.querySelector("textarea")!.focus());
+      got = page(ask("a3"), { by: "ticket" });
+      await poll();
+      expect(form()).toMatch(/Settled on the ticket at \d\d:\d\d, so this wasn't sent\./);
+      expect([radios().every((r) => r.disabled), root.querySelector("textarea")!.readOnly, root.querySelector("textarea")!.value]).toEqual([true, true, "Green"]);
+      expect(document.activeElement!.textContent).toContain("Settled on the ticket");
+      expect(find("Send answers")).toBeUndefined();
+      await click("Copy my answers");
+      expect([copied, said()]).toEqual([["1. Size?\nS\n\n2. Colour?\nGreen"], "Copied your answers."]);
+      act(() => render(null, root));
+      await mount(got);
+      expect(root.querySelector(".bean-work-answers")).toBeNull();
+    });
+
+    it("the second of two windows is told, and nothing locks when nothing was picked", async () => {
+      await mount(page(ask("a4")));
+      await click("Use all recommended");
+      answer = { refused: "This was already answered in Bean", work: row({ state: "moving" }) };
+      got = page(ask("a4"), { by: "desk", choices: [0, 0] });
+      await click("Send answers");
+      expect(said()).toBe("This was already answered in Bean.");
+      expect(form()).toContain("Already answered in Bean at ");
+      await mount(page(ask("a5")), "other");
+      got = page(ask("a5"), { by: "ticket" });
+      await poll();
+      expect(root.querySelector(".bean-work-answers")).toBeNull();
+    });
   });
 
   it("closes a question without finishing, with or without a ticket link (#1816)", async () => {

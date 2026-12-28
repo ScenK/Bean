@@ -303,6 +303,14 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
             expect(await win.evaluate(SCAN), `dashboard desk, ${filter} / ${theme}`).toEqual([]);
           }
         }
+        // #1791: a sprout's questions, one answered with something else.
+        await win.getByRole("button", { name: "Answer: Asked with a ticket" }).click();
+        await win.getByRole("radio", { name: "Something else" }).first().check();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard questions / ${theme}`).toEqual([]);
+        }
+        await win.getByRole("button", { name: "Back", exact: true }).click();
         // #1787: a work's page, with its comment form and a step of its path (#1788) open.
         await win.getByRole("button", { name: "Review: Accept me" }).click();
         await expect(win.locator("video.bean-work-media")).toBeVisible();

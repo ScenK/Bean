@@ -3859,14 +3859,14 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 
 /* Keyboard focus must stay visible: a few inputs clear the UA outline for the wrapper look.
    Last rule in the file so it wins the specificity tie with those `outline: none` blocks. */
-:where(button, a, input[type="checkbox"], [tabindex]):focus-visible {
+:where(button, a, input:is([type="checkbox"], [type="radio"]), [tabindex]):focus-visible {
   outline: 2px solid var(--bean-accent-text);
   outline-offset: 2px;
 }
 
 /* Text fields get a soft glow instead of the hard ring. Wrapped fields (composer, search,
    sentence box) glow on the wrapper; the bare input inside stays clean. */
-:where(input:not([type="checkbox"]), textarea, select):focus-visible { outline: none; }
+:where(input:not([type="checkbox"], [type="radio"]), textarea, select):focus-visible { outline: none; }
 :where(.bean-input--boxed, .bean-card-prompt, .bean-routines-watch-command, .bean-routines-watch-url,
   .bean-routines-chip-select, .bean-skills-search, .bean-chat-input-shell, .bean-rb-describe,
   .bean-routines-todo-add) {
@@ -5047,6 +5047,18 @@ video.bean-work-media { background: #000; max-height: 80vh; }
 .bean-work-questions { margin: 0; padding-left: 20px; max-width: 70ch; font-size: 15px; line-height: 1.65; }
 .bean-work-questions > li + li { margin-top: 12px; }
 .bean-work-questions ul { padding-left: 18px; }
+.bean-work-answers { display: flex; flex-direction: column; gap: 18px; max-width: 70ch; }
+.bean-work-answers fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.bean-work-answers legend { padding: 0; margin-bottom: 4px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.bean-work-option { display: flex; align-items: baseline; gap: 9px; padding: 4px 0; cursor: pointer; }
+.bean-work-option input { flex: none; margin: 0; accent-color: var(--bean-accent-text); }
+.bean-work-option input:disabled { cursor: default; }
+.bean-work-option span { min-width: 0; overflow-wrap: anywhere; }
+.bean-work-option small { font-size: 12px; font-weight: 600; color: var(--bean-accent-text); }
+.bean-work-answers textarea { box-sizing: border-box; width: 100%; margin-top: 4px; resize: vertical; font: 13.5px/1.5 system-ui, sans-serif; color: var(--bean-text); border-color: var(--bean-control-border); }
+.bean-work-answers-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.bean-work-answers-foot .bean-btn--ghost { border-color: var(--bean-control-border); }
+.bean-work-answers-foot p { width: 100%; font-weight: 600; }
 .bean-work-status { margin-top: 10px; font-weight: 600; }
 .bean-work-status:focus { outline: none; }
 .bean-work-panel > .bean-work-note { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bean-border); font-size: 12.5px; color: var(--bean-text-dim); }

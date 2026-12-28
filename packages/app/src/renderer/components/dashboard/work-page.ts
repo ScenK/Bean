@@ -74,7 +74,7 @@ export function entryView(e: WorkEntry, now: Date): { who: string; when: string;
   const who = e.routine ?? "Bean";
   if (e.kind === "question") {
     const n = e.payload.questions.length;
-    return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${!e.payload.settled ? "" : e.payload.settled.by === "replaced" ? ", asked again later" : ", answered"}`, text: [e.payload.title, ...e.payload.questions.map((q, i) => { const got = e.payload.settled?.choices?.[i]; return got === undefined ? q.text : `${q.text} ${q.options[got] ?? ""}`; }), e.payload.settled?.note].filter(Boolean).join("\n") };
+    return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${!e.payload.settled ? "" : e.payload.settled.by === "replaced" ? ", asked again later" : ", answered"}`, text: [e.payload.title, ...e.payload.questions.map((q, i) => { const got = e.payload.settled?.choices?.[i]; return got === undefined ? q.text : `${q.text} ${got === null ? "Something else" : q.options[got] ?? ""}`; }), e.payload.settled?.note].filter(Boolean).join("\n") };
   }
   const text = [e.payload.summary, e.payload.problem].filter(Boolean).join("\n");
   return { who, when, result: LEG[e.status], ...(text ? { text } : {}) };

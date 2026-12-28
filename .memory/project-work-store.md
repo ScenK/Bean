@@ -69,6 +69,9 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   sprout, or is refused when that one can't take tasks any more; it never moves to the asking sprout's own `sendTo`.
 - The owner's text and the ticket go into the task with `> ` before **every line**. A `<<<` fence would not do: the runner's own
   `quoteFence` rewrites the markers inside a task, and then a real one and an imitated one look the same.
+- An answer (`answer`, #1791) goes to the sprout that asked, whose task writes it on the ticket: Bean itself never does. In its transaction the task comes
+  **before** `settleQuestion`, or the work closes with nothing outstanding. The first to settle wins (`desk`, `ticket`, `replaced`); a repeat is refused, not `ok`,
+  so a second window is told. `WorkRow.answerable` is what offers the form; an older core doesn't send it, so the ticket link stays.
 - Stop goes by the leg's run id to the live job, then by that job's id to `stopRuns`, with no `await` in between: the job id
   (`routineRunId`) is the same for the sprout's next run.
 - A plain sprout's retry passes `works` to `openRunLegs`; without it a run a handoff had started would open a new work and leave this one Stuck.

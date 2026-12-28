@@ -67,7 +67,8 @@ export interface LegPayload {
 export type AdmittedAsks = Pick<LegPayload, "asks" | "series">;
 /** What a run tells about the leg it settles. */
 export interface LegRun { runId?: string; summary?: string; outline?: LegOutlineStep[]; handoff?: "pending"; report?: RunReport }
-export interface QuestionSettlement { by: "desk" | "ticket" | "replaced"; at: string; choices?: number[]; note?: string }
+/** `choices` = one per question, null = something else, said in `note`. */
+export interface QuestionSettlement { by: "desk" | "ticket" | "replaced"; at: string; choices?: (number | null)[]; note?: string }
 export interface QuestionPayload {
   title: string;
   questions: { text: string; options: string[]; recommended?: number }[];

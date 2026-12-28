@@ -31,6 +31,7 @@ describe("Desk text (#1786)", () => {
     const said = (extra: Partial<WorkRow>): string => { const v = waitingView(work("w", extra), now); return [v.word, ...v.actions].join(" "); };
     expect(said({ ask: "decide", url: "https://x.test/1" })).toBe("Needs your answer ticket");
     expect(said({ ask: "decide" })).toBe("Needs your answer open");
+    expect(said({ ask: "decide", url: "https://x.test/1", answerable: true })).toBe("Needs your answer answer");
     expect(said({ ask: "stuck", stuck: "check" })).toBe("Stopped by a check open");
     expect(said({ ask: "stuck", stuck: "cancelled" })).toBe("Cancelled dismiss");
     expect(said({ ask: "stuck", stuck: "handoff" })).toBe("Not handed on dismiss");

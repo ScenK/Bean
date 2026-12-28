@@ -202,6 +202,7 @@ export const workFilterGuard: Guard = guard.exact({
 export const workActionGuard: Guard = either(
   guard.exact({ kind: oneOf("accept", "done", "retry", "runAnyway"), entryId: str }),
   guard.exact({ kind: oneOf("sendBack", "acceptAndTicket"), entryId: str, text: workText }),
+  guard.exact({ kind: oneOf("answer"), entryId: str, choices: (v) => Array.isArray(v) && v.length <= 10 && v.every((c) => c === null || Number.isInteger(c)), note: opt(workText) }),
   guard.exact({ kind: oneOf("stop"), entryId: str, all: opt(bool) }),
   guard.exact({ kind: oneOf("dismiss", "reopen") }),
   guard.exact({ kind: oneOf("rename"), text: workText }),

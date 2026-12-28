@@ -29,10 +29,10 @@ export function headingOf(waiting: WorkPage["waiting"], project: string | undefi
   return { text, elsewhere: total - here };
 }
 
-/** `ticket` opens its link, `open`, `review` and `read` its page; the rest act on the core. */
-export type DeskAction = "ticket" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway";
+/** `ticket` opens its link, `open`, `answer`, `review` and `read` its page; the rest act on the core. */
+export type DeskAction = "ticket" | "answer" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway";
 export const ACTION_LABELS: Record<DeskAction, string> = {
-  ticket: "Open the ticket", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway",
+  ticket: "Open the ticket", answer: "Answer", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway",
 };
 
 /** A ref's short form: "owner/repo#12" → "#12". */
@@ -58,7 +58,7 @@ const STUCK: Record<NonNullable<WorkRow["stuck"]>, { word: string; actions: Desk
 export function waitingView(w: WorkRow, now: Date): RowView {
   // A retry under way, or waiting its turn: said beside why it's stuck, and not offered twice.
   const again = w.running ? `Running again. ${stepText(w, now)}` : w.queued ? "Queued to run again." : undefined;
-  if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [ticketUrl(w) ? "ticket" : "open"] };
+  if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [w.answerable ? "answer" : ticketUrl(w) ? "ticket" : "open"] };
   if (w.ask === "accept" || w.ask === "read") {
     const left = w.openChildren.map((c) => (c.ref ? shortRef(c.ref) : c.title));
     const more = [w.ask === "accept" && left.length > 0 ? `${left.length} still open: ${left.join(", ")}` : undefined, again].filter(Boolean).join(" · ");

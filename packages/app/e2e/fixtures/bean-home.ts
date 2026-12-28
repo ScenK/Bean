@@ -189,8 +189,8 @@ export async function seedWorks({ homeDir }: BeanHome): Promise<void> {
     if (status !== "running") settleLeg(db, id, status, { summary: "What this run found.", outline, ...payload }, hoursAgo(h));
     return id;
   };
-  const questions = [1, 2, 3].map((n) => ({ text: `Question ${n}?`, options: ["Yes", "No"] }));
-  addQuestion(db, make("Asked with a ticket", { ref: "o/r#1", url: "https://example.com/1" }), { title: "Q", questions }, { routine: "weekly" }, hoursAgo(age));
+  const questions = [1, 2, 3].map((n) => ({ text: `Question ${n}?`, options: ["Yes", "No"], recommended: 0 }));
+  addQuestion(db, make("Asked with a ticket", { ref: "o/r#1", url: "https://example.com/1" }), { title: "Q", questions }, { routine: "held" }, hoursAgo(age));
   addQuestion(db, make("Asked without one"), { title: "Q", questions: questions.slice(0, 1) }, { routine: "weekly" }, hoursAgo(age));
   leg(make("Checked"), "needs-attention", {}, age, { routine: "nightly", runId: EARLIER_RUN });
   leg(make("Cancelled"), "cancelled", { problem: "Removed from the queue" });
