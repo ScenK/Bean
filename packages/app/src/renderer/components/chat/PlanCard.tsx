@@ -1,9 +1,10 @@
 import type { RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { InteractivePlan, PlanProgress, PlanStep, PlanStepStatus } from "@bean/core";
+import type { InteractivePlan, LiveCli, PlanProgress, PlanStep, PlanStepStatus } from "@bean/core";
 import { interruptedText, isPlanStateOver, restOfPlan } from "@bean/core/plan-progress";
 import { cardHead, cardStatus, type CardTone } from "./CardBubble.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { ChipMenu } from "../../shared/ChipMenu.js";
 import type { ChatItem } from "../../shared/chat-types.js";
 
 type PlanItem = Extract<ChatItem, { kind: "plan" }>;
@@ -131,10 +132,11 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, again, o
           const s = run?.steps.find((x) => x.id === step.id);
           const word = stepWord(step, s);
           const fail = failLine(step, plan.steps);
+          const was = run?.reassigned?.find((r) => r.stepId === step.id)?.from;
           return (
             <li key={step.id} class={`bean-plan-step${s ? ` bean-plan-step--${s.status}` : ""}`}>
               <div class="bean-plan-step-head">
-                <span class="bean-plan-step-label">{step.kind === "delegate" ? AGENT_NAMES[step.cli] : "Check"}</span>
+                <span class="bean-plan-step-label">{step.kind === "delegate" ? `${AGENT_NAMES[step.cli]}${was ? ` (was ${AGENT_NAMES[was]})` : ""}` : "Check"}</span>
                 {step.checkpoint === "push" ? <span class="bean-plan-badge">asks before it runs</span> : null}
                 {word ? <span class="bean-plan-step-state">{word}</span> : null}
               </div>
@@ -241,15 +243,40 @@ export function pausedKind(item: PlanItem): "exhausted" | "failed" | "command" |
   return step.kind === "command" ? "command" : "other";
 }
 
+/** What to confirm before the paused step goes to `cli` (#1850): the swap, and the steps `cli` already did here. */
+export function reassignAsk({ plan, run }: PlanItem, at: number, from: LiveCli, cli: LiveCli): string {
+  const did = plan.steps.flatMap((s, i) => (i !== at && s.kind === "delegate" && s.cli === cli && (run?.steps.find((x) => x.id === s.id)?.rounds ?? 0) > 0 ? [i + 1] : []));
+  const list = did.length > 1 ? `steps ${did.slice(0, -1).join(", ")} and ${did.at(-1)}` : `step ${did[0]}`;
+  return `Run step ${at + 1} with ${AGENT_NAMES[cli]} instead of ${AGENT_NAMES[from]}? ${AGENT_NAMES[from]} may have left partial changes in the project.`
+    + (did.length ? ` ${AGENT_NAMES[cli]} also did ${list}.` : "");
+}
+
 /** The bar above the composer while a plan is on (#1456): where it is and its controls. */
-export function PlanBar({ item, onControl }: {
+export function PlanBar({ item, agents, onReassign, onControl }: {
   item: PlanItem;
+  /** The turned-on live agents a failed step can go to; empty when the core can't do that. */
+  agents: readonly LiveCli[];
+  /** Resolves once the core answered. */
+  onReassign: (stepId: string, cli: LiveCli) => Promise<void>;
   onControl: (action: "pause" | "resume" | "skip" | "stop" | "approve" | "oneMore") => void;
 }) {
   const run = item.run;
-  if (!run || item.planId === undefined || ENDED.has(run.state)) return null;
-  const at = run.stepIndex ?? 0;
+  const bar = useRef<HTMLDivElement>(null);
+  const [pick, setPick] = useState<{ cli: LiveCli; generation: number } | undefined>(undefined);
+  const [sending, setSending] = useState(false);
+  const cancelled = useRef(false);
+  const at = run?.stepIndex ?? 0;
   const step = item.plan.steps[at];
+  const others = run?.reassignable && step?.kind === "delegate" ? agents.filter((a) => a !== step.cli) : [];
+  // A pick is for the pause it was made on: any move of the plan drops it.
+  const asked = pick && pick.generation === run?.generation && others.includes(pick.cli) ? pick.cli : undefined;
+  // Keyboard: the menu row and Cancel unmount under the focus. Cancel gets it first, so a held Enter confirms nothing.
+  useEffect(() => {
+    if (asked) bar.current?.querySelector<HTMLElement>(".bean-plan-reassign-cancel")?.focus();
+    else if (cancelled.current) bar.current?.querySelector<HTMLElement>(".bean-chip-menu-trigger")?.focus();
+    cancelled.current = false;
+  }, [asked]);
+  if (!run || item.planId === undefined || ENDED.has(run.state)) return null;
   const where = `Step ${at + 1} of ${item.plan.steps.length}`;
   const btn = (label: string, action: Parameters<typeof onControl>[0]) => (
     <button type="button" class="bean-status-action" onClick={() => onControl(action)}>{label}</button>
@@ -260,12 +287,20 @@ export function PlanBar({ item, onControl }: {
     : run.active?.kind === "note" ? "Writing the note"
     : step?.kind === "delegate" ? `${AGENT_NAMES[step.cli]} working` : "Working";
   return (
-    <div class="bean-agent-banner bean-plan-bar" role="status">
+    <div ref={bar} class="bean-agent-banner bean-plan-bar" role="status">
       <span class="bean-agent-banner-dot" aria-hidden="true">●</span>
       {run.state === "running" ? (
         <><span>{where} · {who}</span>{btn("Pause", "pause")}{btn("Stop", "stop")}</>
       ) : run.state === "checkpoint" ? (
         <><span>{where} · Waiting for approval</span>{btn("Continue", "approve")}{btn("Stop", "stop")}</>
+      ) : asked && step?.kind === "delegate" ? (
+        <>
+          <span class="bean-plan-ask">{reassignAsk(item, at, step.cli, asked)}</span>
+          <button type="button" class="bean-status-action" disabled={sending}
+            onClick={() => { setSending(true); void onReassign(step.id, asked).finally(() => { setSending(false); setPick(undefined); }); }}>Run with {AGENT_NAMES[asked]}</button>
+          <button type="button" class="bean-status-action bean-plan-reassign-cancel" disabled={sending}
+            onClick={() => { cancelled.current = true; setPick(undefined); }}>Cancel</button>
+        </>
       ) : pausedKind(item) === "exhausted" ? (
         // The fix loop ran out of rounds: One more goes back to the fix step for exactly one more loop.
         <><span>{where} · {run.reason ?? "Out of rounds"}</span>{btn("One more", "oneMore")}{btn("Skip", "skip")}{btn("End", "stop")}</>
@@ -276,6 +311,17 @@ export function PlanBar({ item, onControl }: {
             {pausedKind(item) === "command" ? " — the check may have finished meanwhile; Run again repeats it" : ""}
           </span>
           {btn(pausedKind(item) === "failed" ? "Retry" : pausedKind(item) === "command" ? "Run again" : "Resume", "resume")}{btn("Skip", "skip")}{btn("Stop", "stop")}
+          {others.length ? (
+            <ChipMenu chipLabel="Use another agent" up>
+              {(close) => (
+                <div class="bean-chip-menu-list">
+                  {others.map((cli) => (
+                    <button key={cli} type="button" class="bean-chip-menu-row" onClick={() => { close(); setPick({ cli, generation: run.generation }); }}>{AGENT_NAMES[cli]}</button>
+                  ))}
+                </div>
+              )}
+            </ChipMenu>
+          ) : null}
         </>
       )}
     </div>

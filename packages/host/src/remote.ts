@@ -317,6 +317,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
   planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
     str, oneOf(...PLAN_CONTROLS), num, str, str),
+  // Another agent for the step whose agent failed (#1849): the host checks the agent and the step.
+  planReassign: op((h, c, planId, stepId, cli, generation, mountId) => h.chat.planReassign(c, mountId, planId, stepId, cli, generation),
+    str, str, str, num, str),
   // Mount-owned cards and staging (#1539): each checks the chat is attached to this client, and a card only
   // confirms in the chat whose turn built it (claimed before any await; dropped with the chat's release).
   planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),

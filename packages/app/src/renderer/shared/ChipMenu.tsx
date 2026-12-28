@@ -12,6 +12,7 @@ export function ChipMenu({
   ariaLabel,
   disabled,
   menuWidth,
+  up,
   children,
 }: {
   chipLabel: ComponentChildren;
@@ -20,6 +21,8 @@ export function ChipMenu({
   ariaLabel?: string;
   disabled?: boolean;
   menuWidth?: number;
+  /** Open above the chip whenever there's more room there (a chip right over the composer). */
+  up?: boolean;
   children: (close: () => void) => ComponentChildren;
 }) {
   const [open, setOpen] = useState(false);
@@ -61,14 +64,14 @@ export function ChipMenu({
       // Open upward only when there's genuinely more room above. Either way, cap the panel to
       // the space available on that side so a long list scrolls inside the popover (overflow-y:
       // auto) instead of spilling past the viewport edge.
-      const openUp = panelHeight > spaceBelow && spaceAbove > spaceBelow;
+      const openUp = (up || panelHeight > spaceBelow) && spaceAbove > spaceBelow;
       const avail = openUp ? spaceAbove : spaceBelow;
       const maxHeight = Math.max(120, Math.min(panelHeight, avail));
       const left = Math.min(
         Math.max(rect.left, VIEWPORT_MARGIN),
         window.innerWidth - panelWidth - VIEWPORT_MARGIN,
       );
-      const top = openUp ? rect.top - GAP - maxHeight : rect.bottom + GAP;
+      const top = openUp ? rect.top - GAP - Math.min(panelHeight, maxHeight) : rect.bottom + GAP;
       setPos({ top, left, openUp, maxHeight });
     };
     // Content (project/model lists) is already loaded before the menu can be opened, so one
@@ -80,7 +83,13 @@ export function ChipMenu({
   }, [open, menuWidth]);
 
   return (
-    <div class="bean-chip-menu" ref={ref}>
+    <div class="bean-chip-menu" ref={ref} onKeyDown={(e) => {
+      if (!open || e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    }}>
       <button
         type="button"
         ref={triggerRef}

@@ -15,7 +15,7 @@ import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
-import type { InteractivePlan } from "@bean/core";
+import type { InteractivePlan, LiveCli } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
 import type { CoordinationAnswer, GuardRefusal, DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult, WatchCheckResult } from "@bean/core";
 
@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld("bean", {
   // `stepId` = the checkpoint an approve names ("" otherwise); `generation` = the plan-state the user saw.
   planControl: (planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer> =>
     ipcRenderer.invoke(IPC.planControl, planId, action, generation, stepId, mountId),
+  planReassign: (planId: string, stepId: string, cli: LiveCli, generation: number, mountId: string): Promise<PlanAnswer> =>
+    ipcRenderer.invoke(IPC.planReassign, planId, stepId, cli, generation, mountId),
   planGraduate: (planId: string, name: string, mountId: string): Promise<PlanAnswer> => ipcRenderer.invoke(IPC.planGraduate, planId, name, mountId),
   onPlanState: (cb: (e: PlanStateEvent) => void) => ipcRenderer.on(IPC.planState, (_e, ev: PlanStateEvent) => cb(ev)),
   terminalStart: (projectPath: string, cols: number, rows: number, mountId: string, tabId: string): Promise<TerminalStartResult> =>

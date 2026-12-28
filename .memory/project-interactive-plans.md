@@ -30,6 +30,11 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   pushes say `continuable` (the offer) and `replaces` (the card's rebind; that old id only re-pushes state). `start` and
   `continueExpired` share `admit()`. The offer ends with the chat, a newer plan, or Continue in Discord — a link (`linked`, on link or relink; plans still on are
   untouched) as much as an older core's move (`handover`). Commands refuse every default-ignorable/format char.
+  **Another agent for a failed step (#1849):** a confirmed plan's agent changes only through the user's `planReassign`
+  (`reassignPlanStep`), always as a **new** grant whose plan differs in that one `cli`; transitions and model output still
+  can't change it. Offered (`reassignable`) only on a pause marked `agentFailed` — a failed turn, an ended session, a
+  failed start; never an interrupt, a busy session or another project — and never on a step in a `continues` chain. The
+  entry keeps its outputs (the new agent's catch-up); the old id is recorded `stopped` first, or its entry keeps the chat's work waiting.
 - **Bean's two plan turns** (`converse.ts`): `evaluatePlanStep` (only `plan_next`/`plan_pause`/
   `plan_done`; anything else = `invalid`, host pauses) and `summarizePlanNote` (zero tools, web search
   off; host writes the note). Both read output only as `quoteFence()`d user data after a constant
@@ -94,3 +99,5 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   A step left that loops back to, or `continues`, an earlier one can't be split off: the whole plan is offered, with why.
   On restore the card's `planId` becomes `ranAs`, which only finds the entry; `withProgress` shows it over the older state the chat had saved.
   A quit calls `releaseAll` **before** `killAllCommands`: else a killed command's exit code goes on record as a failed step.
+- **Use another agent (#1850).** `PlanBar` offers it only on a `reassignable` pause, when the core lists `planReassign` and another live agent is on. The card
+  keeps the new agents in its own plan (`withReassigned`, before the dispatch rows) and `run.reassigned` for "(was …)", so both survive a restore.

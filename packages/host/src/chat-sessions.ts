@@ -117,6 +117,8 @@ const TRANSCRIPT_TURNS = 100;
  * and is refused unless that client is the chat window and the mount is attached to it. A release
  * aborts the turn and drops the chat's thread pin/latch, memory state, delegates, live session and
  * `onRelease` state. */
+const PLAN_CHAT_CLOSED = "This chat closed on the core, and its plan with it — reopen the chat from the sidebar.";
+
 export function createChatSessions(deps: ChatSessionsDeps) {
   const mounts = buildChatMounts();
   const key = (client: ClientId, mountId: unknown): string => {
@@ -694,11 +696,20 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {
       // A chat released here (its shell's grace ran out) took its plan with it: the card is over (#1456).
       const k = tryKey(client, mountId);
-      if (k === undefined) return Promise.resolve({ error: "This chat closed on the core, and its plan with it — reopen the chat from the sidebar.", gone: true });
+      if (k === undefined) return Promise.resolve({ error: PLAN_CHAT_CLOSED, gone: true });
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore" || action === "continueExpired" ? deps.refuseStart?.() : undefined;
       if (refused) return Promise.resolve({ error: refused });
       return deps.plans.control(k, planId, action, generation, stepId);
+    },
+    /** Give the step whose agent failed to another agent (#1849). */
+    planReassign: (client: ClientId, mountId: unknown, planId: unknown, stepId: unknown, cli: unknown, generation: unknown): Promise<PlanAnswer> => {
+      const k = tryKey(client, mountId);
+      if (k === undefined) return Promise.resolve({ error: PLAN_CHAT_CLOSED, gone: true });
+      if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
+      const refused = deps.refuseStart?.();
+      if (refused) return Promise.resolve({ error: refused });
+      return deps.plans.reassign(k, planId, stepId, cli, generation);
     },
     /** Save a finished plan as a Sprout (mount-checked; remote since #1539). */
     planGraduate: (client: ClientId, mountId: unknown, grantId: unknown, name: unknown): Promise<PlanAnswer> => {

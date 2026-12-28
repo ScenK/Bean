@@ -15,7 +15,7 @@ import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
-import type { InteractivePlan } from "@bean/core";
+import type { InteractivePlan, LiveCli } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
 import type { CoordinationAnswer, GuardRefusal, DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
 
@@ -59,6 +59,8 @@ declare global {
       planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;
       /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note, on plan `planId`. */
       planControl(planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
+      /** Give the paused step `stepId`, whose agent failed, to `cli` (#1849): the plan goes on under a new id (`replaces`). */
+      planReassign(planId: string, stepId: string, cli: LiveCli, generation: number, mountId: string): Promise<PlanAnswer>;
       /** Save a finished plan as a disabled, schedule-pending Sprout. */
       planGraduate(planId: string, name: string, mountId: string): Promise<PlanAnswer>;
       onPlanState(cb: (e: PlanStateEvent) => void): void;
