@@ -41,7 +41,8 @@ export interface Work {
   closedAt?: string;
 }
 
-export interface LegOutlineStep { who: string; label: string; ok: boolean; verdict?: string; round?: number }
+/** `step` = its number in the sprout, from 1. */
+export interface LegOutlineStep { who: string; label: string; ok: boolean; step?: number; verdict?: string; round?: number }
 export interface LegPayload {
   /** The value in force; absent = the sprout declares nothing. */
   asks?: LegAsk;

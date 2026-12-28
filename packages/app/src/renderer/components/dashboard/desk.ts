@@ -1,0 +1,152 @@
+// Pure logic of the Desk (#1786): what each row says and offers, and which rows stay put.
+import type { Routine, WorkCloseReason, WorkPage, WorkRow } from "@bean/core";
+import type { RoutineStateView } from "@bean/host";
+import type { DashboardRunTarget } from "../../../channels.js";
+
+const DAY_MS = 24 * 3_600_000;
+
+const day = (d: Date): string => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+export const clock = (d: Date): string => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const sameDay = (a: Date, b: Date): boolean => a.toDateString() === b.toDateString();
+/** "at 12:04", or "Dec 25, 12:04" on another day. */
+const atText = (iso: string, now: Date): string => {
+  const d = new Date(iso);
+  return sameDay(d, now) ? `at ${clock(d)}` : `${day(d)}, ${clock(d)}`;
+};
+/** A finished row's time column. */
+export const doneAt = (iso: string, now: Date): string => (sameDay(new Date(iso), now) ? clock(new Date(iso)) : day(new Date(iso)));
+
+export const things = (n: number): string => `${n} thing${n === 1 ? "" : "s"}`;
+const needs = (n: number): string => (n === 0 ? "Nothing needs you" : `${things(n)} need${n === 1 ? "s" : ""} you`);
+
+/** The heading. With a project filter on it always says what waits elsewhere. */
+export function headingOf(waiting: WorkPage["waiting"], project: string | undefined): { text: string; elsewhere: number } {
+  const total = waiting.reduce((n, w) => n + w.count, 0);
+  if (project === undefined) return { text: needs(total), elsewhere: 0 };
+  const here = waiting.find((w) => w.project === project)?.count ?? 0;
+  const text = here === 0 ? `Nothing in ${project} needs you` : `${things(here)} in ${project} need${here === 1 ? "s" : ""} you`;
+  return { text, elsewhere: total - here };
+}
+
+/** `ticket` opens its link, `open`, `review` and `read` its run; the rest act on the core. */
+export type DeskAction = "ticket" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway";
+export const ACTION_LABELS: Record<DeskAction, string> = {
+  ticket: "Open the ticket", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway",
+};
+
+/** A ref's short form: "owner/repo#12" → "#12". */
+export const shortRef = (ref: string): string => ref.match(/#[^#]+$/)?.[0] ?? ref;
+/** Its ticket's link, when a browser can open it. */
+export const ticketUrl = (w: WorkRow): string | undefined => (w.url && /^https?:\/\//i.test(w.url) ? w.url : undefined);
+
+export interface RowView { word: string; line: string; more?: string; actions: DeskAction[] }
+
+const STUCK: Record<NonNullable<WorkRow["stuck"]>, { word: string; actions: DeskAction[] }> = {
+  check: { word: "Stopped by a check", actions: ["open"] },
+  cancelled: { word: "Cancelled", actions: ["dismiss"] },
+  handoff: { word: "Not handed on", actions: ["dismiss"] },
+  report: { word: "Report not fully used", actions: ["dismiss"] },
+  failed: { word: "Failed", actions: ["retry", "open"] },
+  interrupted: { word: "Interrupted", actions: ["retry", "open"] },
+  stopped: { word: "Stopped", actions: ["retry", "dismiss"] },
+  stalled: { word: "Stalled", actions: ["open"] },
+  reopened: { word: "Reopened", actions: ["open"] },
+};
+
+/** A row of "Waiting for you". */
+export function waitingView(w: WorkRow, now: Date): RowView {
+  // Its run is what Open shows; work no sprout ever took has none.
+  const open: DeskAction = w.leg?.routine ? "open" : ticketUrl(w) ? "ticket" : "dismiss";
+  // A retry under way, or waiting its turn: said beside why it's stuck, and not offered twice.
+  const again = w.running ? `Running again. ${stepText(w, now)}` : w.queued ? "Queued to run again." : undefined;
+  if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [ticketUrl(w) ? "ticket" : open] };
+  if (w.ask === "accept" || w.ask === "read") {
+    const left = w.openChildren.map((c) => (c.ref ? shortRef(c.ref) : c.title));
+    const more = [w.ask === "accept" && left.length > 0 ? `${left.length} still open: ${left.join(", ")}` : undefined, again].filter(Boolean).join(" · ");
+    return { word: w.ask === "accept" ? "Ready to accept" : "Ready to read", line: w.summary ?? "", ...(more ? { more } : {}), actions: [open !== "open" ? open : w.ask === "accept" ? "review" : "read"] };
+  }
+  const { word, actions } = STUCK[w.stuck ?? "stalled"];
+  const last = w.leg?.finishedAt ? ` Last: ${w.leg.routine} finished ${atText(w.leg.finishedAt, now)}.` : "";
+  return {
+    word, line: w.stuck === "stalled" ? `${w.reason}.${last}` : w.reason ?? "", ...(again ? { more: again } : {}),
+    actions: actions.map((a) => (a === "open" ? open : a)).filter((a) => a !== "retry" || !again),
+  };
+}
+
+export function elapsed(since: string, now: Date): string {
+  const min = Math.max(0, Math.floor((now.getTime() - Date.parse(since)) / 60_000));
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+const stepText = ({ running: r }: WorkRow, now: Date, who?: string): string =>
+  r ? [`Step ${r.step} of ${r.steps}`, who, elapsed(r.startedAt, now)].filter(Boolean).join(" · ") : "";
+
+/** A row of "In progress". `who` = who runs its step, as the Sprouts editor names them. */
+export function movingView(w: WorkRow, now: Date, who?: string): { line: string; actions: DeskAction[] } {
+  if (w.running) return { line: stepText(w, now, who), actions: ["stop"] };
+  if (w.hold) return { line: w.hold.off ? w.hold.text : `On hold: ${w.hold.text}`, actions: w.hold.canForce ? ["runAnyway"] : [] };
+  if (w.leg?.finishedAt) return { line: `${w.leg.routine} finished ${atText(w.leg.finishedAt, now)}. Waiting for the next sprout.`, actions: [] };
+  return { line: w.reason ?? "Waiting for the next sprout.", actions: [] };
+}
+
+export const CLOSED_BY: Record<WorkCloseReason, string> = {
+  accepted: "You accepted it", read: "You read it", auto: "Closed on its own", dismissed: "Closed without finishing", replaced: "A newer report took its place", combined: "Combined with other work",
+};
+
+/** The run a row's leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
+export function runOf(w: WorkRow, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {
+  const { leg } = w;
+  if (!leg?.routine) return undefined;
+  const record = leg.runId ? states[leg.routine]?.history.find((r) => r.id === leg.runId) : undefined;
+  return { routine: leg.routine, startedAt: record?.startedAt ?? leg.startedAt };
+}
+
+/** More unread reports than this fold into one line. */
+const READS_SHOWN = 3;
+/** `gone` = it left the list while its section was held. */
+export interface ShownRow { row: WorkRow; gone?: true; folded?: true }
+
+/** The rows to draw. Held (the pointer or focus is in this section or one below it): every row keeps its
+ * place, with its newest text; one that left stays as `gone`, unless the owner's own action took it, and
+ * new ones wait. */
+export function showRows(shown: readonly ShownRow[], next: readonly WorkRow[], held: boolean, acted: ReadonlySet<string>): ShownRow[] {
+  if (!held) {
+    const fold = next.filter((w) => w.ask === "read").length > READS_SHOWN;
+    return next.map((row) => ({ row, ...(fold && row.ask === "read" ? { folded: true as const } : {}) }));
+  }
+  const now = new Map(next.map((w) => [w.id, w]));
+  return shown.flatMap((s): ShownRow[] => {
+    const row = now.get(s.row.id);
+    const folded = s.folded ? { folded: true as const } : {};
+    return row ? [{ row, ...folded }] : acted.has(s.row.id) ? [] : [{ row: s.row, gone: true, ...folded }];
+  });
+}
+
+/** "6 reports to read, oldest Dec 19" */
+export function foldText(rows: readonly WorkRow[]): string {
+  const oldest = rows.map((w) => w.leg?.finishedAt ?? w.updatedAt).sort()[0];
+  return `${rows.length} report${rows.length === 1 ? "" : "s"} to read${oldest ? `, oldest ${day(new Date(oldest))}` : ""}`;
+}
+
+/** The footer: the sprouts whose checks found nothing in the last day, and the watches that can't check. */
+export function checksOf(routines: readonly Routine[], states: Record<string, RoutineStateView>, now: Date): { quiet: number; failing: string[] } {
+  const recent = (iso: string | undefined): boolean => iso !== undefined && now.getTime() - Date.parse(iso) < DAY_MS;
+  const on = routines.filter((r) => r.enabled);
+  const failing = on.filter((r) => r.watch && states[r.name]?.pollError).map((r) => r.name);
+  const quiet = on.filter((r) => {
+    const s = states[r.name];
+    if (!s || failing.includes(r.name) || (s.queue?.pending ?? 0) + (s.queue?.running ?? 0) + s.runningCount > 0) return false;
+    const runs = s.history.filter((h) => recent(h.finishedAt));
+    return runs.every((h) => h.quiet !== undefined && h.status === "ok") && (runs.length > 0 || (r.watch !== undefined && recent(s.lastPoll)));
+  }).length;
+  return { quiet, failing };
+}
+
+/** What the first open says, with the day the first work was made. */
+export function trackedText(since: string | undefined, now: Date): string {
+  const from = since ? new Date(since) : now;
+  return `Work is tracked from ${sameDay(from, now) ? "today, " : ""}${day(from)}. Earlier runs are under Runs.`;
+}
+
+/** `since` for "Recently finished": the last visit, at least the last 24 hours. */
+export const recentSince = (lastVisit: string | undefined, now: Date): string =>
+  new Date(Math.min(now.getTime() - DAY_MS, Date.parse(lastVisit ?? "") || Infinity)).toISOString();

@@ -119,7 +119,7 @@ test("stops the run of a work, only after naming the others it works on, and sen
     expect(await work.act(row.id, { kind: "stop", entryId })).toMatchObject({ others: [{ id: other, title: "Other" }] });
     expect(await work.act(row.id, { kind: "stop", entryId, all: true })).toMatchObject({ ok: true });
     await vi.waitFor(async () => expect((await work.list({ section: "waiting" })).items.map((w) => [w.title, w.reason]).sort()).toEqual([
-      ["Other", "You stopped this at sleep 30"], ["Shared task", "You stopped this at sleep 30"],
+      ["Other", "You stopped this at step 1"], ["Shared task", "You stopped this at step 1"],
     ]), 10_000);
 
     const checked = bindWork(db, { title: "Checked" }).id;

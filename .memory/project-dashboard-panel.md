@@ -87,6 +87,13 @@ Mapping decisions worth keeping:
 - **Discuss (#1715)** on every DIGEST block attaches exactly `run.digest` to a separate chat, unsent, over the
   avatar's file-drop route (`openComponent("chat", [DroppedImage])`) — not `runInChat`, which always sends.
   Dashboard only; the Sprouts History tab links here instead. Name, bytes and recognition: `shared/report-file.ts`.
+- **Desk (#1786)** (`DeskView.tsx`, pure `desk.ts`, `use-desk.ts`) reads `workList` on the same 5 s poll; while Runs shows, only the
+  waiting section, for the rail's count. `DashboardPanel` stays mounted behind it: main pushes run and Signals links to it and
+  the preload's listeners can't unsubscribe. `routinesState` finds the record a work's leg points at (`runOf`).
+- **Desk rows don't move under the owner.** The pointer or *keyboard* focus in a section freezes its row list and every section above it
+  (`showRows`): text updates, a row that left stays with its buttons off, new ones wait. Focus a click left behind must not freeze
+  (`:focus-visible`), or the result of the owner's own Stop never shows. The heading's count is never frozen.
+- The Desk's last visit is `localStorage` `bean.dashboard.deskVisit`, read once per window. Spine and agent colours: `shared/marks.ts`.
 - `runs.ts` is pure and unit-tested (`__test__/dashboard-runs.test.ts`); the panel holds the JSX.
 
 **Adding any new component window touches five places** — miss one and it fails at a different

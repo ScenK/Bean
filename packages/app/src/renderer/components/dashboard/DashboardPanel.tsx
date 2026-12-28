@@ -119,7 +119,8 @@ const QUEUED = "Queued again — it runs on the sprout's next pass.";
 // The Signals pane's rail key; a run's starts with its date.
 const SIGNALS_KEY = "!signals";
 
-export function DashboardPanel() {
+/** `open` = a run the Desk opens here (a new object each time); `onTarget` = a run or signals link arrived. */
+export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget | undefined; onTarget?: () => void }) {
   const beanName = usePersonaName();
   const caps = useCapabilities();
   const zone = scheduleZone(caps);
@@ -220,6 +221,7 @@ export function DashboardPanel() {
   latestRefresh.current = refresh;
 
   const openTarget = (target: DashboardTarget): void => {
+    onTarget?.();
     misses.current = 0;
     setDeepNotice("");
     if ("view" in target) {
@@ -238,6 +240,7 @@ export function DashboardPanel() {
     window.bean.onDashboardTarget(openTarget);
     void window.bean.getPendingDashboardTarget().then((t) => { if (t) openTarget(t); }, () => {});
   }, []);
+  useEffect(() => { if (open) openTarget(open); }, [open]);
   // Back from a reconnect: read again, and let a failed output read try again.
   useOnAttached(() => { setAttemptErrors({}); void refresh(); });
   useEffect(() => {

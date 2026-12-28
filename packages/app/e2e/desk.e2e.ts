@@ -1,0 +1,88 @@
+import { test, expect } from "@playwright/test";
+import { launchBean } from "./fixtures/launch-app.js";
+import { makeBeanHome, seedWorks } from "./fixtures/bean-home.js";
+
+type Bean = { bean: Window["bean"] };
+
+// #1786: real works through the real core: every state's line and actions, one action of each kind, and
+// the layout down to the narrowest window. The rows' own logic is in __test__/desk*.test.ts.
+test("the Desk shows work in every state, acts on it, and stacks at 320 px", async () => {
+  const home = await makeBeanHome();
+  await seedWorks(home);
+  const app = await launchBean({ HOME: home.homeDir, TZ: "UTC" });
+  try {
+    const avatar = await app.firstWindow();
+    const [win] = await Promise.all([app.waitForEvent("window"), avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("dashboard"))]);
+    await expect(win.locator(".bean-dash-title")).toContainText("weekly"); // still opens on Runs
+    await win.getByRole("button", { name: /^Desk/ }).click();
+    await expect(win.locator(".bean-desk-heading")).toHaveText("14 things need you");
+    await expect(win.locator(".bean-desk-sub")).toContainText("Work is tracked from ");
+
+    const waiting = win.locator('[data-section="waiting"] .bean-desk-wait');
+    const rows = await waiting.evaluateAll((els) => els.map((el) => [
+      el.querySelector(".bean-desk-title")!.textContent, el.querySelector(".bean-desk-word")!.textContent,
+      [...el.querySelectorAll(".bean-desk-line")].map((l) => l.textContent).join(" | "), [...el.querySelectorAll(".bean-desk-actions > *")].map((b) => b.textContent).join(", "),
+    ]));
+    expect(rows).toEqual([
+      ["Asked with a ticket", "Needs your answer", "weekly has 3 questions", "Open the ticket"],
+      ["Asked without one", "Needs your answer", "weekly has 1 question", "Open"],
+      ["Stalled", "Stalled", expect.stringMatching(/^Nothing has picked this up for 2 days\. Last: weekly finished \w+ \d+, \d\d:\d\d\.$/), "Open"],
+      ["Checked", "Stopped by a check", "Review said no", "Open"],
+      ["Cancelled", "Cancelled", "Removed from weekly's queue", "Close without finishing"],
+      ["Not handed on", "Not handed on", "held is off", "Close without finishing"],
+      ["Failed", "Failed", "Review failed: The registry can't be reached", "Retry, Open"],
+      ["Interrupted", "Interrupted", "Bean stopped before this finished. Nothing was re-run.", "Retry, Open"],
+      ["Stopped", "Stopped", "You stopped this at step 2", "Retry, Close without finishing"],
+      ["Accept me", "Ready to accept", "What this run found. | 1 still open: #11", "Review"],
+    ]);
+    await expect(win.getByRole("button", { name: /4 reports to read, oldest / })).toBeVisible();
+
+    const moving = win.locator('[data-section="moving"]');
+    await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" })).toContainText("On hold: needs quota = ok (never set)");
+    await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" }).getByRole("button")).toHaveText(["Run anyway"]);
+    await expect(moving.locator(".bean-desk-row", { hasText: "Task 2 for off" })).toContainText("off is turned off, so this won't start.");
+    await expect(moving.locator(".bean-desk-row", { hasText: "Its child" })).toContainText("Waiting for the next sprout.");
+    const recent = win.locator('[data-section="recent"]');
+    await expect(recent.locator(".bean-desk-done")).toHaveCount(4);
+    await expect(recent.locator(".bean-desk-count")).toContainText("weekly finished 2 times · no ending set");
+
+    // The filter says what waits elsewhere.
+    await win.getByRole("button", { name: "elsewhere", exact: true }).click();
+    await expect(win.locator(".bean-desk-heading")).toHaveText("1 thing in elsewhere needs you.");
+    await win.getByRole("button", { name: "Show all" }).click();
+    await expect(win.locator(".bean-desk-heading")).toHaveText("14 things need you");
+
+    // By keyboard: the row leaves, and focus goes to the next one.
+    await win.getByRole("button", { name: "Close without finishing: Cancelled" }).focus();
+    await win.keyboard.press("Enter");
+    await expect(win.getByRole("status")).toHaveText("Closed without finishing.");
+    await expect(win.getByRole("button", { name: "Close without finishing: Not handed on" })).toBeFocused();
+    await expect(win.locator(".bean-desk-heading")).toHaveText("13 things need you");
+
+    // A live run, and Stop.
+    await win.evaluate(() => (window as unknown as Bean).bean.routinesRunNow("slow"));
+    const live = moving.locator(".bean-desk-row", { hasText: "slow · " });
+    await expect(live).toContainText("Step 1 of 2 · Check · 0 min", { timeout: 15_000 });
+    await expect(live.locator(".bean-desk-seg")).toHaveCount(2);
+    await live.getByRole("button", { name: /^Stop/ }).click();
+    await win.mouse.move(5, 300);
+    await expect(waiting.filter({ hasText: "slow · " })).toContainText("You stopped this at step 1", { timeout: 15_000 });
+
+    // Narrow: the rail goes on top, and nothing runs off the side.
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/dashboard.html"))!.setSize(320, 700); });
+    await expect.poll(() => win.evaluate(() => {
+      const rail = document.querySelector(".bean-desk-rail")!.getBoundingClientRect();
+      const desk = document.querySelector(".bean-desk")!;
+      return rail.bottom <= desk.getBoundingClientRect().top + 1 && desk.scrollWidth <= desk.clientWidth;
+    })).toBe(true);
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/dashboard.html"))!.setSize(1200, 780); });
+
+    // Open lands on the leg's run in Runs.
+    await win.getByRole("button", { name: "Open: Checked" }).click();
+    await expect(win.locator(".bean-desk")).toHaveCount(0);
+    await expect(win.getByRole("button", { name: "Runs" })).toHaveAttribute("aria-current", "page");
+  } finally {
+    await app.close();
+    await home.cleanup();
+  }
+});

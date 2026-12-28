@@ -158,6 +158,7 @@ process.stdin.on("data", (d) => {
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
       : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : m.args[0].section === "groups" ? [{ group: "Ops", pausedAt: ago, version: 2 }] : [] }
+      : m.op === "workList" ? { items: m.args[0].section === "waiting" ? [{ id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", leg: { id: "e1", routine: "nightly", startedAt: ago, finishedAt: ago }, openChildren: [], updatedAt: ago }] : [], waiting: [{ count: 1 }], queued: [], undeclared: [], hidden: 0, bytes: 0 }
       : m.op === "workGet" ? (m.args[0] === "w1" ? { work: { id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", openChildren: [], updatedAt: ago }, entries: [], older: 0, children: [], files: [] } : { gone: true })
       : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
       : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
@@ -526,6 +527,10 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
       const { bean } = window as unknown as { bean: Window["bean"] };
       return Promise.all([bean.workGet("w1"), bean.workGet("w2")]);
     })).toMatchObject([{ work: { id: "w1", ask: "accept" } }, { gone: true }]);
+    // #1786: the Desk reads the works over the wire; a run or signals link goes back to Runs.
+    await dashboard.getByRole("button", { name: /^Desk/ }).click();
+    await expect(dashboard.locator(".bean-desk-heading")).toHaveText("1 thing needs you");
+    await expect(dashboard.locator(".bean-desk-wait")).toContainText("Fix CI");
     // #1670: a signal's deep link opens the Signals pane on it; an edit the core refuses keeps what was typed.
     await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
     const ci = dashboard.locator('[data-signal="ci"]');
@@ -760,6 +765,9 @@ test("remote core: update the core from About", async () => {
     const dashboard = await open("dashboard");
     await expect(dashboard.locator("#bean-dashboard-list .bean-panel-empty")).toHaveText("Nothing has run yet — sprouts report here once they finish.");
     await expect(dashboard.locator(".bean-dash-remembered-unavailable")).toHaveText("This core is too old for that — update it in About.");
+    // #1786: nor the Desk.
+    await expect(dashboard.getByRole("button", { name: "Desk" })).toBeDisabled();
+    await expect(dashboard.locator(".bean-desk-rail-note")).toHaveText("This core is too old for that — update it in About.");
     // #1537: no proposals op on an older core — the skill list loads, the inbox tab stays hidden.
     const skills = await open("skills");
     await expect(skills.locator(".bean-skills-row-name", { hasText: "remote-skill" })).toBeVisible();

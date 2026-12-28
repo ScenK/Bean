@@ -6,7 +6,7 @@ import {
   releaseSchedulerLease, saveDesktopChat, setAlias, upsertHeldSlot,
 } from "@bean/core";
 import { launchBean } from "./fixtures/launch-app.js";
-import { makeBeanHome } from "./fixtures/bean-home.js";
+import { makeBeanHome, seedWorks } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
 
 // Walks every rendered text node in every component window, in both themes, and computes the
@@ -160,6 +160,7 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
     handoffs: [{ edgeId: "gone", target: "deployer", action: "start", correlationId: "c", hopCount: 1, definitionHash: "old" }],
   }, seeded);
   releaseSchedulerLease(db, "seed");
+  await seedWorks(home); // #1786: the Desk, with work in every state
   // A fake claude that reads its turns and never picks one up, so the chat's live row stays
   // "Not read yet" (#746) for the scan below.
   const bin = join(home.homeDir, "fake-bin");
@@ -281,6 +282,20 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `dashboard signals edit / ${theme}`).toEqual([]);
+        }
+      }
+      // #1786: the Desk, its folded reports open and a filter on.
+      if (kind === "dashboard") {
+        await win.getByRole("button", { name: /^Desk/ }).click();
+        await expect(win.locator(".bean-desk-wait")).not.toHaveCount(0);
+        await win.getByRole("button", { name: /reports to read/ }).click();
+        for (const filter of ["All projects", "demo"]) {
+          await win.getByRole("button", { name: filter, exact: true }).click();
+          await expect(win.locator(".bean-desk-row")).not.toHaveCount(0);
+          for (const theme of ["hearth", "graphite"]) {
+            await setTheme(win, theme);
+            expect(await win.evaluate(SCAN), `dashboard desk, ${filter} / ${theme}`).toEqual([]);
+          }
         }
       }
       // #505: the history sidebar inline (default width) is covered above; narrow the window and
