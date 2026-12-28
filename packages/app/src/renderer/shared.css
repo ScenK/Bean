@@ -4831,7 +4831,7 @@ div.bean-routines-step-row { cursor: default; }
 .bean-desk-fold { padding: 14px 0; border-top: 1px solid var(--bean-border); }
 .bean-desk-fold:first-child { border-top: 0; }
 .bean-desk-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 390px) 84px; gap: 6px 18px; align-items: center;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 390px) 84px; gap: 6px 18px; align-items: baseline;
   padding: 12px 0; border-top: 1px solid var(--bean-border);
 }
 .bean-desk-row > .bean-desk-actions { justify-self: end; }

@@ -248,7 +248,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
       <article key={w.id} class="bean-desk-row" data-row={w.id}>
         <div class="bean-desk-main">{title(w)}<p class="bean-desk-dim">{where(w)}</p></div>
         <div class="bean-desk-progress">
-          {(w.running || w.hold) && steps.length > 0 ? <StepStrip steps={steps} at={w.running ? w.running.step - 1 : -1} /> : null}
+          {(w.running || w.hold) && steps.length > 1 ? <StepStrip steps={steps} at={w.running ? w.running.step - 1 : -1} /> : null}
           <p class="bean-desk-line">{w.hold && !gone ? <i class="bean-desk-dot bean-desk-dot--hold" aria-hidden="true" /> : null}{gone ? LEFT : v.line}</p>
         </div>
         <div class="bean-desk-actions">{asking ? null : v.actions.map((a) => button(w, a, "link", gone))}</div>
