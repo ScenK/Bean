@@ -14,8 +14,8 @@ The host (`chat-sessions.ts`) reads the chat's live chip (`memory.isIncognito`) 
 and sets `offRecord`; the renderer's request is never trusted for it. Agent mode asks the same chip
 inside `live-tasks.ts`, so plan steps are covered. Switched on **later** (#1840): `instruction` is set
 to `""` on the chat's existing rows, never the row deleted. Rows have no chat id, so the sessions come
-from three places: the saved transcript (receipts, session stamps) and the work legs' `sessionId` (a
-delegate cut off by a quit leaves no receipt), both read in `deleteDesktopChat(…, forget)`'s
+from three places: the saved transcript (receipts, session stamps, reply cursors) and the work legs' `sessionId` (a
+delegate or plan step cut off by a quit leaves no receipt), both read in `deleteDesktopChat(…, forget)`'s
 transaction, plus each registry's `forgetMount` for what isn't saved yet or has no id yet. Not
 covered: the CLI's own transcript.
 

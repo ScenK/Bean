@@ -60,7 +60,7 @@ export function createChatWork(deps: ChatWorkDeps) {
       turns.set(turn.runId, { ...turn, startedAt: now() });
       write(turn.runId);
     },
-    /** The CLI session a delegate's turn runs in. */
+    /** The CLI session a turn runs in. */
     session: (runId: string, sessionId: string): void => guarded(() => {
       const t = turns.get(runId);
       if (!t) return;

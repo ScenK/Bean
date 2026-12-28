@@ -772,7 +772,7 @@ export const saveChatPlan = (file: string, id: string, progress: PlanProgress, n
 export const endChatLeg = (file: string, legId: string, status: "ok" | "failed" | "stopped", summary: string | undefined, now?: () => Date): boolean =>
   settleLeg(openDb(file), legId, status, summary ? { summary } : {}, now);
 
-/** The CLI session a delegate's leg runs: a run cut off by a quit leaves no receipt in its chat (#1840). */
+/** The CLI session a leg ran in: a delegate or plan step cut off by a quit leaves no receipt in its chat (#1840). */
 export function setChatLegSession(file: string, legId: string, sessionId: string): void {
   openDb(file).prepare("UPDATE work_entries SET payload = json_patch(payload, ?) WHERE id = ? AND kind = 'leg'").run(JSON.stringify({ sessionId }), legId);
 }

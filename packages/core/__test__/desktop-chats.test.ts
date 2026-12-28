@@ -119,11 +119,12 @@ test("delete is idempotent", () => {
 test("off the record erases the chat's instructions from the run log; a plain delete doesn't (#1840)", () => {
   const file = tmpDb();
   const items = [
-    1, null, { kind: "reply", text: "hi" },
+    1, null, { kind: "reply", text: "hi" }, { kind: "reply", agent: "claude", cursor: { session: "answered" } },
+    { kind: "note", receipt: { sessionId: "other" }, live: { session: "other" } }, // not where a session is kept
     { kind: "delegate", receipt: { sessionId: "card" } }, { kind: "status", receipt: { sessionId: "ended" } },
     { kind: "user", live: { session: "sent", project: "" } }, { kind: "user", lives: { claude: { session: "fan", project: "" } } },
   ];
-  for (const s of ["card", "ended", "sent", "fan", "cut", "other"]) {
+  for (const s of ["card", "ended", "sent", "fan", "answered", "cut", "other"]) {
     recordDelegateSession(file, { surface: "desktop", cli: "claude", sessionId: s, projectPath: "/p", instruction: "secret" });
   }
   const kept = () => openDb(file).prepare("SELECT session_id AS id FROM delegate_runs WHERE instruction <> '' ORDER BY id").all().map((r) => r.id);
@@ -134,7 +135,7 @@ test("off the record erases the chat's instructions from the run log; a plain de
   };
   save();
   deleteDesktopChat(file, A);
-  expect(kept()).toHaveLength(6);
+  expect(kept()).toHaveLength(7);
   save();
   deleteDesktopChat(file, A, true);
   expect(kept()).toEqual(["other"]);

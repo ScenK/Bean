@@ -246,6 +246,8 @@ export interface LiveTasksDeps {
   /** A turn began or ended (#1792) — told before the event that says so. Neither comes for a turn cut by the host's quit. */
   onTurnBegin?: (turn: ChatTurnStart) => void;
   onTurnEnd?: (runId: string, end: ChatTurnEnd) => void;
+  /** The running turn's CLI session (#1840): a plan step's chat may name it nowhere else after a restart. */
+  onTurnSession?: (runId: string, cliId: string) => void;
   engine?: (req: LiveSessionRequest, cbs: LiveSessionCallbacks, spawnFn?: LiveSessionSpawnFn, idleTimeoutMs?: number) => LiveSessionHandle;
   idleTimeoutMs?: number;
 }
@@ -429,6 +431,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   };
 
   /** The agent is on a turn. Any sign of one lands here, so a turn already told is left alone. */
+  const tellSession = (s: Session): void => {
+    const id = s.cliId ?? s.resumeId;
+    if (s.turnRun !== undefined && id) deps.onTurnSession?.(s.turnRun, id);
+  };
   const beginTurn = (sessionId: string, s: Session): void => {
     s.busy = true;
     if (s.turnRun !== undefined || s.stopping) return;
@@ -436,6 +442,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     if (!s.mountId && threadId === undefined) return;
     s.turnRun = liveTurnKey(sessionId, s.turns + 1);
     deps.onTurnBegin?.({ runId: s.turnRun, agent: s.agent, projectPath: s.projectPath, at: threadId === undefined ? { mountId: s.mountId } : { threadId } });
+    tellSession(s);
   };
   const endTurn = (s: Session, end: ChatTurnEnd): void => {
     const run = s.turnRun;
@@ -614,6 +621,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           onSessionId: (id) => {
             if (sessions.get(sessionId) !== s || !isLiveSessionId(agent, id)) return;
             s.cliId = id;
+            tellSession(s);
             // A resume continues a session that already has its row.
             if (id !== s.resumeId) {
               recordDelegateSession(dbFile(deps.dir), { surface: "desktop", cli: agent, sessionId: id, projectPath, instruction: s.ask ?? "" });

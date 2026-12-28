@@ -336,6 +336,7 @@ export async function createHost(deps: HostDeps) {
     offRecord: (k) => memory.isIncognito(k),
     onTurnBegin: chatWork.begin,
     onTurnEnd: chatWork.end,
+    onTurnSession: chatWork.session,
     send: (event) => {
       applyLiveJob(taskStatus, event);
       // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.

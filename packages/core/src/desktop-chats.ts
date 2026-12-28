@@ -285,14 +285,18 @@ export function deleteDesktopChat(file: string, id: string, forget = false): voi
   });
 }
 
-/** The CLI sessions a saved transcript names: a card's or status row's receipt, a message's session stamps. */
+/** The CLI sessions a saved transcript names: a card's or status row's receipt, a user message's session
+ * stamps, an agent reply's cursor. Only where the renderer puts them, never on another kind of row. */
 function savedSessions(itemsJson: string): string[] {
   let items: unknown;
   try { items = JSON.parse(itemsJson); } catch { return []; }
   if (!Array.isArray(items)) return [];
   type Stamp = { session?: unknown } | null;
-  return (items as ({ receipt?: { sessionId?: unknown } | null; live?: Stamp; lives?: Record<string, Stamp> | null } | null)[])
-    .flatMap((it) => [it?.receipt?.sessionId, it?.live?.session, ...Object.values(it?.lives ?? {}).map((l) => l?.session)])
+  type Item = { kind?: unknown; receipt?: { sessionId?: unknown } | null; live?: Stamp; lives?: Record<string, Stamp> | null; cursor?: Stamp } | null;
+  return (items as Item[]).flatMap((it): unknown[] =>
+    it?.kind === "delegate" || it?.kind === "status" ? [it.receipt?.sessionId]
+    : it?.kind === "user" ? [it.live?.session, ...Object.values(it.lives ?? {}).map((l) => l?.session)]
+    : it?.kind === "reply" ? [it.cursor?.session] : [])
     .filter((s): s is string => typeof s === "string");
 }
 
