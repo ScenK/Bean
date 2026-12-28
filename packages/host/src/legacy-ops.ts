@@ -69,6 +69,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "chatBoardConfirm", "chatGroupPauseConfirm",
   // A sprout's one-time run (#1760).
   "routinesRunOnce",
+  // Reading and closing work (#1784).
+  "workList", "workGet", "workAct", "workFile",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

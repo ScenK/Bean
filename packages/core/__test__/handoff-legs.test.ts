@@ -34,7 +34,7 @@ const wiring = (canSchedule = true) => createRoutineWiring({
   dir, builtinDir: dir, converse: async () => ({ content: "digest", toolCalls: [] }), getModel: () => "m", clis: () => [], cliModels: [],
   getDelegateCli: () => "", path: "/usr/bin:/bin", tools: [], canSchedule: () => canSchedule, leaseHolder: () => "me", alarm: () => {},
 });
-const works = () => listWorks(db).items.map((w) => ({ ...w, legs: getWork(db, w.id)!.entries.filter((e): e is WorkLeg => e.kind === "leg") }));
+const works = () => listWorks(db).map((w) => ({ ...w, legs: getWork(db, w.id)!.entries.filter((e): e is WorkLeg => e.kind === "leg") }));
 const work = (title: string) => works().find((w) => w.title === title)!;
 const path = (title: string) => work(title).legs.map((l) => `${l.routine}:${l.status}`);
 /** A plain run of `source` that ended, with its handoffs in the outbox, before anything delivers them. */

@@ -296,6 +296,12 @@ export const IPC = {
   boardList: "bean:board-list",
   boardSet: "bean:board-set",
   groupHold: "bean:group-hold",
+  // Works (#1784): one page, one work, the owner's action on it, one of its files.
+  workList: "bean:work-list",
+  workGet: "bean:work-get",
+  workAct: "bean:work-act",
+  workFile: "bean:work-file",
+  workFileReveal: "bean:work-file-reveal",
   routinesDropHeld: "bean:routines-drop-held",
   routinesRunNow: "bean:routines-run-now",
   routinesRetryLast: "bean:routines-retry-last",

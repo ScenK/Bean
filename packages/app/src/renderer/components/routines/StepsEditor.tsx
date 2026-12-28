@@ -8,6 +8,7 @@ import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import { StepFlow } from "../../shared/StepFlow.js";
 import { useListFold } from "../../shared/ListFold.js";
 import { MOD_LABEL, modKey } from "../../shared/mod-key.js";
+import { stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { duplicateStep, moveStep, readOnlyCli, removeStep, setStepAlongside, setStepContinues, setStepNext, setStepRoute, switchStepKind, withStepIds } from "./step-ids.js";
@@ -15,10 +16,6 @@ import { duplicateStep, moveStep, readOnlyCli, removeStep, setStepAlongside, set
 const HARNESSES: CliName[] = ["claude", "codex", "opencode", "agy"];
 // The harnesses a read-only (`mode: "plan"`) step can run on — the others are refused before spawn.
 const READ_ONLY_CLIS: readonly CliName[] = ["claude", "codex"];
-// Who runs a delegate step: its label and `--bean-group-N` colour (chat is 2, command 4).
-const AGENT: Record<CliName, { label: string; group: number }> = {
-  claude: { label: "Claude", group: 1 }, agy: { label: "Antigravity", group: 3 }, codex: { label: "Codex", group: 5 }, opencode: { label: "OpenCode", group: 6 },
-};
 // More steps than this and the flow strip's segments become dots (C4).
 const STRIP_SEGMENTS_MAX = 8;
 
@@ -310,12 +307,7 @@ export function StepsEditor(props: {
   };
   type Derived = ReturnType<typeof derive>;
 
-  // Who runs the step: its label and group colour (Agent = a delegate with no pinned harness).
-  const agentOf = (step: RoutineStep): { label: string; color: string } =>
-    step.kind === "chat" ? { label: beanName, color: "var(--bean-group-2)" }
-      : step.kind === "command" ? { label: "Check", color: "var(--bean-group-4)" }
-      : step.cli ? { label: AGENT[step.cli].label, color: `var(--bean-group-${AGENT[step.cli].group})` }
-      : { label: "Agent", color: "var(--bean-text-dim)" };
+  const agentOf = (step: RoutineStep): { label: string; color: string } => stepAgent(step, beanName);
 
   // `row`: the collapsed row, where the ⚠ alert already names a missing skill.
   const head = (step: RoutineStep, i: number, d: Derived, row?: boolean) => (

@@ -37,6 +37,8 @@ export interface TaskJob {
   /** A sprout run's own name, from the host's start event (`name` may be a todo's text) — what its
    * Stop stops. */
   routine?: string;
+  /** That run's record id: finds the job of a work's leg. */
+  runId?: string;
 }
 
 // How long a finished (or user-stopped) bubble stays before it clears (the design said a minute;
@@ -115,7 +117,7 @@ export function createRoutineBubbles(status: TaskStatus) {
     onStatus(e: RoutineHostStatus): void {
       if (e.type === "start") {
         stopping.delete(e.id);
-        status.upsert(e.id, { kind: "routine", name: e.name, routine: e.routine, line: e.steps[0] ?? "", detail: e.detail, steps: e.steps, step: 0, startedAt: e.startedAt, state: "running", runStartedAt: undefined });
+        status.upsert(e.id, { kind: "routine", name: e.name, routine: e.routine, runId: e.runId, line: e.steps[0] ?? "", detail: e.detail, steps: e.steps, step: 0, startedAt: e.startedAt, state: "running", runStartedAt: undefined });
       } else if (e.type === "step") {
         if (!stopping.has(e.id)) status.upsert(e.id, { step: e.step, line: e.line });
       } else {

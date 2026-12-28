@@ -20,14 +20,14 @@ beforeEach(() => {
 afterEach(() => { closeDb(file); rmSync(dir, { recursive: true, force: true }); });
 
 const item = (id: string, work?: WatchWork) => ({ id, text: `item ${id}`, ...(work ? { work } : {}) });
-const titled = (title: string) => listWorks(db).items.filter((w) => w.title === title);
+const titled = (title: string) => listWorks(db).filter((w) => w.title === title);
 
 describe("watch items on their ticket's work (#1779)", () => {
   it("two watches with the same ref, under different ids, give one work with two legs", () => {
     const work = { ref: "o/r#1", title: "Ticket", url: "https://x.example/1" };
     queueWatchItems(file, "dev", [item("1", work)], { project: "Bean" });
     queueWatchItems(file, "review", [item("pr-9", work)]);
-    const [w, ...others] = listWorks(db).items;
+    const [w, ...others] = listWorks(db);
     expect(others).toEqual([]);
     expect(w).toMatchObject({ title: "Ticket", project: "Bean", state: "moving" });
     const { refs, entries } = getWork(db, w!.id)!;
@@ -36,7 +36,7 @@ describe("watch items on their ticket's work (#1779)", () => {
 
     addVerdict(db, w!.id, { action: "accepted" });
     queueWatchItems(file, "dev", [item("2", work)]);
-    expect(listWorks(db, { state: "moving" }).items).toMatchObject([{ followsId: w!.id }]);
+    expect(listWorks(db).filter((w) => w.state === "moving")).toMatchObject([{ followsId: w!.id }]);
   });
 
   it("a parent gets its own work, reused by a second child", () => {
@@ -49,7 +49,7 @@ describe("watch items on their ticket's work (#1779)", () => {
 
   it("an item without work gets one of its own, titled with its text", () => {
     queueWatchItems(file, "dev", [item("1"), item("2")]);
-    expect(listWorks(db).items.map((w) => w.title).sort()).toEqual(["item 1", "item 2"]);
+    expect(listWorks(db).map((w) => w.title).sort()).toEqual(["item 1", "item 2"]);
   });
 
   it.each([["a poll", undefined], ["Queue existing", "command:x"]])("a failed seen mark leaves no todo, leg or work: %s", async (_name, seed) => {
@@ -57,7 +57,7 @@ describe("watch items on their ticket's work (#1779)", () => {
     db.exec("CREATE TRIGGER boom BEFORE INSERT ON watch_seen WHEN NEW.item_id = '2' BEGIN SELECT RAISE(ABORT, 'crash'); END");
     const queue = () => queueWatchItems(file, "dev", [item("1", { ref: "o/r#1", title: "Ticket" }), item("2")], { seed });
     expect(queue).toThrow("crash");
-    expect([await listTodos(file, "dev"), listWorks(db).total, countSeen(file, "dev")]).toEqual([[], 0, 0]);
+    expect([await listTodos(file, "dev"), listWorks(db).length, countSeen(file, "dev")]).toEqual([[], 0, 0]);
     expect(isWatchSeeded(file, "dev", "command:x")).toBe(seed === undefined);
     db.exec("DROP TRIGGER boom");
     queue();

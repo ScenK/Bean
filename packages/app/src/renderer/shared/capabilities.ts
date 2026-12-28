@@ -66,6 +66,8 @@ export interface Capabilities {
   textDocuments: Support;
   /** Whether a sprout can check a watch when it ends (`then` with `action: "check"`): a local core does, a remote one says so in its handshake. */
   handoffCheck: Support;
+  /** Whether the core's work rows carry what the Desk needs: a local core's do, a remote one says so in its handshake. */
+  workRows: Support;
   /** The remote core's host (`user@host`); undefined for a local core. */
   host: string | undefined;
 }
@@ -86,7 +88,7 @@ export function supportNow(op: string): Support {
 }
 
 /** An optional feature the handshake announces; a local core has them all. */
-function announced(core: CoreStatus, feature: "textDocuments" | "handoffCheck"): Support {
+function announced(core: CoreStatus, feature: "textDocuments" | "handoffCheck" | "workRows"): Support {
   const remote = core.kind === "remote";
   return !coreStatusKnown() || (remote && !handshake) ? "unknown" : !remote || handshake?.[feature] ? "yes" : "no";
 }
@@ -110,6 +112,7 @@ export function useCapabilities(): Capabilities {
     desktopNotify: handshake?.desktopNotify,
     textDocuments: announced(core, "textDocuments"),
     handoffCheck: announced(core, "handoffCheck"),
+    workRows: announced(core, "workRows"),
     host: remote ? core.host : undefined,
   };
 }

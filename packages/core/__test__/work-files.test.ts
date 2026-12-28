@@ -32,8 +32,8 @@ const run = (steps: RoutineStep[], signal?: AbortSignal) => createRoutineHost({
 const stored = (): string[] => (existsSync(workFilesDir(dir)) ? readdirSync(workFilesDir(dir)) : []);
 const legsOf = (id: string) => getWork(db, id)!.entries.filter((e): e is WorkLeg => e.kind === "leg");
 const only = () => {
-  expect(listWorks(db).items).toHaveLength(1);
-  const got = getWork(db, listWorks(db).items[0]!.id)!;
+  expect(listWorks(db)).toHaveLength(1);
+  const got = getWork(db, listWorks(db)[0]!.id)!;
   return { ...got, leg: legsOf(got.work.id)[0]!, names: got.files.map((f) => f.name) };
 };
 
@@ -155,7 +155,7 @@ describe("a run shared by several works", () => {
 
   it("gives them to a follow-up when that is the one named", () => {
     settle([{ op: "work", ref: "a#1", childRef: "c#1", title: "Child" }, { op: "summary", ref: "c#1", text: "c" }]);
-    const child = getWork(db, listWorks(db).items.find((w) => w.title === "Child")!.id)!;
+    const child = getWork(db, listWorks(db).find((w) => w.title === "Child")!.id)!;
     expect(child.files).toMatchObject([{ name: "x.md", entryId: child.entries[0]!.id }]);
   });
 

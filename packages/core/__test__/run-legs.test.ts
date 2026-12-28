@@ -34,7 +34,7 @@ const host = (commandStep: RoutineHostDeps["commandStep"], over: Partial<Routine
 const says = (output: string, exitCode = 0) => host(async () => ({ exitCode, output }));
 let ok: ReturnType<typeof host>, quiet: typeof ok, failing: typeof ok;
 beforeEach(() => { ok = says("ROUTE: ok"); quiet = says("ROUTE: none"); failing = says("boom", 1); });
-const works = () => listWorks(db).items.map((w) => ({ ...w, legs: getWork(db, w.id)!.entries.filter((e: WorkEntry): e is WorkLeg => e.kind === "leg") }));
+const works = () => listWorks(db).map((w) => ({ ...w, legs: getWork(db, w.id)!.entries.filter((e: WorkEntry): e is WorkLeg => e.kind === "leg") }));
 const summary = () => works().map((w) => [w.state, w.ask ?? w.closeReason, w.legs.map((l) => l.status)]);
 /** A command step that waits, and the way to end it. */
 const hanging = () => {
@@ -76,7 +76,7 @@ describe("a plain run", () => {
   it.each(["quiet", "ok"] as const)("five failures are one open work, and the next %s run closes it", async (last) => {
     for (let i = 0; i < 5; i++) await failing.runOneRoutine(routed);
     expect(summary()).toEqual([["waiting", "stuck", Array(5).fill("failed")]]);
-    db.prepare("UPDATE works SET title = 'old'").run();
+    db.prepare("UPDATE works SET title = 'p · an older day'").run();
     await (last === "ok" ? ok : quiet).runOneRoutine(routed);
     expect(summary()).toEqual([["closed", "auto", [...Array(5).fill("failed"), last]]]);
     expect(works()[0]!.title).toMatch(/^p · /);
