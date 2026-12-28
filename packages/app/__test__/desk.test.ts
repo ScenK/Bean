@@ -98,6 +98,10 @@ describe("showRows", () => {
     expect(ids(showRows(first, [c, b], true, new Set(["a"])))).toEqual(["b"]);
     expect(ids(showRows(held, [c, b], false, new Set()))).toEqual(["c", "b"]);
   });
+  it("Show more adds the next page below held rows", () => {
+    const first = showRows([], [a, b], false, new Set());
+    expect(ids(showRows(first, [b, c], true, new Set(), true))).toEqual(["a gone", "b", "c"]);
+  });
   it("folds more than three reports", () => {
     const reads = [19, 20, 21, 22].map((d) => work(`r${d}`, { ask: "read", leg: { id: "l", startedAt: at(d, 8), finishedAt: at(d, 9) } }));
     expect(showRows([], [a, ...reads.slice(1)], false, new Set()).some((r) => r.folded)).toBe(false);
@@ -112,6 +116,8 @@ describe("Dashboard window", () => {
   let extra: Partial<WorkPage> = {};
   let fail = false;
   let answer: unknown;
+  let history: RoutineStateView["history"] = [];
+  let handshake: object;
   let status: (s: unknown) => void = () => {};
   let root: HTMLElement;
   const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
@@ -125,10 +131,10 @@ describe("Dashboard window", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
     (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe(): void {} disconnect(): void {} };
     localStorage.clear();
-    hits.length = 0; extra = {}; fail = false; answer = { ok: true };
+    hits.length = 0; history = []; handshake = { capabilities: [], ops: ["workList"], workRows: true }; extra = {}; fail = false; answer = { ok: true };
     lists = { waiting: [], moving: [], recent: [] } as unknown as typeof lists;
     const fixed: Record<string, unknown> = {
-      getTheme: "hearth", handshake: { capabilities: [], ops: ["workList"] }, coreStatus: { kind: "local" }, routinesList: [sprout("Dev")], routinesState: { Dev: state() },
+      getTheme: "hearth", coreStatus: { kind: "local" }, routinesList: [sprout("Dev")],
       listProjects: [{ name: "Bean", path: "/b" }, { name: "Atlas", path: "/a" }], listMemories: [], memoryOwnerIds: [], boardList: { section: "signals", items: [] },
     };
     (window as unknown as { bean: unknown }).bean = new Proxy({}, {
@@ -141,6 +147,8 @@ describe("Dashboard window", () => {
           return { items, waiting, queued: [], undeclared: [], hidden: 0, bytes: 0, ...extra };
         };
         if (key === "workAct" || key === "openComponent") return async (...args: unknown[]) => { hits.push([key, ...args]); return answer; };
+        if (key === "handshake") return async () => handshake;
+        if (key === "routinesState") return async () => ({ Dev: state({ history }) });
         if (key === "onCoreStatus") return (fn: (s: unknown) => void) => { status = fn; };
         if (key.startsWith("on")) return () => () => {};
         return async () => fixed[key];
@@ -209,6 +217,31 @@ describe("Dashboard window", () => {
     expect(text(".bean-desk-sub")).toMatch(/^Reconnecting to devbox… Showing \d\d:\d\d\.$/);
     await click("Close without finishing: a");
     expect(hits).toEqual([]);
+  });
+
+  it("Review opens the leg's own run, not the day's newest", async () => {
+    const [early, late] = [new Date(2026, 11, 26, 9).toISOString(), new Date(2026, 11, 26, 15).toISOString()];
+    history = [run({ id: "late", startedAt: late, digest: "LATE REPORT" }), run({ id: "a-run", startedAt: early, digest: "EARLY REPORT" })];
+    lists.waiting = [work("a", { ask: "accept" }), work("gone", { ask: "accept", leg: { id: "l", routine: "Dev", runId: "pruned", startedAt: new Date(2026, 11, 26, 8).toISOString() } })];
+    await mount();
+    await click("Review: a");
+    expect(text(".bean-dash-digest-body")).toContain("EARLY REPORT");
+    expect(root.textContent).not.toContain("LATE REPORT");
+    // One the history no longer has is said, never swapped for another run of that day.
+    await click("Desk");
+    await click("Review: gone");
+    await poll(); await poll(); await poll();
+    expect(text(".bean-desk-runs")).toContain("That run isn't in the history anymore.");
+  });
+
+  it("a core whose rows don't name their run gets no Desk", async () => {
+    await act(async () => status({ kind: "remote", state: "reconnecting", host: "devbox" }));
+    handshake = { capabilities: [], ops: ["workList"] };
+    await act(async () => status({ kind: "remote", state: "attached", host: "devbox" }));
+    act(() => render(h(DashboardWindow, null), root));
+    await flush();
+    expect((find("Desk") as HTMLButtonElement).disabled).toBe(true);
+    expect(text(".bean-desk-rail-note")).toContain("That isn't available on remote cores");
   });
 
   it("Set ending opens the sprout's Recipe tab", async () => {

@@ -12,6 +12,8 @@ import {
 import type { Desk, DeskSection } from "./use-desk.js";
 
 const SECTIONS: readonly DeskSection[] = ["waiting", "moving", "recent"];
+/** What can change its height above or in a section. */
+const PINNED = ".bean-desk-rail, .bean-desk-heading, .bean-desk-sub, .bean-desk [data-row], .bean-desk-count";
 type Counts = { routine: string; count: number }[];
 /** What a press of an acting button calls: `workAct` kinds that need the row's leg, and the one that doesn't. */
 const ACTS = { retry: "retry", runAnyway: "runAnyway", stop: "stop" } as const;
@@ -82,31 +84,56 @@ export function DeskView({ desk, project, showAll, openRun }: {
   const hover = useRef<DeskSection | undefined>(undefined);
   const focus = useRef<{ section: DeskSection; id: string; keyboard: boolean } | undefined>(undefined);
   const acted = useRef(new Set<string>());
-  type Drawn = { project: string | undefined; rows: Record<DeskSection, ShownRow[]>; queued: Counts; undeclared: Counts };
+  type Drawn = { project: string | undefined; pages: Record<DeskSection, number>; rows: Record<DeskSection, ShownRow[]>; queued: Counts; undeclared: Counts };
   const drawn = useRef<Drawn | undefined>(undefined);
-  const heldTo = Math.max(...[hover.current, focus.current?.keyboard ? focus.current.section : undefined].map((s) => (s ? SECTIONS.indexOf(s) : -1)));
+  const holdsTo = (): number => Math.max(...[hover.current, focus.current?.keyboard ? focus.current.section : undefined].map((s) => (s ? SECTIONS.indexOf(s) : -1)));
+  const heldTo = holdsTo();
+  /** What is held also keeps its height, so nothing under the pointer moves when a text gets longer or shorter. */
+  const pin = (): void => {
+    const to = holdsTo();
+    for (const el of root.current?.closest(".bean-desk-app")?.querySelectorAll<HTMLElement>(PINNED) ?? []) {
+      const section = el.closest<HTMLElement>("[data-section]")?.dataset.section as DeskSection | undefined;
+      const hold = to >= 0 && (!section || SECTIONS.indexOf(section) <= to) && !el.querySelector(".bean-desk-confirm");
+      if (hold && !el.style.height) el.style.height = `${el.getBoundingClientRect().height}px`;
+      else if (!hold) el.style.height = "";
+      el.toggleAttribute("data-held", hold);
+    }
+  };
+  const repin = useRef(pin);
+  repin.current = pin;
+  useEffect(() => {
+    // Another width wraps the texts differently: measure again.
+    const onResize = (): void => {
+      for (const el of root.current?.closest(".bean-desk-app")?.querySelectorAll<HTMLElement>(PINNED) ?? []) el.style.height = "";
+      repin.current();
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const before = drawn.current?.project === project ? drawn.current : undefined;
   const shown: Drawn | undefined = data && ((): Drawn => {
     const held = (s: DeskSection): boolean => before !== undefined && SECTIONS.indexOf(s) <= heldTo;
-    const rows = (s: DeskSection): ShownRow[] => showRows(before?.rows[s] ?? [], data[s].items, held(s), acted.current);
+    const rows = (s: DeskSection): ShownRow[] => showRows(before?.rows[s] ?? [], data[s].items, held(s), acted.current, before !== undefined && data.pages[s] > before.pages[s]);
     /** The one-line-per-sprout counts under the rows: the same rule. */
     const counts = (s: DeskSection, was: Counts | undefined, next: Counts): Counts =>
       (held(s) && was ? was.map((c) => next.find((n) => n.routine === c.routine) ?? c) : next);
     return {
-      project, rows: { waiting: rows("waiting"), moving: rows("moving"), recent: rows("recent") },
+      project, pages: data.pages, rows: { waiting: rows("waiting"), moving: rows("moving"), recent: rows("recent") },
       queued: counts("moving", before?.queued, data.moving.queued), undeclared: counts("recent", before?.undeclared, data.recent.undeclared),
     };
   })();
 
   /** Focus that went away with its row or button: on to what took its place, the next row, or the heading. */
   useLayoutEffect(() => {
+    pin();
     const lost = focus.current;
     const order = lost ? before?.rows[lost.section].map((r) => r.row.id) ?? [] : [];
     drawn.current = shown;
     if (!acting.current) acted.current.clear(); // only the read that follows the action
     if (!lost || (document.activeElement && document.activeElement !== document.body)) return;
     const buttons = [...root.current?.querySelectorAll<HTMLElement>(`[data-section="${lost.section}"] [data-row]`) ?? []];
-    const next = order.slice(Math.max(order.indexOf(lost.id), 0)).flatMap((id) => {
+    const from = order.indexOf(lost.id); // -1: a button below the rows
+    const next = order.slice(from < 0 ? -1 : from).flatMap((id) => {
       const row = buttons.find((el) => el.dataset.row === id);
       return row?.querySelector<HTMLElement>("button:not([aria-disabled=true]), a[href]") ?? [];
     })[0];
@@ -225,11 +252,12 @@ export function DeskView({ desk, project, showAll, openRun }: {
   const section = (id: DeskSection, label: string | undefined, count: number, body: ComponentChildren) => (
     <section
       class="bean-desk-section" data-section={id} aria-label={label ?? "Waiting for you"}
-      onMouseEnter={() => { hover.current = id; }}
+      onMouseEnter={() => { hover.current = id; pin(); }}
       onMouseLeave={() => { hover.current = undefined; redraw((n) => n + 1); }}
       onFocusIn={(e) => {
         const on = e.target as HTMLElement;
         focus.current = { section: id, id: on.closest<HTMLElement>("[data-row]")?.dataset.row ?? "", keyboard: on.matches(":focus-visible") };
+        pin();
       }}
       onFocusOut={(e) => {
         // A row that is being removed blurs first and is gone right after: the layout effect moves focus on.

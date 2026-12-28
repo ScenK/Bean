@@ -4950,6 +4950,11 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-desk-spine { display: inline-block; width: 3px; height: 14px; border-radius: 2px; margin-right: 8px; vertical-align: -2px; }
 /* Clamped: a summary that changes under the pointer keeps the row's height. */
 .bean-desk-line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+/* A held row keeps its height (DeskView `pin`); what doesn't fit is cut in the text, never in the buttons. */
+.bean-desk [data-row], .bean-desk-heading, .bean-desk-sub, .bean-desk-count { box-sizing: border-box; }
+.bean-desk-wait[data-held] { grid-template-rows: minmax(0, 1fr); }
+.bean-desk-row[data-held] { grid-template-rows: minmax(0, 1fr); }
+[data-held] > :is(.bean-desk-main, .bean-desk-progress) { max-height: 100%; overflow: clip; overflow-clip-margin: 3px; }
 .bean-desk-actions { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 .bean-desk-actions .bean-btn { white-space: nowrap; text-align: center; }
 .bean-desk-actions .bean-btn--ghost { border-color: var(--bean-control-border); }
@@ -4998,6 +5003,8 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   .bean-desk { margin-top: 0; padding: 20px 16px 60px; }
   .bean-desk-wait { grid-template-columns: 96px minmax(0, 1fr); }
   .bean-desk-wait > .bean-desk-actions { grid-column: 2; flex-direction: row; flex-wrap: wrap; justify-self: start; }
+  .bean-desk-wait[data-held] { grid-template-rows: minmax(0, 1fr) auto; }
+  .bean-desk-row[data-held] { grid-template-rows: auto minmax(0, 1fr); }
   .bean-desk-thumb { width: 96px; height: 64px; }
   .bean-desk-row { grid-template-columns: minmax(0, 1fr) auto; }
   .bean-desk-row > .bean-desk-progress { grid-column: 1 / -1; grid-row: 2; }

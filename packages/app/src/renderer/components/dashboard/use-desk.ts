@@ -16,6 +16,8 @@ export interface DeskData {
   waiting: WorkPage; moving: WorkPage; recent: WorkPage;
   routines: Routine[]; states: Record<string, RoutineStateView>;
   at: Date;
+  /** How many pages each section holds. */
+  pages: Record<DeskSection, number>;
 }
 
 const readVisit = (): string | undefined => { try { return localStorage.getItem(VISIT_KEY) ?? undefined; } catch { return undefined; } };
@@ -23,7 +25,9 @@ const readVisit = (): string | undefined => { try { return localStorage.getItem(
 /** Reads the works while the window is open: everything while the Desk shows, else only how much waits. */
 export function useDesk(active: boolean, project: string | undefined) {
   const caps = useCapabilities();
-  const support = caps.support("workList");
+  // A core from before #1786 runs workList, but its rows don't name their run: no Desk either.
+  const listed = caps.support("workList");
+  const support = listed === "yes" ? caps.workRows : listed;
   const away = coreAwayText(useCoreStatus());
   // The visit before this window: moving between the views isn't a new one.
   const [lastVisit] = useState(readVisit);
@@ -60,7 +64,7 @@ export function useDesk(active: boolean, project: string | undefined) {
       setError("");
       if (!rest) return;
       const [moving, recent, routines, states] = rest;
-      setData({ project, waiting: w, moving, recent, routines, states, at: now });
+      setData({ project, waiting: w, moving, recent, routines, states, at: now, pages });
       try { localStorage.setItem(VISIT_KEY, now.toISOString()); } catch { /* private mode: every open is the first */ }
     } catch (err) {
       if (mine === seq.current) setError(stripIpcPrefix(err));

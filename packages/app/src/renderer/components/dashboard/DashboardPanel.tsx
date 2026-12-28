@@ -173,6 +173,8 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
   const [pending, setPending] = useState<DashboardRunTarget | undefined>(undefined);
   const misses = useRef(0);
   const [deepNotice, setDeepNotice] = useState("");
+  // The run a target landed on: its digest is the open one, and it is scrolled to.
+  const [landed, setLanded] = useState<{ id: string } | undefined>(undefined);
   // The Remembered section (#860): the daily digest's rows, read live from the memory list — the
   // Dashboard stores nothing for it.
   const [memories, setMemories] = useState<Memory[]>([]);
@@ -273,18 +275,21 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
   }, [buckets, remembered, selectedKey, pending, loaded, loadError]);
   useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setRefused(undefined); setQueued([]); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); setElsewhere(""); }, [selectedKey]);
 
-  // Bucket-level landing: the target's day for that routine, whose newest run reads on top with its
-  // digest open. No startedAt means the run itself wasn't recorded — show the routine's latest.
+  // Landing: the target's day for that routine, on the run itself. A link may carry another clock's start
+  // (a bubble's), so it falls back to the day's newest; the Desk names a record, so nothing else will do.
+  // No startedAt means the run itself wasn't recorded — show the routine's latest.
   useEffect(() => {
     if (!pending || !loaded) return;
     const key = pending.startedAt
       ? bucketKeyFor(pending.routine, pending.startedAt)
       : buckets.find((b) => b.routine === pending.routine)?.key;
     const hit = buckets.find((b) => b.key === key);
-    if (hit) {
+    const run = hit?.runs.find((r) => r.startedAt === pending.startedAt);
+    if (hit && (run || pending !== open)) {
       setPending(undefined);
+      setLanded(run && { id: run.id });
       setSelectedKey(hit.key);
-      setFlippedDigests([]); // the same bucket again: still land with the newest digest open
+      setFlippedDigests([]); // the same bucket again: still land with its digest open
       const i = days.findIndex((d) => d.date === hit.date);
       if (i >= 0 && dayOpenByDefault(i) === flipped.includes(hit.date)) toggleDay(hit.date); // folded: unfold
       if (!pending.startedAt) setDeepNotice("That run wasn't recorded — showing the latest recorded one.");
@@ -298,9 +303,18 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
     }
   }, [buckets, pending, loaded]);
 
+  useEffect(() => {
+    if (!landed) return;
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-run]")];
+    const at = rows.findIndex((r) => r.dataset.run === landed.id);
+    // The day's newest is right under the title: show that too.
+    (at === 0 ? document.querySelector(".bean-dash-title") : rows[at])?.scrollIntoView?.({ block: "start" });
+  }, [landed]);
+
   // A click in the rail is the user taking over: drop any target still waiting.
   const pick = (key: string): void => {
     setPending(undefined);
+    setLanded(undefined);
     setDeepNotice("");
     setSignalFocus(undefined);
     setSelectedKey(key);
@@ -600,12 +614,12 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
     const sessionLine = runAttempts ? sessionSummary(runAttempts) : undefined;
     const ordinal = runViews.length - index;
     const resolvedOpen = openResolved.includes(run.id);
-    const digestOpen = (index === 0) !== flippedDigests.includes(run.id);
+    const digestOpen = (runViews.some((v) => v.run.id === landed?.id) ? run.id === landed?.id : index === 0) !== flippedDigests.includes(run.id);
     // A route ended it quiet: recorded, nothing delivered. A sink problem raised later still shows.
     const quiet = run.quiet !== undefined && run.status === "ok";
     return [
       spineRow(`${run.id}-head`, `run ${ordinal}`, "run", (
-        <div class="bean-dash-run-head">
+        <div class="bean-dash-run-head" data-run={run.id}>
           <span class="bean-dash-run-time">{clock(run.startedAt)} → {clock(run.finishedAt)}</span>
           <span class="bean-dash-meta">
             {plural(run.steps.length, "step")} · {quiet ? "Checked · nothing new" : run.status === "ok" ? "healthy" : run.status === "needs-attention" ? "needs attention" : "failed"}

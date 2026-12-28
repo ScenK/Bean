@@ -23,7 +23,7 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
 // #1532: strict like a real core — an op it doesn't run is refused, never answered `undefined`. A current
 // core advertises its ops in the handshake; mode "old" omits them (the shell assumes the v9 set) and runs
-// that set minus the update ops it predates. Mode "v10" runs every op but doesn't know `then: check` (#1741).
+// that set minus the update ops it predates. Mode "v10" runs every op but doesn't know `then: check` (#1741), and its work rows name no run (#1786).
 const fakeSsh = (log: string): string => `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const orphanFile = ${JSON.stringify(log)} + ".orphans";
@@ -68,7 +68,7 @@ process.stdin.on("data", (d) => {
       if (other && m.takeoverGeneration !== other.generation) { send({ type: "busy", ...other }, () => process.exit(0)); continue; }
       if (other) { const c = core(); delete c.other; writeFileSync(coreFile, JSON.stringify(c)); }
     }
-    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS, ...(core().mode === "v10" ? {} : { handoffCheck: true }) }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
+    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS, ...(core().mode === "v10" ? {} : { handoffCheck: true, workRows: true }) }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
     if (m.type === "detach") process.exit(0);
     if (m.type === "resume") {
       let starts = [];
@@ -158,7 +158,7 @@ process.stdin.on("data", (d) => {
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
       : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : m.args[0].section === "groups" ? [{ group: "Ops", pausedAt: ago, version: 2 }] : [] }
-      : m.op === "workList" ? { items: m.args[0].section === "waiting" ? [{ id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", leg: { id: "e1", routine: "nightly", startedAt: ago, finishedAt: ago }, openChildren: [], updatedAt: ago }] : [], waiting: [{ count: 1 }], queued: [], undeclared: [], hidden: 0, bytes: 0 }
+      : m.op === "workList" ? { items: m.args[0].section === "waiting" ? [{ id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", ...(core().mode === "v10" ? {} : { leg: { id: "e1", routine: "nightly", startedAt: ago, finishedAt: ago } }), openChildren: [], updatedAt: ago }] : [], waiting: [{ count: 1 }], queued: [], undeclared: [], hidden: 0, bytes: 0 }
       : m.op === "workGet" ? (m.args[0] === "w1" ? { work: { id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", openChildren: [], updatedAt: ago }, entries: [], older: 0, children: [], files: [] } : { gone: true })
       : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
       : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
@@ -815,6 +815,12 @@ test("remote core: update the core from About", async () => {
     const applies = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] })
       .filter((c) => c.op === "coreUpdateApply");
     expect(applies.map((c) => c.args)).toEqual([[true]]);
+
+    // #1786: that one has workList, but its rows don't name their run: still no Desk.
+    await expect(dashboard.locator(".bean-dash-row", { hasText: "nightly" })).toBeVisible({ timeout: 15_000 });
+    await expect(dashboard.getByRole("button", { name: "Desk" })).toBeDisabled();
+    await expect(dashboard.locator(".bean-desk-rail-note")).toHaveText("This core is too old for that — update it in About.");
+    expect((await readFile(`${log}.calls`, "utf8")).includes('"workList"')).toBe(false);
 
     // #1741: that one runs handoffs but not `then: check`: no button to add one, and a saved one can be removed.
     await sprouts.locator(".bean-routines-row", { hasText: "chain" }).click();

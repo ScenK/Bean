@@ -75,12 +75,32 @@ test("the Desk shows work in every state, acts on it, and stacks at 320 px", asy
       const desk = document.querySelector(".bean-desk")!;
       return rail.bottom <= desk.getBoundingClientRect().top + 1 && desk.scrollWidth <= desk.clientWidth;
     })).toBe(true);
+
+    // A refresh under a still pointer: rows above it leave, and the same button stays under it.
+    const target = win.getByRole("button", { name: "Close without finishing: Not handed on" });
+    await target.scrollIntoViewIfNeeded();
+    await target.hover();
+    const place = await target.boundingBox();
+    await win.evaluate(async () => {
+      const { bean } = (window as unknown as Bean);
+      for (const w of (await bean.workList({ section: "waiting" })).items) if (["Stalled", "Asked without one"].includes(w.title)) await bean.workAct(w.id, { kind: "dismiss" });
+    });
+    await expect(waiting.filter({ hasText: "This has moved on." })).toHaveCount(2, { timeout: 15_000 });
+    expect(await target.boundingBox()).toEqual(place);
+    await win.mouse.move(5, 5);
+    await expect(waiting.filter({ hasText: "This has moved on." })).toHaveCount(0);
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/dashboard.html"))!.setSize(1200, 780); });
 
     // Open lands on the leg's run in Runs.
     await win.getByRole("button", { name: "Open: Checked" }).click();
     await expect(win.locator(".bean-desk")).toHaveCount(0);
-    await expect(win.getByRole("button", { name: "Runs" })).toHaveAttribute("aria-current", "page");
+    await expect(win.getByRole("button", { name: "Runs", exact: true })).toHaveAttribute("aria-current", "page");
+    // On that run, not the day's newest: its digest is the open one, in view.
+    await expect(win.locator(".bean-dash-title")).toContainText("nightly");
+    await expect(win.getByRole("button", { name: /DIGEST · RUN 1/ })).toHaveAttribute("aria-expanded", "true");
+    await expect(win.getByRole("button", { name: /DIGEST · RUN 2/ })).toHaveAttribute("aria-expanded", "false");
+    await expect(win.locator(".bean-dash-run-head").nth(1)).toBeInViewport();
+    expect(await win.evaluate(() => document.querySelector(".bean-desk-app")!.getBoundingClientRect().top)).toBe(0); // only the pane scrolled
   } finally {
     await app.close();
     await home.cleanup();

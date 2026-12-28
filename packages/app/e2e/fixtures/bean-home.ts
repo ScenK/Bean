@@ -7,6 +7,9 @@ import {
   type LegPayload, type SettledLegStatus,
 } from "@bean/core";
 
+/** The earlier of nightly's two runs on Jan 2: what the work "Checked" is about. */
+const EARLIER_RUN = "22222222-2222-4333-8444-555555555555";
+
 export interface BeanHome {
   homeDir: string;
   projectPath: string;
@@ -115,7 +118,7 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
         lastRun,
         history: [
           run("2026-01-02T20:00:00.000Z", "2026-01-02T20:45:00.000Z", false),
-          run("2026-01-02T14:00:00.000Z", "2026-01-02T14:30:00.000Z", true),
+          { ...run("2026-01-02T14:00:00.000Z", "2026-01-02T14:30:00.000Z", true), id: EARLIER_RUN },
           run("2026-01-01T14:00:00.000Z", "2026-01-01T14:30:00.000Z", true),
           // A fourth run so the Routines panel's 3-entry history cap is visible, not implied.
           run("2025-12-31T14:00:00.000Z", "2025-12-31T14:30:00.000Z", true),
@@ -173,15 +176,15 @@ export async function seedWorks({ homeDir }: BeanHome): Promise<void> {
   let age = 40; // each work older than the next
   const make = (title: string, more: { project?: string; ref?: string; url?: string; parent?: { ref: string; title: string } } = {}): string => bindWork(db, { title, project: "demo", ...more }, hoursAgo(age--)).id;
   const outline = [{ who: "claude", label: "implement", ok: true, step: 1 }, { who: "codex", label: "review", ok: false, step: 2 }];
-  const leg = (work: string, status: SettledLegStatus | "running", payload: LegPayload = {}, h = age): string => {
-    const id = openLeg(db, work, { routine: "weekly", status: "running", ...(payload.asks ? { asks: payload.asks } : {}) }, hoursAgo(h));
+  const leg = (work: string, status: SettledLegStatus | "running", payload: LegPayload = {}, h = age, from: { routine: string; runId?: string } = { routine: "weekly" }): string => {
+    const id = openLeg(db, work, { ...from, status: "running", ...(payload.asks ? { asks: payload.asks } : {}) }, hoursAgo(h));
     if (status !== "running") settleLeg(db, id, status, { summary: "What this run found.", outline, ...payload }, hoursAgo(h));
     return id;
   };
   const questions = [1, 2, 3].map((n) => ({ text: `Question ${n}?`, options: ["Yes", "No"] }));
   addQuestion(db, make("Asked with a ticket", { ref: "o/r#1", url: "https://example.com/1" }), { title: "Q", questions }, { routine: "weekly" }, hoursAgo(age));
   addQuestion(db, make("Asked without one"), { title: "Q", questions: questions.slice(0, 1) }, { routine: "weekly" }, hoursAgo(age));
-  leg(make("Checked"), "needs-attention");
+  leg(make("Checked"), "needs-attention", {}, age, { routine: "nightly", runId: EARLIER_RUN });
   leg(make("Cancelled"), "cancelled", { problem: "Removed from the queue" });
   leg(make("Not handed on"), "ok", { problem: "held is off", problemAt: hoursAgo(age)().toISOString() });
   leg(make("Failed"), "failed", { summary: "The registry can't be reached\nmore" });

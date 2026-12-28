@@ -91,8 +91,11 @@ Mapping decisions worth keeping:
   waiting section, for the rail's count. `DashboardPanel` stays mounted behind it: main pushes run and Signals links to it and
   the preload's listeners can't unsubscribe. `routinesState` finds the record a work's leg points at (`runOf`).
 - **Desk rows don't move under the owner.** The pointer or *keyboard* focus in a section freezes its row list and every section above it
-  (`showRows`): text updates, a row that left stays with its buttons off, new ones wait. Focus a click left behind must not freeze
+  (`showRows`): text updates, a row that left stays with its buttons off, new ones wait
+  (but the page Show more asked for), and everything held keeps its measured height (`pin`). Focus a click left behind must not freeze
   (`:focus-visible`), or the result of the owner's own Stop never shows. The heading's count is never frozen.
+- The Desk opens the leg's own run (`landed`): one the history dropped is said, never swapped for the day's newest. Links fall back to that.
+- The Desk is gated on the handshake's `workRows`, not on `workList` alone: older cores run it without `leg`/`stuck`.
 - The Desk's last visit is `localStorage` `bean.dashboard.deskVisit`, read once per window. Spine and agent colours: `shared/marks.ts`.
 - `runs.ts` is pure and unit-tested (`__test__/dashboard-runs.test.ts`); the panel holds the JSX.
 

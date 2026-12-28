@@ -107,18 +107,18 @@ export interface ShownRow { row: WorkRow; gone?: true; folded?: true }
 
 /** The rows to draw. Held (the pointer or focus is in this section or one below it): every row keeps its
  * place, with its newest text; one that left stays as `gone`, unless the owner's own action took it, and
- * new ones wait. */
-export function showRows(shown: readonly ShownRow[], next: readonly WorkRow[], held: boolean, acted: ReadonlySet<string>): ShownRow[] {
-  if (!held) {
-    const fold = next.filter((w) => w.ask === "read").length > READS_SHOWN;
-    return next.map((row) => ({ row, ...(fold && row.ask === "read" ? { folded: true as const } : {}) }));
-  }
+ * new ones wait. `more` = the owner asked for the next page: new ones go below. */
+export function showRows(shown: readonly ShownRow[], next: readonly WorkRow[], held: boolean, acted: ReadonlySet<string>, more = false): ShownRow[] {
+  const fold = next.filter((w) => w.ask === "read").length > READS_SHOWN;
+  const fresh = (row: WorkRow): ShownRow => ({ row, ...(fold && row.ask === "read" ? { folded: true as const } : {}) });
+  if (!held) return next.map(fresh);
   const now = new Map(next.map((w) => [w.id, w]));
-  return shown.flatMap((s): ShownRow[] => {
+  const kept = shown.flatMap((s): ShownRow[] => {
     const row = now.get(s.row.id);
     const folded = s.folded ? { folded: true as const } : {};
     return row ? [{ row, ...folded }] : acted.has(s.row.id) ? [] : [{ row: s.row, gone: true, ...folded }];
   });
+  return more ? [...kept, ...next.filter((w) => !shown.some((s) => s.row.id === w.id)).map(fresh)] : kept;
 }
 
 /** "6 reports to read, oldest Dec 19" */
