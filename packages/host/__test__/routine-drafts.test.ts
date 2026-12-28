@@ -255,3 +255,15 @@ test("propose_routine reaches local windows and only the remote shells that anno
   if (!fresh.ok) throw new Error("busy");
   expect(canSaveDrafts(a, fresh.clientId)).toBe(true);
 });
+
+test("a new schedule keeps what the sprout asks for; the card shows a changed one, and sendTo stays (#1781)", async () => {
+  const saved: Routine = { ...cron, asks: { for: "accept", sendTo: "dev" } };
+  const s = setup([saved]);
+  const kept = await s.propose({ ...cron, cron: "0 8 * * *" });
+  expect(kept.changes).toEqual([expect.objectContaining({ label: "When" })]);
+  await s.confirm(kept.id);
+  expect(s.store[0]).toMatchObject({ cron: "0 8 * * *", asks: { for: "accept", sendTo: "dev" } });
+  const changed = await s.propose({ ...cron, cron: "0 8 * * *", asks: { for: "read", sendTo: "other" } });
+  expect(changed.changes).toEqual([{ label: "When a run succeeds", from: "Ask me to accept it, changes go to dev", to: "Give me a report to read, changes go to dev" }]);
+  expect(changed.how).toContain("When a run succeeds: Give me a report to read");
+});

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { GroupHold, GroupHoldMutation, Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, SproutRunOnceResult, TodoItem, WatchWindow } from "@bean/core";
+import type { GroupHold, GroupHoldMutation, Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineSave, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, SproutRunOnceResult, TodoItem, WatchWindow } from "@bean/core";
 import { watchWindowText } from "@bean/core/watch-window";
 import { isFolderProblem } from "@bean/core/usage-sections";
 import { sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
@@ -27,7 +27,7 @@ import { cadenceText } from "./cadence.js";
 import { NO_NOTIFY, RecipeTab, type TriggerKind } from "./RecipeTab.js";
 import { HoldBanner, type HoldRefusal } from "./Coordination.js";
 import { addRow, asTriggered, dependentsText, isOrphan, newEdge, NOTHING_STARTS, plainProblem, prefillWrite, rowFixes, startersOf, standingLine } from "./coordination-text.js";
-import { coordinationOf, describeCoordinationErrors } from "@bean/core/coordination-types";
+import { asksOf, coordinationOf, describeCoordinationErrors } from "@bean/core/coordination-types";
 import type { SproutsTarget } from "../../../channels.js";
 import { QueueTab } from "./QueueTab.js";
 import { HistoryTab, statusText } from "./HistoryTab.js";
@@ -618,11 +618,17 @@ export function RoutinesPanel() {
   // switching to steps needs an instruction before it can validate, so it saves with the rest.
   const setWatchNotifyOnly = (notifyOnly: boolean): void =>
     setDraft(notifyOnly
-      ? { ...dropParallel(draft), steps: [], todoDriven: undefined, finalStepDigest: undefined }
+      ? { ...dropParallel(draft), steps: [], todoDriven: undefined, finalStepDigest: undefined, asks: undefined }
       : { ...draft, steps: draft.steps.length > 0 ? draft.steps : [{ kind: "chat", instruction: "" }], todoDriven: true });
 
   // The editor holds a Restore (an ended sprout's draft switched back on) until Save sprout.
   const restoring = Boolean(selected && states[selected]?.ended && draft.enabled);
+
+  /** What a save of `r` sends. A core keeps `asks` when it's missing, so clearing a saved one says so. */
+  const toSave = (r: Routine): RoutineSave => ({
+    ...r, sinks: cleanChatSinks(r.sinks),
+    ...(r.asks === undefined && routines.some((x) => x.name === r.name && x.asks !== undefined) ? { asks: null } : {}),
+  });
 
   const toggleEnabled = async (r: Routine): Promise<void> => {
     try {
@@ -723,7 +729,7 @@ export function RoutinesPanel() {
     const next = { ...draft, enabled: !draft.enabled };
     // Broken wiring refuses a save except a plain switch-off of the saved copy: send that, and keep the edits here.
     // So does a check handoff on a core that doesn't know them.
-    const refused = saved && (describeCoordinationErrors(saved).length > 0 || (caps.handoffCheck === "no" && coordinationOf(saved).then.some((e) => e.action === "check")));
+    const refused = saved && (describeCoordinationErrors(saved).length > 0 || asksOf(saved).error !== undefined || (caps.handoffCheck === "no" && coordinationOf(saved).then.some((e) => e.action === "check")));
     if (saved && draft.enabled && refused) {
       setDraft(next);
       try {
@@ -738,7 +744,7 @@ export function RoutinesPanel() {
     setDraft(next);
     if (selected) {
       try {
-        await window.bean.routinesSave({ ...next, sinks: cleanChatSinks(next.sinks) });
+        await window.bean.routinesSave(toSave(next));
         markSaved(next);
       } catch (e) {
         setDraft(draft);
@@ -759,7 +765,7 @@ export function RoutinesPanel() {
     // A Restore in progress saves with Save sprout, not here (that would turn it back on early).
     if (selected && !restoring) {
       try {
-        await window.bean.routinesSave({ ...next, sinks: cleanChatSinks(next.sinks) });
+        await window.bean.routinesSave(toSave(next));
         markSaved(next);
         await refresh();
       } catch (e) {
@@ -779,7 +785,7 @@ export function RoutinesPanel() {
         const taken = [...(await window.bean.routinesList()).map((r) => r.name), ...files].find((n) => n.toLowerCase() === draft.name.toLowerCase());
         if (taken !== undefined) throw new Error(`a sprout named "${taken}" already exists — pick another name`);
       }
-      await window.bean.routinesSave({ ...draft, sinks: cleanChatSinks(draft.sinks) });
+      await window.bean.routinesSave(toSave(draft));
       markSaved(draft);
       setError("");
       await refresh();

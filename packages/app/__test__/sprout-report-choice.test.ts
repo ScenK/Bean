@@ -116,6 +116,64 @@ describe("manual editor: run report", () => {
   });
 });
 
+describe("manual editor: when a run succeeds (#1781)", () => {
+  const asks = (root: HTMLElement): HTMLSelectElement | null => root.querySelector<HTMLSelectElement>('select[aria-label="When a run succeeds"]');
+  const target = (root: HTMLElement): HTMLSelectElement | null => root.querySelector<HTMLSelectElement>('select[aria-label="Changes go to"]');
+  const reopen = async (root: HTMLElement): Promise<HTMLElement> => {
+    act(() => render(null, root)); root.remove();
+    const next = await mountPanel();
+    await openRow(next, "report");
+    return next;
+  };
+
+  it("saves each choice, offers only sprouts that take tasks, and clears with null", async () => {
+    routines = [sprout(), sprout({ name: "dev", todoDriven: true }), sprout({ name: "plain" })];
+    let root = await mountPanel();
+    await openRow(root, "report");
+    expect(asks(root)!.value).toBe("");
+    expect(root.textContent).toContain("A failed or stopped run always shows as Stuck.");
+    pick(asks(root)!, "accept");
+    expect([...target(root)!.options].map((o) => o.value)).toEqual(["", "dev"]);
+    pick(target(root)!, "dev");
+    await save(root);
+    expect(saves.at(-1)!.asks).toEqual({ for: "accept", sendTo: "dev" });
+
+    root = await reopen(root);
+    expect([asks(root)!.value, target(root)!.value]).toEqual(["accept", "dev"]);
+    pick(asks(root)!, "read");
+    expect(target(root)).toBeNull();
+    const latest = [...root.querySelectorAll("label")].find((l) => l.textContent!.includes("Only keep the latest one unread"))!.querySelector("input")!;
+    act(() => { latest.click(); });
+    await save(root);
+    expect(saves.at(-1)!.asks).toEqual({ for: "read", series: true });
+
+    root = await reopen(root);
+    pick(asks(root)!, "pass");
+    expect(root.textContent).toContain("it shows as Stuck after 2 days");
+    pick(asks(root)!, "");
+    await save(root);
+    expect(saves.at(-1)!.asks).toBeNull();
+  });
+
+  it("a broken value says so and any choice replaces it", async () => {
+    routines = [sprout({ asks: { for: "maybe" } } as unknown as Partial<Routine>)];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    expect(asks(root)!.selectedOptions[0]!.textContent).toMatch(/Needs fixing/);
+    pick(asks(root)!, "");
+    await save(root);
+    expect(saves.at(-1)!.asks).toBeNull();
+  });
+
+  it("isn't offered on a watch with no steps", async () => {
+    routines = [{ name: "report", enabled: false, watch: { kind: "feed", url: "https://example.invalid/feed.xml" }, sinks: { note: true }, steps: [] }];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    expect(root.querySelector(".bean-routines-sink-heading")).not.toBeNull();
+    expect(asks(root)).toBeNull();
+  });
+});
+
 describe("Builder brief: run report", () => {
   const brief = (extra: Partial<RoutineBrief> = {}): RoutineBrief => ({
     name: "report", trigger: "schedule", cron: "0 6 * * *", steps: [{ kind: "chat", instruction: "write it" }], sinks: { note: true }, missing: [], ...extra,
@@ -146,6 +204,12 @@ describe("Builder brief: run report", () => {
     act(() => seg(root, "digest").click());
     openEditor(root);
     expect("finalStepDigest" in opened.at(-1)!).toBe(false);
+  });
+
+  it("hands a carried `asks` to the editor", () => {
+    const opened: Routine[] = [];
+    openEditor(mount(brief({ asks: { for: "accept", sendTo: "dev" } }), opened));
+    expect(opened.at(-1)!.asks).toEqual({ for: "accept", sendTo: "dev" });
   });
 
   it("reopens a brief that carries it as selected", () => {

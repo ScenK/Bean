@@ -1,8 +1,9 @@
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
-  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
+  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
+  WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
@@ -203,7 +204,7 @@ declare global {
       skillProposalsReject(id: string): Promise<ProposalOutcome>;
       skillProposalsUndo(id: string): Promise<ProposalOutcome>;
       routinesList(): Promise<Routine[]>;
-      routinesSave(routine: Routine): Promise<void>;
+      routinesSave(routine: RoutineSave): Promise<void>;
       routinesDelete(name: string): Promise<void>;
       routinesState(): Promise<Record<string, RoutineStateView>>;
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;
@@ -211,6 +212,13 @@ declare global {
       boardSet(change: OwnerSignalMutation): Promise<BoardSetResult>;
       /** Call it only when `support("groupHold")` is "yes". */
       groupHold(change: GroupHoldMutation): Promise<GroupHoldAnswer>;
+      /** Works: call these only when `support("workList")` is "yes". `cursor` = the last page's `next`. */
+      workList(filter: WorkListFilter, cursor?: string): Promise<WorkPage>;
+      workGet(id: string): Promise<WorkDetail>;
+      workAct(id: string, action: WorkAction): Promise<WorkActResult>;
+      workFile(id: string, fileId: string): Promise<WorkFileData>;
+      /** Shows Bean's copy in Finder (`has("pathOpen")` only). False = the file is gone. */
+      workFileReveal(id: string, fileId: string): Promise<boolean>;
       routinesDropHeld(name: string, slotAt: string): Promise<boolean>;
       /** `force` = past its guards, once: pass it only when `support("boardList")` is "yes". */
       routinesRunNow(name: string, force?: boolean): Promise<Admission>;

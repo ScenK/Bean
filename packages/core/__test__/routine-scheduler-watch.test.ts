@@ -37,6 +37,7 @@ function setup(routines: Routine[], over: Partial<RoutineSchedulerDeps> = {}) {
   let pollError: Error | undefined;
   let clock = new Date(2026, 8, 28, 9, 0);
   const pending: string[] = [];
+  const watchSeen = fakeSeen();
   const deps: RoutineSchedulerDeps = {
     loadRoutines: async () => routines,
     loadStates: async () => states,
@@ -50,8 +51,13 @@ function setup(routines: Routine[], over: Partial<RoutineSchedulerDeps> = {}) {
     now: () => clock,
     hasPendingTodos: async () => pending.length > 0,
     pollWatch: vi.fn(async () => { if (pollError) throw pollError; return items; }),
-    watchSeen: fakeSeen(),
-    addTodo: vi.fn(async (_r: string, text: string) => { pending.push(text); }),
+    watchSeen,
+    queueItems: vi.fn(async (r: string, queued: WatchItem[], seed?: string) => {
+      pending.push(...queued.map((i) => i.text));
+      const ids = queued.map((i) => i.id);
+      if (seed === undefined) watchSeen.markNew(r, ids);
+      else watchSeen.seed(r, seed, ids);
+    }),
     saveRoutine: vi.fn(async () => {}),
     alarm: vi.fn(),
     ...over,
@@ -98,13 +104,13 @@ describe("watch triggers", () => {
       t.advance(15);
       await t.sched.tick();
       expect(t.deps.deliverDigest).not.toHaveBeenCalled();
-      expect(t.deps.addTodo).not.toHaveBeenCalled();
+      expect(t.deps.queueItems).not.toHaveBeenCalled();
       expect(t.states()[r.name]?.history ?? []).toHaveLength(0);
       // The item stayed unseen: the next holder's poll still offers it.
       held = true;
       t.advance(15);
       await t.sched.tick();
-      expect(r.steps.length === 0 ? t.deps.deliverDigest : t.deps.addTodo).toHaveBeenCalledOnce();
+      expect(r.steps.length === 0 ? t.deps.deliverDigest : t.deps.queueItems).toHaveBeenCalledOnce();
     }
   });
 
@@ -146,13 +152,13 @@ describe("watch triggers", () => {
     const t = setup([queue()]);
     t.setItems([{ id: "pr1", text: "PR 1" }]);
     await t.sched.tick(); // seed
-    expect(t.deps.addTodo).not.toHaveBeenCalled();
+    expect(t.deps.queueItems).not.toHaveBeenCalled();
     expect(t.deps.runRoutine).not.toHaveBeenCalled();
 
     t.setItems([{ id: "pr1", text: "PR 1" }, { id: "pr2", text: "PR 2" }]);
     t.advance(5);
     await t.sched.tick();
-    expect(t.deps.addTodo).toHaveBeenCalledWith("prs", "PR 2");
+    expect(t.deps.queueItems).toHaveBeenCalledWith("prs", [{ id: "pr2", text: "PR 2" }]);
     expect(t.deps.runRoutine).toHaveBeenCalledOnce(); // drained in the same tick, after the polls
   });
 
@@ -178,14 +184,14 @@ describe("watch triggers", () => {
     t.setItems([{ id: "a", text: "A" }, { id: "b", text: "B" }]);
     t.advance(5);
     await t.sched.tick();
-    expect(t.deps.addTodo).not.toHaveBeenCalled(); // new source = seed again, fire nothing
+    expect(t.deps.queueItems).not.toHaveBeenCalled(); // new source = seed again, fire nothing
   });
 
   it("enableWatch checks again, seeds from that check, optionally queues, then saves enabled", async () => {
     const t = setup([queue({ enabled: false })]);
     t.setItems([{ id: "a", text: "A" }, { id: "b", text: "B" }]);
     expect(await t.sched.enableWatch("prs", true)).toEqual({ count: 2 });
-    expect(t.deps.addTodo).toHaveBeenCalledTimes(2);
+    expect(t.pending).toEqual(["A", "B"]);
     expect(t.deps.saveRoutine).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }));
     expect(t.deps.watchSeen!.markNew("prs", ["a", "b", "c"])).toEqual(["c"]);
   });
@@ -201,7 +207,7 @@ describe("watch triggers", () => {
       t.setItems([{ id: "a", text: "A" }, { id: "b", text: "B" }]);
       expect(await t.sched.enableWatch("prs", true)).toEqual({ count: 2 });
       expect(await t.sched.enableWatch("prs", true)).toEqual({ count: 0, alreadyEnabled: true });
-      expect(t.deps.addTodo).toHaveBeenCalledTimes(2);
+      expect(t.pending).toEqual(["A", "B"]);
       expect(t.deps.pollWatch).toHaveBeenCalledTimes(1);
       expect(t.deps.saveRoutine).toHaveBeenCalledTimes(1);
     });
@@ -217,7 +223,7 @@ describe("watch triggers", () => {
       });
       const sched = createRoutineScheduler(t.deps);
       expect(await sched.enableWatch("prs", true)).toEqual({ count: 0, alreadyEnabled: true });
-      expect(t.deps.addTodo).not.toHaveBeenCalled();
+      expect(t.deps.queueItems).not.toHaveBeenCalled();
       expect(t.deps.saveRoutine).not.toHaveBeenCalled();
     });
 
@@ -257,7 +263,7 @@ describe("watch triggers", () => {
   it("at-least-once: a failed todo insert marks nothing seen, reports the failure, and retries next poll", async () => {
     let failInsert = true;
     const t = setup([queue()], {
-      addTodo: vi.fn(async () => { if (failInsert) throw new Error("database is locked"); }),
+      queueItems: vi.fn(async () => { if (failInsert) throw new Error("database is locked"); }),
     });
     await t.sched.tick(); // seed (empty)
     t.setItems([{ id: "pr1", text: "PR 1" }]);
@@ -267,7 +273,7 @@ describe("watch triggers", () => {
     failInsert = false;
     t.advance(5);
     await t.sched.tick();
-    expect(t.deps.addTodo).toHaveBeenCalledTimes(2); // offered again, not dropped
+    expect(t.deps.queueItems).toHaveBeenCalledTimes(2); // offered again, not dropped
     expect(t.states().prs?.pollError).toBeUndefined();
   });
 
@@ -295,7 +301,7 @@ describe("watch triggers", () => {
   });
 
   it("enableWatch with queueExisting leaves the watch unseeded when a queue insert fails", async () => {
-    const t = setup([queue({ enabled: false })], { addTodo: vi.fn(async () => { throw new Error("locked"); }) });
+    const t = setup([queue({ enabled: false })], { queueItems: vi.fn(async () => { throw new Error("locked"); }) });
     t.setItems([{ id: "a", text: "A" }]);
     await expect(t.sched.enableWatch("prs", true)).rejects.toThrow(/locked/);
     expect(t.deps.watchSeen!.isSeeded("prs", "command:gh …")).toBe(false); // still needs review

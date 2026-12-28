@@ -5,6 +5,7 @@ import type { AvailableModel, CliName, Proactivity, Project, Routine, RoutineCha
 import { homeDmNames, type HomeDms } from "@bean/core/sprout-trigger";
 import type { DestinationView, RoutineStateView } from "@bean/host";
 import type { Capabilities } from "../../shared/capabilities.js";
+import { AsksEditor, AsksRead } from "./AsksRow.js";
 import { GuardsEditor, GuardsRead, HandoffsEditor, HandoffsRead } from "./Coordination.js";
 import { checkedAfterText, NOTHING_STARTS, plainProblem, startersOf } from "./coordination-text.js";
 import { StepsEditor } from "./StepsEditor.js";
@@ -416,6 +417,7 @@ export function RecipeTab(props: RecipeTabProps) {
               <span class="bean-routines-sink-hint">{FINAL_STEP_HINT[draft.finalStepDigest ? "final" : "digest"]}</span>
             </label>
           )}
+          {notifyOnly ? null : <AsksEditor draft={draft} setDraft={setDraft} routines={routines} />}
               <div class="bean-routines-report-cols">
                 <div class="bean-routines-report-col">
           <div class="bean-routines-sink-heading">For you</div>
@@ -588,6 +590,7 @@ export function RecipeTab(props: RecipeTabProps) {
               ) : null}
               {draft.sinks.notify && !canNotify ? <div class="bean-routines-report-warn" role="note">{NO_NOTIFY(caps.host)}</div> : null}
               {!notifyOnly && draft.finalStepDigest ? <div class="bean-routines-sink-hint">{FINAL_STEP_HINT.final}</div> : null}
+              {notifyOnly ? null : <AsksRead draft={draft} />}
             </>
           )}
         </section>

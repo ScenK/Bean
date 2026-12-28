@@ -1,8 +1,11 @@
 import type { RoutineWatch } from "./routine-store.js";
 import type { BoardReport } from "./signal-writes.js";
 
-/** One item a watch sees. `id` is the dedupe key (feed entry id / command `id`). */
-export interface WatchItem { id: string; text: string; link?: string }
+/** The ticket an item is about, e.g. `owner/repo#12`: items with the same `ref` share one work (#1779). */
+export interface WatchTicket { ref: string; title: string; url?: string }
+export type WatchWork = WatchTicket & { parent?: WatchTicket };
+/** One item a watch sees. `id` is the only dedupe key (feed entry id / command `id`). */
+export interface WatchItem { id: string; text: string; link?: string; work?: WatchWork }
 
 export interface WatchPollDeps {
   /** GET a URL and return its body; rejects on network error or non-2xx. */
@@ -83,29 +86,67 @@ export function parseFeed(xml: string): WatchItem[] {
 const isItem = (v: unknown): v is { id: unknown; text: unknown } =>
   typeof v === "object" && v !== null && "id" in v;
 
-function toItem(v: unknown): WatchItem {
+const TICKET_TEXT_MAX = 200;
+export const ticketText = (v: unknown): string | undefined => {
+  const s = typeof v === "string" ? v.trim() : "";
+  return s && [...s].length <= TICKET_TEXT_MAX ? s : undefined;
+};
+
+/** Undefined = malformed. A null `url` counts as absent: that is how `jq` prints a missing field. */
+export function toTicket(v: unknown): WatchTicket | undefined {
+  if (typeof v !== "object" || v === null) return undefined;
+  const t = v as Record<string, unknown>;
+  const ref = ticketText(t.ref);
+  const title = ticketText(t.title);
+  if (!ref || /[\p{C}\p{Zl}\p{Zp}]/u.test(ref) || !title) return undefined;
+  if (t.url === undefined || t.url === null) return { ref, title };
+  const url = typeof t.url === "string" ? URL.parse(t.url) : null;
+  return url?.protocol === "https:" ? { ref, title, url: url.href } : undefined;
+}
+
+function toWork(v: unknown): WatchWork | undefined {
+  const ticket = toTicket(v);
+  const rawParent = (v as { parent?: unknown } | null)?.parent;
+  if (!ticket || rawParent === undefined || rawParent === null) return ticket;
+  const parent = toTicket(rawParent);
+  return parent && { ...ticket, parent };
+}
+
+/** `badWork` collects the ids whose `work` was dropped; those items still count. */
+function toItem(v: unknown, badWork: string[]): WatchItem {
   if (!isItem(v)) throw new Error("each item must be an object with id and text");
   const id = typeof v.id === "string" || typeof v.id === "number" ? String(v.id) : "";
   if (!id) throw new Error("each item needs a non-empty id");
   const text = typeof v.text === "string" && v.text.trim() ? v.text.trim() : id;
-  return { id, text };
+  const raw = (v as { work?: unknown }).work;
+  if (raw === undefined || raw === null) return { id, text };
+  const work = toWork(raw);
+  if (!work) badWork.push(id);
+  return { id, text, ...(work ? { work } : {}) };
 }
 
-/** The command contract: stdout is JSON lines or one JSON array, each `{id, text}`.
+/** The command contract: stdout is JSON lines or one JSON array, each `{id, text, work?}`.
  * Empty stdout = nothing there. Anything else throws (surfaced as a poll error). */
 export function parseCommandOutput(stdout: string): WatchItem[] {
+  const badWork: string[] = [];
+  const items = parseItems(stdout, badWork);
+  if (badWork.length > 0) console.warn(`bean: a watch command printed a malformed "work" on ${badWork.length} item(s), ignored; first: ${JSON.stringify(badWork[0]!.slice(0, 80))}`);
+  return items;
+}
+
+function parseItems(stdout: string, badWork: string[]): WatchItem[] {
   const trimmed = stdout.trim();
   if (!trimmed) return [];
   if (trimmed.startsWith("[")) {
     let parsed: unknown;
     try { parsed = JSON.parse(trimmed); } catch { throw new Error("output looked like a JSON array but didn't parse"); }
     if (!Array.isArray(parsed)) throw new Error("output must be a JSON array or JSON lines");
-    return parsed.map(toItem);
+    return parsed.map((v) => toItem(v, badWork));
   }
   return trimmed.split(/\r?\n/).filter((l) => l.trim()).map((line, i) => {
     let parsed: unknown;
     try { parsed = JSON.parse(line); } catch { throw new Error(`line ${i + 1} is not JSON: ${line.slice(0, 80)}`); }
-    return toItem(parsed);
+    return toItem(parsed, badWork);
   });
 }
 

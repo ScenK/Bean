@@ -1,7 +1,7 @@
 import { canRunOnce, coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, parseRunOnceRequest, resumeOnProblem, runOnceEndProblem, sproutStanding } from "@bean/core";
 import type {
   CoordinationProblem, GroupHold, GuardRefusal, HeldCronSlot, SignalEntry, SignalRejection, SproutStanding,
-  SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, SproutRunOnceResult, RunOnce, RunOnceOrigin, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
+  SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, SproutRunOnceResult, RunOnce, RunOnceOrigin, BuildStage, Routine, RoutineAsks, RoutineBrief, RoutineSave, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 import { boundStanding } from "./coordination.js";
 
@@ -141,19 +141,23 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
     if (!deps.watch) throw new Error("watch sprouts aren't available");
     return deps.watch;
   };
-  const save = async (saved: Routine, card?: { prior: string | undefined }): Promise<"saved" | "changed"> => {
+  const save = async (saved: RoutineSave, card?: { prior: string | undefined }): Promise<"saved" | "changed"> => {
     // Every caller is the owner (Sprouts panel, Home, desktop drafts): their save approves a
     // chatops admin's draft (#1254).
-    const routine = ownerApproved(saved);
+    const { asks: sent, ...rest } = saved;
+    const approved = ownerApproved(rest);
     const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
     // Turning an ended sprout (off, past its `until`) back on (#980): its end must be later (or
     // cleared), or it would only expire again on the next tick. An ended watch restores through
     // enableWatch, which re-seeds from now (items published while it was off aren't judged) and
     // commits the new end with `enabled` only once that check succeeded — until then it stays ended.
-    const outcome = await lane(routine.name, async (): Promise<"saved" | "changed" | "restore-watch"> => {
+    const outcome = await lane(approved.name, async (): Promise<"saved" | "changed" | "restore-watch"> => {
       const now = new Date();
-      const prior = (await deps.loadRoutines()).find((r) => r.name === routine.name);
+      const prior = (await deps.loadRoutines()).find((r) => r.name === approved.name);
       if (card && (prior === undefined ? undefined : JSON.stringify(prior)) !== card.prior) return "changed";
+      // Not sent = a shell from before `asks`: it must not drop what it doesn't know.
+      const asks: RoutineAsks | null | undefined = sent === undefined ? prior?.asks : sent;
+      const routine: Routine = { ...approved, ...(asks !== undefined && asks !== null ? { asks } : {}) };
       const priorEnded = prior !== undefined && !prior.enabled && hasEnded(prior, now);
       // A later end only comes back with the switch (#983): saved while still off, the next Enable
       // would skip the restore below and a watch would keep its old seen-set.
@@ -180,12 +184,12 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
     });
     // Outside the lane: enableWatch takes it for its own commit.
     if (outcome !== "restore-watch") return outcome;
-    await watch().enableWatch(routine.name, false, routine.until ?? null);
+    await watch().enableWatch(approved.name, false, approved.until ?? null);
     return "saved";
   };
   return {
     list: (): Promise<Routine[]> => deps.loadRoutines(),
-    save: async (saved: Routine): Promise<void> => { await save(saved); },
+    save: async (saved: RoutineSave): Promise<void> => { await save(saved); },
     /** A confirmed chat draft (#1664): saved like `save`, but only while the sprout's saved definition
      * is still `prior` (its JSON; absent = no such sprout), checked in the lane. */
     replace: (routine: Routine, prior: string | undefined): Promise<"saved" | "changed"> => save(routine, { prior }),

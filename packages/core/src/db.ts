@@ -677,9 +677,29 @@ CREATE TABLE IF NOT EXISTS work_files (
   bytes    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS work_files_work ON work_files(work_id);
+-- The legs whose work a handoff still has to carry along (#1780): gone once it arrived or was given up.
+CREATE TABLE IF NOT EXISTS handoff_legs (
+  event_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  PRIMARY KEY (event_id, entry_id)
+);
+CREATE INDEX IF NOT EXISTS handoff_legs_entry ON handoff_legs(entry_id);
 `;
 
 const cache = new Map<string, DatabaseSync>();
+
+/** Runs `fn` in one write transaction: all of it is saved, or nothing when it throws. */
+export function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const out = fn();
+    db.exec("COMMIT");
+    return out;
+  } catch (err) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw err;
+  }
+}
 
 /** Opens (or returns the cached handle for) the bean.db at `file`, creating its schema on
  * first open. A brand-new file also triggers a one-time import of the legacy stores that used
