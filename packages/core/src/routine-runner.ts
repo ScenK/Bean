@@ -20,6 +20,8 @@ import { isDoneEnd, isQuietEnd, stepGroups, stepLanes, stepName } from "./routin
 import { MAX_ANSWERS, answerReceipt, answerStepIndex, answersBlock, isAnswerStep } from "./sprout-answers.js";
 import { stepsHash, type RetrySeed } from "./retry-last.js";
 import type { LegOutlineStep, LegRun } from "./work-store.js";
+import type { HandedIn } from "./work-files.js";
+import { runReport, type RunReport, type StepReport, type WorkReport } from "./work-out.js";
 
 /** The mark on an answer a run handed back once without reaching its step (#1135). */
 const ANSWER_RETURNED = "returned: the run ended before it reached the answer step";
@@ -104,7 +106,7 @@ export interface RoutineRunnerDeps {
    * and `reply`: the whole answer of an agent that said `FAILED:`. */
   delegate: (req: DelegateStepRequest) => Promise<string | DelegateStepResult>;
   /** Runs a command step; resolves with its exit code + output tail, rejects on timeout (the
-   * impl kills the process group). Absent = command steps fail with a clear error. */
+   * impl kills the process group; its rejection may carry `work` and `files`, like the outcome). Absent = command steps fail with a clear error. */
   command?: (req: CommandStepRequest) => Promise<CommandStepOutcome>;
   /** Act-now tool pool for chat steps. Routine runs are pre-authorized: no propose_* tools here.
    * Hosts pass only `fetch_url` — unattended steps read untrusted content, so no reminders,
@@ -181,12 +183,14 @@ export interface StepResult {
 /** `signals`: what the run's completed steps reported, for the scheduler to commit (absent = nothing). */
 /** `members`: whose todos it took, the owner's aside. `chain`: the longest handoff chain
  * among the todos it took. `routes`: what each route step chose in its last round, per
- * todo (`quiet` = that todo ended quiet, `member` = whose it is). Both decide the run's handoffs. */
+ * todo (`quiet` = that todo ended quiet, `member` = whose it is). Both decide the run's handoffs.
+ * `tasks`: how each todo it took ended, quiet ones included; absent = it took none. */
 /** `ending`: the sprout ends with this delivery — `done` (a route reached it, `record.done`) or
  * `expired` (the scheduler's "Nothing by <date>" notice, never recorded). Chat sinks get it as chat
  * context, and "only post when a run needs me" doesn't mute it: it asks the owner something. */
-/** `outline`: a plain run's steps for its work (a task's go out with its status). */
-export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; outline?: LegOutlineStep[]; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; quiet?: true; member?: string }[] }
+/** `outline`: a plain run's steps for its work (a task's go out with its status), and
+ * `report`: what its commands reported about it. */
+export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; outline?: LegOutlineStep[]; report?: RunReport; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; todoId?: string; quiet?: true; member?: string }[]; tasks?: { id: string; ok: boolean; quiet?: true }[] }
 
 /** Ends a done run's delivery (#980): the recommended next step, with the archive grace spelled out. */
 export const DONE_FOOTER = `Want me to keep watching? Otherwise I'll file this away in ${ARCHIVE_GRACE_DAYS === 7 ? "a week" : `${ARCHIVE_GRACE_DAYS} days`}.`;
@@ -271,7 +275,7 @@ function stepLabel(steps: RoutineStep[], i: number): string {
 
 /** What a work keeps of the steps, in the order they ran. */
 const outlineOf = (steps: RoutineStep[], results: StepResult[]): LegOutlineStep[] => results.map((r) => ({
-  who: r.cli ?? r.kind, label: steps[r.index] ? stepName(steps[r.index]!) : `step ${r.index + 1}`, ok: r.ok,
+  who: r.cli ?? r.kind, label: steps[r.index] ? stepName(steps[r.index]!) : `step ${r.index + 1}`, ok: r.ok, step: r.index + 1,
   ...(r.verdict ? { verdict: r.verdict } : {}), ...(r.round ? { round: r.round } : {}),
 }));
 
@@ -492,6 +496,8 @@ interface Ran {
   output: string; said: string; verdict?: string; chose?: string;
   result: StepResult; attempt: StepAttempt;
   signals?: RunSignals;
+  work?: WorkReport;
+  files?: HandedIn;
   session?: { cli: CliName; sessionId: string };
 }
 
@@ -514,6 +520,8 @@ async function runSteps(
   results: StepResult[],
   /** Filled with each step's latest round's signals, by step index, in the order they finished. */
   board: Map<number, RunSignals>,
+  /** The same for what each command reported about its work or handed in, also of steps that failed. */
+  reports: Map<number, StepReport>,
   instructionSuffix: string,
   labelPrefix: string,
   runId: string,
@@ -570,6 +578,8 @@ async function runSteps(
     const writes = writesOf(index);
     const source = { sourceKind: step.kind, ...(step.id ? { stepId: step.id } : {}) };
     let signals: RunSignals | undefined;
+    let work: WorkReport | undefined;
+    let files: HandedIn | undefined;
     let raw: string | undefined; // a declared writer's whole reply, for its attempt: `output` loses SIGNAL lines, or is only a failure's reason
     /** Reads and removes a model step's SIGNAL lines; a `FAILED:` answer still fails the step. */
     const takeSignals = (text: string): string => {
@@ -622,6 +632,7 @@ async function runSteps(
         // Ungated, a non-zero exit is a failed step; gated, it's a FAIL verdict the gate routes.
         if (exitCode !== 0 && !step.gate) ok = false;
         signals = judgeBatch(writes, res.writes ?? [], source);
+        ({ work, files } = res);
       } else {
         const skill = resolveSkill(deps, effective.skill);
         if (skill) skillHash = createHash("sha256").update(skill.body).digest("hex");
@@ -677,7 +688,8 @@ async function runSteps(
     } catch (err) {
       ok = false;
       output = err instanceof Error ? err.message : String(err);
-      const { images, reply } = (err ?? {}) as { images?: unknown; reply?: unknown };
+      const { images, reply, ...reported } = (err ?? {}) as { images?: unknown; reply?: unknown; work?: WorkReport; files?: HandedIn };
+      if (effective.kind === "command") ({ work, files } = reported);
       if (writes.length > 0 && typeof reply === "string") raw = reply;
       if (Array.isArray(images) && images.length) ran = { ...ran, images: images.map(String) };
     }
@@ -703,7 +715,7 @@ async function runSteps(
     const model = ran.model ?? (effective.kind === "delegate" ? effective.model
       : effective.kind === "chat" ? effective.model ?? deps.model : undefined);
     return {
-      index, round, ok, output, said, ...(verdict ? { verdict } : {}), ...(chose ? { chose } : {}), ...(signals ? { signals } : {}),
+      index, round, ok, output, said, ...(verdict ? { verdict } : {}), ...(chose ? { chose } : {}), ...(signals ? { signals } : {}), ...(work ? { work } : {}), ...(files ? { files } : {}),
       // A fresh step's session is never handed on (no later round or step resumes it).
       ...(cli && ran.sessionId && !fresh ? { session: { cli, sessionId: ran.sessionId } } : {}),
       result: {
@@ -747,6 +759,8 @@ async function runSteps(
     deps.recordAttempt?.(r.attempt);
     board.delete(r.index); // only the latest round counts, and only if it completed
     if (r.ok && r.signals) board.set(r.index, r.signals);
+    reports.delete(r.index);
+    if (r.work || r.files) reports.set(r.index, { ok: r.ok, name: name(r.index), work: r.work ?? [], ...(r.files ? { files: r.files } : {}) });
     if (!r.ok) allOk = false;
   };
 
@@ -873,6 +887,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const hash = stepsHash(routine);
   const results: StepResult[] = [];
   const signals: RunSignals = { signals: [], rejected: [] };
+  const plainReports: Parameters<typeof runSteps>[5] = new Map();
   const report = (board: Map<number, RunSignals>): void => {
     for (const b of board.values()) { signals.signals.push(...b.signals); signals.rejected.push(...b.rejected); }
   };
@@ -881,6 +896,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const attention: string[] = [];
   let stoppedAt: number | undefined; // the step the user's Stop landed on
   const todoIds: string[] = [];
+  const tasks: NonNullable<RoutineRunResult["tasks"]> = [];
   const memberOf = new Map<string, string>(); // todo id → the member who queued it
   let chain: HandoffLineage | undefined;
   let done = false; // a pass reached "done": claim nothing more, end the sprout after delivery
@@ -906,14 +922,16 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
       const why = `refused: this sprout ${MEMBER_TODO_REFUSAL}`;
       results.push({ index: 0, kind: routine.steps[0]?.kind ?? "chat", ok: false, output: labelPrefix + why, todo: item.text, todoId: item.id });
       await setStatus(item.id, "failed", why, { runId: id, summary: why });
+      tasks.push({ id: item.id, ok: false });
       worst("failed");
       return;
     }
     const scoped: StepResult[] = []; // prior-outputs chain is per-todo, never cross-todo
     const board = new Map<number, RunSignals>();
+    const reports: Parameters<typeof runSteps>[5] = new Map();
     // Watch todos and parallel todos get their own scratch subdir (see DelegateStepRequest.todoId).
     const outcome = await runSteps(
-      routine, deps, timeoutMs, scoped, board,
+      routine, deps, timeoutMs, scoped, board, reports,
       queuedTaskData(item.text),
       labelPrefix,
       id,
@@ -921,6 +939,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     );
     results.push(...scoped);
     if (!item.createdBy) report(board); // a member's words may steer this run: it sets no signals
+    tasks.push({ id: item.id, ok: outcome.status === "ok", ...(outcome.quiet !== undefined ? { quiet: true as const } : {}) });
     if (outcome.quiet !== undefined) markQuiet(scoped, outcome.quiet, labelPrefix, item.id);
     if (outcome.done) done = true;
     const last = scoped[scoped.length - 1];
@@ -931,7 +950,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     const summary = (outcome.stoppedAt !== undefined ? STOPPED_BY_YOU
       : outcome.attention ? `needs attention: ${outcome.attention}`
       : outcome.quiet !== undefined ? `nothing new: ${outcome.quiet}` : rawOutput);
-    await setStatus(item.id, outcome.status === "ok" ? "done" : "failed", summary.slice(0, SUMMARY_CAP), { runId: id, outline: outlineOf(routine.steps, scoped), summary });
+    await setStatus(item.id, outcome.status === "ok" ? "done" : "failed", summary.slice(0, SUMMARY_CAP), { runId: id, outline: outlineOf(routine.steps, scoped), summary, ...runReport(reports.values()) });
     worst(outcome.status);
     if (outcome.attention) attention.push(`${labelPrefix}${outcome.attention}`);
   };
@@ -998,7 +1017,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     let outcome: PassOutcome;
     const board = new Map<number, RunSignals>();
     try {
-      outcome = await runSteps(routine, deps, timeoutMs, results, board, "", "", id, undefined, given, retry);
+      outcome = await runSteps(routine, deps, timeoutMs, results, board, plainReports, "", "", id, undefined, given, retry);
     } catch (err) {
       await settleAnswers(answers, { status: "failed" }, false);
       throw err;
@@ -1017,13 +1036,13 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     ...(r.chose ? { chose: r.chose } : {}), ok: r.ok, summary: r.summary ?? r.output.slice(0, SUMMARY_CAP),
     ...(r.reusedFrom ? { reusedFrom: r.reusedFrom } : {}),
   }));
-  const outline = routine.todoDriven && deps.todos ? {} : { outline: outlineOf(routine.steps, results) };
+  const outline = routine.todoDriven && deps.todos ? {} : { outline: outlineOf(routine.steps, results), ...runReport(plainReports.values()) };
   if (stoppedAt !== undefined) {
     // A fixed line, not a model digest: nothing to summarize for a run the user cut short.
     const digest = `${STOPPED_BY_YOU} at ${stepLabel(routine.steps, stoppedAt)}`;
     return {
       record: { id, startedAt, finishedAt: now().toISOString(), status: "failed", digest, steps: stepsOf(), stopped: true, stepsHash: hash },
-      digest, results, stopped: true, ...outline, ...(todoIds.length ? { todoIds } : {}),
+      digest, results, stopped: true, ...outline, ...(todoIds.length ? { todoIds, tasks } : {}),
     };
   }
 
@@ -1031,13 +1050,14 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   for (const r of results) if (r.stepId) lastRound.set(`${r.todoId ?? ""}\n${r.stepId}`, r);
   const routes = [...lastRound.values()].flatMap((r) => (r.chose === undefined || r.reusedFrom ? []
     : [{
-      stepId: r.stepId!, route: r.chose, ...(quietResults.has(r) ? { quiet: true as const } : {}),
+      stepId: r.stepId!, route: r.chose, ...(r.todoId !== undefined ? { todoId: r.todoId } : {}), ...(quietResults.has(r) ? { quiet: true as const } : {}),
       ...(r.todoId !== undefined && memberOf.has(r.todoId) ? { member: memberOf.get(r.todoId)! } : {}),
     }]));
   const reported = {
     ...outline,
     ...(signals.signals.length + signals.rejected.length > 0 ? { signals } : {}),
     ...(memberOf.size > 0 ? { members: [...new Set(memberOf.values())] } : {}), ...(chain ? { chain } : {}), ...(routes.length > 0 ? { routes } : {}),
+    ...(tasks.length > 0 ? { tasks } : {}),
   };
   // Every pass went quiet: a fixed line per pass, no model digest, and `record.quiet` keeps sinks off.
   const delivered = results.filter((r) => !quietResults.has(r));

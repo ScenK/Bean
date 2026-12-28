@@ -103,7 +103,7 @@ test("a task queued from chat gets a work with its sprout's project; an answer t
     await deps.queueTodo!("drain", "one");
     await deps.queueTodoDispatch!({ routine: "drain", text: "two", answer: true }, {});
     await deps.queueTodoDispatch!({ routine: "plain", text: "yes", answer: true }, {});
-    const works = listWorks(openDb(dbFile(dir))).items;
+    const works = listWorks(openDb(dbFile(dir)));
     expect(works.map((w) => [w.title, w.project]).sort()).toEqual([["one", "Bean"], ["two", "Bean"]]);
   } finally {
     closeDb(dbFile(dir));

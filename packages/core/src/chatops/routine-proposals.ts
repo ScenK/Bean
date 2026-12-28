@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import type { ProposedRoutine } from "../converse.js";
 import { parseCron } from "../cron.js";
 import { DEFAULT_PERSONA } from "../persona.js";
-import { coordinationOf, describeCoordinationErrors } from "../coordination-types.js";
+import { ASK_LABELS, asksOf, coordinationOf, describeCoordinationErrors } from "../coordination-types.js";
 import { isArchived, isCoordinated, memberTodoEligible, ownerApproved, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
 import { clock, weekdaysLabel } from "../schedule-words.js";
 import { pauseLabel } from "../sprout-switch.js";
@@ -131,6 +131,12 @@ export interface SinkCardContext {
 /** A draft that moves an after-another-sprout sprout onto its own schedule or watch. */
 const CONVERTS_TRIGGER = "No longer starts after another sprout";
 
+/** What the draft's successful run asks for, when it says. */
+const askLines = (r: Routine): string[] => {
+  const { asks } = asksOf(r);
+  return asks ? [`When a run succeeds: ${ASK_LABELS[asks.for]}`] : [];
+};
+
 /** What a draft keeps from the sprout it replaces, for the owner's own desktop card. */
 function coordinationLines(r: Routine): string[] {
   const { writes, requires, then } = coordinationOf(r);
@@ -256,6 +262,7 @@ export function routineCardInput(
   const warnings = [
     ...scheduleWarnings(r), ...(p.proposal.convertsTrigger ? [CONVERTS_TRIGGER] : []),
     ...(isCoordinated({ ...r, triggered: undefined }) ? ["Keeps its group, signals, guards and handoffs — see them in its Sprouts file."] : []),
+    ...askLines(r),
   ];
   const stops = stopsLabel(r);
   // The comparison can hold instructions and signal names: only the owner's own DM shows it.
@@ -327,6 +334,7 @@ export function routineDraftCard(
       ...(r.webSearch ? ["Searches the public web"] : []),
       ...(proposal.convertsTrigger ? [CONVERTS_TRIGGER] : []),
       ...coordinationLines(r),
+      ...askLines(r),
     ],
     tellYou: describeSinks(r, [], undefined, home, ctx),
     stops: stops ?? RUNS_UNTIL_OFF,

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { closeDb, openDb } from "../src/db.js";
 import {
-  addQuestion, addVerdict, bindWork, getWork, listWorks, openLeg, settleLeg, settleQuestion, startLeg, WORK_PAGE,
+  addQuestion, addVerdict, bindWork, getWork, listWorks, openLeg, settleLeg, settleQuestion, startLeg,
   type LegAsk, type LegPayload, type SettledLegStatus,
 } from "../src/work-store.js";
 
@@ -267,7 +267,7 @@ describe("refs", () => {
 
 describe("the 48-hour stall", () => {
   const stateAt = (id: string, hours: number) => {
-    const listed = listWorks(db, {}, undefined, at(hours)).items.find((w) => w.id === id)!;
+    const listed = listWorks(db, at(hours)).find((w) => w.id === id)!;
     expect(getWork(db, id, at(hours))!.work).toEqual(listed);
     return listed.ask ?? listed.state;
   };
@@ -281,8 +281,8 @@ describe("the 48-hour stall", () => {
       expect(stateAt(id, 47)).toBe("moving");
       expect(stateAt(id, 49)).toBe("stuck");
     }
-    expect(listWorks(db, { state: "waiting" }, undefined, at(49)).total).toBe(2);
-    expect(listWorks(db, { state: "moving" }, undefined, at(49)).total).toBe(0);
+    expect(listWorks(db, at(49)).filter((w) => w.state === "waiting").length).toBe(2);
+    expect(listWorks(db, at(49)).filter((w) => w.state === "moving").length).toBe(0);
   });
   it("waits while a leg is queued or a child is moving", () => {
     const child = bindWork(db, { ref: "r#2", title: "Child", parent: { ref: "r#1", title: "Epic" } }, now);
@@ -295,18 +295,6 @@ describe("the 48-hour stall", () => {
   });
 });
 
-it("pages without skipping or repeating while works close", () => {
-  const same = () => new Date(T0);
-  const ids = Array.from({ length: WORK_PAGE + 20 }, (_, i) => bindWork(db, { title: `${i}`, project: i % 2 ? "P" : "Q" }, same).id);
-  const first = listWorks(db, {}, undefined, at(1));
-  expect(first).toMatchObject({ total: ids.length });
-  addVerdict(db, first.items[0]!.id, { action: "dismissed" }, now);
-  const second = listWorks(db, {}, first.next, at(1));
-  expect(second.next).toBeUndefined();
-  expect([...first.items, ...second.items].map((w) => w.id).sort()).toEqual([...ids].sort());
-  expect(listWorks(db, { project: "P" }, undefined, at(1)).total).toBe(ids.length / 2);
-});
-
 it("adds the tables to an existing bean.db and changes nothing else in it", () => {
   const schema = (d: DatabaseSync) => d.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'work%' AND tbl_name NOT LIKE 'work%' ORDER BY name").all();
   db.prepare("INSERT INTO todos (id, routine, text, status, created_at, ord) VALUES ('t', 'a', 'x', 'pending', 'now', 1)").run();
@@ -315,6 +303,66 @@ it("adds the tables to an existing bean.db and changes nothing else in it", () =
   closeDb(file);
   db = openDb(file);
   expect([schema(db), db.prepare("SELECT * FROM todos").all()]).toEqual(before);
-  expect(listWorks(db).items).toEqual([]);
+  expect(listWorks(db)).toEqual([]);
   expect(db.prepare("SELECT * FROM work_files").all()).toEqual([]);
+});
+
+describe("a series of reports (#1781)", () => {
+  const issue = (over: { status?: SettledLegStatus; routine?: string; runId?: string; work?: string } = {}) => {
+    const work = over.work ?? make();
+    const leg = openLeg(db, work, { routine: over.routine ?? "news", status: "running", asks: "read", series: true, runId: over.runId ?? `r${clock}` }, now);
+    if (over.status) settle(leg, over.status);
+    return { work, leg };
+  };
+
+  it("a newer issue closes the unread older one as replaced; a failed or quiet one replaces nothing", () => {
+    const first = issue({ status: "ok" }).work;
+    expect(state(issue({ status: "failed" }).work)).toBe("waiting:stuck");
+    issue({ status: "quiet" });
+    expect(state(first)).toBe("waiting:read");
+    const next = issue({ status: "ok" }).work;
+    expect([state(first), state(next)]).toEqual(["closed:replaced", "waiting:read"]);
+  });
+
+  it("goes by the order they were added, not the order they ended", () => {
+    const [slow, fast] = [issue(), issue()];
+    settle(fast.leg);
+    settle(slow.leg);
+    expect([state(slow.work), state(fast.work)]).toEqual(["closed:replaced", "waiting:read"]);
+  });
+
+  it("leaves other sprouts, works still going, answers to a send-back and the same run's other works alone", () => {
+    const other = issue({ status: "ok", routine: "else" }).work;
+    const shared = issue({ status: "ok" }).work;
+    run(shared, "review", "read");
+    const going = issue({ status: "ok" }).work;
+    const live = open(going, "dev");
+    const back = make();
+    run(back, "news", "read");
+    addVerdict(db, back, { action: "sent-back" }, now);
+    issue({ status: "ok", work: back });
+    const [a, b] = [issue({ status: "ok", runId: "one" }).work, issue({ status: "ok", runId: "one" }).work];
+    expect([other, shared, a, b].map(state)).toEqual(Array(4).fill("waiting:read"));
+    expect(state(back)).toBe("waiting:accept"); // what was sent back is accepted, not just read
+    expect(state(going)).toBe("moving");
+    settle(live, "failed");
+    expect(state(going)).toBe("waiting:stuck");
+  });
+
+  it("closes as replaced also when another sprout's leg on that work just closes, on either side of it", () => {
+    const [before, after] = [make(), make()];
+    const dev = open(before, "dev");
+    issue({ status: "ok", work: before });
+    settle(dev);
+    issue({ status: "ok", work: after });
+    run(after, "dev");
+    issue({ status: "ok" });
+    expect([state(before), state(after)]).toEqual(["closed:replaced", "closed:replaced"]);
+  });
+
+  it("without `series`, every report waits", () => {
+    const works = [make(), make()];
+    for (const w of works) run(w, "news", "read");
+    expect(works.map(state)).toEqual(["waiting:read", "waiting:read"]);
+  });
 });

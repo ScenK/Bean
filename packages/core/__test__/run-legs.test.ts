@@ -9,7 +9,7 @@ import { createRoutineHost, type RoutineHostDeps } from "../src/routine-host.js"
 import { loadRoutineStates, saveRoutine, type Routine } from "../src/routine-store.js";
 import { createRoutineWiring } from "../src/routine-wiring.js";
 import { addTodo, claimTodo, getTodo, recoverInterruptedTodos, retryTodo } from "../src/todo-store.js";
-import { addVerdict, getWork, listWorks, openRunLeg, settleRunLeg, type WorkEntry, type WorkLeg } from "../src/work-store.js";
+import { addVerdict, getWork, listWorks, openRunLegs, settleRunLegs, type WorkEntry, type WorkLeg } from "../src/work-store.js";
 
 let dir: string;
 let file: string;
@@ -34,7 +34,7 @@ const host = (commandStep: RoutineHostDeps["commandStep"], over: Partial<Routine
 const says = (output: string, exitCode = 0) => host(async () => ({ exitCode, output }));
 let ok: ReturnType<typeof host>, quiet: typeof ok, failing: typeof ok;
 beforeEach(() => { ok = says("ROUTE: ok"); quiet = says("ROUTE: none"); failing = says("boom", 1); });
-const works = () => listWorks(db).items.map((w) => ({ ...w, legs: getWork(db, w.id)!.entries.filter((e: WorkEntry): e is WorkLeg => e.kind === "leg") }));
+const works = () => listWorks(db).map((w) => ({ ...w, legs: getWork(db, w.id)!.entries.filter((e: WorkEntry): e is WorkLeg => e.kind === "leg") }));
 const summary = () => works().map((w) => [w.state, w.ask ?? w.closeReason, w.legs.map((l) => l.status)]);
 /** A command step that waits, and the way to end it. */
 const hanging = () => {
@@ -76,7 +76,7 @@ describe("a plain run", () => {
   it.each(["quiet", "ok"] as const)("five failures are one open work, and the next %s run closes it", async (last) => {
     for (let i = 0; i < 5; i++) await failing.runOneRoutine(routed);
     expect(summary()).toEqual([["waiting", "stuck", Array(5).fill("failed")]]);
-    db.prepare("UPDATE works SET title = 'old'").run();
+    db.prepare("UPDATE works SET title = 'p · an older day'").run();
     await (last === "ok" ? ok : quiet).runOneRoutine(routed);
     expect(summary()).toEqual([["closed", "auto", [...Array(5).fill("failed"), last]]]);
     expect(works()[0]!.title).toMatch(/^p · /);
@@ -105,12 +105,12 @@ describe("a plain run", () => {
   it("a quiet run after a send-back asks to be accepted, not closed", () => {
     let clock = Date.parse("2026-12-27T12:00:00.000Z");
     const now = () => new Date((clock += 1000));
-    const start = () => openRunLeg(db, { routine: "p", runId: "r" }, now);
-    settleRunLeg(db, start(), "failed", {}, now);
+    const start = () => openRunLegs(db, { routine: "p", runId: "r" }, now)[0]!;
+    settleRunLegs(db, [start()], "failed", {}, now);
     const running = start();
     addVerdict(db, works()[0]!.id, { action: "sent-back", to: "dev" }, now);
-    settleRunLeg(db, running, "failed", {}, now);
-    settleRunLeg(db, start(), "quiet", {}, now);
+    settleRunLegs(db, [running], "failed", {}, now);
+    settleRunLegs(db, [start()], "quiet", {}, now);
     expect(summary()).toEqual([["waiting", "accept", ["failed", "failed", "quiet"]]]);
   });
 });
@@ -182,7 +182,7 @@ describe("recovery", () => {
     expect([legsOf(done.id), legsOf(cut.id), legsOf()]).toEqual([["ok"], ["interrupted"], ["interrupted"]]);
 
     await retryTodo(file, cut.id);
-    const newer = openRunLeg(db, { routine: "p", runId: "newer" });
+    const [newer] = openRunLegs(db, { routine: "p", runId: "newer" });
     task.finish("late");
     run.finish("late");
     await Promise.all([drain, single]);
@@ -220,5 +220,31 @@ describe("recovery", () => {
     expect(summary()).toEqual([["closed", "auto", ["ok"]], ["closed", "auto", ["ok"]]]);
     expect(w.host.liveRunIds()).toEqual([]);
     expect(Object.keys(await loadRoutineStates(routineStateFile(dir))).sort()).toEqual(["p", "q"]);
+  });
+});
+
+describe("what a sprout asks for (#1781)", () => {
+  it("a leg keeps what its run was admitted with", async () => {
+    const h = hanging();
+    const routine = plain({ asks: { for: "accept", sendTo: "q" } });
+    const run = host(h.step).runOneRoutine(routine);
+    await vi.waitFor(() => expect(h.started).toHaveBeenCalled());
+    routine.asks = { for: "close" }; // edited while it runs
+    h.finish("done");
+    await run;
+    expect(works()).toMatchObject([{ state: "waiting", ask: "accept", legs: [{ payload: { asks: "accept" } }] }]);
+    expect(works()[0]!.legs[0]!.payload).not.toHaveProperty("sendTo");
+  });
+
+  it("a queued task takes it when its run starts, not when it was queued", async () => {
+    await addTodo(file, "q", "Fix it");
+    expect(works()[0]!.legs[0]!.payload).not.toHaveProperty("asks");
+    await ok.runOneRoutine({ ...queue, asks: { for: "read", series: true } });
+    expect(works()).toMatchObject([{ state: "waiting", ask: "read", legs: [{ payload: { asks: "read", series: true } }] }]);
+  });
+
+  it("a malformed value counts as nothing declared", async () => {
+    await ok.runOneRoutine(plain({ asks: { for: "maybe" } } as unknown as Partial<Routine>));
+    expect(summary()).toEqual([["closed", "auto", ["ok"]]]);
   });
 });

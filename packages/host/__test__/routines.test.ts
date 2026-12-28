@@ -248,3 +248,21 @@ test("force reaches the scheduler only as true, and a save settles the held slot
   await h.save(off);
   expect(settleHeld).toHaveBeenCalledExactlyOnceWith(off);
 });
+
+test("a save without `asks` (an older shell) keeps the stored one; null clears it (#1781)", async () => {
+  let stored: Routine = { ...routine, asks: { for: "accept", sendTo: "dev" } };
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [stored], saveRoutine: async (r) => { stored = r; }, deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({}), isRunning: () => false, runningCount: () => 0, runNow: async () => ({ started: true }),
+  });
+  await h.save({ ...routine, cron: "0 7 * * *" });
+  expect(stored).toEqual({ ...routine, cron: "0 7 * * *", asks: { for: "accept", sendTo: "dev" } });
+  await h.save({ ...routine, asks: { for: "read" } });
+  expect(stored.asks).toEqual({ for: "read" });
+  for (const asks of [false, ""]) { // malformed reaches the save's own check, never dropped here
+    await h.save({ ...routine, asks } as unknown as Routine);
+    expect(stored.asks).toBe(asks);
+  }
+  await h.save({ ...routine, asks: null });
+  expect(stored).toEqual(routine);
+});

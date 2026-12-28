@@ -6,7 +6,7 @@ import { judgeBatch, type RunSignals, type BoardReport } from "./signal-writes.j
 import { appendRunRecord, hasEnded, isArchived, isExpired, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunOnce, RunOnceOrigin, RunRecord, RunStatus } from "./routine-store.js";
 import { canRunOnce, type RunOnceSkip, type RunOnceSkipReason } from "./sprout-switch.js";
-import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, longestChain, newHandoffs, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
+import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, keptHandoffs, longestChain, lostHandoffs, newHandoffs, NOTHING_QUEUED_REASON, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { evaluateGuards, groupHoldOf, groupPausedText, guardsText } from "./standing.js";
 import { takesAnswers } from "./sprout-answers.js";
 import { DONE_FOOTER, type RoutineRunResult } from "./routine-runner.js";
@@ -16,6 +16,7 @@ import type { StepAttempt } from "./step-attempts.js";
 import { watchDigest, watchSourceKey } from "./watch.js";
 import type { WatchItem } from "./watch.js";
 import { inWatchWindow } from "./watch-window.js";
+import type { MissedHandoff } from "./work-store.js";
 
 /** The seen-set for watch routines (bean.db in the app; a Map in tests). */
 export interface WatchSeenDeps {
@@ -51,6 +52,8 @@ export interface HandoffDeps {
   /** Queues the handoff's task on its target and settles it, at once. */
   queue: (e: HandoffRow, now: Date) => EnqueueResult | Promise<EnqueueResult>;
   settle: (ids: string[], status: "held" | "delivered" | "deduped" | "refused" | "failed", reason: string | undefined, now: Date) => void;
+  /** These starts only woke a queue: they carry no work any further. */
+  end: (ids: string[], now: Date) => void;
 }
 
 /** Its guards or its group's pause refused it. `text` names the signals or the group, so it's for the owner only; the `reason` beside it doesn't. */
@@ -66,8 +69,9 @@ export interface RoutineSchedulerDeps {
   saveStates: (states: Record<string, RoutineState>) => Promise<void>;
   /** `todo` set = a maxParallel worker's run of that one (already claimed) todo. `signal` =
    * the run's Stop (`stopRuns`). `claim` = how a draining run claims each todo (admitted in the
-   * sprout's lane); absent = the host claims directly. `retry` = start from a failed run's reused steps (#1499). */
-  runRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed) => Promise<RoutineRunResult>;
+   * sprout's lane); absent = the host claims directly. `retry` = start from a failed run's reused steps (#1499).
+   * `handoffs` = the outbox ids this run stands for, whose works it goes on with (#1780). */
+  runRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[], works?: readonly string[]) => Promise<RoutineRunResult>;
   /** `brief` = the trigger asked for the run's brief: resolve with the chat sinks' body even when
    * the sprout has no chat sink. `origin` = the chat conversation that started this run, which
    * gets the result itself (#920). */
@@ -95,6 +99,8 @@ export interface RoutineSchedulerDeps {
   commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals, handoffs?: NewHandoff[]) => boolean;
   /** Absent = nothing is handed off. */
   handoffs?: HandoffDeps;
+  /** A run's handoffs are decided (#1780): its works stop waiting for them, and say what was `missed`. Needs no lease. */
+  decideHandoffs?: (runId: string, missed: MissedHandoff[]) => void;
   /** Every signal now, for the `requires` guards. Absent = guards aren't checked. */
   signals?: () => SignalEntry[];
   /** The groups' pauses as they read at `now` (`listGroupHolds`). Absent = no group is ever paused. */
@@ -179,8 +185,9 @@ export interface RunOrigin { transport: "discord" | "teams"; channel?: string }
 
 /** A triggered run's asks: `brief` = each outcome carries its run's brief; `origin` = where the
  * result goes back to, so a chat sink resolving there is skipped (#920). `lineage` = the handoff that
- * started it. */
-export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySeed; lineage?: HandoffLineage }
+ * started it; `handoffs` = that one and every other the run stands for. `works` = the works a retried run
+ * goes on with (#1785). */
+export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySeed; lineage?: HandoffLineage; handoffs?: readonly string[]; works?: readonly string[] }
 
 /** One admitted run. `id` = its RunRecord id (absent when it threw before a record existed).
  * `brief` = the chat sinks' body for this run alone, capped at RUN_BRIEF_MAX — only when the
@@ -232,6 +239,9 @@ function withProblems(result: RoutineRunResult, problems: string[]): RoutineRunR
 /** On a run whose signals or handoffs weren't saved. Names no sprout or signal: chats may be shared. */
 export const LOST_NO_LEASE = "what this run reports or hands on to other sprouts wasn't passed along: this Bean wasn't running sprouts by itself at the time. Run it again once it is.";
 export const LOST_SAVE_FAILED = "not everything this run reports or hands on to other sprouts was passed along: it couldn't be saved. Run it again.";
+/** The same, on the work that wasn't handed on. */
+const WORK_NO_LEASE = "this Bean wasn't running sprouts by itself at the time";
+const WORK_SAVE_FAILED = "it couldn't be saved";
 
 /** One live run's id, also its status bubble's: the sprout, plus its todo when it runs just one. */
 export const routineRunId = (routine: string, todoId?: string): string => (todoId === undefined ? `routine:${routine}` : `routine:${routine}:${todoId}`);
@@ -546,6 +556,14 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       unbuilt = true;
     }
     const saved = commitSignals(routine.name, result.record.id, result.signals, handoffs);
+    if (result.record.id !== undefined) {
+      const lost = saved === "no-lease" ? WORK_NO_LEASE : unbuilt || saved === "failed" ? WORK_SAVE_FAILED : undefined;
+      try {
+        deps.decideHandoffs?.(result.record.id, [...keptHandoffs(routine, result), ...(lost ? lostHandoffs(edges, result, lost) : [])]);
+      } catch (err) {
+        console.error(`bean: routine "${routine.name}" couldn't settle the handoffs of its works`, err);
+      }
+    }
     // Only refused writes: running it again would pass nothing along either.
     if (edges.length === 0 && !result.signals?.signals.length) return result;
     if (saved === "no-lease") return withProblems(result, [LOST_NO_LEASE]);
@@ -599,7 +617,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     try {
       await stamp(routine.name);
       const ran = await checkSinks(routine, await named(routine.name, ctl, undefined, () =>
-        deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry)));
+        deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry, opts.handoffs, ...(opts.works ? [opts.works] : []))));
       stoppedRun = ran.stopped === true;
       const result = await commitRun(routine, ran, opts.lineage);
       run = outcomeOf(result);
@@ -1215,13 +1233,13 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       if (outbox.claim(e.id, now()) !== "claimed") continue;
       const { id, correlationId, hopCount } = e;
       const event = e;
-      let out: { ran: Promise<FillResult> } | { status: "held" | "refused"; reason: string };
+      let out: { ran: Promise<FillResult>; wakes: boolean } | { status: "held" | "refused"; reason: string };
       try {
         out = await withSprout(target, async () => {
           const v = await judgeHandoff(event, await deps.loadRoutines());
           if (!("go" in v)) return v;
           checking.delete(target); // an in-flight tick's due decision for it is now stale
-          return { ran: fill(v.go, { lineage: { correlationId, hopCount } }) }; // no await since judgeHandoff's last checks
+          return { ran: fill(v.go, { lineage: { correlationId, hopCount }, handoffs: [id, ...open.map((o) => o.id)] }), wakes: v.go.todoDriven === true }; // no await since judgeHandoff's last checks
         });
       } catch (err) {
         console.error(`bean: handoff to "${target}" couldn't start it`, err);
@@ -1233,6 +1251,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         void out.ran.catch((err: unknown) => console.error(`bean: routine "${target}" run failed`, err));
         outbox.settle([id], "delivered", undefined, now());
         outbox.settle(rest, "deduped", "another handoff started it at the same time", now());
+        if (out.wakes) outbox.end([id, ...rest], now());
         return;
       }
       if (out.status === "held") return outbox.settle([id, ...rest], "held", out.reason, now());
@@ -1290,7 +1309,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       return stopped || !mayFire() ? held(NOT_RUNNING_REASON) : { go: target };
     }
     if (handoffHash(edge, target) !== e.definitionHash) return stale;
-    if (target.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(target.name))) return refused("nothing queued");
+    if (target.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(target.name))) return refused(NOTHING_QUEUED_REASON);
     const pausedUntil = target.cron !== undefined ? (await deps.loadStates())[target.name]?.pausedUntil : undefined;
     // Nothing below awaits: the caller takes the slot right after.
     if (stopped || !mayFire()) return held(NOT_RUNNING_REASON);
@@ -1433,7 +1452,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Admits a run now (refused only when every slot is taken) and resolves on admission; `done` is
    * the runs' end. Nested in an object so the lane never awaits it. `force` = past its guards, once
    * ("Run anyway"); it bypasses nothing else. */
-  async function startRunNow(name: string, opts: { brief?: boolean } = {}, force = false): Promise<SchedulerAdmission> {
+  async function startRunNow(name: string, opts: Pick<RunOpts, "brief" | "works"> = {}, force = false): Promise<SchedulerAdmission> {
     const admitted = await withSprout(name, async () => {
       const routine = await find(name);
       if (!routine) return { reason: noSuch(name) };

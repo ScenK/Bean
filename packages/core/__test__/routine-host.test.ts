@@ -86,7 +86,7 @@ describe("createRoutineHost", () => {
     expect(res.digest).toBe("delegate output");
     expect(res.record.digest).toBe("delegate output");
     expect(h.status).toEqual([
-      { type: "start", id: "routine:r", name: "r", routine: "r", detail: "", steps: ["check the build please"], startedAt: expect.any(Number) },
+      { type: "start", id: "routine:r", runId: expect.any(String), name: "r", routine: "r", detail: "", steps: ["check the build please"], startedAt: expect.any(Number) },
       { type: "step", id: "routine:r", step: 0, line: "check the build please" },
       { type: "finish", id: "routine:r", state: "done", line: "Done · 1 step", startedAt: res.record.startedAt },
     ]);
