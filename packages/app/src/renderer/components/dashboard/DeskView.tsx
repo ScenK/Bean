@@ -298,7 +298,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
         <p class="bean-desk-sub">
           {away ? <span>{away}{time}</span>
             : error ? <span>{desk.data ? `Couldn't refresh.${time}` : error} <button type="button" class="bean-desk-link" onClick={() => void desk.refresh()}>Retry</button></span>
-            : data && elsewhere > 0 ? <span>{fresh > 0 ? `${fresh} new · ` : ""}{elsewhere} in other projects. <button type="button" class="bean-desk-link" onClick={showAll}>Show all</button></span>
+            : data && elsewhere > 0 ? <span><span class="bean-desk-elsewhere">{fresh > 0 ? `${fresh} new · ` : ""}{elsewhere} in other projects.</span> <button type="button" class="bean-desk-link" onClick={showAll}>Show all</button></span>
             : fresh > 0 ? <span>{undrawnText(fresh)}</span>
             : data && desk.firstVisit ? <span>{trackedText(data.waiting.trackedSince, now)}</span> : null}
         </p>
