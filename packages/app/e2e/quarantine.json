@@ -10,5 +10,11 @@
     "file": "agent-chip-model.e2e.ts",
     "issue": 1474,
     "since": "2026-12-16"
+  },
+  {
+    "title": "routines: build a parallel group from the keyboard, save, alongside intact",
+    "file": "routine-gates.e2e.ts",
+    "issue": 1826,
+    "since": "2026-12-28"
   }
 ]
