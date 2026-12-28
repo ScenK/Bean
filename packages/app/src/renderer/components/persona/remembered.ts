@@ -1,14 +1,12 @@
 import type { Memory } from "@bean/core";
-import { localDate } from "./runs.js";
+import { localDate } from "../../shared/local-date.js";
 
-/** How many local days back the Remembered section reaches; everything older is in Persona. */
+/** How many local days back Recent reaches; everything older is in the full list. */
 export const REMEMBERED_DAYS = 7;
 
-/** One local day of saved memories — the Dashboard's Remembered entry (#860). */
+/** One local day of saved memories (#860). */
 export interface RememberedDay {
-  /** `remembered:${date}` — a selection key that can't collide with a run bucket's `${date}|…`. */
-  key: string;
-  /** Local `YYYY-MM-DD`, like `RunBucket.date`. */
+  /** Local `YYYY-MM-DD`. */
   date: string;
   /** Newest first. */
   rows: Memory[];
@@ -30,5 +28,5 @@ export function rememberedDays(memories: Memory[], ownerIds: string[], now: Date
     if (date < from) continue;
     byDate.set(date, [...(byDate.get(date) ?? []), m]);
   }
-  return [...byDate].map(([date, rows]) => ({ key: `remembered:${date}`, date, rows }));
+  return [...byDate].map(([date, rows]) => ({ date, rows }));
 }

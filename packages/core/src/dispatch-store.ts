@@ -12,6 +12,7 @@ import { quoteFence } from "./prompt.js";
 import type { RunOrigin, RunOpts, TriggerResult } from "./routine-scheduler.js";
 import type { RunStatus } from "./routine-store.js";
 import { sproutFinishText, type SproutOrigin, type SproutTrigger } from "./sprout-trigger.js";
+import { deriveState, entriesOf } from "./work-store.js";
 
 export type DispatchSurface = "desktop" | "discord" | "teams";
 export type DispatchStatus = RunStatus | "interrupted";
@@ -127,6 +128,27 @@ export function conversationDispatches(file: string, surface: DispatchSurface, c
 /** A desktop chat thread's dispatches — what its restored sprout cards look up (#921). */
 export function threadDispatches(file: string, thread: string): Dispatch[] {
   return conversationDispatches(file, "desktop", thread);
+}
+
+/** Where a chat's card opens what its task or its runs did (#1795): the one work, else the run that asked something or the last one.
+ * A question counts too: one on a follow-up has no leg there. `asks` = a work waits on something they asked. Absent = no run to open. */
+export function openOfDispatch(
+  file: string, { todoId, runIds }: Pick<Dispatch, "todoId" | "runIds">,
+): { open: { work: string } | { run: { runId: string } }; asks: boolean } | undefined {
+  const db = openDb(file);
+  const entries = db.prepare(`SELECT work_id, run_id FROM work_entries WHERE kind IN ('leg', 'question')
+    AND ${todoId !== undefined ? "todo_id = ?" : "run_id IN (SELECT value FROM json_each(?))"} ORDER BY rowid`)
+    .all(todoId ?? JSON.stringify(runIds)) as { work_id: string; run_id: string | null }[];
+  const works = [...new Set(entries.map((e) => e.work_id))];
+  const asking = works.flatMap((id) => {
+    if ((db.prepare("SELECT state FROM works WHERE id = ?").get(id) as { state: string }).state !== "waiting") return [];
+    const all = entriesOf(db, id);
+    const by = all.find((e) => e.id === deriveState(all).entryId);
+    return by && (todoId !== undefined ? by.todoId === todoId : by.runId !== undefined && runIds.includes(by.runId)) ? [by] : [];
+  });
+  const runId = asking.at(-1)?.runId ?? entries.at(-1)?.run_id ?? runIds.at(-1);
+  if (works.length === 1) return { open: { work: works[0]! }, asks: asking.length > 0 };
+  return runId ? { open: { run: { runId } }, asks: asking.length > 0 } : undefined;
 }
 
 /** The origin has the result (a restored desktop chat read it): no sweep hands it off again. */

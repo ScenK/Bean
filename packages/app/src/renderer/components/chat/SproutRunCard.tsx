@@ -1,7 +1,8 @@
 import type { SproutRunPlan } from "@bean/core";
 import type { CardRecordState } from "@bean/core/card-record";
 import { runAnywayLabel } from "@bean/core/sprout-trigger";
-import { cardHead, cardStatus, outcomeStatus } from "./CardBubble.js";
+import type { DashboardTarget } from "../../../channels.js";
+import { cardHead, cardStatus, openRow, outcomeStatus } from "./CardBubble.js";
 
 /** "Run the X sprout" confirm card (modeled on TodoCard): what a tap does and where results go;
  * once tapped, one header line with the outcome in place. */
@@ -10,6 +11,7 @@ export function SproutRunCard({
   state,
   result,
   outcome,
+  open,
   canForce,
   onTrigger,
   onDismiss,
@@ -19,6 +21,8 @@ export function SproutRunCard({
   result?: string;
   /** How a `done` card ended (`sproutOutcome`). */
   outcome?: CardRecordState;
+  /** With `done`: what it did, in the Dashboard. */
+  open?: DashboardTarget;
   /** This core takes a run past a hold (`chatBoardConfirm` supported). */
   canForce: boolean;
   onTrigger: () => void;
@@ -49,6 +53,7 @@ export function SproutRunCard({
         </>
       ) : state === "scheduled" ? <div class="bean-delegate-ask">{result}</div>
         : ended?.detail ? <div class="bean-delegate-ask">{ended.detail}</div> : null}
+      {ended ? openRow(open) : null}
     </div>
   );
 }

@@ -24,8 +24,12 @@ export const WORK_ENTRIES = 200;
 export const WORK_ENTRIES_BYTES = 8 * 1024 * 1024;
 const RECENT_MS = 24 * 3_600_000;
 
+/** A run by its record's id, or as the history has it. */
+export type RunKey = { runId: string } | { routine: string; startedAt: string };
 export interface WorkListFilter {
-  section: "waiting" | "moving" | "recent" | "library";
+  /** `run` = every work the run `run` names had a leg on or asked something on, whatever its state. */
+  section: "waiting" | "moving" | "recent" | "library" | "run";
+  run?: RunKey;
   project?: string;
   /** Searches titles, refs and summaries. */
   q?: string;
@@ -61,8 +65,8 @@ export interface WorkRow {
   openChildren: { id: string; ref?: string; title: string }[];
   /** `step` counts from 1; `who` = the CLI of that step, else its kind. */
   running?: { who: string; step: number; steps: number; startedAt: string };
-  /** `off` = its sprout is turned off, and `text` is a whole sentence. */
-  hold?: { text: string; canForce: boolean; off?: true };
+  /** `off` = its sprout is turned off, and `text` is a whole sentence. `signal` = the one it waits on (absent also from an older core). */
+  hold?: { text: string; canForce: boolean; off?: true; signal?: string };
   /** Its newest image. */
   thumb?: { fileId: string; bytes: number };
   /** It has a video. */
@@ -179,7 +183,7 @@ function stuckText({ status, routine, payload: { outline = [], problem, summary 
 function queueHold(r: Routine, f: WorkFacts, now: Date): WorkRow["hold"] {
   if (!r.enabled) return { text: `${r.name} is turned off, so this won't start.`, canForce: false, off: true };
   const hold = runHold(r, f.signals, f.groups, now);
-  return hold && { text: hold.text, canForce: hold.canForce };
+  return hold && { text: hold.text, canForce: hold.canForce, ...(hold.signal !== undefined ? { signal: hold.signal } : {}) };
 }
 
 function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined, elsewhere: boolean): string | undefined {
@@ -243,8 +247,10 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const step = at && f.routines.find((r) => r.name === run!.routine)?.steps[at.step];
   const queued = live.findLast((l) => l.status === "queued");
   const target = queued && f.routines.find((r) => r.name === queued.routine);
+  const next = w.onHold && f.routines.find((r) => r.name === w.onHold!.target);
+  const nextSignal = next && queueHold(next, f, now)?.signal;
   const held = target && !run ? queueHold(target, f, now)
-    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false } : undefined;
+    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false, ...(nextSignal !== undefined ? { signal: nextSignal } : {}) } : undefined;
   // The verdict's own leg first: that is what was accepted or read.
   const answered = entries.findLast((e) => e.kind === "verdict")?.payload.answers;
   const about = asking ?? (w.state === "closed" ? entries.find((e) => e.id === answered) : undefined);
@@ -309,7 +315,7 @@ function compare(a: Key, b: Key): number {
  * starts where the last one ended. */
 function orderOf(db: DatabaseSync, { section, sort }: WorkListFilter): { name: string; down: boolean; key: (w: WorkView) => Key } {
   if (section === "waiting") return { name: "ask", down: false, key: (w) => [ASK_ORDER[w.ask!], w.createdAt, w.id] };
-  if (section === "moving") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
+  if (section === "moving" || section === "run") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
   if (sort !== "bytes") return { name: "closed", down: true, key: (w) => [w.closedAt ?? "", w.id] };
   const sizes = new Map((db.prepare("SELECT work_id, SUM(bytes) AS n FROM work_files GROUP BY work_id").all() as { work_id: string; n: number }[]).map((r) => [r.work_id, r.n]));
   return { name: "bytes", down: true, key: (w) => [sizes.get(w.id) ?? 0, w.closedAt ?? "", w.id] };
@@ -348,7 +354,7 @@ function kindFilter(db: DatabaseSync, kind: NonNullable<WorkListFilter["kind"]>)
   }
 }
 
-/** One page of a section. `cursor` is the previous page's `next`. */
+/** One page of a section. `cursor` is the previous page's `next`. A `run` without its `runId` finds nothing: its caller looks that up. */
 export function workList(dir: string, filter: WorkListFilter, cursor: string | undefined, facts: WorkFacts, now: Date = new Date()): WorkPage {
   const db = openDb(dbFile(dir));
   const { section, project, q, kind } = filter;
@@ -370,12 +376,15 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   if (Number.isNaN(since)) throw new Error("since must be a time");
   const found = q?.trim() ? searchWorks(db, q) : undefined;
   const ofKind = kind && kindFilter(db, kind);
-  const matching = inProject.filter((w) => (section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
+  const { run } = filter;
+  const ofRun = section === "run" && run && "runId" in run
+    ? new Set((db.prepare("SELECT work_id FROM work_entries WHERE run_id = ? AND kind IN ('leg', 'question')").all(run.runId) as { work_id: string }[]).map((r) => r.work_id)) : undefined;
+  const matching = inProject.filter((w) => (section === "run" ? ofRun?.has(w.id) : section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
     && (since === undefined || Date.parse(w.closedAt ?? "") >= since) && (!ofKind || ofKind(w)) && (!found || found(w)));
 
   const noEnding = section === "recent" || section === "library" ? undeclaredWorks(db) : new Map<string, string>();
   const undeclared = matching.flatMap((w) => noEnding.get(w.id) ?? []);
-  const listed = matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
+  const listed = section === "run" ? matching : matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
 
   const order = orderOf(db, filter);
   const sign = order.down ? -1 : 1;

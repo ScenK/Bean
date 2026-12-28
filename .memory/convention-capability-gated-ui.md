@@ -27,7 +27,7 @@ local core is assumed to have them until its handshake answers.
   `loading | ready | error(message, retry) | unsupported`, read again on every reattach (`useOnAttached`);
   `coreAwayText(status)` is the panel's "Reconnecting to <host>…". Empty copy only on `ready` with zero
   items; unsupported copy (`unsupportedCopy(caps)`) only when `support(op) === "no"` or the core refused
-  it; don't cache `[]` for a rejected read (Dashboard attempts) or judge rows against a catalog that
+  it; don't cache `[]` for a rejected read (a run's attempts) or judge rows against a catalog that
   didn't load (Sprouts' Needs fixing waits for `listSkills` + `listProjects`). Every write/poll is
   caught; a control for an op the core doesn't run is hidden (`support(op) === "no"`, or `=== "yes"`
   where a wrong offer costs more, e.g. Retry last step). `remote-core.e2e.ts`'s `fakeSsh` refuses ops it

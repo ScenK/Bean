@@ -9,7 +9,7 @@ import { closeDb, openDb } from "../src/db.js";
 import type { Routine } from "../src/routine-store.js";
 import { locateWorkFile, readWorkFile, storeFile, WORK_FILE_MAX_BYTES, workFilePath, type WorkFileKind } from "../src/work-files.js";
 import {
-  addQuestion, addVerdict, bindWork, openLeg, openRunLegs, settleLeg, settleRunLegs,
+  addQuestion, addVerdict, bindWork, openLeg, openRunLegs, sendLegs, settleLeg, settleRunLegs,
   type LegAsk, type LegPayload, type SettledLegStatus,
 } from "../src/work-store.js";
 import { WORK_CHANGED, WORK_ENTRIES, WORK_PAGE, workAct, workGet, workList, type WorkAction, type WorkFacts, type WorkListFilter, type WorkRow } from "../src/work-view.js";
@@ -117,10 +117,21 @@ describe("rows", () => {
     const ids = ["dev", "docs", "docs"].map((routine) => { const w = make(routine, { project: "P" }); openLeg(db, w, { routine }, now); return w; });
     expect(list({ section: "moving" })).toMatchObject({ items: [], queued: [{ routine: "docs", count: 2 }, { routine: "dev", count: 1 }] });
     facts = { ...facts, signals: [red] };
-    expect(list({ section: "moving" })).toMatchObject({ items: [{ id: ids[0], hold: { text: "quota = low", canForce: true } }], queued: [{ routine: "docs", count: 2 }] });
+    expect(list({ section: "moving" })).toMatchObject({ items: [{ id: ids[0], hold: { text: "quota = low", canForce: true, signal: "quota" } }], queued: [{ routine: "docs", count: 2 }] });
     expect(list({ section: "moving", project: "Q" }).queued).toEqual([]);
     facts = { ...facts, routines: [sprout("dev", { enabled: false }), sprout("docs")] };
     expect(list({ section: "moving" }).items).toMatchObject([{ id: ids[0], queued: true, leg: { routine: "dev" }, hold: { text: "dev is turned off, so this won't start.", canForce: false, off: true } }]);
+  });
+
+  it("names the signal that a handoff on hold waits on, while it does", () => {
+    const w = make();
+    settleLeg(db, openLeg(db, w, { routine: "dev", status: "running", runId: "r1" }, now), "ok", { handoff: "pending" }, now);
+    db.prepare("INSERT INTO handoff_events (id, source, run_id, edge_id, target, action, correlation_id, hop_count, definition_hash, status, reason, created_at) VALUES ('h', 'dev', 'r1', 'e', 'docs', 'start', 'c', 1, 'x', 'held', 'on hold', ?)").run(now().toISOString());
+    sendLegs(db, "h", "r1", undefined, now);
+    facts = { ...facts, routines: [sprout("dev"), sprout("docs", { requires: [{ mode: "needs", key: "ci", is: "ok" }] })] };
+    expect(row(w).hold).toEqual({ text: "docs: on hold", canForce: false, signal: "ci" });
+    facts = { ...facts, signals: [{ key: "ci", value: "ok", setBy: "owner", updatedAt: now().toISOString(), version: 1 }] };
+    expect(row(w).hold).toEqual({ text: "docs: on hold", canForce: false });
   });
 
   it("name where a send-back goes and why it can't", () => {
@@ -388,4 +399,24 @@ it("readWorkFile reads only that work's own regular file, within the size limit"
   expect(await readWorkFile(dir, w, md)).toEqual(missing);
   symlinkSync(dbFile(dir), path);
   expect(await readWorkFile(dir, w, md).then((r) => [r, existsSync(path)])).toEqual([missing, true]);
+});
+
+describe("the works of one run (#1795)", () => {
+  it("lists every work it had a leg on, in any state, and follows a combine", () => {
+    const [accepted, open, silent, other] = ["Accepted", "Open", "Undeclared", "Other"].map((t) => make(t)) as [string, string, string, string];
+    const legOf = (work: string, runId: string, asks?: LegAsk) => {
+      const leg = openLeg(db, work, { routine: "dev", runId, status: "running", ...(asks ? { asks } : {}) }, now);
+      settleLeg(db, leg, "ok", {}, now);
+      return leg;
+    };
+    addVerdict(db, accepted, { action: "accepted", answers: legOf(accepted, "r1", "accept") }, now);
+    legOf(open, "r1", "accept"); legOf(silent, "r1"); legOf(other, "r2", "accept");
+    const of = (runId: string) => list({ section: "run", run: { runId } }).items.map((w) => [w.title, w.state]);
+    expect(of("r1")).toEqual([["Undeclared", "closed"], ["Open", "waiting"], ["Accepted", "closed"]]);
+    expect(of("none")).toEqual([]);
+    // Its caller resolves a start to the record's id; one it couldn't finds nothing, never everything.
+    expect(list({ section: "run", run: { routine: "dev", startedAt: "2026-12-27T12:00:00.000Z" } }).items).toEqual([]);
+    expect(act(other, { kind: "combine", into: open })).toMatchObject({ ok: true });
+    expect(of("r2")).toEqual([["Open", "waiting"]]);
+  });
 });

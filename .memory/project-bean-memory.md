@@ -25,7 +25,7 @@ see `db.ts`'s `migrateFromFiles`.
   (`buildMemoryHandlers` in `host/src/memory.ts`) runs `extractMemories` → `appendMemories` and keeps the id
   batch in memory. **Silent (#1214):** no avatar bubble and no chat row for an automatic save —
   idle episodes and close batches alike set the batch, and Persona's **Just remembered · Undo**
-  deletes exactly that batch's ids (Dashboard's "Remembered" days list them); the Undo window lasts
+  deletes exactly that batch's ids (Persona's Recent lists them: `rememberedDays`, 7 days, the digest's visibility rule); the Undo window lasts
   until the next batch or app restart. The batch is set *before* `appendMemories` (dream excludes
   it) and rolled back if the insert throws. Legacy `kind: "memory"` chat rows ("Remembered: … ·
   Undo") still render — from saved threads as `kept` (no Undo), or from an older core's

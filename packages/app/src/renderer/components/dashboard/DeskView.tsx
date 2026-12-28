@@ -5,7 +5,7 @@ import { spineAt, stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, idleText, movingView, showRows, ticketUrl, trackedText, undrawn, undrawnText, waitingView,
+  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, idleText, movingView, openSignal, showRows, ticketUrl, trackedText, undrawn, undrawnText, waitingView,
   type DeskAction, type ShownRow,
 } from "./desk.js";
 import type { Desk, DeskSection } from "./use-desk.js";
@@ -190,6 +190,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
       if (w.chat?.threadId) window.bean.openChatSynced("desktop", w.chat.threadId);
       return;
     }
+    if (action === "signal") return openSignal(w);
     if (action === "done") { void act(w, { kind: "done", ...(w.entryId ? { entryId: w.entryId } : {}) }, "Done."); return; }
     if (action === "dismiss") { void act(w, { kind: "dismiss" }, "Closed without finishing."); return; }
     if (action === "ticket" || !w.leg) return;

@@ -55,18 +55,6 @@ describe("createTaskStatus", () => {
     expect(s.list()).toMatchObject([{ id: "bot:discord", state: "failed", count: 2, line: "crash 2" }]);
   });
 
-  // The bubble id is reused per routine: a rerun whose run wasn't recorded must not open the
-  // previous run's record.
-  it("finish sets runStartedAt; a rerun never inherits the last run's", () => {
-    const s = createTaskStatus(() => {});
-    s.upsert("routine:r", { kind: "routine", name: "r", runStartedAt: undefined });
-    s.finish("routine:r", "done", "Done", undefined, { runStartedAt: "2026-10-23T06:00:00.000Z" });
-    expect(s.list()[0]!.runStartedAt).toBe("2026-10-23T06:00:00.000Z");
-    s.upsert("routine:r", { kind: "routine", name: "r", state: "running", runStartedAt: undefined });
-    expect(s.list()[0]!.runStartedAt).toBeUndefined();
-    s.finish("routine:r", "failed", "Run failed", undefined, { runStartedAt: undefined });
-    expect(s.list()[0]).toMatchObject({ state: "failed", runStartedAt: undefined });
-  });
 });
 
 describe("createRoutineBubbles", () => {
@@ -87,8 +75,8 @@ describe("createRoutineBubbles", () => {
     b.onStatus({ type: "step", id: "routine:other", step: 1, line: "two" });
     expect(s.list().map((j) => j.line)).toEqual(["Stopping…", "Stopping…", "two"]);
 
-    b.onStatus({ type: "finish", id: "routine:r:1", state: "failed", line: "Stopped", startedAt: "t", stopped: true });
-    expect(s.list()[0]).toMatchObject({ state: "failed", line: "Stopped", runStartedAt: "t" });
+    b.onStatus({ type: "finish", id: "routine:r:1", state: "failed", line: "Stopped", stopped: true });
+    expect(s.list()[0]).toMatchObject({ state: "failed", line: "Stopped", runId: "run-routine:r:1" });
     vi.advanceTimersByTime(FINISHED_LINGER_MS);
     expect(s.list().map((j) => j.id)).toEqual(["routine:r:2", "routine:other"]);
   });
