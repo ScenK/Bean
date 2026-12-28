@@ -47,11 +47,11 @@ export interface StepView { title: string; word: string; when: string; agents: A
 
 export function stepView(s: PathStep, routines: readonly Routine[], bean: string, now: Date): StepView {
   const planned = (routine: string | undefined): string[] => routines.find((r) => r.name === routine)?.steps.map(stepWho) ?? [];
-  const view = (title: string, word: string, when: string, who: readonly string[], spoken = title): StepView => {
-    const agents = [...new Set(who)].map((w) => agentMark(w, bean));
+  const view = (title: string, word: string, when: string, who: readonly string[], spoken = title, nobody = "Unknown agent"): StepView => {
+    const agents = who.length > 0 ? [...new Set(who)].map((w) => agentMark(w, bean)) : [{ label: nobody, color: "var(--bean-text-dim)" }];
     // One dot: the first agent, a check only when nothing else ran.
     const main = who.find((w) => w !== "command") ?? who[0];
-    return { title, word, when, agents, color: main === undefined ? "var(--bean-text-dim)" : agentMark(main, bean).color, name: [spoken, agents.map((a) => a.label).join(" and "), word, when].filter(Boolean).join(", ") };
+    return { title, word, when, agents, color: main === undefined ? agents[0]!.color : agentMark(main, bean).color, name: [spoken, agents.map((a) => a.label).join(" and "), word, when].join(", ") };
   };
   const yours = (title: string, word: string, when: string): StepView => ({ title, word, when, agents: [YOU], color: YOU.color, name: `${title}, ${word}, ${when}` });
   const short = (iso: string): string => atText(iso, now).replace(/^at /, "");
@@ -59,7 +59,7 @@ export function stepView(s: PathStep, routines: readonly Routine[], bean: string
   if (s.kind === "child") {
     const { child: c } = s;
     const title = c.ref ? `${shortRef(c.ref)} ${c.title}` : c.title;
-    return view(title, stateWord(c, now), short(c.createdAt), planned(c.leg?.routine), c.ref ? `Ticket ${title}` : title);
+    return view(title, stateWord(c, now), short(c.createdAt), planned(c.leg?.routine), c.ref ? `Ticket ${title}` : title, c.leg ? undefined : "Unassigned");
   }
   const e = s.entries.at(-1)!;
   if (e.kind === "verdict") return yours("You", VERDICT[e.payload.action], whenText(e, now));

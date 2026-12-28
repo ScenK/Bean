@@ -58,6 +58,10 @@ describe("the path of a work (#1788)", () => {
       "Ticket #1760 Core, Check and Claude, Closed on its own, 13:00",
       "You decide, Waiting, since 10:20",
     ]);
+    // Always someone: a child just registered has no run yet, and a deleted sprout's run may have kept no steps.
+    expect(names([leg("a", "Gone", 9)], [row("c1", { title: "Core", ref: "o/r#1760", createdAt: at(13) })])).toEqual([
+      "Gone, Unknown agent, Finished, 09:00, 20 min", "Ticket #1760 Core, Unassigned, In progress, 13:00",
+    ]);
     // The dot is the agent's, not the check's before it.
     expect(stepView(buildPath({ work: row("w"), entries: [leg("b", "Review", 10, { payload: { outline } })], children: [] })[0]![0]!, [], "Bean", now).color).toBe("var(--bean-group-5)");
   });

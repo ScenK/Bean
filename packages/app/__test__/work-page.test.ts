@@ -56,6 +56,9 @@ describe("work page text (#1787)", () => {
     expect(said(leg("e", { status: "failed", payload: { summary: "No disk" } }))).toBe("09:00, 1 h 0 min | Check | failed | No disk");
     expect(said({ ...base, id: "v", kind: "verdict", payload: { action: "sent-back", to: "Dev", text: "Bigger" } })).toBe("11:00 | You | sent it back to Dev | Bigger");
     expect(said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "?", options: ["a", "b"] }] } })).toBe("11:00 | Triage | asked 1 question | Size?\n?");
+    const settled = (by: "ticket" | "replaced"): string => said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "Which?", options: ["a", "b"] }], settled: { by, at: at(12), ...(by === "ticket" ? { choices: [1] } : {}) } } });
+    expect(settled("ticket")).toBe("11:00 | Triage | asked 1 question, answered | Size?\nWhich? b");
+    expect(settled("replaced")).toBe("11:00 | Triage | asked 1 question, asked again later | Size?\nWhich?");
   });
 });
 
