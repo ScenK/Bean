@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { COMPLETION_UNCONFIRMED, followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT, MEMORY_LOOPBACK_CHARS, type ChatRequest, type ConverseResult, type ProposedDelegate } from "@bean/core";
+import { COMPLETION_UNCONFIRMED, followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT, HOME_THREAD_ID, MEMORY_LOOPBACK_CHARS, type ChatRequest, type ConverseResult, type ProposedDelegate } from "@bean/core";
 import { buildChatThreadHandlers, type OfferedSession } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import { createBotHeld, HAND_OVER_REFUSED } from "../src/bot-held.js";
@@ -68,6 +68,23 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     confirm,
   };
 }
+
+it("the off-the-record switch reaches both agent registries, never from Home (#1840)", () => {
+  const t = setup();
+  const forgetDelegates = vi.fn();
+  const forgetLive = vi.fn();
+  Object.assign(t.delegateTasks, { forgetMount: forgetDelegates });
+  Object.assign(t.liveTasks, { forgetMount: forgetLive });
+  t.sessions.incognito(CLIENT, A, false);
+  expect(forgetDelegates).not.toHaveBeenCalled();
+  t.sessions.incognito(CLIENT, A, true);
+  expect(forgetDelegates).toHaveBeenCalledExactlyOnceWith(A);
+  expect(forgetLive).toHaveBeenCalledExactlyOnceWith(A);
+  t.sessions.attach(CLIENT, B);
+  t.sessions.threadSave(CLIENT, B, { id: HOME_THREAD_ID, title: "Home", items: [{ kind: "user", id: "u1", text: "hi" }] });
+  t.sessions.incognito(CLIENT, B, true);
+  expect(forgetDelegates).toHaveBeenCalledOnce();
+});
 
 describe("desktop cardless continuation (#1113)", () => {
   it("a follow-up after a confirmed card resumes its session strictly, with no card", async () => {

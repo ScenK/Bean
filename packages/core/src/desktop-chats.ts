@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
-import { detachChatWork, forgetChatWork } from "./work-store.js";
+import { eraseInstructions } from "./delegate-runs.js";
+import { chatWorkSessions, detachChatWork, forgetChatWork } from "./work-store.js";
 
 /** A desktop chat thread as listed in the history picker — no transcript. */
 export interface DesktopChatSummary {
@@ -268,16 +269,31 @@ export function getDesktopChat(file: string, id: string): DesktopChat | undefine
 }
 
 /** Idempotent: deleting a missing (or non-UUID) id is a no-op. Its conversation binding goes too.
- * Its work stays, closed (#1792), unless the chat went off the record (`forget`). */
+ * Its work stays, closed (#1792), unless the chat went off the record (`forget`): then its agents' run
+ * log entries lose their instructions too (#1840). */
 export function deleteDesktopChat(file: string, id: string, forget = false): void {
   if (!UUID.test(id)) return;
   const db = openDb(file);
   inTransaction(db, () => {
     db.prepare("DELETE FROM conversation_bindings WHERE desktop_id = ?").run(id);
-    if (forget) forgetChatWork(db, id);
-    else detachChatWork(db, id);
+    if (forget) {
+      const saved = db.prepare("SELECT items_json AS itemsJson FROM desktop_chats WHERE id = ?").get(id) as { itemsJson: string } | undefined;
+      eraseInstructions(db, [...savedSessions(saved?.itemsJson ?? "[]"), ...chatWorkSessions(db, id)]);
+      forgetChatWork(db, id);
+    } else detachChatWork(db, id);
     db.prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
   });
+}
+
+/** The CLI sessions a saved transcript names: a card's or status row's receipt, a message's session stamps. */
+function savedSessions(itemsJson: string): string[] {
+  let items: unknown;
+  try { items = JSON.parse(itemsJson); } catch { return []; }
+  if (!Array.isArray(items)) return [];
+  type Stamp = { session?: unknown } | null;
+  return (items as ({ receipt?: { sessionId?: unknown } | null; live?: Stamp; lives?: Record<string, Stamp> | null } | null)[])
+    .flatMap((it) => [it?.receipt?.sessionId, it?.live?.session, ...Object.values(it?.lives ?? {}).map((l) => l?.session)])
+    .filter((s): s is string => typeof s === "string");
 }
 
 /** A chat and its binding go together or not at all. */

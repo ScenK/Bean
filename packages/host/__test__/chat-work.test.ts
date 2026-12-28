@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { dbFile, deleteDesktopChat, interruptLegs, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
+import { chatWorkSessions, dbFile, deleteDesktopChat, interruptLegs, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
 import { createChatWork } from "../src/chat-work.js";
 import { createLiveTasks, type LiveBinding } from "../src/live-tasks.js";
 import { createPlanTasks } from "../src/plan-tasks.js";
@@ -37,6 +37,18 @@ describe("a delegate's run", () => {
     await new Promise((r) => setTimeout(r));
     expect(detail()).toMatchObject({ work: { ask: "read", summary: "All done", project: "Proj" } });
     expect(work.running()).toEqual([]);
+  });
+
+  it("keeps its CLI session, known before or after the chat's first save (#1840)", () => {
+    work.begin(delegate);
+    work.session("t1", "sess-1");
+    save();
+    const db = new DatabaseSync(dbFile(dir));
+    expect(chatWorkSessions(db, CHAT)).toEqual(["sess-1"]);
+    work.begin({ ...delegate, runId: "t2" });
+    work.session("t2", "sess-2");
+    expect(chatWorkSessions(db, CHAT).sort()).toEqual(["sess-1", "sess-2"]);
+    db.close();
   });
 
   it("is never written for Home, a released chat or a start that ran nothing", () => {

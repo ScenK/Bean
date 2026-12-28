@@ -299,6 +299,7 @@ export async function createHost(deps: HostDeps) {
       else if (event.type === "cancelled") chatWork.end(event.taskId, { status: "stopped" });
       if (event.mountId) push(event.mountId, "delegate", event);
     },
+    onSession: chatWork.session,
     newId: () => randomUUID(),
   });
 
@@ -332,6 +333,7 @@ export async function createHost(deps: HostDeps) {
     modelOffered: (cli, model) => cliOffersModel(cliModels, cli, model),
     projectAllowed,
     newId: () => randomUUID(),
+    offRecord: (k) => memory.isIncognito(k),
     onTurnBegin: chatWork.begin,
     onTurnEnd: chatWork.end,
     send: (event) => {

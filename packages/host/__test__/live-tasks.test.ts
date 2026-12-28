@@ -39,6 +39,7 @@ function harness(opts: {
   /** #1582: each mount's binding (by mount id), and the bindings still active. */
   bound?: Map<string, LiveBinding>;
   active?: Set<string>;
+  offRecord?: (mountId: string) => boolean;
 } = {}) {
   const dir = tmp();
   const events: Array<{ e: LiveEvent }> = [];
@@ -70,6 +71,7 @@ function harness(opts: {
     ...(opts.boundRun ? { boundRun: opts.boundRun } : {}),
     ...(opts.botHeld ? { botHeld: opts.botHeld } : {}),
     ...(opts.onDetached ? { onDetached: opts.onDetached } : {}),
+    ...(opts.offRecord ? { offRecord: opts.offRecord } : {}),
     ...(opts.modelOffered ? { modelOffered: opts.modelOffered } : {}),
     ...(opts.bound ? { boundOf: (k: string) => opts.bound!.get(k) } : {}),
     ...(opts.active ? { bindingActive: (b: LiveBinding) => opts.active!.has(`${b.desktopId}/${b.generation}`) } : {}),
@@ -511,6 +513,32 @@ describe("createLiveTasks CLI session ids", () => {
     await h2.live.start(A, { agent: "claude", projectPath: "", ask: "fix the bug", label: "   " });
     h2.cbs[0]!.onSessionId!("sess-a");
     expect(findDelegateRun(join(h2.dir, "bean.db"), "sess-a", () => true, "desktop")).toMatchObject({ run: { instruction: "fix the bug" } });
+  });
+
+  it("off the record from the start: the row has no instruction, a /skill label neither (#1840)", async () => {
+    const h = harness({ offRecord: (m) => m === "m1" });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "secret", label: "▶ review-pr — secret" });
+    h.cbs[0]!.onSessionId!("sess-a");
+    expect(rows(h.dir)).toMatchObject({ run: { instruction: "", projectPath: "/proj" } });
+  });
+
+  it("off the record switched on later: no instruction stays, before or after the session id, open or ended (#1840)", async () => {
+    const early = harness();
+    await early.live.start(A, { agent: "claude", projectPath: "/proj", ask: "secret" });
+    early.live.forgetMount("m1");
+    early.cbs[0]!.onSessionId!("sess-a");
+    expect(rows(early.dir)).toMatchObject({ run: { instruction: "" } });
+
+    for (const ended of [false, true]) {
+      const h = harness();
+      await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "secret" });
+      h.cbs[0]!.onSessionId!("sess-a");
+      if (ended) h.cbs[0]!.onExit();
+      h.live.forgetMount("m2");
+      expect(rows(h.dir)).toMatchObject({ run: { instruction: "secret" } });
+      h.live.forgetMount("m1");
+      expect(rows(h.dir)).toMatchObject({ run: { instruction: "" } });
+    }
   });
 
   it("ignores an id its CLI can't continue", async () => {
