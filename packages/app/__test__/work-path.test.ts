@@ -55,7 +55,7 @@ describe("the path of a work (#1788)", () => {
       "Review ×2, Check and Codex, Failed, 10:00, 20 min",
       "Dev, Check and Claude, Running, 11:00, 7 h 0 min",
       "You, Sent back, 12:00",
-      "Ticket #1760 Core, Check and Claude, Closed on its own, 13:00",
+      "Ticket #1760 Core, Check and Claude, Closed by itself, 13:00",
       "You decide, Waiting, since 10:20",
     ]);
     // Always someone: a child just registered has no run yet, and a deleted sprout's run may have kept no steps.

@@ -133,6 +133,16 @@ describe("WorkPage", () => {
     expect(hits.at(-1)).toEqual(["workAct", "w", { kind: "reopen" }]);
   });
 
+  it("Reopen names the newer work that has the ticket, and opens it (#1789)", async () => {
+    await mount(detail({ work: row({ state: "closed", ask: undefined, entryId: undefined, closeReason: "replaced", closedAt: at(12) }) }));
+    expect(panel()).toBe("Replaced by Dec 27's · not readReopen");
+    answer = { refused: "o/r#1737 is already open in a newer work", work: row({ id: "newer" }) };
+    await click("Reopen");
+    expect(said()).toBe("#1737 is already open in a newer work. Open it");
+    await click("Open it");
+    expect(opened).toEqual(["newer"]);
+  });
+
   it("keeps the comment through Escape, a refusal and leaving the page, and drops it once sent", async () => {
     await mount(detail(), "draft");
     await click("Send back");

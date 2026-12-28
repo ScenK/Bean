@@ -6,7 +6,7 @@ import { ChipMenu } from "../../shared/ChipMenu.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { spineAt } from "../../shared/marks.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
-import { CLOSED_BY, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
+import { closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
@@ -31,7 +31,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const w = detail?.work;
   const now = new Date();
   const routines = desk.data?.routines ?? [];
-  const [message, setMessage] = useState<{ text: string; undo?: true } | undefined>(undefined);
+  const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string } | undefined>(undefined);
   const [form, setForm] = useState<FormKind | undefined>(undefined);
   const [text, setText] = useState(drafts.get(id) ?? "");
   const [title, setTitle] = useState<string | undefined>(undefined);
@@ -70,7 +70,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     setMessage(undefined);
     try {
       const r = await window.bean.workAct(id, action);
-      setMessage("ok" in r ? done(r) : { text: refusedText(r.refused) });
+      setMessage("ok" in r ? done(r) : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
     } catch (err) {
       setMessage({ text: isConnectionLost(err) ? `${stripIpcPrefix(err)} It may have gone through.` : stripIpcPrefix(err) });
     }
@@ -173,7 +173,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
         </>
       );
     }
-    return r.state === "closed" ? <><h2>{r.closeReason ? CLOSED_BY[r.closeReason] : "Closed"}</h2>{said}</> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{said}</>;
+    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{said}</>;
   };
 
   const page = () => {
@@ -206,6 +206,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
             {form && (w.ask !== "accept" || !w.sendTo || w.sendTo.problem) && text ? formBox(w, form) : null}
             <p class="bean-work-status" role="status" tabIndex={-1} ref={status}>
               {message?.text}{message?.undo && w.state === "closed" ? <> <button type="button" class="bean-desk-link" aria-disabled={off} onClick={reopen}>Undo</button></> : null}
+              {message?.newer ? <> <button type="button" class="bean-desk-link" onClick={() => open(message.newer!)}>Open it</button></> : null}
             </p>
             {notes.map((n) => <p key={n} class="bean-work-note">{n}</p>)}
           </aside>
@@ -240,7 +241,6 @@ export function WorkPage({ id, desk, back, open, openRun }: {
               {(close) => (
                 <div class="bean-chip-menu-list" role="group" aria-label="More actions">
                   <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setTitle(w.title); }}>Rename</button>
-                  {w.state === "closed" ? <button type="button" class="bean-chip-menu-row" onClick={() => { close(); reopen(); }}>Reopen</button> : null}
                   {detail!.files.map((f) => <button key={f.id} type="button" class="bean-chip-menu-row" onClick={() => { close(); setRemoving(f); }}>Remove file: {f.name}</button>)}
                 </div>
               )}
