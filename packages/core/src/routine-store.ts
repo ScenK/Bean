@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isValidCron, nextRun } from "./cron.js";
 import { describeWatchWindowError, type WatchWindow } from "./watch-window.js";
-import { describeCoordinationErrors, type HandoffEdge, type SignalGuard, type SignalWriteDecl } from "./coordination-types.js";
+import { asksOf, describeCoordinationErrors, type HandoffEdge, type RoutineAsks, type SignalGuard, type SignalWriteDecl } from "./coordination-types.js";
 import { isArchived, untilLabel, untilTime } from "./routine-until.js";
 import { CLI_NAMES, type CliName } from "./launcher.js";
 import { cliOffersEffort, cliOffersModel, type CliModels } from "./cli-models.js";
@@ -90,6 +90,9 @@ export type RoutineWatch =
 
 export { DEFAULT_WATCH_MINUTES, watchEveryMinutes } from "./watch-window.js";
 
+/** What a user-facing save takes: `asks` null = clear it, absent (an older shell) = keep the stored one. */
+export type RoutineSave = Omit<Routine, "asks"> & { asks?: RoutineAsks | null };
+
 /** A saved routine definition (~/.bean/routines/<name>.json). Runtime state (last run,
  * history) lives separately in .state.json so definitions stay clean and shareable. */
 export interface Routine {
@@ -112,6 +115,8 @@ export interface Routine {
   requires?: SignalGuard[];
   /** Sprouts to hand off to when a run ends. */
   then?: HandoffEdge[];
+  /** What a successful run asks the owner to do. Absent = nothing: the work closes. Loads as written: read it through `asksOf`. */
+  asks?: RoutineAsks;
   /** true = the steps are a pipeline run once per queued todo; the scheduled run is
    * skipped entirely while the routine's queue has no pending items. */
   todoDriven?: boolean;
@@ -290,7 +295,7 @@ export const SCHEDULE_PENDING_TEXT = "this sprout has no schedule yet — set on
 /** Validates a routine and describes the first problem found, or null if valid. Used both to
  * decide validity (isValidRoutine) and to give the save-time error a specific, actionable
  * reason instead of a bare "invalid routine". Coordination fields (`triggered`, `group`, `writes`,
- * `requires`, `then`) are never judged here, so a broken hand edit still loads and lifecycle saves
+ * `requires`, `then`) and `asks` are never judged here, so a broken hand edit still loads and lifecycle saves
  * still land: `describeCoordinationErrors` is their check, on user-facing saves (`coordinationSaveProblem`). */
 export function describeRoutineError(v: unknown, cliModels?: CliModels[]): string | null {
   if (typeof v !== "object" || v === null) return "sprout must be an object";
@@ -416,10 +421,10 @@ export function resolveSinkUsers(v: unknown, recipients: readonly { id: string; 
 /** Where Bean's own words about a sprout go instead of a direct owner DM (#1221). */
 const USE_FEED_BRAIN = `remove it and turn on "Let Bean watch" (feedBrain) — Bean's check-ins bring what the sprout finds to Home and your DMs`;
 
-/** Why a user-facing save of `r` is refused for its coordination fields, or undefined. Switching a
+/** Why a user-facing save of `r` is refused for its coordination fields or `asks`, or undefined. Switching a
  * broken sprout off (the only change from `prior`) always lands. Lifecycle writes skip this. */
 export function coordinationSaveProblem(r: Routine, prior: Routine | undefined): string | undefined {
-  const error = describeCoordinationErrors(r)[0];
+  const error = describeCoordinationErrors(r)[0] ?? asksOf(r).error;
   if (!error || !prior || r.enabled) return error;
   const rest = (x: Routine): unknown => {
     const { enabled: _enabled, needsOwnerApproval: _approval, ...others } = normalizeRoutine(x);
@@ -439,15 +444,22 @@ export const OWNER_COORDINATION = "only the owner can set a sprout's group, sign
 /** What a chat replacement of `prior` really saves: the fields the draft tool doesn't offer, carried
  * over when the draft leaves them out. An after-another-sprout one keeps that trigger: a draft that
  * brings a cron or watch is a `problem` unless it says `"triggered": false`, which comes back as
- * `convertsTrigger` (the card shows it). */
+ * `convertsTrigger` (the card shows it). `asks.sendTo` is always the saved one: a draft can't change it. */
 export function inheritRoutineFields(
   prior: Routine | undefined, draft: Routine,
 ): { routine: Routine; convertsTrigger?: true; problem?: string } {
   const { triggered: asked, ...rest } = draft as unknown as Record<string, unknown>;
+  if (rest.asks === null) delete rest.asks; // only the editor's save clears it
   const from = (prior ?? {}) as Record<string, unknown>;
-  const kept = ["projects", "feedBrain", "group", "writes", "requires", "then"]
+  const kept = ["projects", "feedBrain", "group", "writes", "requires", "then", "asks"]
     .filter((f) => rest[f] === undefined && from[f] !== undefined).map((f) => [f, from[f]]);
   const base = { ...rest, ...Object.fromEntries(kept) } as Record<string, unknown>;
+  const asks = rest.asks as unknown;
+  if (typeof asks === "object" && asks !== null && !Array.isArray(asks)) {
+    const { sendTo: _drafted, ...drafted } = asks as Record<string, unknown>;
+    const sendTo = (from.asks as { sendTo?: unknown } | null | undefined)?.sendTo;
+    base.asks = { ...drafted, ...(sendTo !== undefined ? { sendTo } : {}) };
+  }
   const done = (triggered: unknown): Routine => ({ ...base, ...(triggered !== undefined ? { triggered } : {}) }) as unknown as Routine;
   const timed = rest.cron !== undefined || rest.watch !== undefined;
   if (prior?.triggered === undefined) return { routine: done(asked === false && timed ? undefined : asked) };
@@ -519,7 +531,7 @@ export function chatRoutineProblem(
   v: unknown, transport: RoutineChatopsSink["transport"] | "desktop", recipients: { id: string }[],
   cliModels?: CliModels[], channelId?: string, destinations: readonly Destination[] = [], ownerIds: readonly string[] = [],
 ): string | null {
-  const error = describeRoutineError(v, cliModels) ?? describeCoordinationErrors(v as Routine)[0];
+  const error = describeRoutineError(v, cliModels) ?? describeCoordinationErrors(v as Routine)[0] ?? asksOf(v as Routine).error;
   if (error) return error;
   const r = v as Routine;
   // Lowercase-only so a draft can't hit `.state.json` or case-collide with another routine

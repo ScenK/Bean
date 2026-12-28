@@ -17,6 +17,8 @@ import {
 } from "./routine-runner.js";
 import { recordRun, releaseRun, updateRunPid } from "./run-queue.js";
 import { withBoardOut } from "./signal-writes.js";
+import { withDeliverDir } from "./work-files.js";
+import { withWorkOut } from "./work-out.js";
 import { spawnEnv } from "./spawn-env.js";
 
 export interface RoutineStepDeps {
@@ -37,7 +39,7 @@ export interface RoutineStepDeps {
  * own default is the interactive 30). Watch-fired todo runs (req.todoId set): a project-less step
  * gets its own scratch subdir (removed afterwards) so concurrent todos don't share a workspace or
  * pile up clones. Every step's child is recorded in run-queue.ts for crash cleanup — never a lock.
- * `hold` (gated routines): the scratch subdir outlives the step; the host removes it when the run
+ * `hold.scratch` (gated routines): the scratch subdir outlives the step; the host removes it when the run
  * ends.
  *
  * Command: same cwd rules, no run record (a check is short-lived and reads the tree). */
@@ -63,13 +65,13 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
       const projectPath = req.projectPath || perTodo || scratchDir(dir); // "" = Scratch, as validation allows
       const runId = randomUUID();
       recordRun(dir, runId, projectPath, process.pid);
-      if (perTodo) { mkdirSync(perTodo, { recursive: true }); hold?.scratch.add(perTodo); }
+      if (perTodo) { mkdirSync(perTodo, { recursive: true }); hold?.scratch?.add(perTodo); }
       // The shared scratch workspace must exist for the spawn's cwd.
       if (!req.projectPath && !perTodo) mkdirSync(projectPath, { recursive: true });
       const cleanup = (): void => {
         req.signal?.removeEventListener("abort", onAbort);
         releaseRun(dir, runId);
-        if (perTodo && !hold) rmSync(perTodo, { recursive: true, force: true });
+        if (perTodo && !hold?.scratch) rmSync(perTodo, { recursive: true, force: true });
       };
       const handle = runDelegate(
         {
@@ -120,21 +122,21 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
     const perTodo = req.todoId && !req.projectPath ? join(scratchDir(dir), req.todoId) : undefined;
     const cwd = req.projectPath || perTodo || scratchDir(dir);
     if (!req.projectPath) mkdirSync(cwd, { recursive: true });
-    if (perTodo) hold?.scratch.add(perTodo);
+    if (perTodo) hold?.scratch?.add(perTodo);
     // Absolute even under a relative TMPDIR: the command runs in another cwd.
     const priorFile = req.priorOutput !== undefined ? resolve(tmpdir(), `bean-prior-${randomUUID()}`) : undefined;
     try {
       if (priorFile) writeFileSync(priorFile, req.priorOutput!, { mode: 0o600, flag: "wx" });
-      const { result, writes } = await withBoardOut(resolve(dir), (boardFile) => runShellCommand(req.command, {
+      const { result, writes } = await withBoardOut(resolve(dir), (boardFile) => withWorkOut(resolve(dir), (workFile) => withDeliverDir(resolve(dir), hold?.staged, (deliverDir) => runShellCommand(req.command, {
         cwd,
-        env: spawnEnv({ PATH: deps.path, ...req.env, ...(priorFile ? { BEAN_PRIOR_OUTPUT_FILE: priorFile } : {}), BEAN_BOARD_OUT: boardFile }),
+        env: spawnEnv({ PATH: deps.path, ...req.env, ...(priorFile ? { BEAN_PRIOR_OUTPUT_FILE: priorFile } : {}), BEAN_BOARD_OUT: boardFile, BEAN_WORK_OUT: workFile, BEAN_DELIVER_DIR: deliverDir }),
         timeoutMs: req.timeoutMinutes ? req.timeoutMinutes * 60_000 : ROUTINE_STEP_TIMEOUT_MS,
         ...(req.signal ? { signal: req.signal } : {}),
-      }));
+      }))));
       return "unreadable" in writes || writes.length > 0 ? { ...result, writes } : result;
     } finally {
       if (priorFile) rmSync(priorFile, { force: true });
-      if (perTodo && !hold) rmSync(perTodo, { recursive: true, force: true });
+      if (perTodo && !hold?.scratch) rmSync(perTodo, { recursive: true, force: true });
     }
   };
 

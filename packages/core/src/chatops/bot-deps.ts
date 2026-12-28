@@ -23,6 +23,7 @@ import { loadProjects } from "../project-registry.js";
 import { coordinationSaveProblem, createRoutine, isArchived, loadRoutines, loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine, unreadableRoutineFiles } from "../routine-store.js";
 import { loadLayeredSkills, saveSkill } from "../skill-library.js";
 import { addTodo, cancelPendingTodo, listOpenTodos, pendingTodoCount, queueTodoDispatch } from "../todo-store.js";
+import { sproutWorkProject } from "../work-store.js";
 import { withSkillUsage } from "../usage-sections.js";
 import { reachableHomeDms, sinkRecipients } from "../watch-io.js";
 import type { BeanConfig } from "../types.js";
@@ -109,14 +110,14 @@ export function sharedBotDeps(opts: {
     coordination: createCoordinationCards({ dbFile: db, stateFile: routineStateFile(dir), routines: () => loadRoutines(routinesDir(dir), true), expiryMs: 10 * 60_000 }),
     queueTodo: async (routine, text, createdBy) => {
       const target = resolveTodoRoutine(await loadRoutines(routinesDir(dir)), routine, createdBy !== undefined);
-      await addTodo(db, routine, text, undefined, undefined, createdBy);
+      await addTodo(db, routine, text, undefined, undefined, createdBy, await sproutWorkProject(dir, routine));
       return target;
     },
     queueTodoDispatch: async (t, report) => {
       // An answer (#1135) is re-checked here too: owner only (no createdBy), a sprout that takes answers.
       const routine = resolveTodoRoutine(await loadRoutines(routinesDir(dir)), t.routine, t.createdBy !== undefined, new Date(), t.answer === true);
-      const q = queueTodoDispatch(db, t, { surface: transport, ...(report.channel ? { conversation: report.channel } : {}), ...(report.actor ? { actor: report.actor } : {}) });
-      return { ...(routine ? { routine } : {}), jobId: q.jobId, ahead: q.ahead };
+      const q = queueTodoDispatch(db, { ...t, answer: !routine.todoDriven, project: await sproutWorkProject(dir, routine.name) }, { surface: transport, ...(report.channel ? { conversation: report.channel } : {}), ...(report.actor ? { actor: report.actor } : {}) });
+      return { routine, jobId: q.jobId, ahead: q.ahead };
     },
     pendingTodos: async (routine) => pendingTodoCount(db, routine),
     listTodoRoutines: async (member) => (await loadRoutines(routinesDir(dir)))

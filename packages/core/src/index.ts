@@ -19,6 +19,11 @@ export * from "./sprout-changes.js";
 export * from "./note-images.js";
 export * from "./stage-images.js";
 export * from "./todo-store.js";
+export * from "./work-out.js";
+export * from "./work-files.js";
+export * from "./work-store.js";
+export * from "./work-view.js";
+export * from "./work-actions.js";
 export * from "./sprout-answers.js";
 export * from "./dispatch-store.js";
 export * from "./home-posts.js";
@@ -133,7 +138,7 @@ export {
   coordinationSaveProblem, caseClash, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, unreadableNameProblem, unreadableRoutineFiles,
 } from "./routine-store.js";
 export type {
-  Routine, RoutineChatopsSink, RoutineSinks, RoutineState, RunOnce, RunOnceOrigin, SinkPolicyContext, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,
+  Routine, RoutineSave, RoutineChatopsSink, RoutineSinks, RoutineState, RunOnce, RunOnceOrigin, SinkPolicyContext, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,
 } from "./routine-store.js";
 export * from "./command-step.js";
 export * from "./routine-graph.js";

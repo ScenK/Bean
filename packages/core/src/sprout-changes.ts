@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { describeSchedule, RUNS_UNTIL_OFF } from "./chatops/routine-proposals.js";
+import { ASK_LABELS, type RoutineAsks } from "./coordination-types.js";
 import { lineDiffIndexes } from "./note-diff.js";
 import { normalizeRoutine, stopsLabel, type Routine } from "./routine-store.js";
 
@@ -49,6 +50,14 @@ const chatopsWords = (v: unknown): string =>
     ? v.map((s) => (only(s, "transport", "alias") && s.alias !== undefined ? `${plain(s.alias)} (${s.transport === "teams" ? "Teams" : "Discord"})` : plain(s))).join("; ")
     : plain(v);
 
+const asksWords = (v: unknown): string => {
+  if (!only(v, "for", "sendTo", "series") || typeof v.for !== "string" || !Object.hasOwn(ASK_LABELS, v.for)) return plain(v);
+  return [
+    ASK_LABELS[v.for as RoutineAsks["for"]], ...(v.sendTo !== undefined ? [`changes go to ${plain(v.sendTo)}`] : []),
+    ...(v.series === true ? ["only the latest one stays unread"] : v.series !== undefined ? [`series: ${plain(v.series)}`] : []),
+  ].join(", ");
+};
+
 // A field missing from these tables still gets a line, under its own name.
 const ROUTINE: Fields = {
   enabled: { label: "Status" },
@@ -65,6 +74,7 @@ const ROUTINE: Fields = {
   requires: { label: "Runs only if" },
   writes: { label: "Can set" },
   then: { label: "Then" },
+  asks: { label: "When a run succeeds", words: asksWords },
 };
 const WATCH: Fields = {
   command: { label: "Watch command", text: "code" },

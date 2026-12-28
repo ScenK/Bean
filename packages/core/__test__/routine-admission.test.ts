@@ -50,7 +50,7 @@ function rig(def: Routine, over: Partial<RoutineSchedulerDeps> = {}) {
     now: () => w.clock,
     hasPendingTodos: async () => w.queue.length > 0,
     claimTodo: () => claim(), claimTodoById: (id) => claim(id),
-    addTodo: async (_r, text) => { w.queue.push(text); },
+    queueItems: async (_r, items) => { for (const i of items) { w.queue.push(i.text); w.seen.add(i.id); } },
     pollWatch: vi.fn(async () => w.items),
     watchSeen: {
       isSeeded: () => true, seed: () => {},

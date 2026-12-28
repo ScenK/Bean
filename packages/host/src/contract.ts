@@ -54,6 +54,8 @@ export interface HandshakeExtra {
   textDocuments?: boolean;
   /** Whether a sprout's `then` may check a watch (`action: "check"`, #1740); absent = an older core that refuses it. */
   handoffCheck?: boolean;
+  /** Whether a `workList` row says which run it is about and how it got stuck (`leg`, `stuck`, #1786); absent = an older core. */
+  workRows?: boolean;
 }
 
 export interface Handshake extends HandshakeExtra {
@@ -71,6 +73,7 @@ export const buildHandshake = (core: string, platform: string, capabilities: Cap
   ...(extra.desktopNotify !== undefined ? { desktopNotify: extra.desktopNotify } : {}),
   ...(extra.textDocuments !== undefined ? { textDocuments: extra.textDocuments } : {}),
   ...(extra.handoffCheck !== undefined ? { handoffCheck: extra.handoffCheck } : {}),
+  ...(extra.workRows !== undefined ? { workRows: extra.workRows } : {}),
 });
 
 /** A wire list of short names: an array of at most `max` strings of 1–64 chars, deduplicated; else undefined. */
@@ -109,7 +112,8 @@ export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): Handsha
   if ((v.ops !== undefined && !ops) || (v.tz !== undefined && !(typeof v.tz === "string" && validTz(v.tz)))
     || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")
     || (v.textDocuments !== undefined && typeof v.textDocuments !== "boolean")
-    || (v.handoffCheck !== undefined && typeof v.handoffCheck !== "boolean")) {
+    || (v.handoffCheck !== undefined && typeof v.handoffCheck !== "boolean")
+    || (v.workRows !== undefined && typeof v.workRows !== "boolean")) {
     return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   }
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
@@ -121,6 +125,7 @@ export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): Handsha
         ...(v.desktopNotify !== undefined ? { desktopNotify: v.desktopNotify as boolean } : {}),
         ...(v.textDocuments !== undefined ? { textDocuments: v.textDocuments as boolean } : {}),
         ...(v.handoffCheck !== undefined ? { handoffCheck: v.handoffCheck as boolean } : {}),
+        ...(v.workRows !== undefined ? { workRows: v.workRows as boolean } : {}),
       }),
       contract: v.contract,
     },
@@ -145,6 +150,8 @@ export const guard = {
   either: (...gs: Guard[]): Guard => (v) => gs.some((g) => g(v)),
   /** An object whose listed fields pass (wrap optional ones in `opt`); unlisted fields pass through. */
   shape: (fields: Record<string, Guard>): Guard => (v) => obj(v) && Object.entries(fields).every(([k, g]) => g(v[k])),
+  /** `shape` with no other fields. */
+  exact: (fields: Record<string, Guard>): Guard => (v) => guard.shape(fields)(v) && Object.keys(v as object).every((k) => Object.hasOwn(fields, k)),
 };
 
 // Sprout definitions (#1535): one set of guards for the IPC contract and REMOTE_OPS, so they can't drift.
@@ -183,6 +190,22 @@ export const cardAnswerGuard: Guard = either(str, shape({ cancel: str }));
 export const groupHoldGuard: Guard = either(
   shape({ action: oneOf("pause"), group: str, version: num, until: guard.nullable(str), reason: opt(str) }),
   shape({ action: oneOf("resume"), group: str, version: num }),
+);
+
+// Works (#1784): the handlers check ids, the cursor and what is true now.
+export const WORK_TEXT_MAX = 4_000;
+const workText: Guard = (v) => typeof v === "string" && v.length <= WORK_TEXT_MAX;
+export const workFilterGuard: Guard = guard.exact({
+  section: oneOf("waiting", "moving", "recent", "library"), project: opt(workText), q: opt(workText),
+  kind: opt(oneOf("accepted", "reports", "decisions", "auto", "unfinished")), since: opt(str), undeclared: opt(bool), sort: opt(oneOf("date", "bytes")),
+});
+export const workActionGuard: Guard = either(
+  guard.exact({ kind: oneOf("accept", "done", "retry", "runAnyway"), entryId: str }),
+  guard.exact({ kind: oneOf("sendBack", "acceptAndTicket"), entryId: str, text: workText }),
+  guard.exact({ kind: oneOf("stop"), entryId: str, all: opt(bool) }),
+  guard.exact({ kind: oneOf("dismiss", "reopen") }),
+  guard.exact({ kind: oneOf("rename"), text: workText }),
+  guard.exact({ kind: oneOf("removeFile"), fileId: str }),
 );
 
 /** `chat`'s optional `coRecipients` (#1508): distinct allowlisted live CLIs, at most 4. Additive — an

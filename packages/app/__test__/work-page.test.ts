@@ -1,0 +1,274 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import type { Routine, WorkEntry, WorkFile, WorkFileKind, WorkLeg, WorkRow } from "@bean/core";
+import { WorkPage } from "../src/renderer/components/dashboard/WorkPage.js";
+import type { Desk } from "../src/renderer/components/dashboard/use-desk.js";
+import { entryView, filesFor, notesOf, refusedText, sentText, sizeText, type Detail } from "../src/renderer/components/dashboard/work-page.js";
+
+const now = new Date(2026, 11, 27, 18);
+const at = (hour: number, min = 0, d = 27): string => new Date(2026, 11, d, hour, min).toISOString();
+const file = (name: string, entryId = "e1", bytes = 2_500_000): WorkFile => ({ id: `f-${name}`, entryId, name, kind: name.split(".").at(-1) as WorkFileKind, bytes });
+const leg = (id: string, extra: Partial<WorkLeg> = {}): WorkLeg => ({ id, workId: "w", kind: "leg", status: "ok", routine: "Check", startedAt: at(9), finishedAt: at(10), payload: {}, ...extra });
+const row = (extra: Partial<WorkRow> = {}): WorkRow => ({
+  id: "w", title: "Run once", state: "waiting", ask: "accept", entryId: "e1", ref: "o/r#1737", url: "https://x.test/1737", summary: "It holds up.",
+  sendTo: { name: "Dev" }, openChildren: [], createdAt: at(8), updatedAt: at(10), leg: { id: "e1", routine: "Check", startedAt: at(9), finishedAt: at(10) }, ...extra,
+});
+const detail = (extra: Partial<Detail> = {}): Detail => ({ work: row(), entries: [leg("e1")], older: 0, children: [], files: [], deliverable: "e1", ...extra });
+const sprout = (name: string, extra: Partial<Routine> = {}): Routine => ({ name, enabled: true, sinks: {}, steps: [], ...extra });
+
+describe("work page text (#1787)", () => {
+  it("shows the result's files by kind, and keeps other runs' apart", () => {
+    const got = filesFor({ deliverable: "e1", files: [file("a.png"), file("b.md", "e1", 900), file("c.html"), file("d.mp4"), file("big.md"), file("old.png", "e0")] });
+    expect(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.map((f: WorkFile) => f.name)])))
+      .toEqual({ media: ["d.mp4", "a.png"], reports: ["b.md"], listed: ["c.html", "big.md"], earlier: ["old.png"] });
+    expect([sizeText(2_500_000), sizeText(900), sizeText(50_000)]).toEqual(["2.4 MB", "1 KB", "49 KB"]);
+  });
+
+  it("says where a comment went, and that nothing was sent when the work changed", () => {
+    const ok = { ok: true, work: row() } as const;
+    expect(sentText("Dev", { ...ok, started: "queued", ahead: 3 })).toBe("Sent to Dev, 3 tasks ahead of it.");
+    expect(sentText("Dev", { ...ok, started: "queued", ahead: 0 })).toBe("Sent to Dev.");
+    expect(sentText("Dev", { ...ok, started: "started" })).toBe("Sent to Dev. It has started.");
+    expect(refusedText("This changed while you were looking")).toBe("This changed while you were looking. Nothing was sent.");
+    expect(refusedText("Can't retry: x")).toBe("Can't retry: x.");
+  });
+
+  it("notes what changed since, a missing ticket and files that weren't kept", () => {
+    const watch = { kind: "feed", url: "https://x.test/f" } as const;
+    const { ref: _ref, ...noTicket } = row();
+    const d = detail({
+      work: noTicket, changed: [{ id: "c", name: "o/r#1766", at: at(17, 26) }, { name: "Dev", at: at(9, 5, 26) }],
+      entries: [leg("e1", { payload: { notKept: [{ name: "a.zip", reason: "it is a zip" }, { name: "b.mp4", reason: "it is over 10 MB" }] } })],
+    });
+    expect(notesOf(d, [sprout("Check", { watch })], now)).toEqual([
+      "Changed since this was recorded: #1766 finished at 17:26, Dev finished Dec 26, 09:05.",
+      "Not linked to a ticket. Its watch doesn't send one.",
+      "2 files weren't kept: a.zip (it is a zip), b.mp4 (it is over 10 MB).",
+    ]);
+    expect(notesOf(detail(), [sprout("Check", { watch })], now)).toEqual([]);
+  });
+
+  it("lists who did what, when, with the result", () => {
+    const base = { workId: "w", startedAt: at(11), finishedAt: at(11) };
+    const said = (e: WorkEntry): string => { const v = entryView(e, now); return [v.when, v.who, v.result, v.text].filter(Boolean).join(" | "); };
+    expect(said(leg("e", { status: "failed", payload: { summary: "No disk" } }))).toBe("09:00, 1 h 0 min | Check | failed | No disk");
+    expect(said({ ...base, id: "v", kind: "verdict", payload: { action: "sent-back", to: "Dev", text: "Bigger" } })).toBe("11:00 | You | sent it back to Dev | Bigger");
+    expect(said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "?", options: ["a", "b"] }] } })).toBe("11:00 | Triage | asked 1 question | Size?\n?");
+    const settled = (by: "ticket" | "replaced"): string => said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "Which?", options: ["a", "b"] }], settled: { by, at: at(12), ...(by === "ticket" ? { choices: [1] } : {}) } } });
+    expect(settled("ticket")).toBe("11:00 | Triage | asked 1 question, answered | Size?\nWhich? b");
+    expect(settled("replaced")).toBe("11:00 | Triage | asked 1 question, asked again later | Size?\nWhich?");
+  });
+});
+
+describe("WorkPage", () => {
+  const hits: unknown[][] = [];
+  let got: unknown;
+  let answer: unknown;
+  let files: Record<string, () => Promise<unknown>>;
+  let there = true;
+  let coreStatus: object;
+  let root: HTMLElement;
+  let onStatus: (s: unknown) => void = () => {};
+  const opened: string[] = [];
+  const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
+  const find = (text: string): HTMLElement => [...root.querySelectorAll<HTMLElement>("button, a")].find((b) => b.getAttribute("aria-label") === text || b.textContent!.trim() === text)!;
+  const click = async (text: string): Promise<void> => { await act(async () => { find(text).click(); }); await flush(); };
+  const poll = async (): Promise<void> => { await act(async () => { vi.advanceTimersByTime(5000); }); await flush(); };
+  const type = (value: string): void => act(() => { const t = root.querySelector("textarea")!; t.value = value; t.dispatchEvent(new Event("input", { bubbles: true })); });
+  const panel = (): string => root.querySelector(".bean-work-panel")!.textContent!;
+  const said = (): string => root.querySelector("[role=status]")!.textContent!;
+  const text = (s: string): string => Buffer.from(s).toString("base64");
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    hits.length = 0; opened.length = 0; answer = { ok: true, work: row() }; files = {}; there = true; coreStatus = { kind: "local" };
+    URL.createObjectURL = vi.fn((b: Blob | MediaSource) => `blob:${(b as Blob).type}`);
+    URL.revokeObjectURL = vi.fn();
+    (window as unknown as { bean: unknown }).bean = new Proxy({}, {
+      get: (_t, key: string) => {
+        if (key === "workGet") return async () => got;
+        if (key === "workFile") return async (_w: string, id: string) => files[id]!();
+        if (key === "workAct" || key === "openComponent") return async (...a: unknown[]) => { hits.push([key, ...a]); return answer; };
+        if (key === "workFileReveal") return async (...a: unknown[]) => { hits.push([key, ...a]); return there; };
+        if (key === "handshake") return async () => ({ capabilities: ["pathOpen"], ops: [] });
+        if (key === "coreStatus") return async () => coreStatus;
+        if (key === "onCoreStatus") return (fn: (s: unknown) => void) => { onStatus = fn; };
+        if (key.startsWith("on")) return () => () => {};
+        return async () => undefined;
+      },
+    });
+    root = document.createElement("div");
+    document.body.append(root);
+  });
+  afterEach(async () => {
+    await act(async () => onStatus({ kind: "local" }));
+    act(() => render(null, root));
+    document.body.innerHTML = "";
+    vi.useRealTimers();
+  });
+  const desk = { data: { routines: [sprout("Check")], states: {} }, projects: [], refresh: async () => {} } as unknown as Desk;
+  const mount = async (d: unknown, id = "w"): Promise<void> => {
+    got = d;
+    act(() => render(h(WorkPage, { id, desk, back: () => {}, open: (x: string) => opened.push(x), openRun: () => {} }), root));
+    await flush();
+  };
+
+  it("accepts what was looked at, with Undo; a newer result is refused first", async () => {
+    await mount(detail());
+    expect(panel()).toContain("Send back undoes nothing: your comment goes to Dev, and this returns here once it has been checked again.");
+    // A newer result arrived while the page was open: Accept still names the one that was seen.
+    got = detail({ work: row({ entryId: "e2" }) });
+    await poll();
+    answer = { refused: "This changed while you were looking", work: row({ entryId: "e2" }) };
+    await click("Accept");
+    expect(said()).toBe("This changed while you were looking. Nothing was sent.");
+    answer = { ok: true, work: row({ state: "closed" }) };
+    got = detail({ work: row({ state: "closed", ask: undefined, entryId: undefined, closeReason: "accepted" }) });
+    await click("Accept");
+    expect(hits.map((x) => x[2])).toEqual([{ kind: "accept", entryId: "e1" }, { kind: "accept", entryId: "e2" }]);
+    expect(said()).toBe("Accepted. It's in the Library. Undo");
+    await click("Undo");
+    expect(hits.at(-1)).toEqual(["workAct", "w", { kind: "reopen" }]);
+  });
+
+  it("Reopen names the newer work that has the ticket, and opens it (#1789)", async () => {
+    await mount(detail({ work: row({ state: "closed", ask: undefined, entryId: undefined, closeReason: "replaced", closedAt: at(12) }) }));
+    expect(panel()).toBe("Replaced by Dec 27's · not readReopen");
+    answer = { refused: "o/r#1737 is already open in a newer work", work: row({ id: "newer" }) };
+    await click("Reopen");
+    expect(said()).toBe("#1737 is already open in a newer work. Open it");
+    await click("Open it");
+    expect(opened).toEqual(["newer"]);
+  });
+
+  it("keeps the comment through Escape, a refusal and leaving the page, and drops it once sent", async () => {
+    await mount(detail(), "draft");
+    await click("Send back");
+    type("Make it bigger");
+    act(() => { root.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(root.querySelector("textarea")).toBeNull();
+    act(() => render(null, root));
+    await mount(detail(), "draft");
+    await click("Accept, and open a ticket");
+    expect(root.querySelector("textarea")!.value).toBe("Make it bigger");
+    answer = { refused: "This changed while you were looking" };
+    await click("Accept and open the ticket");
+    expect(said()).toBe("This changed while you were looking. Nothing was sent.");
+    expect(root.querySelector("textarea")!.value).toBe("Make it bigger");
+    answer = { ok: true, work: row(), started: "queued", ahead: 1 };
+    await click("Accept and open the ticket");
+    expect(said()).toBe("Accepted. Dev was asked to open the ticket.");
+    await click("Send back");
+    expect(root.querySelector("textarea")!.value).toBe("");
+    await act(async () => { root.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(said()).toBe("Say what should change first.");
+    expect(hits).toHaveLength(2);
+  });
+
+  it("says when no sprout can take changes, and which work is still open", async () => {
+    await mount(detail({ work: row({ sendTo: undefined, openChildren: [{ id: "c", ref: "o/r#1766", title: "Refuse it" }] }) }));
+    expect(find("Send back")).toBeUndefined();
+    expect(panel()).toContain("Still open: #1766 Refuse it. It carries on by itself if you accept.");
+    await click("Choose one");
+    expect(hits).toEqual([["openComponent", "routines", { routine: "Check", tab: "recipe" }]]);
+    await click("#1766 Refuse it");
+    expect(opened).toEqual(["c"]);
+    got = detail({ work: row({ sendTo: { name: "Dev", problem: "was deleted" } }) });
+    await poll();
+    expect(panel()).toContain('Changes go to "Dev", which was deleted. Choose another');
+  });
+
+  it("walks how it got here by keyboard from one Tab stop; a child opens its own page (#1788)", async () => {
+    const child = (id: string): WorkRow => row({ id, ref: `o/r#${id}`, title: "Part", state: "moving", ask: undefined, createdAt: at(11) });
+    const outline = [{ who: "claude", label: "implement", ok: true, step: 1 }, { who: "codex", label: "review", ok: false, step: 2, verdict: "FAIL", round: 2 }];
+    await mount(detail({ entries: [leg("e0", { payload: { summary: "Split it", outline } }), leg("e2", { routine: "Merge", startedAt: at(12), finishedAt: at(12) })], older: 5, children: ["1", "2", "3"].map(child) }));
+    const nodes = (): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>(".bean-work-path button")];
+    const key = (k: string): number => { act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); }); return nodes().indexOf(document.activeElement as HTMLButtonElement); };
+    expect(root.textContent).toContain("5 earlier steps aren't shown.");
+    expect(nodes().map((n) => n.tabIndex)).toEqual([-1, -1, -1, -1, -1, 0]);
+    act(() => nodes()[5]!.focus());
+    // Left and right go by column, up and down through every node.
+    expect(["ArrowRight", "ArrowLeft", "ArrowLeft", "ArrowDown", "ArrowDown", "ArrowRight", "ArrowUp", "Home", "End", "Home"].map(key)).toEqual([5, 4, 1, 2, 3, 4, 3, 0, 5, 0]);
+    expect(nodes().filter((n) => n.tabIndex === 0)).toEqual([nodes()[0]]);
+    act(() => nodes()[0]!.click());
+    const shown = root.querySelector(".bean-work-leg")!.textContent!;
+    for (const part of ["Check finished · Claude and Codex", "Split it", "implement Claude · finished", "review Codex · FAIL · round 2"]) expect(shown).toContain(part);
+    await poll();
+    expect(root.querySelector(".bean-work-leg")!.textContent).toBe(shown);
+    act(() => nodes()[2]!.click());
+    expect(opened).toEqual(["2"]);
+  });
+
+  it("each other ask has its actions", async () => {
+    const question = { id: "q", workId: "w", kind: "question", routine: "Triage", startedAt: at(9), payload: { title: "Q", questions: [{ text: "Which?", options: ["A", "B"], recommended: 1 }] } } as const;
+    await mount(detail({ work: row({ ask: "decide", entryId: "q", reason: "Triage has 1 question", summary: undefined }), entries: [question] }));
+    expect(root.querySelector(".bean-work-result")!.textContent).toBe("Which?AB (recommended)");
+    expect(panel()).toBe("Triage has 1 questionOpen the ticket");
+    expect(find("Open the ticket").getAttribute("href")).toBe("https://x.test/1737");
+    got = detail({ work: row({ ask: "read" }) });
+    await poll();
+    expect(find("Done reading")).toBeDefined();
+    got = detail({ work: row({ ask: "stuck", stuck: "failed", reason: "Build failed" }) });
+    await poll();
+    expect(panel()).toBe("FailedBuild failedRetryClose without finishingThe last try may already have done some of this.");
+    got = detail({ work: row({ ask: "stuck", stuck: "handoff" }) });
+    await poll();
+    expect(find("Retry")).toBeUndefined();
+  });
+
+  it("loads each file on its own, says what is missing, and never runs or fetches what is in one", async () => {
+    let fails = true;
+    files = {
+      "f-a.mp4": async () => ({ mime: "video/mp4", data: text("v") }),
+      "f-b.png": async () => { if (fails) throw new Error("busy"); return { mime: "image/png", data: text("p") }; },
+      "f-c.webp": async () => ({ missing: true }),
+      "f-r.md": async () => ({ mime: "text/markdown", data: text("# Größe\n<script>window.hacked = 1</script><img src=x onerror='window.hacked = 1'>\n\n![shot](https://evil.test/p.png)") }),
+    };
+    await mount(detail({ files: [file("a.mp4"), file("b.png"), file("c.webp"), file("r.md", "e1", 500), file("page.html"), file("old.mp4", "e0")] }));
+    expect(root.querySelector("video")!.getAttribute("src")).toBe("blob:video/mp4");
+    expect(root.textContent).toContain("File missing: c.webp");
+    expect(root.textContent).toContain("Couldn't load it: b.png");
+    fails = false;
+    await click("Retry");
+    expect(root.querySelector("img.bean-work-media")!.getAttribute("src")).toBe("blob:image/png");
+    const report = root.querySelector(".bean-work-prose")!;
+    expect(report.querySelector("h1")!.textContent).toBe("Größe");
+    expect(report.querySelector("script, img, [onerror]")).toBeNull();
+    expect((window as unknown as { hacked?: number }).hacked).toBeUndefined();
+    // HTML is only pointed at, by ids; an earlier run's video isn't read until it is asked for.
+    expect(root.querySelector("iframe, object, embed")).toBeNull();
+    await click("Show in Finder: page.html");
+    expect(hits).toEqual([["workFileReveal", "w", "f-page.html"]]);
+    there = false;
+    await click("Show in Finder: page.html");
+    expect(root.querySelector(".bean-work-listed")!.textContent).toContain("File missing: page.html");
+    await poll();
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2); // a refresh loads nothing again
+    act(() => render(null, root));
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it("on a remote core an HTML file only says where it is", async () => {
+    coreStatus = { kind: "remote", state: "attached", host: "devbox" };
+    await act(async () => onStatus(coreStatus));
+    await mount(detail({ files: [file("page.html")] }));
+    expect(find("Show in Finder: page.html")).toBeUndefined();
+    expect(root.querySelector(".bean-work-listed")!.textContent).toContain("Only on devbox");
+  });
+
+  it("renames, and asks before it removes a file", async () => {
+    files = { "f-a.png": async () => ({ mime: "image/png", data: "" }) };
+    await mount(detail({ files: [file("a.png")] }));
+    await click("More actions");
+    await click("Remove file: a.png");
+    expect(root.textContent).toContain("Bean's copy can't be restored.");
+    expect(hits).toEqual([]);
+    await click("Remove file");
+    await click("More actions");
+    await click("Rename");
+    await click("Save");
+    expect(hits.map((x) => x[2])).toEqual([{ kind: "removeFile", fileId: "f-a.png" }, { kind: "rename", text: "Run once" }]);
+  });
+});

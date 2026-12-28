@@ -624,9 +624,82 @@ CREATE TABLE IF NOT EXISTS group_holds (
 -- What a run's \`then\` edges start, written with the run's signals and delivered later, outside its
 -- lane. task, dedupe_key, created_by and target_todo_id are for \`then: queue\` (#1672).
 CREATE TABLE IF NOT EXISTS handoff_events ${HANDOFF_EVENTS_BODY};
-${HANDOFF_EVENTS_INDEXES}`;
+${HANDOFF_EVENTS_INDEXES}
+-- Pieces of work (work-store.ts, #1776). state, ask and close_reason are derived from work_entries;
+-- entries keep their rowid order. A ref belongs to one open work at a time.
+CREATE TABLE IF NOT EXISTS works (
+  id            TEXT PRIMARY KEY,
+  title         TEXT NOT NULL,
+  project       TEXT,
+  state         TEXT NOT NULL,
+  ask           TEXT,
+  close_reason  TEXT,
+  parent_id     TEXT,
+  follows_id    TEXT,
+  origin        TEXT NOT NULL,
+  routine       TEXT,
+  thread_id     TEXT,
+  combined_into TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  closed_at     TEXT
+);
+CREATE TABLE IF NOT EXISTS work_refs (
+  ref     TEXT NOT NULL,
+  work_id TEXT NOT NULL,
+  url     TEXT,
+  open    INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (ref, work_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS work_refs_open ON work_refs(ref) WHERE open = 1;
+CREATE INDEX IF NOT EXISTS work_refs_work ON work_refs(work_id);
+CREATE TABLE IF NOT EXISTS work_entries (
+  id          TEXT PRIMARY KEY,
+  work_id     TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  run_id      TEXT,
+  todo_id     TEXT,
+  routine     TEXT,
+  status      TEXT,
+  started_at  TEXT NOT NULL,
+  finished_at TEXT,
+  payload     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_entries_work ON work_entries(work_id);
+CREATE INDEX IF NOT EXISTS work_entries_run ON work_entries(run_id);
+CREATE INDEX IF NOT EXISTS work_entries_todo ON work_entries(todo_id);
+CREATE TABLE IF NOT EXISTS work_files (
+  id       TEXT PRIMARY KEY,
+  work_id  TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  name     TEXT NOT NULL,
+  kind     TEXT NOT NULL,
+  bytes    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_files_work ON work_files(work_id);
+-- The legs whose work a handoff still has to carry along (#1780): gone once it arrived or was given up.
+CREATE TABLE IF NOT EXISTS handoff_legs (
+  event_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  PRIMARY KEY (event_id, entry_id)
+);
+CREATE INDEX IF NOT EXISTS handoff_legs_entry ON handoff_legs(entry_id);
+`;
 
 const cache = new Map<string, DatabaseSync>();
+
+/** Runs `fn` in one write transaction: all of it is saved, or nothing when it throws. */
+export function transaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const out = fn();
+    db.exec("COMMIT");
+    return out;
+  } catch (err) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw err;
+  }
+}
 
 /** Opens (or returns the cached handle for) the bean.db at `file`, creating its schema on
  * first open. A brand-new file also triggers a one-time import of the legacy stores that used

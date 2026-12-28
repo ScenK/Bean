@@ -12,6 +12,7 @@ import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { ReadFailed } from "../../shared/ReadFailed.js";
+import { spineAt } from "../../shared/marks.js";
 
 type Mode = "view" | "edit" | "add";
 
@@ -23,11 +24,6 @@ const STARRED_KEY = "starred";
 // The Archive group folds the other way round: shut unless the user opened it (absent = folded).
 const ARCHIVE_KEY = "archive";
 const ARCHIVE_OPEN_KEY = "bean.notes.archiveOpen";
-
-// The colored spine is what carries project identity in the index-dense list, which is why the
-// group labels can stay whisper-quiet. Indexed by the project's position in the registry rather
-// than a hash of its path: stable across renames, and adjacent projects never collide.
-const SPINES = ["#4c7dd9", "#3fa87a", "#b06ad0", "#d98b2b", "#3fa2b8", "#c0566d"];
 
 function loadCollapsed(): string[] {
   try {
@@ -159,8 +155,7 @@ export function NotesPanel() {
   };
 
   const spineColor = (n: Note): string => {
-    const i = projects.findIndex((p) => p.path === n.project);
-    return i < 0 ? "var(--bean-border)" : SPINES[i % SPINES.length]!;
+    return spineAt(projects.findIndex((p) => p.path === n.project));
   };
 
   const dayOf = (iso?: string): string =>

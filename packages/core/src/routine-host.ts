@@ -7,6 +7,7 @@ import type { CommandStepOutcome } from "./command-step.js";
 import type { Memory } from "./memory/memory.js";
 import { DEFAULT_PERSONA, type Persona } from "./persona.js";
 import { chatBriefInput, composeChatBrief, finalStepOutput } from "./routine-chat-brief.js";
+import { asksOf, coordinationOf } from "./coordination-types.js";
 import type { Skill } from "./types.js";
 import { dbFile, outboxDir, routinesDir, routineStateFile } from "./config.js";
 import { enqueueOutbox } from "./outbox.js";
@@ -16,6 +17,9 @@ import { recordStepAttempt } from "./step-attempts.js";
 import type { RetrySeed } from "./retry-last.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
+import { releaseTemp } from "./signal-writes.js";
+import { loseRunHandoffs, markTodoRun, openRunLegs, settleRunLegs, sproutWorkProject, type LegRun } from "./work-store.js";
+import { openDb } from "./db.js";
 import {
   chatSinkProblem, DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkPolicyProblems, usesGates,
   type Routine, type RoutineChatopsSink, type SinkPolicyContext,
@@ -24,20 +28,25 @@ import { loadChatopsOwners } from "./chatops/catalog.js";
 import { listDestinations } from "./destinations.js";
 import { todoDispatchOrigins } from "./dispatch-store.js";
 import { routineRunId, type RunOrigin } from "./routine-scheduler.js";
-import { namedStepId, stepGroups } from "./routine-graph.js";
+import { stepGroups, stepName } from "./routine-graph.js";
 import {
   hasSeedsSection, runRoutine, withImageLines,
   type CommandStepRequest, type DelegateStepRequest, type DelegateStepResult, type RoutineRunnerDeps, type RoutineRunResult,
 } from "./routine-runner.js";
 
-/** Gated routines and ones with a `continues` step: a todo's per-todo scratch dirs outlive each
- * step (so a resumed session keeps its workspace); the host removes them when the run ends. */
-export interface RoutineHold { scratch: Set<string> }
+/** What outlives a step; the host removes it when the run ends. */
+export interface RoutineHold {
+  /** Gated routines and ones with a `continues` step: a todo's per-todo scratch dirs, so a resumed
+   * session keeps its workspace. Absent = each step removes its own. */
+  scratch?: Set<string>;
+  /** Copies of handed-in files (work-files.ts), until their leg settles. */
+  staged: Set<string>;
+}
 
 /** Status bubble events — the desktop maps them onto its task-status registry. */
 export type RoutineHostStatus =
-  /** `name` is display text (a todo's text for a todo run); `routine` is the sprout's own name. */
-  | { type: "start"; id: string; name: string; routine: string; detail: string; steps: string[]; startedAt: number }
+  /** `runId` = the run record's id, which its works' legs carry. `name` is display text (a todo's text for a todo run); `routine` is the sprout's own name. */
+  | { type: "start"; id: string; runId: string; name: string; routine: string; detail: string; steps: string[]; startedAt: number }
   | { type: "step"; id: string; step: number; line: string }
   /** `startedAt` is the run record's — what the Dashboard keys a run by. Absent when nothing was
    * recorded (the run threw). */
@@ -81,8 +90,10 @@ export interface RoutineHostDeps {
 
 export interface RoutineHost {
   /** `todo` (already claimed): run just that todo, as its own bubble/record/digest. `signal` =
-   * the run's Stop (see RoutineRunnerDeps.signal). */
-  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed) => Promise<RoutineRunResult>;
+   * the run's Stop (see RoutineRunnerDeps.signal). `handoffs` = the outbox ids it stands for. `works` = the works it retries. */
+  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[], works?: readonly string[]) => Promise<RoutineRunResult>;
+  /** The ids of the runs going on in this process: a recovery leaves their work alone. */
+  liveRunIds: () => string[];
   /** Resolves with the chat sinks' body when `brief` is set (computed even with no chat sink). */
   deliverDigest: (routine: Routine, result: RoutineRunResult, brief?: boolean, origin?: RunOrigin) => Promise<string | undefined>;
   /** Sinks that won't be delivered (sinkPolicyProblems: unknown/wrong-platform/DM destination, a
@@ -131,13 +142,22 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     },
   };
 
-  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed): Promise<RoutineRunResult> => {
+  const liveRuns = new Set<string>();
+  /** A work that can't be written never stops the run it is about. */
+  const track = <T>(what: string, write: () => T): T | undefined => {
+    try {
+      return write();
+    } catch (err) {
+      console.error(`bean: couldn't ${what}`, err);
+      return undefined;
+    }
+  };
+
+  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[], works?: readonly string[]): Promise<RoutineRunResult> => {
     const id = routineRunId(routine.name, todo?.id);
-    const steps = routine.steps.map((st) => {
-      const text = st.kind === "command" ? st.command : st.instruction;
-      return namedStepId(st) ?? (st.skill || (text.length > 60 ? `${text.slice(0, 59)}…` : text));
-    });
-    deps.onStatus?.({ type: "start", id, name: todo?.text ?? routine.name, routine: routine.name, detail: todo ? `Sprout: ${routine.name}` : routine.description ?? "", steps, startedAt: Date.now() });
+    const runId = randomUUID();
+    const steps = routine.steps.map(stepName);
+    deps.onStatus?.({ type: "start", id, runId, name: todo?.text ?? routine.name, routine: routine.name, detail: todo ? `Sprout: ${routine.name}` : routine.description ?? "", steps, startedAt: Date.now() });
     let result: RoutineRunResult | undefined;
     const groups = stepGroups(routine.steps);
     const groupOf = (i: number) => groups.find((g) => i >= g.first && i <= g.last);
@@ -156,14 +176,43 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       return names.length ? ` — ${names.join(", ")} failed` : "";
     };
     // A continued session must find its workspace where the earlier step left it.
-    const hold: RoutineHold | undefined = usesGates(routine.steps) || routine.steps.some((st) => st.continues !== undefined)
-      ? { scratch: new Set() } : undefined;
-    const setStatus = (todoId: string, status: TodoStatus, resultSummary?: string): Promise<void> =>
-      updateTodoStatus(dbFile(dir), todoId, status, resultSummary);
+    const hold: RoutineHold = {
+      staged: new Set(),
+      ...(usesGates(routine.steps) || routine.steps.some((st) => st.continues !== undefined) ? { scratch: new Set() } : {}),
+    };
+    const file = dbFile(dir);
+    liveRuns.add(runId);
+    // The scheduler decides what the run hands on once it ends (`decideHandoffs`).
+    const edges = coordinationOf(routine).then;
+    const pendingIf = (mayHandOn: boolean) => (mayHandOn ? { handoff: "pending" as const } : {});
+    // Without steps the editor doesn't offer it: such a run only passes on what its watch found.
+    const declared = routine.steps.length > 0 ? asksOf(routine).asks : undefined;
+    const asked = declared ? { asks: declared.for, ...(declared.series ? { series: true as const } : {}) } : {};
+    const unsettled = new Set<string>();
+    const took = (t: TodoItem | undefined): void => {
+      if (!t) return;
+      unsettled.add(t.id);
+      track(`name the run of task ${t.id}`, () => markTodoRun(openDb(file), t.id, runId, asked));
+    };
+    const setStatus = async (todoId: string, status: TodoStatus, resultSummary?: string, run?: LegRun): Promise<void> => {
+      await updateTodoStatus(file, todoId, status, resultSummary, undefined, { runId, ...pendingIf(edges.length > 0), ...run });
+      unsettled.delete(todoId);
+    };
+    let legs: string[] = []; // a plain run's own; a task has one since it was queued
+    const settleRun = (status: Parameters<typeof settleRunLegs>[2], run: LegRun): void => {
+      const handoff = pendingIf(edges.some((e) => status !== "quiet" || e.includeQuiet));
+      if (legs.length > 0) track(`settle the work of sprout "${routine.name}"`, () => settleRunLegs(openDb(file), legs, status, { ...handoff, ...run }));
+    };
+    took(todo);
     try {
+      if (!routine.todoDriven) {
+        const project = await sproutWorkProject(dir, routine.name);
+        legs = track(`open the work of sprout "${routine.name}"`, () => openRunLegs(openDb(file), { routine: routine.name, runId, ...asked, ...(project ? { project } : {}), ...(handoffs ? { handoffs } : {}), ...(works ? { works } : {}) })) ?? [];
+      }
       // Inside the try: a claimed todo must end done/failed even when the skills can't load.
       const skills = await deps.loadSkills();
       result = await runRoutine(routine, {
+        newId: () => runId,
         onStep: (info) => {
           const g = groupOf(info.index);
           if (g) {
@@ -200,9 +249,18 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
         },
         // The scheduler's lane-admitted claim when it gives one (#980: stops at the deadline).
         todos: {
-          claim: claim ?? ((r) => claimTodo(dbFile(dir), r)), setStatus,
-          claimAnswers: (r, limit) => claimAnswers(dbFile(dir), r, limit),
-          release: (id, note) => releaseTodo(dbFile(dir), id, note),
+          claim: async (r) => {
+            const t = await (claim ? claim(r) : claimTodo(file, r, await sproutWorkProject(dir, r)));
+            took(t);
+            return t;
+          },
+          setStatus,
+          claimAnswers: async (r, limit) => {
+            const answers = await claimAnswers(file, r, limit);
+            answers.forEach(took);
+            return answers;
+          },
+          release: async (id, note) => { await releaseTodo(file, id, note); unsettled.delete(id); },
         },
         ...(signal ? { signal } : {}),
       }, todo, retry);
@@ -210,14 +268,19 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       if (routine.steps.some((st) => st.kind === "chat" && st.skill === RETRO_SKILL)) {
         result = withProposalFooter(result, listSkillProposals(dbFile(dir)).length);
       }
+      const { record, outline, report } = result;
+      settleRun(record.quiet !== undefined ? "quiet" : result.stopped ? "stopped" : record.status, { summary: record.digest, ...(outline ? { outline } : {}), ...(report ? { report } : {}) });
       return result;
     } catch (err) {
-      if (todo && !result) {
-        await setStatus(todo.id, "failed", (err instanceof Error ? err.message : String(err)).slice(0, 200)).catch(() => {});
-      }
+      const summary = err instanceof Error ? err.message : String(err);
+      for (const id of unsettled) await setStatus(id, "failed", summary.slice(0, 200), { summary }).catch(() => {});
+      settleRun("failed", { summary });
+      track(`settle the handoffs of sprout "${routine.name}"`, () => loseRunHandoffs(openDb(file), runId));
       throw err;
     } finally {
-      for (const p of hold?.scratch ?? []) rmSync(p, { recursive: true, force: true });
+      liveRuns.delete(runId);
+      for (const p of hold.staged) releaseTemp(p); // those a leg took are no longer there
+      for (const p of hold.scratch ?? []) rmSync(p, { recursive: true, force: true });
       const status = result?.record.status;
       // A Stop holds only this run: say what's still queued and how to hold it too.
       const queued = result?.stopped && routine.todoDriven
@@ -351,5 +414,5 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     return [...sinkPolicyProblems(routine, await sinkContext()), ...notify];
   };
 
-  return { runOneRoutine, deliverDigest, sinkProblems };
+  return { runOneRoutine, liveRunIds: () => [...liveRuns], deliverDigest, sinkProblems };
 }
