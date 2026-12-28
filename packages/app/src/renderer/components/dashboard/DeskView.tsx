@@ -102,13 +102,14 @@ export function DeskView({ desk, project, showAll, openRun }: {
   const repin = useRef(pin);
   repin.current = pin;
   useEffect(() => {
-    // Another width wraps the texts differently: measure again.
-    const onResize = (): void => {
-      for (const el of root.current?.closest(".bean-desk-app")?.querySelectorAll<HTMLElement>(PINNED) ?? []) el.style.height = "";
-      repin.current();
+    const app = root.current?.closest(".bean-desk-app");
+    const unpin = (): void => {
+      for (const el of app?.querySelectorAll<HTMLElement>(PINNED) ?? []) { el.style.height = ""; el.removeAttribute("data-held"); }
     };
+    // Another width wraps the texts differently: measure again.
+    const onResize = (): void => { unpin(); repin.current(); };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    return () => { window.removeEventListener("resize", onResize); unpin(); }; // the rail outlives the Desk
   }, []);
   const before = drawn.current?.project === project ? drawn.current : undefined;
   const shown: Drawn | undefined = data && ((): Drawn => {

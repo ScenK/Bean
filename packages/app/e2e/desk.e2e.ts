@@ -1,15 +1,26 @@
 import { test, expect } from "@playwright/test";
+import { join } from "node:path";
+import { appendMemories, dbFile } from "@bean/core";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome, seedWorks } from "./fixtures/bean-home.js";
+import { startStubOpenAI } from "./fixtures/stub-openai.js";
 
 type Bean = { bean: Window["bean"] };
 
 // #1786: real works through the real core: every state's line and actions, one action of each kind, and
 // the layout down to the narrowest window. The rows' own logic is in __test__/desk*.test.ts.
-test("the Desk shows work in every state, acts on it, and stacks at 320 px", async () => {
+test("dashboard: the Desk shows work in every state, acts on it, and stacks at 320 px; Remembered's Forget reaches Persona", async () => {
+  test.setTimeout(60_000);
   const home = await makeBeanHome();
   await seedWorks(home);
-  const app = await launchBean({ HOME: home.homeDir, TZ: "UTC" });
+  const stub = await startStubOpenAI();
+  const now = new Date().toISOString();
+  await appendMemories(dbFile(join(home.homeDir, ".bean")), [
+    { id: "today", text: "Only in staging", context: "deploy cluster", createdAt: now },
+    { id: "member", text: "Alice's private fact", subjectId: "discord:alice", createdAt: now },
+    { id: "old", text: "An old fact", createdAt: "2026-08-01T00:00:00.000Z" },
+  ]);
+  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url, TZ: "UTC" });
   try {
     const avatar = await app.firstWindow();
     const [win] = await Promise.all([app.waitForEvent("window"), avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("dashboard"))]);
@@ -101,8 +112,28 @@ test("the Desk shows work in every state, acts on it, and stacks at 320 px", asy
     await expect(win.getByRole("button", { name: /DIGEST · RUN 2/ })).toHaveAttribute("aria-expanded", "false");
     await expect(win.locator(".bean-dash-run-head").nth(1)).toBeInViewport();
     expect(await win.evaluate(() => document.querySelector(".bean-desk-app")!.getBoundingClientRect().top)).toBe(0); // only the pane scrolled
+    // The rail's height was held while the pointer was on a row: it is free again.
+    expect(await win.evaluate(() => document.querySelector<HTMLElement>(".bean-desk-rail")!.style.height)).toBe("");
+
+    // #860: Remembered lists today's rows the owner may see, read live from the memory list; Forget is the
+    // shared per-row delete, so Persona loses the row too.
+    const rememberedRow = win.locator(".bean-dash-row", { has: win.locator(".bean-dash-dot--remembered") });
+    await expect(rememberedRow).toHaveCount(1); // today only: no entry for a day without rows
+    await rememberedRow.click();
+    await expect(win.locator(".bean-dash-title")).toContainText("Remembered");
+    const memories = win.locator(".bean-dash-remembered-row");
+    await expect(memories).toHaveCount(1); // another member's private row is not shown
+    await expect(memories.first()).toContainText("Only in staging");
+    await expect(memories.first()).toContainText("re: deploy cluster");
+    await expect(win.locator(".bean-dash-remembered-group .bean-field-label")).toHaveText("Chats with Bean");
+    await memories.first().getByRole("button", { name: "Forget" }).click();
+    await expect(rememberedRow).toHaveCount(0);
+    await expect(win.locator(".bean-dash-title")).not.toContainText("Remembered");
+    const [persona] = await Promise.all([app.waitForEvent("window"), avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("persona"))]);
+    await persona.waitForLoadState("domcontentloaded");
+    await expect(persona.locator(".bean-memory-input")).toHaveCount(2);
+    await expect(persona.locator('[data-memory-id="today"]')).toHaveCount(0);
   } finally {
-    await app.close();
-    await home.cleanup();
+    await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
 });
