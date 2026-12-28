@@ -347,6 +347,18 @@ describe("plan rows and work", () => {
     expect((restoreItems([running!])[0] as PlanItem).ranAs).toBe("p1");
   });
 
+  it("a restored plan has no step still on, one saved as interrupted before included (#1839)", () => {
+    const words = (status: "running" | "waiting", state: "running" | "checkpoint" | "interrupted"): (string | null)[] => {
+      const run = runOf(ev({ state, stepIndex: 1, active: undefined,
+        steps: [{ id: "impl", status: "passed", rounds: 1 }, { id: "test", status, rounds: 0 }, { id: "push", status: "pending", rounds: 0 }] }));
+      const root = mount(restoreItems([card({ state: "started", planId: "p1", run })])[0] as PlanItem);
+      expect(root.querySelector("[role=status]")?.firstChild?.textContent).toBe("Interrupted");
+      return [...root.querySelectorAll(".bean-plan-step-state")].map((x) => x.textContent);
+    };
+    for (const state of ["running", "interrupted"] as const) expect(words("running", state)).toEqual(["done", "interrupted"]);
+    for (const state of ["checkpoint", "interrupted"] as const) expect(words("waiting", state)).toEqual(["done"]);
+  });
+
   describe("a plan a restart cut off (#1793)", () => {
     const at = (over: Partial<PlanProgress> = {}): PlanProgress => ({
       planId: "p1", steps: [{ id: "impl", who: "claude" }, { id: "test", who: "command" }, { id: "push", who: "codex" }],

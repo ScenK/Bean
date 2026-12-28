@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, openDb } from "../src/db.js";
-import { claimSchedulerLease, holdSchedulerLease } from "../src/scheduler-lease.js";
+import { claimSchedulerLease, DESKTOP_LEASE_LABEL, holdSchedulerLease } from "../src/scheduler-lease.js";
 import { createRoutineScheduler } from "../src/routine-scheduler.js";
 import type { Routine, RoutineRunResult, RoutineState } from "../src/index.js";
 
@@ -127,6 +128,51 @@ describe("scheduler lease", () => {
     expect(cb.lost).toHaveBeenCalledWith(undefined);
     lease.stop();
     spy.mockRestore();
+  });
+
+  describe("a claim a crash left behind (#1839)", () => {
+    const deadPid = (): number => spawnSync(process.execPath, ["-e", ""]).pid;
+    const left = (label: string): void => { expect(claimSchedulerLease(file, "crashed", label, Date.now(), TTL)).toBeUndefined(); };
+    const hold = (label = DESKTOP_LEASE_LABEL) => {
+      const cb = { acquired: vi.fn(), blocked: vi.fn() };
+      const lease = holdSchedulerLease({ file, label, ttlMs: TTL, heartbeatMs: 30_000, onAcquired: cb.acquired, onBlocked: cb.blocked, onLost: () => {} });
+      return { ...cb, lease };
+    };
+
+    it("a dead desktop app's on this machine is taken over at once, by one process only", () => {
+      left(`desktop app (pid ${deadPid()} on ${hostname()})`);
+      const [a, b] = [hold(), hold()];
+      expect(a.acquired).toHaveBeenCalledOnce();
+      expect(a.blocked).not.toHaveBeenCalled();
+      expect(b.acquired).not.toHaveBeenCalled();
+      expect(b.blocked).toHaveBeenCalledOnce();
+      a.lease.stop();
+      b.lease.stop();
+    });
+
+    it.each([
+      ["a live pid", () => `desktop app (pid ${process.pid} on ${hostname()})`, undefined],
+      ["a pid we may not signal", () => `desktop app (pid 4242 on ${hostname()})`, undefined],
+      ["another host", () => `desktop app (pid ${deadPid()} on elsewhere.${hostname()})`, undefined],
+      ["a bean-core claim", () => `bean-core (pid ${deadPid()} on ${hostname()})`, undefined],
+      ["a bean-core claimant", () => `desktop app (pid ${deadPid()} on ${hostname()})`, "bean-core"],
+      ["a label that doesn't parse", () => "desktop app", undefined],
+    ])("%s waits for expiry", (name, label, claimant) => {
+      const text = label();
+      vi.useFakeTimers({ now: 0 });
+      const kill = name === "a pid we may not signal"
+        ? vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("not permitted"), { code: "EPERM" }); }) : undefined;
+      try {
+        left(text);
+        const { acquired, blocked, lease } = hold(claimant);
+        expect(blocked).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(90_000);
+        expect(acquired).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(30_000);
+        expect(acquired).toHaveBeenCalledOnce();
+        lease.stop();
+      } finally { kill?.mockRestore(); }
+    });
   });
 
   it("a refused process stands by and takes over after a crashed holder's lease expires; the stalled holder learns it lost", () => {

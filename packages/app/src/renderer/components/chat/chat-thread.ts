@@ -171,9 +171,11 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const { planId, error: _e, ...saved } = it;
       const rest = planId === undefined ? saved : { ...saved, ranAs: planId };
       if (it.state === "pending" || it.state === "starting") return { ...rest, state: "expired" };
-      if (!it.run || ["done", "stopped", "failed", "interrupted"].includes(it.run.state)) return rest;
+      if (!it.run || ["done", "stopped", "failed"].includes(it.run.state)) return rest;
       const { active: _a, ...run } = it.run;
-      return { ...rest, run: { ...run, state: "interrupted" } };
+      // Nothing is on any more, as in core's interruptedProgress: a step that only waited for approval never started.
+      const steps = run.steps.map((s) => (s.status === "running" ? { ...s, status: "interrupted" as const } : s.status === "waiting" ? { ...s, status: "pending" as const } : s));
+      return { ...rest, run: { ...run, steps, state: "interrupted" } };
     }
     case "send": // main's pending proposal is gone after a reload; one in flight may have gone through (#1540)
     case "routine":

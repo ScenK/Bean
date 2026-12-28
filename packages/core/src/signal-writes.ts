@@ -84,7 +84,7 @@ export function releaseTemp(path: string): void {
 /** A temporary name whose process is gone. This pid but not ours: a container restarts under the same pid. */
 export function isLeftover(name: string): boolean {
   const pid = Number(name.split("-", 1)[0]);
-  return pid === process.pid ? !inUse.has(name) : !(Number.isInteger(pid) && pid > 0 && alive(pid));
+  return pid === process.pid ? !inUse.has(name) : !(Number.isInteger(pid) && pid > 0 && pidAlive(pid));
 }
 
 /** Runs a command with a private file it may report signals through (`BEAN_BOARD_OUT`), and hands back
@@ -154,7 +154,8 @@ export function sweepBoardOut(dir: string): void {
   }
 }
 
-function alive(pid: number): boolean {
+/** Whether a process on this machine has `pid`, one we may not signal included. */
+export function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
