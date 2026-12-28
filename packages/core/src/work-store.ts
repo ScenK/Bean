@@ -141,8 +141,8 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
     || (e.kind === "leg" && (e.finishedAt === undefined || e.finishedAt > last!.startedAt)));
   const legs = outstanding.filter((e) => e.kind === "leg").filter(counts);
   const live = legs.some(isLive);
-  // Only reopening follows a closing verdict, so a send-back stays in force until the work closes.
-  const sentBack = verdicts.some((v) => v.payload.action === "sent-back");
+  // The answer to a send-back asks to accept until the owner's next verdict. One that was accepted and reopened still does.
+  const mustAccept = (l: WorkLeg): boolean => action === "sent-back" || (undone?.action === "accepted" && l.id === broughtBack);
 
   const results: { result: Result; entry: WorkLeg | WorkQuestion }[] = [];
   for (const q of outstanding) if (q.kind === "question" && !q.payload.settled) results.push({ result: "decide", entry: q });
@@ -159,19 +159,22 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
       leg = settled;
     }
     if (isStuck(leg)) { results.push({ result: "stuck", entry: leg }); continue; }
-    // The answer to a send-back stays until the owner's own verdict.
-    let result: Result = leg.status === "quiet" ? "close" : leg.payload.replaced && !sentBack ? "replaced" : leg.payload.asks ?? "close";
+    let result: Result = leg.status === "quiet" ? "close" : leg.payload.replaced && !mustAccept(leg) ? "replaced" : leg.payload.asks ?? "close";
     if (result === "close") {
       if (handsOn(leg)) result = "pass";
-      else if (sentBack) result = "accept";
+      else if (mustAccept(leg)) result = "accept";
     }
-    if (result === "read" && sentBack) result = "accept";
+    if (result === "read" && mustAccept(leg)) result = "accept";
     if (result === "pass" && !handsOn(leg) && legs.indexOf(leg) < legs.findLastIndex((l) => l.routine !== routine)) continue;
     results.push({ result, entry: leg });
   }
 
+  // Reopened with no ask to bring back: that asks until a new leg is added, whatever an older leg still going comes to.
+  const reopened = action === "reopened" && !results.some((r) => r.entry.id === broughtBack) && !legs.some((l) => entries.indexOf(l) > from);
   const strongest = STRENGTH.find((s) => results.some((r) => r.result === s));
   const top = results.findLast((r) => r.result === strongest)?.entry;
+  // A failure of such an older leg says more, and can be retried.
+  if (reopened && strongest !== "stuck") return { state: "waiting", ask: "stuck", reason: "Reopened", live };
   if (strongest && strongest !== "pass" && strongest !== "close" && strongest !== "replaced") {
     const reason = top?.kind === "leg" ? top.payload.problem : undefined;
     return { state: "waiting", ask: strongest, entryId: top!.id, ...(reason ? { reason } : {}), live };
@@ -180,7 +183,6 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
   if (strongest === "close") return { state: "closed", closeReason: "auto", live };
   if (strongest === "replaced") return { state: "closed", closeReason: "replaced", live };
   if (strongest === "pass") return { state: "moving", live, ...(top!.finishedAt ? { since: top!.finishedAt } : {}) };
-  if (action === "reopened") return { state: "waiting", ask: "stuck", reason: "Reopened", live };
   // A used-up pass or a settled question leaves nothing outstanding but did move the work.
   const since = outstanding.findLast((e) => e.kind !== "leg" || e.status !== "quiet")?.finishedAt ?? last?.startedAt;
   return { state: "moving", live, ...(since ? { since } : { reason: "Not started" }) };
