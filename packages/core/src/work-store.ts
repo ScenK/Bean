@@ -9,6 +9,7 @@ import { projectsFile, routinesDir } from "./config.js";
 import type { RoutineAsks } from "./coordination-types.js";
 import { openDb, transaction } from "./db.js";
 import type { CliName } from "./launcher.js";
+import { interruptedProgress, isPlanStateOver, type PlanProgress } from "./plan-progress.js";
 import { loadProjects } from "./project-registry.js";
 import { loadRoutines } from "./routine-store.js";
 import { projectForFolder } from "./usage-sections.js";
@@ -93,7 +94,9 @@ interface EntryBase { id: string; workId: string; runId?: string; todoId?: strin
 export type WorkLeg = EntryBase & { kind: "leg"; status: LegStatus; payload: LegPayload };
 export type WorkQuestion = EntryBase & { kind: "question"; payload: QuestionPayload };
 export type WorkVerdict = EntryBase & { kind: "verdict"; payload: VerdictPayload };
-export type WorkEntry = WorkLeg | WorkQuestion | WorkVerdict;
+/** A plan that ran in a chat (#1793); `finishedAt` = it is over. */
+export type WorkPlan = EntryBase & { kind: "plan"; payload: PlanProgress & { seen?: true } };
+export type WorkEntry = WorkLeg | WorkQuestion | WorkVerdict | WorkPlan;
 
 export interface DerivedState {
   state: WorkState;
@@ -194,21 +197,27 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
   return { state: "moving", live, ...(since ? { since } : { reason: "Not started" }) };
 }
 
-/** A chat's work (#1792): one leg per turn of an agent, open until the owner says Done, reopened by the next turn. */
+/** A chat's work (#1792): one leg per turn of an agent, open until the owner says Done, reopened by the next turn.
+ * A plan (#1793) counts like one long turn, and speaks for the turns it took. */
 function deriveChat(entries: readonly WorkEntry[]): DerivedState {
-  const legs = entries.filter((e) => e.kind === "leg");
+  const turns = entries.filter((e) => e.kind === "leg" || e.kind === "plan");
   const last = entries.findLast((e) => e.kind === "verdict");
   const action = last?.payload.action;
-  if ((action === "accepted" || action === "read" || action === "dismissed") && entries.indexOf(last!) > entries.findLastIndex((e) => e.kind === "leg")) {
+  if ((action === "accepted" || action === "read" || action === "dismissed") && entries.indexOf(last!) > entries.indexOf(turns.at(-1)!)) {
     return { state: "closed", closeReason: action, live: false };
   }
-  const live = legs.some(isLive);
+  const plan = turns.findLast((t): t is WorkPlan => t.kind === "plan" && t.finishedAt === undefined);
+  if (plan) return plan.payload.state === "running" ? { state: "moving", live: true } : { state: "waiting", ask: "decide", entryId: plan.id, live: true };
+  const live = turns.some((t) => t.kind === "leg" && isLive(t));
+  const inPlan = (t: WorkLeg | WorkPlan): boolean => t.kind === "leg"
+    && turns.some((p) => p.kind === "plan" && t.startedAt >= p.startedAt && t.finishedAt! <= p.finishedAt!);
   // A turn that started later went on from there.
-  const open = legs.filter((l, i) => l.finishedAt !== undefined && !legs.slice(i + 1).some((o) => o.startedAt >= l.finishedAt!));
-  const stuck = open.findLast((l) => l.status === "failed" || l.status === "interrupted");
+  const open = turns.filter((t, i) => t.finishedAt !== undefined && !turns.slice(i + 1).some((o) => o.startedAt >= t.finishedAt!) && !inPlan(t));
+  const endOf = (t: WorkLeg | WorkPlan): string => (t.kind === "leg" ? t.status : t.payload.state === "done" ? "ok" : t.payload.state);
+  const stuck = open.findLast((t) => ["failed", "interrupted"].includes(endOf(t)));
   if (stuck) return { state: "waiting", ask: "stuck", entryId: stuck.id, live };
   // The last to end: seeing it sees them all.
-  const unread = open.filter((l) => l.status === "ok" && !l.payload.seen).reduce<WorkLeg | undefined>((a, l) => (a && a.finishedAt! > l.finishedAt! ? a : l), undefined);
+  const unread = open.filter((t) => endOf(t) === "ok" && !t.payload.seen).reduce<WorkLeg | WorkPlan | undefined>((a, l) => (a && a.finishedAt! > l.finishedAt! ? a : l), undefined);
   if (unread) return { state: "waiting", ask: "read", entryId: unread.id, live };
   return { state: "moving", live };
 }
@@ -527,12 +536,17 @@ export function cancelTodoLeg(db: DatabaseSync, todoId: string, reason: string, 
 }
 
 /** Startup recovery: no leg is still running, also when its todo was deleted mid-run, nor waiting for its
- * run to decide what it hands on, but for the runs in `live`: this process's own, started by hand before it held the lease. */
+ * run to decide what it hands on, but for the runs in `live`: this process's own, started by hand before it held the lease. A chat's plan is over too (#1793). */
 export function interruptLegs(db: DatabaseSync, live: readonly string[] = [], now: () => Date = () => new Date()): void {
   const legs = db.prepare(
     "SELECT id FROM work_entries WHERE kind = 'leg' AND status = 'running' AND (run_id IS NULL OR run_id NOT IN (SELECT value FROM json_each(?)))",
   ).all(JSON.stringify(live)) as { id: string }[];
   for (const l of legs) settleLeg(db, l.id, "interrupted", {}, now);
+  // After the legs: it speaks for the turns that ended before it did.
+  const plans = db.prepare(
+    "SELECT id, payload FROM work_entries WHERE kind = 'plan' AND finished_at IS NULL AND run_id NOT IN (SELECT value FROM json_each(?))",
+  ).all(JSON.stringify(live)) as { id: string; payload: string }[];
+  for (const p of plans) updatePlan(db, p.id, interruptedProgress(JSON.parse(p.payload) as PlanProgress), now);
   loseHandoffs(db, db.prepare(
     `SELECT id, status FROM work_entries WHERE ${UNDECIDED} AND (run_id IS NULL OR run_id NOT IN (SELECT value FROM json_each(?)))`,
   ).all(JSON.stringify(live)) as SettledRow[], now);
@@ -636,20 +650,42 @@ export function openChatLeg(
 ): { workId: string; legId: string } | undefined {
   const db = openDb(file);
   return transaction(db, () => {
-    const chat = db.prepare("SELECT title FROM desktop_chats WHERE id = ?").get(turn.threadId) as { title: string } | undefined;
-    if (!chat) return undefined;
-    const at = now().toISOString();
-    const known = db.prepare("SELECT id, state FROM works WHERE thread_id = ?").get(turn.threadId) as { id: string; state: WorkState } | undefined;
-    const workId = known?.id ?? randomUUID();
-    if (!known) {
-      db.prepare("INSERT INTO works (id, title, state, origin, thread_id, created_at, updated_at) VALUES (?, ?, 'moving', 'chat', ?, ?, ?)")
-        .run(workId, chat.title, turn.threadId, at, at);
-    }
-    const legId = addEntry(db, workId, at, { kind: "leg", status: "running", runId: turn.runId, payload: { agent: turn.agent } });
-    recompute(db, workId, at, known?.state === "closed");
-    return { workId, legId };
+    const added = addToChat(db, turn.threadId, { kind: "leg", status: "running", runId: turn.runId, payload: { agent: turn.agent } }, now);
+    return added && { workId: added.workId, legId: added.id };
   });
 }
+
+/** Adds an entry to the saved chat's work, or to its first one; a closed one opens again. */
+function addToChat(db: DatabaseSync, threadId: string, entry: Parameters<typeof addEntry>[3], now: () => Date): { workId: string; id: string } | undefined {
+  const chat = db.prepare("SELECT title FROM desktop_chats WHERE id = ?").get(threadId) as { title: string } | undefined;
+  if (!chat) return undefined;
+  const at = now().toISOString();
+  const known = db.prepare("SELECT id, state FROM works WHERE thread_id = ?").get(threadId) as { id: string; state: WorkState } | undefined;
+  const workId = known?.id ?? randomUUID();
+  if (!known) {
+    db.prepare("INSERT INTO works (id, title, state, origin, thread_id, created_at, updated_at) VALUES (?, ?, 'moving', 'chat', ?, ?, ?)")
+      .run(workId, chat.title, threadId, at, at);
+  }
+  const id = addEntry(db, workId, at, entry);
+  recompute(db, workId, at, known?.state === "closed");
+  return { workId, id };
+}
+
+/** A plan began in the chat (#1793). Undefined = the chat isn't saved. */
+export function openChatPlan(file: string, threadId: string, progress: PlanProgress, now: () => Date = () => new Date()): { workId: string; id: string } | undefined {
+  const db = openDb(file);
+  return transaction(db, () => addToChat(db, threadId, { kind: "plan", runId: progress.planId, payload: progress }, now));
+}
+
+function updatePlan(db: DatabaseSync, id: string, progress: PlanProgress, now: () => Date): void {
+  const at = now().toISOString();
+  const row = db.prepare("UPDATE work_entries SET finished_at = ?, payload = json_patch(payload, ?) WHERE id = ? AND kind = 'plan' RETURNING work_id")
+    .get(isPlanStateOver(progress.state) ? at : null, JSON.stringify(progress), id) as { work_id: string } | undefined;
+  if (row) recompute(db, row.work_id, at);
+}
+
+/** Where the plan is now. Nothing when its entry is gone (the chat went off the record). */
+export const saveChatPlan = (file: string, id: string, progress: PlanProgress, now: () => Date = () => new Date()): void => updatePlan(openDb(file), id, progress, now);
 
 /** False = its work is gone (the chat went off the record). */
 export const endChatLeg = (file: string, legId: string, status: "ok" | "failed" | "stopped", summary: string | undefined, now?: () => Date): boolean =>
@@ -662,10 +698,10 @@ export function setChatWorkProject(file: string, workId: string, project: string
 
 /** The owner looked at the chat: `entryId`'s turn and every one that ended before it are seen. False = no such turn. */
 export function seeChatLegs(db: DatabaseSync, workId: string, entryId: string, now: () => Date = () => new Date()): boolean {
-  const leg = db.prepare("SELECT finished_at FROM work_entries WHERE id = ? AND work_id = ? AND kind = 'leg' AND finished_at IS NOT NULL").get(entryId, workId) as { finished_at: string } | undefined;
+  const leg = db.prepare("SELECT finished_at FROM work_entries WHERE id = ? AND work_id = ? AND kind IN ('leg', 'plan') AND finished_at IS NOT NULL").get(entryId, workId) as { finished_at: string } | undefined;
   if (!leg) return false;
   const { changes } = db.prepare(
-    `UPDATE work_entries SET payload = json_patch(payload, '{"seen":true}') WHERE work_id = ? AND kind = 'leg' AND finished_at <= ? AND json_extract(payload, '$.seen') IS NULL`,
+    `UPDATE work_entries SET payload = json_patch(payload, '{"seen":true}') WHERE work_id = ? AND kind IN ('leg', 'plan') AND finished_at <= ? AND json_extract(payload, '$.seen') IS NULL`,
   ).run(workId, leg.finished_at);
   if (changes > 0) recompute(db, workId, now().toISOString());
   return true;

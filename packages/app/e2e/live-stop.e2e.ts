@@ -26,6 +26,13 @@ while IFS= read -r line; do
 done
 `;
 
+// #1793: its third step runs until Bean quits, and logs each time it starts.
+const PLAN = { steps: [
+  { id: "one", kind: "command", command: "true" },
+  { id: "two", kind: "command", command: "true" },
+  { id: "three", kind: "command", command: 'echo run >> "$HOME/plan-runs.txt"; sleep 120' },
+] };
+
 test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a single Esc does nothing", async () => {
   const home = await makeBeanHome({ disabledClis: ["opencode", "codex", "agy"], autoMemory: false });
   const bin = join(home.homeDir, "fake-bin");
@@ -106,6 +113,20 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     // Every line reached one claude process.
     expect(new Set((await lines()).map((l) => l.split(" ")[0])).size).toBe(1);
 
+    // A plan in another chat, at its third step (#1793).
+    const planRuns = async (): Promise<string> => readFile(join(home.homeDir, "plan-runs.txt"), "utf8").catch(() => "");
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.setSize(1000, 700);
+    });
+    await chat.getByRole("button", { name: "New task chat" }).click();
+    stub.queue({ content: "Here is a plan:", toolCall: { name: "propose_plan", args: PLAN } });
+    await composer.fill("ship the release");
+    await composer.press("Enter");
+    const shown = chat.locator(".bean-chat:not([hidden])");
+    await shown.getByRole("button", { name: "Start", exact: true }).click({ timeout: 15_000 });
+    await expect(shown.locator(".bean-plan-bar")).toContainText("Step 3 of 3", { timeout: 15_000 });
+    await expect.poll(planRuns, { timeout: 15_000 }).toBe("run\n");
+
     // #1792: the chat is one work, whatever its turns; Bean stopping cut the running one, and its row still opens the chat.
     await app.close();
     app = await launchBean(env);
@@ -114,7 +135,10 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
       app.waitForEvent("window"),
       pet.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("dashboard")),
     ]) as [Page, unknown];
-    const row = dashboard.locator(".bean-desk-wait");
+    const rows = dashboard.locator(".bean-desk-wait");
+    const planRow = rows.filter({ hasText: "ship the release" });
+    await expect(planRow).toContainText("Interrupted at step 3 of 3. Nothing is running.", { timeout: 15_000 });
+    const row = rows.filter({ hasNotText: "ship the release" });
     await expect(row).toContainText("Interrupted", { timeout: 15_000 });
     await expect(row).toHaveCount(1);
     const [reopened] = await Promise.all([app.waitForEvent("window"), row.getByRole("button", { name: /^Open chat/ }).click()]) as [Page, unknown];
@@ -122,6 +146,16 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await reopened.getByRole("button", { name: "Done", exact: true }).click();
     await dashboard.mouse.move(1, 1); // off the row: the Desk keeps what is under the pointer
     await expect(row).toHaveCount(0, { timeout: 15_000 });
+
+    await planRow.getByRole("button", { name: /^Open chat/ }).click();
+    const card = reopened.locator(".bean-chat:not([hidden]) .bean-plan-card");
+    await expect(card.locator(".bean-plan-step-state")).toHaveText(["done", "done", "interrupted"]);
+    await card.getByRole("button", { name: "Continue from step 3" }).click();
+    await expect(card).toHaveCount(2);
+    await expect(card.last()).toContainText("Step 3 may already have done some of this.");
+    await expect(card.last().locator(".bean-plan-step")).toHaveCount(1);
+    await expect(card.last().getByRole("button", { name: "Start" })).toBeVisible();
+    expect(await planRuns()).toBe("run\n"); // nothing ran by itself
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }

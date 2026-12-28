@@ -167,7 +167,8 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "plan": {
       // The host's grant died with the old mount: read-only now, and a plan that hadn't ended reads interrupted.
       if (!Array.isArray(it.plan?.steps) || (it.run !== undefined && !Array.isArray(it.run?.steps))) return undefined; // malformed: dropped, never half-drawn
-      const { planId: _p, error: _e, ...rest } = it;
+      const { planId, error: _e, ...saved } = it;
+      const rest = planId === undefined ? saved : { ...saved, ranAs: planId };
       if (it.state === "pending" || it.state === "starting") return { ...rest, state: "expired" };
       if (!it.run || ["done", "stopped", "failed", "interrupted"].includes(it.run.state)) return rest;
       const { active: _a, ...run } = it.run;

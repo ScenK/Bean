@@ -386,6 +386,7 @@ export async function createHost(deps: HostDeps) {
   // relaunch (which skips before-quit). Synchronous on purpose (see delegate-tasks.ts's
   // interruptAll): no preventDefault-then-requeue.
   const killChildren = (): void => {
+    plans?.releaseAll();
     delegateTasks.interruptAll();
     // Live agent sessions run permissions-bypassed in their own process groups: SIGKILL every
     // tree now (no outbox notice — the next boot's sweepDeadRuns clears their records silently).
@@ -814,6 +815,7 @@ export async function createHost(deps: HostDeps) {
       await createRoutine(routinesPath, r, cliModels);
     },
     // Mount-scoped pushes to the shell only — never `deps.notification` / owner DMs.
+    record: chatWork.plan,
     push: (k, event) => push(k, "plan", event),
     newId: () => randomUUID(),
   });

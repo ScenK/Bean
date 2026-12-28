@@ -126,6 +126,7 @@ describe("a chat's work (#1792)", () => {
   it("offers its chat, and Done while no agent works in it", () => {
     expect(waitingView(chat("a", { ask: "read", reason: "Codex finished" }), now)).toEqual({ word: "Ready to read", line: "Codex finished", actions: ["openChat", "done"] });
     expect(waitingView(chat("a", { ask: "stuck", stuck: "interrupted", reason: "Bean stopped" }), now)).toMatchObject({ word: "Interrupted", actions: ["openChat", "done"] });
+    expect(waitingView(chat("a", { ask: "decide", reason: "Plan is waiting for your OK at step 3 of 5" }, true), now)).toEqual({ word: "Waiting for you", line: "Plan is waiting for your OK at step 3 of 5", actions: ["openChat"] });
     expect(movingView(chat("a", { state: "moving", reason: "Codex is working" }, true), now)).toEqual({ line: "Codex is working · 5 min", actions: ["openChat"] });
     expect(movingView(chat("a", { state: "moving", reason: "Your turn" }), now)).toEqual({ line: "Your turn", actions: ["openChat", "done"] });
     expect(closedBy(chat("a", { state: "closed", closeReason: "accepted" }))).toBe("Done");

@@ -6,6 +6,7 @@ import { asksOf, type GroupHold, type SignalEntry } from "./coordination-types.j
 import type { CliName } from "./launcher.js";
 import { openDb, transaction } from "./db.js";
 import { LIVE_AGENT_NAMES } from "./handoff.js";
+import { interruptedText } from "./plan-progress.js";
 import type { Routine } from "./routine-store.js";
 import { hasEnded, isArchived } from "./routine-until.js";
 import { runHold } from "./standing.js";
@@ -14,7 +15,7 @@ import { ticketText } from "./watch.js";
 import { filesOf, IMAGE_KINDS, removeWorkFile, type WorkFile } from "./work-files.js";
 import {
   addVerdict, entriesOf, listWorks, openWorkFor, seeChatLegs,
-  type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkState, type WorkVerdict, type WorkView,
+  type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkPlan, type WorkState, type WorkVerdict, type WorkView,
 } from "./work-store.js";
 
 export const WORK_PAGE = 100;
@@ -47,8 +48,8 @@ export interface WorkRow {
   /** The leg or question the row is about: what asks or was answered, else what runs or is queued, else the last one. */
   leg?: { id: string; routine?: string; runId?: string; startedAt: string; finishedAt?: string };
   /** A chat's work (#1792); it has no `leg`. `threadId` = the chat, absent once that was deleted. `agent` = whose turn the row
-   * is about, `running` = it is still going. */
-  chat?: { threadId?: string; agent: CliName; startedAt: string; running?: true };
+   * is about (absent: a plan's check), `running` = it, or the plan it is about, isn't over. */
+  chat?: { threadId?: string; agent?: CliName; startedAt: string; running?: true };
   /** With `decide`: the sprout that asked takes an `answer`. Absent also from an older core. */
   answerable?: true;
   /** A leg of it waits in a queue, also beside what asks. */
@@ -143,6 +144,8 @@ export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | unde
 }
 
 function stuckKind(w: WorkView, asking: WorkEntry | undefined): StuckKind {
+  // An expired one too: an older shell has no word for that.
+  if (asking?.kind === "plan") return asking.payload.state === "failed" ? "failed" : "interrupted";
   if (asking?.kind !== "leg") return w.reason === "Reopened" ? "reopened" : "stalled";
   const { status, payload } = asking;
   if (status === "needs-attention") return "check";
@@ -187,12 +190,32 @@ function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry 
   return last && liveLegs(entries).length === 0 ? `${last.routine} finished. Waiting for the next sprout.` : undefined;
 }
 
+function planText({ finishedAt, payload }: WorkPlan): string {
+  const { state, expired, steps, current, seen } = payload;
+  const n = `${current + 1} of ${steps.length}`;
+  const at = `step ${n}`;
+  const who = steps[current]?.who;
+  if (finishedAt === undefined) return state === "running" ? `Step ${n} · ${who === undefined || who === "command" ? "Check" : LIVE_AGENT_NAMES[who]}` : `Plan is waiting for your OK at ${at}`;
+  if (state === "interrupted") return expired ? `Plan expired at ${at}. Open the chat to go on.` : interruptedText(payload);
+  return state === "failed" ? `Plan failed at ${at}` : state === "done" && !seen ? "Plan finished" : "Your turn";
+}
+
 /** What a chat's row says instead of a run. */
 function chatFacts(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined): Pick<WorkRow, "chat" | "reason"> {
-  const legs = legsOf(entries);
-  const running = legs.findLast((l) => l.status === "running");
-  const leg = asking?.kind === "leg" ? asking : running ?? legs.at(-1);
-  if (!leg?.payload.agent) return {};
+  const running = legsOf(entries).findLast((l) => l.status === "running");
+  const about = asking ?? entries.findLast((e) => e.kind === "plan" && e.finishedAt === undefined) ?? running ?? entries.findLast((e) => e.kind === "leg" || e.kind === "plan");
+  if (about?.kind === "plan") {
+    const who = about.payload.steps[about.payload.current]?.who;
+    return {
+      chat: {
+        startedAt: about.startedAt, ...(who !== undefined && who !== "command" ? { agent: who } : {}),
+        ...(w.threadId ? { threadId: w.threadId } : {}), ...(about.finishedAt === undefined ? { running: true as const } : {}),
+      },
+      ...(w.state === "closed" ? {} : { reason: planText(about) }),
+    };
+  }
+  const leg = about;
+  if (leg?.kind !== "leg" || !leg.payload.agent) return {};
   const name = LIVE_AGENT_NAMES[leg.payload.agent];
   const said = firstLine(leg.payload.summary);
   const reason = w.state === "closed" ? undefined : w.ask === "read" ? `${name} finished`
@@ -437,6 +460,7 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
     if (action.kind === "done" && w.origin === "chat") {
       if (w.state === "closed") return w.closeReason === "accepted" ? undefined : { why: "This work is already closed" };
       if (action.entryId !== undefined && action.entryId !== w.entryId) return { why: WORK_CHANGED };
+      if (entriesOf(db, id).some((e) => e.kind === "plan" && e.finishedAt === undefined)) return { why: "A plan is still on in this chat" };
       if (liveLegs(entriesOf(db, id)).length > 0) return { why: "An agent is still working in this chat" };
       return give({ action: "accepted", ...(w.entryId ? { answers: w.entryId } : {}) });
     }

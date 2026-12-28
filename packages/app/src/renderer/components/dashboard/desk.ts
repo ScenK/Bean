@@ -60,7 +60,7 @@ export const chatActions = (chat: NonNullable<WorkRow["chat"]>): DeskAction[] =>
 
 /** A row of "Waiting for you". */
 export function waitingView(w: WorkRow, now: Date): RowView {
-  if (w.chat) return { word: w.ask === "read" ? "Ready to read" : STUCK[w.stuck ?? "failed"].word, line: w.reason ?? "", actions: chatActions(w.chat) };
+  if (w.chat) return { word: w.ask === "read" ? "Ready to read" : w.ask === "decide" ? "Waiting for you" : STUCK[w.stuck ?? "failed"].word, line: w.reason ?? "", actions: chatActions(w.chat) };
   // A retry under way, or waiting its turn: said beside why it's stuck, and not offered twice.
   const again = w.running ? `Running again. ${stepText(w, now)}` : w.queued ? "Queued to run again." : undefined;
   if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [w.answerable ? "answer" : ticketUrl(w) ? "ticket" : "open"] };

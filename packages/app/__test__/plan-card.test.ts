@@ -2,9 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { InteractivePlan } from "@bean/core";
+import type { InteractivePlan, PlanProgress } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
-import { failLine, PlanBar, PlanCard, PlanRail, railWhere, sproutDisclosure } from "../src/renderer/components/chat/PlanCard.js";
+import { failLine, planAgain, PlanBar, PlanCard, PlanRail, railWhere, sproutDisclosure, withProgress } from "../src/renderer/components/chat/PlanCard.js";
 import { AgentPill } from "../src/renderer/components/chat/AgentPill.js";
 import { activePlan, adoptPlan, offeredPlan, planCardFor, planRows, railPlan } from "../src/renderer/components/chat/ChatSession.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
@@ -343,6 +343,44 @@ describe("plan rows and work", () => {
     expect(running!.run!.active).toBeUndefined();
     expect(done).toMatchObject({ run: { state: "done" } });
     expect(done!.planId).toBeUndefined();
+    expect(running!.ranAs).toBe("p1"); // finds its saved progress, controls nothing
+    expect((restoreItems([running!])[0] as PlanItem).ranAs).toBe("p1");
+  });
+
+  describe("a plan a restart cut off (#1793)", () => {
+    const at = (over: Partial<PlanProgress> = {}): PlanProgress => ({
+      planId: "p1", steps: [{ id: "impl", who: "claude" }, { id: "test", who: "command" }, { id: "push", who: "codex" }],
+      statuses: ["passed", "passed", "interrupted"], rounds: [1, 1, 0], current: 2, state: "interrupted", ...over,
+    });
+    // The chat was last saved while step 1 ran.
+    const restored = (): PlanItem => restoreItems([card({ state: "started", planId: "p1", run: runOf(ev()) })])[0] as PlanItem;
+
+    it("shows how far it really got, not what the chat saved last", () => {
+      const root = mount(withProgress(restored(), at()));
+      expect([...root.querySelectorAll(".bean-plan-step-state")].map((x) => x.textContent)).toEqual(["done", "done", "interrupted"]);
+      expect(root.textContent).toContain("Interrupted at step 3 of 3. Nothing is running.");
+      expect(withProgress(restored(), at({ state: "done" })).run).toMatchObject({ state: "done" });
+      const other = restored();
+      for (const p of [undefined, at({ planId: "p9" }), at({ state: "running" })]) expect(withProgress(other, p)).toBe(other);
+      const live = card({ state: "started", planId: "p1", run: runOf(ev()) }); // the pushes tell that one
+      expect(withProgress(live, at())).toBe(live);
+    });
+
+    it("goes on from the step it was at, or as a whole when a step left needs an earlier one", () => {
+      const it3 = restored();
+      expect(planAgain(it3, [it3], at())).toEqual({ plan: { ...plan, steps: [plan.steps[2]] }, label: "Continue from step 3", note: "Step 3 may already have done some of this." });
+      // It only waited for approval: it did nothing yet.
+      expect(planAgain(it3, [it3], at({ statuses: ["passed", "passed", "pending"] }))?.note).toBe("");
+      expect(planAgain(it3, [it3], at({ current: 1 }))).toEqual({ plan, label: "Run the whole plan again",
+        note: "Step 2 goes back to step 1 when it fails, so the plan can only run again as a whole. Step 2 may already have done some of this." });
+    });
+
+    it("isn't offered on another plan, one that ended well, or once a newer one is there", () => {
+      const it3 = restored();
+      for (const p of [undefined, at({ planId: "p9" }), at({ state: "done" }), at({ state: "stopped" }), at({ state: "running" })]) expect(planAgain(it3, [it3], p)).toBeUndefined();
+      expect(planAgain(it3, [it3, card({ id: "c2" })], at())).toBeUndefined();
+      expect(planAgain(it3, [it3, card({ id: "c2", state: "cancelled" })], at())).toBeDefined();
+    });
   });
 });
 
