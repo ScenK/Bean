@@ -80,7 +80,7 @@ describe("PersonaPanel", () => {
     stub({
       ...local, getPersona: persona, listMemories: async () => [...stored], listProjects: [],
       memoryOwnerIds: async () => { if (!owners) throw ipcError("no owner"); return ["me"]; },
-      deleteMemories: async (ids: string[]) => { if (fail) throw ipcError("db locked"); stored = stored.filter((m) => !ids.includes(m.id)); },
+      deleteMemories: async (ids: string[]) => { if (fail) throw ipcError("db locked"); const n = stored.length; stored = stored.filter((m) => !ids.includes(m.id)); return n - stored.length; },
     });
     const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
     const root = await mount(PersonaPanel);
@@ -90,18 +90,122 @@ describe("PersonaPanel", () => {
     expect(root.querySelector(".bean-persona-day h2")!.textContent).toBe("Today");
     expect(rows()).toEqual(["a", "b"]);
     await press("Forget");
-    expect(root.querySelector("[role=alert]")!.textContent).toBe("Forget failed: db locked");
+    expect(root.querySelector("[role=alert]")!.textContent).toBe("Couldn't forget: db locked");
     expect(rows()).toEqual(["a", "b"]);
     fail = false;
     await press("Forget");
     expect(root.querySelector("[role=alert]")).toBeNull();
     expect(rows()).toEqual(["b"]);
+    expect(root.querySelector(".bean-memory-forgot-line")!.textContent).toBe('Forgot "Likes tea"');
     await press("Persona");
     expect(root.querySelector('[data-memory-id="a"]')).toBeNull();
+    expect(root.querySelector(".bean-memory-forgot-line")!.textContent).toBe('Forgot "Likes tea"'); // one line, both views
     owners = false; // which ones are the owner's isn't known: said, never a shorter list
     await press("Recent");
     expect(rows()).toEqual([]);
     expect(root.querySelector(".bean-read-failed")!.textContent).toContain("which memories are yours");
+  });
+
+  describe("undoing a forget (#1846)", () => {
+    const full = {
+      id: "a", text: "Prefers paperbacks", createdAt: "2026-01-01T00:00:00Z", category: "Books", sourceId: "discord:1", sourceTitle: "#book-club",
+      context: "reading list", subjectId: "me", kind: "decision", expiresAt: "2099-01-01T00:00:00Z", evidence: "Sam: paperbacks",
+    };
+    type Row = { id: string; text: string; createdAt: string; sourceId?: string; sourceTitle?: string };
+    const second: Row = { id: "b", text: "Meets on Mondays", createdAt: "2026-01-02T00:00:00Z", sourceId: "discord:1", sourceTitle: "#book-club" };
+    const open = async (rows: Row[], over: Record<string, unknown> = {}) => {
+      const core = { stored: rows };
+      const appendMemories = vi.fn(async (add: Row[]) => { core.stored = [...core.stored, ...add]; });
+      stub({
+        ...local, getPersona: persona, listMemories: async () => [...core.stored], listProjects: [], memoryOwnerIds: ["me"], appendMemories,
+        deleteMemories: async (ids: string[]) => { const n = core.stored.length; core.stored = core.stored.filter((m) => !ids.includes(m.id)); return n - core.stored.length; },
+        ...over,
+      });
+      const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+      const root = await mount(PersonaPanel);
+      const click = async (b: HTMLButtonElement | null | undefined): Promise<void> => { await act(async () => { b!.click(); }); await flush(); };
+      return {
+        root, core, appendMemories,
+        press: (text: string) => click(button(root, text)),
+        del: (id: string) => click(root.querySelector<HTMLButtonElement>(`[data-memory-id="${id}"] .bean-memory-del`)),
+        line: () => root.querySelector(".bean-memory-forgot-line")?.textContent,
+        ids: () => [...root.querySelectorAll<HTMLElement>(".bean-memory-item")].map((r) => r.dataset.memoryId).sort(),
+      };
+    };
+
+    it("puts back the same rows, for the latest forget only", async () => {
+      const p = await open([full, second]);
+      await p.del("b");
+      await p.del("a");
+      expect(p.line()).toBe('Forgot "Prefers paperbacks"');
+      await p.press("Undo");
+      expect(p.appendMemories.mock.calls).toEqual([[[full]]]);
+      expect(p.line()).toBeUndefined();
+      expect(p.ids()).toEqual(["a"]);
+    });
+
+    it("a bulk forget counts the rows a search hides, and Undo brings them all back", async () => {
+      const p = await open([full, second]);
+      const search = p.root.querySelector<HTMLInputElement>(".bean-memory-search")!;
+      act(() => { search.value = "paperbacks"; search.dispatchEvent(new Event("input")); });
+      expect(p.ids()).toEqual(["a"]);
+      await p.press("Forget all 2 from here");
+      expect(p.line()).toBe("Forgot 2 facts from #book-club");
+      await p.press("Undo");
+      expect(p.core.stored).toEqual([full, second]);
+    });
+
+    it("a failed delete brings the facts back with no Undo", async () => {
+      const p = await open([full], { deleteMemories: async () => { throw ipcError("db locked"); } });
+      await p.del("a");
+      expect(p.root.querySelector("[role=alert]")!.textContent).toBe("Couldn't forget: db locked");
+      expect(p.root.textContent).not.toContain("Save failed");
+      expect(p.ids()).toEqual(["a"]);
+      expect(button(p.root, "Undo")).toBeUndefined();
+    });
+
+    it("a failed Undo stays, says why and can be pressed again; not twice while it runs", async () => {
+      let answer!: { ok: () => void; fail: (e: Error) => void };
+      const appendMemories = vi.fn(() => new Promise<void>((ok, fail) => { answer = { ok, fail }; }));
+      const p = await open([full], { appendMemories });
+      await p.del("a");
+      await p.press("Undo");
+      expect(button(p.root, "Undo")!.disabled).toBe(true);
+      await act(async () => { answer.fail(ipcError("db locked")); });
+      await flush();
+      expect(p.root.querySelector("[role=alert]")!.textContent).toBe("Couldn't undo: db locked");
+      await p.press("Undo");
+      expect(appendMemories).toHaveBeenCalledTimes(2);
+      await act(async () => { answer.ok(); });
+      await flush();
+      expect(p.line()).toBeUndefined();
+    });
+
+    it("facts already deleted elsewhere: the real count, no Undo", async () => {
+      const p = await open([full, second]);
+      p.core.stored = [full];
+      await p.press("Forget all 2 from here");
+      expect(p.line()).toBe("Forgot 1 of 2 facts from #book-club · the rest were already gone");
+      expect(button(p.root, "Undo")).toBeUndefined();
+    });
+
+    it("removing a blank row keeps the earlier Undo", async () => {
+      const p = await open([full, { id: "blank", text: "", createdAt: "2026-01-03T00:00:00Z" }]);
+      await p.del("a");
+      await p.del("blank");
+      expect(p.ids()).toEqual([]);
+      expect(p.line()).toBe('Forgot "Prefers paperbacks"');
+      expect(button(p.root, "Undo")!.disabled).toBe(false);
+    });
+
+    it("is disabled while the core is away", async () => {
+      let status: (s: unknown) => void = () => {};
+      const p = await open([full], { onCoreStatus: (cb: (s: unknown) => void) => { status = cb; return () => {}; } });
+      await p.del("a");
+      await p.press("Recent");
+      await act(async () => { status({ kind: "remote", host: "me@box", state: "reconnecting" }); });
+      expect(button(p.root, "Undo")!.disabled).toBe(true);
+    });
   });
 });
 
