@@ -4853,10 +4853,13 @@ div.bean-routines-step-row { cursor: default; }
 .bean-desk-fold { padding: 14px 0; border-top: 1px solid var(--bean-border); }
 .bean-desk-fold:first-child { border-top: 0; }
 .bean-desk-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 390px) 84px; gap: 6px 18px; align-items: baseline;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 390px) 96px; gap: 6px 18px; align-items: baseline;
   padding: 12px 0; border-top: 1px solid var(--bean-border);
 }
-.bean-desk-row > .bean-desk-actions { justify-self: end; }
+.bean-desk-row > .bean-desk-actions { justify-self: end; align-items: flex-end; white-space: nowrap; }
+/* An inline-block's baseline is its last line: a title that wraps would pull the rest of the row down. */
+.bean-desk-row .bean-desk-title button { display: block; }
+.bean-desk-row .bean-desk-main > .bean-desk-dim { padding-left: 11px; }
 .bean-desk-progress { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
 .bean-desk-confirm { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
 .bean-desk-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
@@ -4874,6 +4877,7 @@ div.bean-routines-step-row { cursor: default; }
 .bean-desk-dot--ok, .bean-desk-dot--hold { margin-right: 7px; vertical-align: 1px; background: var(--bean-orb-check-ink); }
 .bean-desk-dot--hold { background: none; box-shadow: inset 0 0 0 1.5px var(--bean-accent-text); }
 .bean-desk-done { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 14px; padding: 8px 0; border-top: 1px solid var(--bean-border); align-items: baseline; }
+.bean-desk-done .bean-desk-main { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; overflow-clip-margin: 3px; }
 .bean-desk-done .bean-desk-title { display: inline; font-size: 14px; font-weight: 500; }
 .bean-desk-done-line { margin-left: 8px; overflow-wrap: anywhere; }
 .bean-desk-count { padding: 8px 0; border-top: 1px solid var(--bean-border); }
