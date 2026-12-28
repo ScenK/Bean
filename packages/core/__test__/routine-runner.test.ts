@@ -279,8 +279,52 @@ describe("runRoutine", () => {
       routine([{ kind: "chat", instruction: "x" }, { kind: "chat", instruction: "y" }]),
       baseDeps(flaky),
     );
-    expect(res.digest).toContain("step out");
-    expect(res.digest).toContain("r"); // routine name present
+    expect(res.digest).toMatch(/^Sprout "r" finished\.\n\n--- step 1 \(chat, ok\) ---\nstep out/);
+  });
+
+  describe("a failed run's fallback digest", () => {
+    const down: RoutineRunnerDeps["chat"] = async () => { throw new Error("model down"); };
+    const failing = (over: Partial<RoutineRunnerDeps> = {}): RoutineRunnerDeps =>
+      baseDeps(down, { delegate: async (req) => { throw new Error(`${req.instruction.split("\n")[0]} broke\nmore detail`); }, ...over });
+
+    it("opens with the last failed step's error, then says the sprout failed", async () => {
+      const res = await runRoutine(routine([
+        { kind: "delegate", instruction: "one" }, { kind: "delegate", instruction: "two" }, { kind: "command", command: "true" },
+      ]), failing({ command: async () => ({ output: "fine", exitCode: 0 }) }));
+      expect(res.record.status).toBe("failed");
+      expect(res.digest.startsWith('two broke\n\nSprout "r" failed.\n\n--- step 1 ')).toBe(true);
+      expect(res.digest).not.toContain("finished");
+      for (const out of ["one broke\nmore detail", "two broke\nmore detail", "fine"]) expect(res.digest).toContain(out);
+    });
+
+    it("takes a command's last printed line, or its exit line when it printed nothing", async () => {
+      const first = async (output: string) => (await runRoutine(routine([{ kind: "command", command: "x" }]),
+        failing({ command: async () => ({ output, exitCode: 2 }) }))).digest.split("\n")[0];
+      expect(await first("Syncing...\nError: no supplier\n")).toBe("Error: no supplier");
+      expect(await first("")).toBe("(exit 2)");
+    });
+
+    it("leaves the todo label out of the opening line", async () => {
+      const item: TodoItem = { id: "1", routine: "r", text: "task A", status: "pending", createdAt: "2026-07-15T00:00:00Z", order: 1 };
+      const res = await runRoutine({ ...routine([{ kind: "delegate", instruction: "one" }]), todoDriven: true },
+        failing({ todos: { claim: claimFrom([item]), setStatus: async () => {} } }));
+      expect(res.digest.split("\n")[0]).toBe("one broke");
+      expect(res.digest).toContain("[todo: task A] one broke");
+    });
+
+    it("puts the error above a Needs attention line; a digest the model wrote keeps that line first", async () => {
+      const steps: Routine["steps"] = [
+        { id: "a", kind: "delegate", instruction: "one" },
+        { id: "b", kind: "command", command: "x", alongside: true },
+        { id: "check", kind: "command", command: "check", gate: { onFail: "stop" } },
+      ];
+      const command: RoutineRunnerDeps["command"] = async (req) => ({ output: "bad", exitCode: req.command === "check" ? 1 : 0 });
+      const fell = await runRoutine(routine(steps), failing({ command }));
+      expect(fell.record.status).toBe("failed");
+      expect(fell.digest).toMatch(/^one broke\n\nNeeds attention: stopped at check — bad\n\nSprout "r" failed\./);
+      const wrote = await runRoutine(routine(steps), failing({ command, chat: async () => ({ content: "the digest", toolCalls: [] }) }));
+      expect(wrote.digest).toBe("Needs attention: stopped at check — bad\n\nthe digest");
+    });
   });
 });
 

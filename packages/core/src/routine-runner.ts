@@ -453,15 +453,29 @@ async function runChatStep(
   throw new Error(`step ${index + 1} ran out of tool rounds before a final report`);
 }
 
+/** A failed step's error in one line. A command prints as it goes, so its error is the last line it printed. */
+function errorLine(r: StepResult): string {
+  const lines = cleanStep(r).split("\n").map((l) => l.trim()).filter(Boolean);
+  const exited = r.kind === "command" && /^\(exit \d+\)$/.test(lines.at(-1) ?? "");
+  return (exited ? lines.at(-2) ?? lines.at(-1) : lines[0]) ?? "";
+}
+
+/** `notice` (the "Needs attention" lines) opens the digest, except in a failed run's fallback: its error does. */
 async function composeDigest(
   routine: Routine,
   results: StepResult[],
+  status: RunStatus,
+  notice: string,
   deps: RoutineRunnerDeps,
   timeoutMs: number,
 ): Promise<string> {
   // A rejected digest falls back to this same block, fanned to every sink.
   const block = priorOutputsBlock(results, DIGEST_OUTPUT_CAP);
-  const fallback = `Sprout "${routine.name}" finished.\n\n${block}`;
+  // The last failed step, as the Desk row names it (`stuckText`): the row shows only the first line.
+  const failed = status === "failed" ? results.findLast((r) => !r.ok) : undefined;
+  const fallback = failed
+    ? [errorLine(failed), notice.trimEnd(), `Sprout "${routine.name}" failed.`, block].filter(Boolean).join("\n\n")
+    : `${notice}Sprout "${routine.name}" finished.\n\n${block}`;
   try {
     const res = await withTimeout(
       deps.chat({
@@ -483,7 +497,8 @@ async function composeDigest(
       timeoutMs,
       "digest",
     );
-    return res.content.trim() || fallback;
+    const text = res.content.trim();
+    return text ? notice + unfence(text) : fallback;
   } catch {
     return fallback;
   }
@@ -1080,16 +1095,16 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   // `finalStepDigest` (opt-in): the final step already formats the deliverable — no rewrite at all.
   const only = delivered.length === 1 ? delivered[0] : undefined;
   const label = only?.todo !== undefined ? `[todo: ${only.todo}] ` : "";
+  const notice = attention.length ? `${attention.map((a) => `Needs attention: ${a}`).join("\n")}\n\n` : "";
   // Already cleaned (one outer fence off), so no second unfence; empty stays empty — never a model fallback.
-  const body = routine.finalStepDigest === true && delivered.length > 0 ? finalStepOutput(routine, delivered)
-    : only?.ok ? (({ text, block }) => appendBlock(unfence(text), block))(
+  const body = routine.finalStepDigest === true && delivered.length > 0 ? notice + finalStepOutput(routine, delivered)
+    : only?.ok ? notice + (({ text, block }) => appendBlock(unfence(text), block))(
       splitImages(only, label && only.output.startsWith(label) ? only.output.slice(label.length) : only.output))
-    : unfence(await composeDigest(routine, delivered, deps, timeoutMs));
+    : await composeDigest(routine, delivered, status, notice, deps, timeoutMs);
   // Done: the delivery ends with the recommended next step (re-appended to a chat brief via `footer`).
   const footer = done ? `\n\n${DONE_FOOTER}` : "";
   // Any step's image paths, so a composed digest or a final-step-only body still lists them.
-  const withImages = withImageLines(body, delivered);
-  const digest = (attention.length ? `${attention.map((a) => `Needs attention: ${a}`).join("\n")}\n\n${withImages}` : withImages) + footer;
+  const digest = withImageLines(body, delivered) + footer;
   const record: RunRecord = {
     id,
     startedAt,
