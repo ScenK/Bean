@@ -93,6 +93,14 @@ describe("additive v9 handshake fields (#1531)", () => {
     expect(Object.isFrozen(LEGACY_V9_OPS)).toBe(true);
   });
 
+  it("a core without the work ops (#1784) is told apart by the capability check", () => {
+    for (const op of ["workList", "workGet", "workAct", "workFile"]) {
+      expect(coreSupportsOp(base, op)).toBe(false);
+      expect(coreSupportsOp({ ...base, ops: ["boardList"] }, op, new Set(SHELL_REMOTE_OPS))).toBe(false);
+      expect(coreSupportsOp({ ...base, ops: Object.keys(REMOTE_OPS) }, op, new Set(SHELL_REMOTE_OPS))).toBe(true);
+    }
+  });
+
   it("v10 (#1576): a v9 core is refused; chatBoundSince is advertised, never assumed of a legacy core", () => {
     expect(CONTRACT_VERSION).toBe(10);
     expect(checkHandshake({ ...buildHandshake("1", "linux", []), contract: 9 })).toMatchObject({ ok: false, reason: "version" });

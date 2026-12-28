@@ -26,13 +26,13 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged", "chatImageProgress",
       "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(144); // #1760: routinesRunOnce
+    expect(core).toHaveLength(148); // #1784: workList, workGet, workAct, workFile
     expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
     expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
     for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
@@ -191,6 +191,30 @@ describe("service contract (#807)", () => {
       expect(argsOk(REMOTE_OPS[k]!.args, args), `${k} ${JSON.stringify(args)}`).toBe(ok);
     }
     for (const k of ["boardList", "boardSet", "routinesDropHeld", "groupHold", "chatBoardConfirm", "chatGroupPauseConfirm"]) {
+      expect(SHELL_REMOTE_OPS).toContain(k);
+      expect(LEGACY_V9_OPS).not.toContain(k);
+    }
+  });
+
+  it("works (#1784): the same strict guards locally and remotely, advertised, never a legacy op", () => {
+    const text = "x".repeat(4_000);
+    const cases: [keyof typeof IPC, unknown[], boolean][] = [
+      ["workList", [{ section: "waiting" }], true], ["workList", [{ section: "library", project: "P", q: text, kind: "auto", undeclared: true, sort: "bytes" }, "c"], true],
+      ["workList", [{ section: "recent", since: "2026-12-27T00:00:00Z" }], true], ["workList", [], false], ["workList", [{ section: "all" }], false],
+      ["workList", [{ section: "library", q: `${text}x` }], false], ["workList", [{ section: "library", kind: "other" }], false], ["workList", [{ section: "library", limit: 5 }], false],
+      ["workList", [{ section: "library", undeclared: "yes" }], false], ["workList", [{ section: "waiting" }, 1], false],
+      ["workGet", ["w"], true], ["workGet", [1], false], ["workGet", ["w", 1], false],
+      ["workAct", ["w", { kind: "accept", entryId: "e" }], true], ["workAct", ["w", { kind: "done", entryId: "e" }], true], ["workAct", ["w", { kind: "dismiss" }], true],
+      ["workAct", ["w", { kind: "reopen" }], true], ["workAct", ["w", { kind: "rename", text }], true], ["workAct", ["w", { kind: "removeFile", fileId: "f" }], true],
+      ["workAct", ["w", { kind: "delete" }], false], ["workAct", ["w", { kind: "accept" }], false], ["workAct", ["w", { kind: "accept", entryId: 1 }], false],
+      ["workAct", ["w", { kind: "dismiss", entryId: "e" }], false], ["workAct", ["w", { kind: "rename", text: `${text}x` }], false], ["workAct", ["w", "dismiss"], false],
+      ["workAct", [{ kind: "dismiss" }], false], ["workFile", ["w", "f"], true], ["workFile", ["w"], false], ["workFile", ["w", 1], false],
+    ];
+    for (const [k, args, ok] of cases) {
+      expect(contractRefusal(IPC[k], args, []) === undefined, `${k} ${JSON.stringify(args).slice(0, 80)}`).toBe(ok);
+      expect(argsOk(REMOTE_OPS[k]!.args, args), `${k} ${JSON.stringify(args).slice(0, 80)}`).toBe(ok);
+    }
+    for (const k of ["workList", "workGet", "workAct", "workFile"]) {
       expect(SHELL_REMOTE_OPS).toContain(k);
       expect(LEGACY_V9_OPS).not.toContain(k);
     }

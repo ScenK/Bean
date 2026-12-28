@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -434,6 +434,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
   boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
   groupHold: op((h, _c, change) => h.board.hold(change), groupHoldGuard),
+  // Works (#1784): bounded pages; a file goes out as base64, whose 10 MB limit fits a frame.
+  workList: op((h, _c, filter, cursor) => h.work.list(filter, cursor), workFilterGuard, opt(str)),
+  workGet: op((h, _c, id) => h.work.get(id), str),
+  workAct: op((h, _c, id, action) => h.work.act(id, action), str, workActionGuard),
+  workFile: op((h, _c, id, fileId) => h.work.file(id, fileId), str, str),
   routinesDropHeld: op((h, _c, name, slotAt) => h.routines.dropHeld(name, slotAt), str, str),
   routineStop: op((h, _c, name, run) => h.routines.stop(name, run), str, opt(str)),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),

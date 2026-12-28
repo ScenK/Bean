@@ -34,7 +34,7 @@ const host = () => createRoutineHost({
   commandStep: makeRoutineSteps({ dir, path: PATH, selectCli: () => ({ cli: "claude" }) }).commandStep, tools: [], loadSkills: async () => [], memories: async () => [],
 });
 const run = (steps: RoutineStep[], over?: Partial<Routine>, signal?: AbortSignal) => host().runOneRoutine(sprout(steps, over), undefined, signal);
-const works = () => listWorks(db).items;
+const works = () => listWorks(db);
 const entries = (id: string): WorkEntry[] => getWork(db, id)!.entries;
 const legs = (id: string) => entries(id).filter((e): e is WorkLeg => e.kind === "leg");
 const only = () => { expect(works()).toHaveLength(1); return { ...works()[0]!, leg: legs(works()[0]!.id)[0]! }; };

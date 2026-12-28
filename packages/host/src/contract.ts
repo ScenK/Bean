@@ -145,6 +145,8 @@ export const guard = {
   either: (...gs: Guard[]): Guard => (v) => gs.some((g) => g(v)),
   /** An object whose listed fields pass (wrap optional ones in `opt`); unlisted fields pass through. */
   shape: (fields: Record<string, Guard>): Guard => (v) => obj(v) && Object.entries(fields).every(([k, g]) => g(v[k])),
+  /** `shape` with no other fields. */
+  exact: (fields: Record<string, Guard>): Guard => (v) => guard.shape(fields)(v) && Object.keys(v as object).every((k) => Object.hasOwn(fields, k)),
 };
 
 // Sprout definitions (#1535): one set of guards for the IPC contract and REMOTE_OPS, so they can't drift.
@@ -183,6 +185,20 @@ export const cardAnswerGuard: Guard = either(str, shape({ cancel: str }));
 export const groupHoldGuard: Guard = either(
   shape({ action: oneOf("pause"), group: str, version: num, until: guard.nullable(str), reason: opt(str) }),
   shape({ action: oneOf("resume"), group: str, version: num }),
+);
+
+// Works (#1784): the handlers check ids, the cursor and what is true now.
+export const WORK_TEXT_MAX = 4_000;
+const workText: Guard = (v) => typeof v === "string" && v.length <= WORK_TEXT_MAX;
+export const workFilterGuard: Guard = guard.exact({
+  section: oneOf("waiting", "moving", "recent", "library"), project: opt(workText), q: opt(workText),
+  kind: opt(oneOf("accepted", "reports", "decisions", "auto", "unfinished")), since: opt(str), undeclared: opt(bool), sort: opt(oneOf("date", "bytes")),
+});
+export const workActionGuard: Guard = either(
+  guard.exact({ kind: oneOf("accept", "done"), entryId: str }),
+  guard.exact({ kind: oneOf("dismiss", "reopen") }),
+  guard.exact({ kind: oneOf("rename"), text: workText }),
+  guard.exact({ kind: oneOf("removeFile"), fileId: str }),
 );
 
 /** `chat`'s optional `coRecipients` (#1508): distinct allowlisted live CLIs, at most 4. Additive — an

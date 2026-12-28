@@ -74,6 +74,9 @@
   `{ conflict, current }` instead of throwing. `force` on `routinesRunNow`/`CheckNow`/`RetryLast` is a trailing optional argument an older core
   refuses: send it only when true and `support("boardList") === "yes"` (`chatSproutRun`/`chatTodoDispatch`: `support("chatBoardConfirm")`, #1673). A `routinesState` key starting with "/" is a file that
   doesn't load (`unreadable`), not a sprout.
+- **Works (#1784):** `workFile` sends one kept file as base64 (10 MB is ~13.4 MiB, so it fits a frame but nothing can ride beside it); load files one
+  at a time, since a few queued together pass `MAX_OUTBOX_BYTES` and drop the link. The work guards use `guard.exact` (extra keys refused):
+  a new field needs its own capability check before a shell sends it.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

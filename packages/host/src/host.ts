@@ -52,6 +52,7 @@ import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
 import { buildBoardHandlers } from "./coordination.js";
+import { buildWorkHandlers } from "./works.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -955,6 +956,16 @@ export async function createHost(deps: HostDeps) {
       change: (m) => applyOwnerSignalMutation(db, m, new Date()),
       groups: () => listGroupHolds(db, new Date()),
       hold: (m) => applyGroupHold(db, m, new Date()),
+    }),
+    work: buildWorkHandlers({
+      dir,
+      facts: async () => ({
+        routines: await loadRoutines(routinesPath), signals: await boardSignals(), groups: listGroupHolds(db, new Date()),
+        running: (runId) => {
+          const job = taskStatus.list().find((j) => j.runId === runId && j.state === "running");
+          return job && { step: job.step ?? 0, steps: job.steps?.length ?? 0 };
+        },
+      }),
     }),
     routines: buildRoutineHandlers({
       loadRoutines: () => loadRoutines(routinesPath),

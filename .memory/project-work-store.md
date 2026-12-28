@@ -43,4 +43,14 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
 - `series` marks the sprout's older unread legs `replaced` rather than closing their works, so another sprout's leg on the same work still
   counts. An answer to a send-back is never replaced.
 
+## Read and close from a shell (#1784)
+
+- `work-view.ts` is the only read path for a shell (`workList`/`workGet`/`workAct`/`workFile`, owner only; bots and members get none).
+  `listWorks` is its unpaged source. A cursor is the last row's own sort key, so every order must end in the id and use keys that don't
+  change while other work closes (`createdAt`, `closedAt`; never `updatedAt`).
+- Work that only waits in a queue is **not** a row of `moving`: it is counted in `queued`, unless its sprout's guards or group hold it.
+  Work that closed by itself with no ending set is counted in `undeclared`/`hidden`, unless the filter asks for it.
+- `running` matches a leg to the live bubble by run id (`TaskJob.runId`). A running leg without one runs in another process.
+- A verdict names the entry it answers and is refused when that is no longer the ask; a repeat of the verdict in force is `ok`.
+
 What a command step reports about its work: [[convention-work-out]].

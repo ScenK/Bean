@@ -219,12 +219,12 @@ function workRow(db: DatabaseSync, id: string): Work | undefined {
   return row && toWork(row);
 }
 
-function entriesOf(db: DatabaseSync, workId: string): WorkEntry[] {
+export function entriesOf(db: DatabaseSync, workId: string): WorkEntry[] {
   return (db.prepare("SELECT * FROM work_entries WHERE work_id = ? ORDER BY rowid").all(workId) as unknown as EntryRow[]).map(toEntry);
 }
 
 /** The open work that holds `ref`. */
-function openWorkFor(db: DatabaseSync, ref: string): string | undefined {
+export function openWorkFor(db: DatabaseSync, ref: string): string | undefined {
   return (db.prepare("SELECT work_id FROM work_refs WHERE ref = ? AND open = 1").get(ref) as { work_id: string } | undefined)?.work_id;
 }
 
@@ -617,7 +617,8 @@ export function openRunLegs(
       const asking = deriveState(entries).entryId; // absent = the owner reopened it: not this run's to close
       return asking !== undefined && entries.find((e) => e.id === asking)?.routine === routine;
     });
-    if (stuck) db.prepare("UPDATE works SET title = ? WHERE id = ?").run(title, stuck.id);
+    // Not one the owner renamed.
+    if (stuck) db.prepare("UPDATE works SET title = ?1 WHERE id = ?2 AND substr(title, 1, length(?3)) = ?3").run(title, stuck.id, `${routine} · `);
     const works = new Set([...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
     if (works.size === 0) works.add(bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id);
     const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running", asks, series }, now));
@@ -857,22 +858,11 @@ function openWorks(db: DatabaseSync, now: Date): Map<string, WorkView> {
   return views;
 }
 
-export interface WorkFilter { state?: WorkState; project?: string }
-export const WORK_PAGE = 100;
-
-/** Newest first, by when it was made: a work that moves or closes between two pages keeps its place.
- * `cursor` is the previous page's `next`; `total` counts every match. */
-export function listWorks(db: DatabaseSync, filter: WorkFilter = {}, cursor?: string, now: Date = new Date()): { items: WorkView[]; total: number; next?: string } {
+/** Every work, newest first.
+ * shortcut: reads every row, move the lists' filters into SQL when closed works reach tens of thousands */
+export function listWorks(db: DatabaseSync, now: Date = new Date()): WorkView[] {
   const open = openWorks(db, now);
-  // shortcut: reads every matching row per page, move the filter into SQL when closed works reach tens of thousands
-  const all = (db.prepare("SELECT * FROM works WHERE (? IS NULL OR project = ?) ORDER BY created_at DESC, id DESC")
-    .all(filter.project ?? null, filter.project ?? null) as unknown as WorkRow[])
-    .map((r): WorkView => open.get(r.id) ?? toWork(r))
-    .filter((w) => !filter.state || w.state === filter.state);
-  const key = (w: Work): string => `${w.createdAt}|${w.id}`;
-  const rest = cursor ? all.filter((w) => key(w) < cursor) : all;
-  const items = rest.slice(0, WORK_PAGE);
-  return { items, total: all.length, ...(rest.length > items.length ? { next: key(items.at(-1)!) } : {}) };
+  return (db.prepare("SELECT * FROM works ORDER BY created_at DESC, rowid DESC").all() as unknown as WorkRow[]).map((r) => open.get(r.id) ?? toWork(r));
 }
 
 export function getWork(db: DatabaseSync, id: string, now: Date = new Date()): { work: WorkView; refs: { ref: string; url?: string }[]; entries: WorkEntry[]; files: WorkFile[] } | undefined {

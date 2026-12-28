@@ -158,6 +158,7 @@ process.stdin.on("data", (d) => {
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
       : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : m.args[0].section === "groups" ? [{ group: "Ops", pausedAt: ago, version: 2 }] : [] }
+      : m.op === "workGet" ? (m.args[0] === "w1" ? { work: { id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", openChildren: [], updatedAt: ago }, entries: [], older: 0, children: [], files: [] } : { gone: true })
       : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
       : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
       : m.op === "routinesDropHeld" ? true
@@ -520,6 +521,11 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
       return Promise.all([bean.boardList({ section: "groups" }), bean.groupHold({ action: "resume", group: "Ops", version: 1 })]);
     })).toMatchObject([{ section: "groups", items: [{ group: "Ops" }] }, { conflict: true, current: { version: 2 } }]);
     expect(await callsOf("groupHold")).toEqual([[{ action: "resume", group: "Ops", version: 1 }]]);
+    // #1784: a work is read over the wire.
+    expect(await dashboard.evaluate(() => {
+      const { bean } = window as unknown as { bean: Window["bean"] };
+      return Promise.all([bean.workGet("w1"), bean.workGet("w2")]);
+    })).toMatchObject([{ work: { id: "w1", ask: "accept" } }, { gone: true }]);
     // #1670: a signal's deep link opens the Signals pane on it; an edit the core refuses keeps what was typed.
     await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
     const ci = dashboard.locator('[data-signal="ci"]');

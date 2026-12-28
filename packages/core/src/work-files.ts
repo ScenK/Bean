@@ -6,14 +6,19 @@ import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { workFilesDir } from "./config.js";
-import { transaction } from "./db.js";
+import { dbFile, workFilesDir } from "./config.js";
+import { openDb, transaction } from "./db.js";
 import { claimTempName, isLeftover, releaseTemp, withReportPath } from "./signal-writes.js";
 
 export const WORK_FILE_MAX_BYTES = 10 * 1024 * 1024;
 export const WORK_FILES_MAX = 20;
 export const WORK_FILE_KINDS = ["mp4", "webm", "png", "jpg", "webp", "md", "html"] as const;
 export type WorkFileKind = (typeof WORK_FILE_KINDS)[number];
+export const IMAGE_KINDS: readonly WorkFileKind[] = ["png", "jpg", "webp"];
+/** HTML goes out as text: Bean never renders it. */
+const MIME: Record<WorkFileKind, string> = {
+  mp4: "video/mp4", webm: "video/webm", png: "image/png", jpg: "image/jpeg", webp: "image/webp", md: "text/markdown", html: "text/plain",
+};
 /** A file a work has. `name` is what the step called it; `kind` its type, and its extension on disk. */
 export interface WorkFile { id: string; entryId: string; name: string; kind: WorkFileKind; bytes: number }
 /** A copy under a temporary name, not on any work yet. */
@@ -136,6 +141,42 @@ export function storeFile(db: DatabaseSync, entryId: string, f: StagedFile): boo
 
 export function filesOf(db: DatabaseSync, workId: string): WorkFile[] {
   return db.prepare("SELECT id, entry_id AS entryId, name, kind, bytes FROM work_files WHERE work_id = ? ORDER BY rowid").all(workId) as unknown as WorkFile[];
+}
+
+const fileOf = (db: DatabaseSync, workId: string, fileId: string): WorkFile | undefined => filesOf(db, workId).find((f) => f.id === fileId);
+
+export type WorkFileData = { mime: string; /** Base64. */ data: string } | { missing: true };
+/** One file of that work. Size and type are checked again on the opened file: the folder is the user's. */
+export async function readWorkFile(dir: string, workId: string, fileId: string): Promise<WorkFileData> {
+  const f = fileOf(openDb(dbFile(dir)), workId, fileId);
+  if (!f || !Object.hasOwn(MIME, f.kind)) return { missing: true };
+  try {
+    if (!storageFolder(dir)) return { missing: true };
+    const src = await open(workFilePath(dir, f), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await src.stat();
+      if (!stat.isFile() || stat.size > WORK_FILE_MAX_BYTES) return { missing: true };
+      return { mime: MIME[f.kind], data: (await src.readFile()).toString("base64") };
+    } finally {
+      await src.close();
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") console.error("bean: couldn't read a file of a work", err);
+    return { missing: true };
+  }
+}
+
+/** Removes Bean's copy. The row goes first: a copy left behind is swept at the next start. False = no such file on that work. */
+export function removeWorkFile(db: DatabaseSync, dir: string, workId: string, fileId: string): boolean {
+  const f = fileOf(db, workId, fileId);
+  if (!f) return false;
+  db.prepare("DELETE FROM work_files WHERE id = ?").run(f.id);
+  try {
+    if (storageFolder(dir)) rmSync(workFilePath(dir, f), { force: true });
+  } catch (err) {
+    console.error("bean: couldn't remove a file of a work", err);
+  }
+  return true;
 }
 
 /** Removes the copies a crash left without a row. Only names Bean gives; a live process's temporary ones stay. */

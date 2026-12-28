@@ -3,6 +3,7 @@ import type {
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
+  WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
@@ -211,6 +212,11 @@ declare global {
       boardSet(change: OwnerSignalMutation): Promise<BoardSetResult>;
       /** Call it only when `support("groupHold")` is "yes". */
       groupHold(change: GroupHoldMutation): Promise<GroupHoldAnswer>;
+      /** Works: call these only when `support("workList")` is "yes". `cursor` = the last page's `next`. */
+      workList(filter: WorkListFilter, cursor?: string): Promise<WorkPage>;
+      workGet(id: string): Promise<WorkDetail>;
+      workAct(id: string, action: WorkAction): Promise<WorkActResult>;
+      workFile(id: string, fileId: string): Promise<WorkFileData>;
       routinesDropHeld(name: string, slotAt: string): Promise<boolean>;
       /** `force` = past its guards, once: pass it only when `support("boardList")` is "yes". */
       routinesRunNow(name: string, force?: boolean): Promise<Admission>;

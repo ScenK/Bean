@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, runOnceGuard, watchGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -265,6 +265,10 @@ export const CHANNEL_CONTRACT = {
   boardList: core(boardListGuard),
   boardSet: core(boardSetGuard),
   groupHold: core(groupHoldGuard),
+  workList: core(workFilterGuard, opt(str)),
+  workGet: core(str),
+  workAct: core(str, workActionGuard),
+  workFile: core(str, str),
   routinesDropHeld: core(str, str),
   routinesRunNow: core(str, opt(bool)),
   routinesRetryLast: core(str, str, opt(bool)),

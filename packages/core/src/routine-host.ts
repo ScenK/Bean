@@ -45,8 +45,8 @@ export interface RoutineHold {
 
 /** Status bubble events — the desktop maps them onto its task-status registry. */
 export type RoutineHostStatus =
-  /** `name` is display text (a todo's text for a todo run); `routine` is the sprout's own name. */
-  | { type: "start"; id: string; name: string; routine: string; detail: string; steps: string[]; startedAt: number }
+  /** `runId` = the run record's id, which its works' legs carry. `name` is display text (a todo's text for a todo run); `routine` is the sprout's own name. */
+  | { type: "start"; id: string; runId: string; name: string; routine: string; detail: string; steps: string[]; startedAt: number }
   | { type: "step"; id: string; step: number; line: string }
   /** `startedAt` is the run record's — what the Dashboard keys a run by. Absent when nothing was
    * recorded (the run threw). */
@@ -155,8 +155,9 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
 
   const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed, handoffs?: readonly string[]): Promise<RoutineRunResult> => {
     const id = routineRunId(routine.name, todo?.id);
+    const runId = randomUUID();
     const steps = routine.steps.map(stepName);
-    deps.onStatus?.({ type: "start", id, name: todo?.text ?? routine.name, routine: routine.name, detail: todo ? `Sprout: ${routine.name}` : routine.description ?? "", steps, startedAt: Date.now() });
+    deps.onStatus?.({ type: "start", id, runId, name: todo?.text ?? routine.name, routine: routine.name, detail: todo ? `Sprout: ${routine.name}` : routine.description ?? "", steps, startedAt: Date.now() });
     let result: RoutineRunResult | undefined;
     const groups = stepGroups(routine.steps);
     const groupOf = (i: number) => groups.find((g) => i >= g.first && i <= g.last);
@@ -180,7 +181,6 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       ...(usesGates(routine.steps) || routine.steps.some((st) => st.continues !== undefined) ? { scratch: new Set() } : {}),
     };
     const file = dbFile(dir);
-    const runId = randomUUID();
     liveRuns.add(runId);
     // The scheduler decides what the run hands on once it ends (`decideHandoffs`).
     const edges = coordinationOf(routine).then;
