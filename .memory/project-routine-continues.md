@@ -20,7 +20,7 @@ All rules live in `describeContinueErrors`/`continueProblem` (`routine-graph.ts`
 the save check, `stepEdgeProblems`, and the editor's `continueTargets` picker. `parseBrief` drops a
 rejected `continues`, never the step.
 
-Host: any `continues` holds the per-todo scratch for the whole run (like gates). The Dashboard
+Host: any `continues` holds the per-todo scratch for the whole run (like gates). The History tab
 groups a run's attempts by session (one resume block per session); the digest has no session footer.
 
 Editor (#435): the `↻` chip (`StepsEditor.tsx`) lists earlier delegate steps from `continueTargets`,
@@ -29,9 +29,9 @@ id (a delete/reorder shows it as `step ?` + the alert). `duplicateStep` drops `c
 that joins a group. The canvas badge (`StepFlow` `lanes` prop) uses raw `stepLanes`, so a rejected
 `continues` still draws its lane — the card's alert says why.
 
-Dashboard (#436): which attempts shared a session comes only from the attempts — equal
+History tab (#436): which attempts shared a session comes only from the attempts — equal
 `StepAttemptView.resume` strings (built solely from cli + session id) are one session
-(`attemptSessions` in `dashboard/runs.ts`). Never derive past-run sessions from today's
+(`attemptSessions` in `routines/runs.ts`). Never derive past-run sessions from today's
 `continues`: an edit to it can't be detected from the run record. The definition only feeds `fresh` (as a backup to the runner's "started fresh" note, which a
 tail-capped output can lose). Full output shows one resume block per session (its last attempt).
-The Dashboard draws no flow diagram (removed — the executed path line is the record).
+The History tab draws no flow diagram (removed — the executed path line is the record).

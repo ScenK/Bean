@@ -52,14 +52,18 @@ export function parseDashboardTarget(v: unknown): DashboardTarget | undefined {
 
 const SPROUT_TABS = ["recipe", "queue", "history", "settings"] as const;
 
-/** A Sprouts target from a renderer (a sprout, or the Signals view and a signal's key), held to the same rule: any
+/** A Sprouts target from a renderer (a sprout, a run, or the Signals view and a signal's key), held to the same rule: any
  * invalid part rejects it all. */
 export function parseSproutsTarget(v: unknown): SproutsTarget | undefined {
   if (typeof v !== "object" || v === null) return undefined;
-  const { view, signal } = v as Record<string, unknown>;
+  const { view, signal, run, noWork } = v as Record<string, unknown>;
   if (view === "signals") {
     if (signal === undefined) return { view };
     return typeof signal === "string" && SIGNAL_KEY_RE.test(signal) ? { view, signal } : undefined;
+  }
+  if (run !== undefined) {
+    const target = parseDashboardTarget({ run });
+    return target && "run" in target ? { ...target, ...(noWork === true ? { noWork } : {}) } : undefined;
   }
   const { routine, tab: rawTab, prefillWrite: w } = v as Record<string, unknown>;
   if (typeof routine !== "string" || !routine) return undefined;
@@ -107,7 +111,7 @@ const isDroppedImage = (v: unknown): v is DroppedImage => {
 };
 
 /** `openComponent`'s second argument, by kind: a dropped URL, images or a skill only for chat, a work or
- * run target only for the dashboard, a sprout or signals one only for Sprouts; anything else is dropped. */
+ * run target only for the dashboard, a sprout, run or signals one only for Sprouts; anything else is dropped. */
 export function openComponentPayload(kind: ComponentKind, payload: unknown): ComponentPayload | undefined {
   if (kind === "chat") {
     if (typeof payload === "string") return payload;
@@ -381,8 +385,8 @@ export interface RegisterDeps extends ChatopsHandlerDeps {
   terminalTasks: Pick<TerminalTasks, "start" | "write" | "resize" | "ack" | "stop" | "stopMount" | "runningCommand">;
   /** Whether a client is the chat window. */
   isChatClient: (clientId: number) => boolean;
-  /** The Dashboard window: the only sender that may open a report's local link. */
-  isDashboardClient: (clientId: number) => boolean;
+  /** The Sprouts window: the only sender that may open a report's local link. */
+  isSproutsClient: (clientId: number) => boolean;
 }
 
 /** The Electron IPC adapter for a local core: every core and host-bound channel (channels.ts) to its host
@@ -493,8 +497,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     if (key !== undefined) openLocal(raw, host.liveProjectOf(key), inEditor === true);
   });
   // A report has no project, so a relative path is refused.
-  ipcMain.on(IPC.dashboardOpenPath, (e, raw: unknown) => {
-    if (deps.isDashboardClient(e.sender.id)) openLocal(raw, undefined);
+  ipcMain.on(IPC.reportOpenPath, (e, raw: unknown) => {
+    if (deps.isSproutsClient(e.sender.id)) openLocal(raw, undefined);
   });
   ipcMain.handle(IPC.chatPreviewFile, (e, raw: unknown, mountId: unknown) => host.chat.previewFile(e.sender.id, mountId, raw));
   ipcMain.handle(IPC.availableClis, () => host.availableClis());

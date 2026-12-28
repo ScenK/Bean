@@ -32,7 +32,8 @@ import type { SproutsTarget, SproutTarget } from "../../../channels.js";
 import { SignalsView } from "./SignalsView.js";
 import { signalsBadge, usesSignals } from "./signals.js";
 import { QueueTab } from "./QueueTab.js";
-import { HistoryTab, statusText } from "./HistoryTab.js";
+import { HistoryTab, statusText, type LandedRun } from "./HistoryTab.js";
+import { findRun, runKey } from "./runs.js";
 import { SettingsTab } from "./SettingsTab.js";
 
 // Which sprouts have ended, and which of those are archived — a change means the definitions moved.
@@ -243,6 +244,9 @@ export function RoutinesPanel() {
   // A deep link (#1669): the sprout and tab to open, and a refused signal write to offer in its draft.
   const [deepLink, setDeepLink] = useState<SproutsTarget | undefined>(undefined);
   const [prefillFor, setPrefillFor] = useState<SproutTarget | undefined>(undefined);
+  /** The run a link landed on, for the History tab; and how often a link's run wasn't in the history yet. */
+  const [landedRun, setLandedRun] = useState<LandedRun | undefined>(undefined);
+  const runMisses = useRef(0);
   /** The declared signal (row) whose lifetime gets the cursor once Settings shows it. */
   const [focusTtl, setFocusTtl] = useState<number | undefined>(undefined);
   // "Choose a sprout…": the source being opened, to add a handoff to `target` in its draft…
@@ -446,10 +450,12 @@ export function RoutinesPanel() {
   useEffect(() => { if (reportFor !== undefined && reportFor === selected && draft.name === selected) setReportFor(undefined); }, [reportFor, selected, draft.name]);
   useEffect(() => {
     // Read first: the target may be newer than this window's list.
-    const open = (t: SproutsTarget): void => { void refresh().finally(() => setDeepLink(t)); };
+    const open = (t: SproutsTarget): void => { void refresh().finally(() => { runMisses.current = 0; setDeepLink(t); }); };
     window.bean.onSproutsTarget(open);
     void window.bean.getPendingSproutsTarget().then((t) => { if (t) open(t); }, () => {});
   }, []);
+  // The owner went elsewhere: a run still being waited for doesn't pull them back.
+  useEffect(() => { setDeepLink((t) => (t && "run" in t ? undefined : t)); }, [selected, selectedBuild, creating, describing, signalsOpen]);
   useEffect(() => {
     if (!deepLink) return;
     if ("view" in deepLink) {
@@ -458,6 +464,20 @@ export function RoutinesPanel() {
       return;
     }
     if (!listLoaded) return;
+    if ("run" in deepLink) {
+      const hit = findRun(states, deepLink.run);
+      // A bubble finishes before the scheduler writes the record: give it two more polls.
+      if (!hit && ++runMisses.current < 3) return;
+      setDeepLink(undefined);
+      if (!hit) { setError("That run isn't in the history anymore."); return; }
+      if (!leaveDraft(hit.routine)) return;
+      select(hit.routine);
+      setEditorFor(hit.routine);
+      setTab("history");
+      setPrefillFor({ routine: hit.routine, tab: "history" });
+      setLandedRun({ key: runKey(hit.run), ...(deepLink.noWork ? { noWork: true } : {}) });
+      return;
+    }
     setDeepLink(undefined);
     const { routine: name } = deepLink;
     if (!leaveDraft(name)) return;
@@ -467,7 +487,7 @@ export function RoutinesPanel() {
     setEditorFor(name);
     setTab(to);
     setPrefillFor({ ...deepLink, tab: to });
-  }, [deepLink, listLoaded]);
+  }, [deepLink, listLoaded, states]);
   useEffect(() => { void refreshTodos(); }, [selected, draft.todoDriven, todosSupported]);
 
   const filtered = useMemo(() => {
@@ -542,7 +562,7 @@ export function RoutinesPanel() {
 
   const select = (name: string): void => {
     setSelected(name); setCreating(false); setDescribing(false); setSelectedBuild(undefined); setEditorFor(undefined); setError(""); setInterrupted(undefined); setSignalsOpen(false);
-    setRefusal(undefined); setFocusTtl(undefined);
+    setRefusal(undefined); setFocusTtl(undefined); setLandedRun(undefined);
   };
   // A sprout that went away leaves a blank draft behind (no name): nothing to lose.
   const unsaved = creating ? JSON.stringify(draft) !== JSON.stringify(emptyRoutine()) : selected !== undefined && draft.name === selected && JSON.stringify(draft) !== savedJson;
@@ -1500,8 +1520,12 @@ export function RoutinesPanel() {
           newTodo={newTodo} setNewTodo={setNewTodo} editingId={editingId} setEditingId={setEditingId} editText={editText} setEditText={setEditText}
           todoDragId={todoDragId} setTodoDragId={setTodoDragId} todoOverId={todoOverId} setTodoOverId={setTodoOverId}
         />
-        ) : shownTab === "history" ? (
-        <HistoryTab selected={selected} selectedState={selectedState} />
+        ) : shownTab === "history" ? (savedRoutine ? (
+        <HistoryTab
+          key={savedRoutine.name} routine={savedRoutine} state={selectedState} orphan={isOrphan(savedRoutine, routines)} zone={zone}
+          beanName={beanName} landed={landedRun} refresh={refresh}
+        />
+        ) : null
         ) : (
         <SettingsTab
           draft={draft} setDraft={setDraft} selected={selected} projects={projects} ended={ended} savedRoutine={savedRoutine} notifyOnly={notifyOnly}

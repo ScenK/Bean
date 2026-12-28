@@ -251,6 +251,13 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
           await setTheme(win, theme);
           expect(await win.locator(".bean-routines-step-edit textarea").evaluate((t) => getComputedStyle(t).fontFamily), `prose field font / ${theme}`).not.toMatch(/mono/i);
         }
+        // #1797: History, open on a run a gate stopped.
+        await win.getByRole("tab", { name: "History" }).click();
+        await expect(win.locator(".bean-dash-card--attention")).toBeVisible();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `routines history / ${theme}`).toEqual([]);
+        }
         // #1670: the Signals view, its folds open and an edit under way.
         // Its waiting run, only now: a group's resume skips earlier slots, so the scheduler's next tick (30 s) drops them.
         const slotAt = new Date().toISOString();
@@ -284,18 +291,8 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
           expect(await win.evaluate(SCAN), `persona recent / ${theme}`).toEqual([]);
         }
       }
-      // The Dashboard's Runs open on a run.
-      if (kind === "dashboard") {
-        await win.getByRole("button", { name: "Runs", exact: true }).click();
-        await expect(win.locator(".bean-dash-title")).toContainText("weekly");
-        for (const theme of ["hearth", "graphite"]) {
-          await setTheme(win, theme);
-          expect(await win.evaluate(SCAN), `dashboard runs / ${theme}`).toEqual([]);
-        }
-      }
       // #1786: the Desk, its folded reports open and a filter on.
       if (kind === "dashboard") {
-        await win.getByRole("button", { name: /^Desk/ }).click();
         await expect(win.locator(".bean-desk-wait")).not.toHaveCount(0);
         await win.getByRole("button", { name: /reports to read/ }).click();
         for (const filter of ["All projects", "demo"]) {

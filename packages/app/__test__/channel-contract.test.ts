@@ -20,7 +20,7 @@ describe("service contract (#807)", () => {
       expect(c?.owner, name).toBe("core");
       expect(c?.owner === "core" ? c.args.length : -1, name).toBe(op.args.length);
     }
-    for (const denied of ["launch", "terminalStart", "chatOpenPath", "dashboardOpenPath", "revealInFinder", "workFileReveal", "pickProjectFolder"]) expect(Object.hasOwn(REMOTE_OPS, denied)).toBe(false);
+    for (const denied of ["launch", "terminalStart", "chatOpenPath", "reportOpenPath", "revealInFinder", "workFileReveal", "pickProjectFolder"]) expect(Object.hasOwn(REMOTE_OPS, denied)).toBe(false);
     // Same guards both sides, except saveNoteImage (#1541): bytes locally, canonical base64 over the wire.
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, ["aGk="])).toBe(true);
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
@@ -343,8 +343,8 @@ describe("service contract (#807)", () => {
   it("gates a host-bound channel on the host's capability", () => {
     expect(contractRefusal(IPC.revealInFinder, ["/tmp"], ["pty"])).toMatch(/needs the host's pathOpen capability/);
     expect(contractRefusal(IPC.revealInFinder, ["/tmp"], ["pathOpen"])).toBeUndefined();
-    expect(contractRefusal(IPC.dashboardOpenPath, ["/tmp"], ["pty"])).toMatch(/needs the host's pathOpen capability/);
-    expect(contractRefusal(IPC.dashboardOpenPath, ["/tmp"], ["pathOpen"])).toBeUndefined();
+    expect(contractRefusal(IPC.reportOpenPath, ["/tmp"], ["pty"])).toMatch(/needs the host's pathOpen capability/);
+    expect(contractRefusal(IPC.reportOpenPath, ["/tmp"], ["pathOpen"])).toBeUndefined();
     expect(contractRefusal(IPC.chatOpenPath, ["/tmp", "m", undefined], ["pathOpen"])).toBeUndefined();
     expect(contractRefusal(IPC.terminalStop, ["m"], ["pty"])).toBeUndefined(); // optional trailing tab
     expect(contractRefusal(IPC.chatopsStart, ["slack"], [])).toMatch(/malformed/);

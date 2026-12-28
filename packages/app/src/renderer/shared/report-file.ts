@@ -2,7 +2,7 @@ import type { DroppedImage } from "../../channels.js";
 import { localDate } from "./local-date.js";
 import { docFileGuard, readImageFile } from "./chat-types.js";
 
-// A sprout report attached to a chat from the Dashboard (#1715). The name's form is how a reopened chat
+// A sprout report attached to a chat from its History (#1715). The name's form is how a reopened chat
 // knows the file was a report (nothing else is saved), so it is built and recognised here only.
 const REPORT_FILE_RE = / report \d{4}-\d{2}-\d{2} \d{2}-\d{2}\.md$/;
 export const isReportFile = (name: string): boolean => REPORT_FILE_RE.test(name);

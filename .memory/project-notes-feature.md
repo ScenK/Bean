@@ -36,7 +36,7 @@ Mechanics (v1, mockup `Notes.dc.html` in the Claude Design project):
   updates are never destructive, `saveNote`'s `BEGIN IMMEDIATE` transaction makes the read-then-
   write atomic against a concurrent save of the same slug). "Save as new" / chip ✕ opt out.
 - Where a pushed prompt lands (`ChatWindow.runPushedPrompt`): "Continue in chat" (and every
-  other `runInChat` — Plan, Dashboard) never joins the conversation on screen — a used chat leaves
+  other `runInChat` — Plan, a run's Ask Bean) never joins the conversation on screen — a used chat leaves
   for a new one; only an empty one takes it. "Add to current chat" (`here`) uses the chat on screen
   and goes to **whoever it's talking to**: the live agent in agent mode (the note body appended to
   the ask, framed by `linkedNoteData` — agents never see `linkedNote`), else Bean. Non-`here`

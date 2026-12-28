@@ -290,20 +290,16 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await win.getByRole("button", { name: "Back", exact: true }).click();
     await expect(waiting.filter({ hasText: "Its child" })).toHaveCount(1);
 
-    // Open the run lands on the leg's own in Runs.
+    // Open the run lands on the leg's own in its sprout's History, not on the newest: it is the open one, in view.
     await win.getByRole("button", { name: "Open: Checked" }).click();
     await steps.first().click();
-    await win.getByRole("button", { name: /^Open the run: nightly/ }).click();
-    await expect(win.locator(".bean-desk")).toHaveCount(0);
-    await expect(win.getByRole("button", { name: "Runs", exact: true })).toHaveAttribute("aria-current", "page");
-    // On that run, not the day's newest: its digest is the open one, in view.
-    await expect(win.locator(".bean-dash-title")).toContainText("nightly");
-    await expect(win.getByRole("button", { name: /DIGEST · RUN 1/ })).toHaveAttribute("aria-expanded", "true");
-    await expect(win.getByRole("button", { name: /DIGEST · RUN 2/ })).toHaveAttribute("aria-expanded", "false");
-    await expect(win.locator(".bean-dash-run-head").nth(1)).toBeInViewport();
-    expect(await win.evaluate(() => document.querySelector(".bean-desk-app")!.getBoundingClientRect().top)).toBe(0); // only the pane scrolled
-    // The rail's height was held while the pointer was on a row: it is free again.
-    expect(await win.evaluate(() => document.querySelector<HTMLElement>(".bean-desk-rail")!.style.height)).toBe("");
+    const [sprouts] = await Promise.all([app.waitForEvent("window"), win.getByRole("button", { name: /^Open the run: nightly/ }).click()]);
+    await expect(sprouts.locator(".bean-routines-name-text")).toHaveText("nightly");
+    const runs = sprouts.locator(".bean-routines-history-entry");
+    await expect(runs.nth(1)).toHaveAttribute("open", "");
+    await expect(runs.nth(0)).not.toHaveAttribute("open", "");
+    await expect(runs.nth(1).locator(".bean-dash-digest-body")).toBeInViewport();
+    await sprouts.close();
 
     // #860, #1796: Persona's Recent lists today's facts the owner may see; Forget is the shared per-row delete.
     const [persona] = await Promise.all([app.waitForEvent("window"), avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("persona"))]);

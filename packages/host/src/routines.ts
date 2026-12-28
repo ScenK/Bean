@@ -51,11 +51,11 @@ export interface RoutineStateView {
   unreadable?: { file: string; error: string };
 }
 
-/** One executed step of a run, for the Dashboard's full-output view. `resume` is Bean's own
+/** One executed step of a run, for the History tab's full output. `resume` is Bean's own
  * resume command for a delegate session (never model-written). */
 export interface StepAttemptView {
   stepIndex: number; stepId?: string; round: number; kind: StepKind; cli?: string;
-  /** The todo this attempt ran for — what the Dashboard's Retry re-queues. */
+  /** The todo this attempt ran for — what the History tab's Retry re-queues. */
   todoId?: string;
   ok: boolean; verdict?: string; output: string; resume?: string;
   /** `output` was cut to its tail to fit a remote frame (#1534). */

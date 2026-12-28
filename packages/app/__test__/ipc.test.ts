@@ -419,6 +419,10 @@ describe("dashboard targets", () => {
     expect(componentToOpen("dashboard", { view: "signals", signal: "Not a key" })).toEqual({ kind: "dashboard" });
     expect(componentToOpen("dashboard", { routine: "r" })).toEqual({ kind: "dashboard" });
     expect(componentToOpen("dashboard", { work: "w1" })).toEqual({ kind: "dashboard", target: { work: "w1" } });
+    // A run to show in Sprouts (#1797): the same run key, and only a true `noWork`.
+    expect(componentToOpen("routines", { run: { runId: "r1", x: 1 }, noWork: true })).toEqual({ kind: "routines", target: { run: { runId: "r1" }, noWork: true } });
+    expect(componentToOpen("routines", { run: { runId: "r1" }, noWork: "yes" })).toEqual({ kind: "routines", target: { run: { runId: "r1" } } });
+    expect(componentToOpen("routines", { run: { runId: 1 }, routine: "r" })).toEqual({ kind: "routines" });
     expect(componentToOpen("routines", target)).toEqual({ kind: "routines", target });
   });
 

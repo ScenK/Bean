@@ -76,7 +76,7 @@ export interface RoutineHostDeps {
   rankByMeaning?: RoutineRunnerDeps["rankByMeaning"];
   onStatus?: (e: RoutineHostStatus) => void;
   /** Desktop notification sink; absent (headless `bean-core`, #1221) = `sinks.notify` is skipped
-   * and each run records why. `target` names the run, so a click can open it in Dashboard. */
+   * and each run records why. `target` names the run, so a click can open what it did. */
   notify?: (msg: { title: string; body: string; target?: { runId: string } }) => Promise<void>;
   newId?: () => string;
   /** The scheduler lease: only its holder wakes Pulse on `feedBrain` runs. Absent = held. */

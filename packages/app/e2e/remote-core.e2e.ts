@@ -493,18 +493,20 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
       .find((c) => c.op === "routinesSave")!.args[0]!;
     expect(restored.until).toBeUndefined();
 
-    // #1534: a new core runs its sprouts from the Dashboard — answered on admission — and a run's output
+    // #1534: a new core runs its sprouts from their History — answered on admission — and a run's output
     // reads with its remote truncation marked and its resume command for the core's machine.
     const dashboard = await open("dashboard");
-    await dashboard.getByRole("button", { name: "Runs", exact: true }).click();
-    await dashboard.getByRole("button", { name: "Retry last step" }).click();
-    await expect(dashboard.locator(".bean-dash-notice")).toHaveText("Started — running in background");
-    await dashboard.getByRole("button", { name: "Run from the start" }).click();
-    await expect(dashboard.locator(".bean-dash-notice")).toHaveText("Started — running in background");
-    await dashboard.locator(".bean-dash-digest-head", { hasText: "FULL OUTPUT" }).click();
-    await expect(dashboard.locator(".bean-dash-attempt")).toContainText("Output truncated for remote view");
-    await expect(dashboard.locator(".bean-dash-resume")).toContainText("On me@box:");
-    await expect(dashboard.getByRole("button", { name: "Copy as ssh command" })).toBeVisible();
+    sprouts.once("dialog", (d) => void d.accept()); // the fake core keeps no saves, so old-ask still reads as unsaved
+    await sprouts.locator(".bean-routines-row", { hasText: "nightly" }).click();
+    await sprouts.getByRole("tab", { name: "History" }).click();
+    await sprouts.getByRole("button", { name: "Retry last step" }).click();
+    await expect(sprouts.locator(".bean-dash-notice")).toHaveText("Started — running in background");
+    await sprouts.getByRole("button", { name: "Run from the start" }).click();
+    await expect(sprouts.locator(".bean-dash-notice")).toHaveText("Started — running in background");
+    await sprouts.locator(".bean-dash-digest-head", { hasText: "FULL OUTPUT" }).click();
+    await expect(sprouts.locator(".bean-dash-attempt")).toContainText("Output truncated for remote view");
+    await expect(sprouts.locator(".bean-dash-resume")).toContainText("On me@box:");
+    await expect(sprouts.getByRole("button", { name: "Copy as ssh command" })).toBeVisible();
     const runCalls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] });
     expect(runCalls.filter((c) => c.op === "routinesRetryLast").map((c) => c.args)).toEqual([["nightly", "rec-1"]]);
     expect(runCalls.filter((c) => c.op === "routinesRunNow").map((c) => c.args)).toEqual([["nightly"]]);
@@ -530,7 +532,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
       const { bean } = window as unknown as { bean: Window["bean"] };
       return Promise.all([bean.workGet("w1"), bean.workGet("w2")]);
     })).toMatchObject([{ work: { id: "w1", ask: "accept" } }, { gone: true }]);
-    // #1786: the Desk reads the works over the wire; a run link goes back to Runs.
+    // #1786: the Desk reads the works over the wire.
     await dashboard.getByRole("button", { name: /^Desk/ }).click();
     await expect(dashboard.locator(".bean-desk-heading")).toHaveText("1 thing needs you");
     await expect(dashboard.locator(".bean-desk-wait")).toContainText("Fix CI");
@@ -780,10 +782,10 @@ test("remote core: update the core from About", async () => {
     // #1671: it has a group, but this core can't pause one: no switch, no control.
     await expect(sprouts.locator(".bean-routines-rail-view")).toHaveCount(0);
     const dashboard = await open("dashboard");
-    await expect(dashboard.locator("#bean-dashboard-list .bean-panel-empty")).toHaveText("Nothing has run yet — sprouts report here once they finish.");
     // #1786: nor the Desk.
     await expect(dashboard.getByRole("button", { name: "Desk" })).toBeDisabled();
-    await expect(dashboard.locator(".bean-desk-rail-note")).toHaveText("This core is too old for that — update it in About.");
+    await expect(dashboard.locator("main")).toContainText("This core is too old for that — update it in About.");
+    await expect(dashboard.getByRole("button", { name: "Open Sprouts" })).toBeVisible();
     // #1537: no proposals op on an older core — the skill list loads, the inbox tab stays hidden.
     const skills = await open("skills");
     await expect(skills.locator(".bean-skills-row-name", { hasText: "remote-skill" })).toBeVisible();
@@ -835,9 +837,8 @@ test("remote core: update the core from About", async () => {
     expect(applies.map((c) => c.args)).toEqual([[true]]);
 
     // #1786: that one has workList, but its rows don't name their run: still no Desk.
-    await expect(dashboard.locator(".bean-dash-row", { hasText: "nightly" })).toBeVisible({ timeout: 15_000 });
     await expect(dashboard.getByRole("button", { name: "Desk" })).toBeDisabled();
-    await expect(dashboard.locator(".bean-desk-rail-note")).toHaveText("This core is too old for that — update it in About.");
+    await expect(dashboard.locator("main")).toContainText("This core is too old for that — update it in About.");
     expect((await readFile(`${log}.calls`, "utf8")).includes('"workList"')).toBe(false);
 
     // #1741: that one runs handoffs but not `then: check`: no button to add one, and a saved one can be removed.

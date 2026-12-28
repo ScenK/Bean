@@ -180,7 +180,7 @@ describe("desktop drafts (#982)", () => {
       .toEqual(["Seeds & check-ins (your chat with Pip and your Discord DM)"]);
     expect(routineDraftCard("d2", { routine: draft, updating: true, problem: "bad" }, "live")).toMatchObject({ problem: "bad", how: [], replaces: "live" });
     const plainCard = routineDraftCard("d4", { routine: { ...draft, feedBrain: false }, updating: false }, undefined, homeDestination("Pip"));
-    expect(plainCard.tellYou).toEqual(["Dashboard only (run history)"]);
+    expect(plainCard.tellYou).toEqual(["Sprouts only (run history)"]);
     const chatopsBrain = routineCardInput({
       id: "p1", conversationId: "dm", proposedBy: "Owner", byOwner: true,
       proposal: { routine: draft, updating: false }, home: homeDestination("Pip"),

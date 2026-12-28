@@ -1,9 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { attemptSessions, attentionOf, executedPath, flattenRuns, groupRuns, reviewRuns, sessionSummary, splitSteps, stepAttempt, stepFullOutput, stepLabel, stepText, unreadRuns } from "../src/renderer/components/dashboard/runs.js";
-import type { DashRun } from "../src/renderer/components/dashboard/runs.js";
+import { attemptSessions, attentionOf, executedPath, findRun, sessionSummary, splitSteps, stepAttempt, stepFullOutput, stepLabel, stepText } from "../src/renderer/components/routines/runs.js";
 import type { RoutineStep, RunRecord } from "@bean/core";
 import { stepFlow } from "@bean/core/routine-graph";
-import type { RoutineStateView } from "@bean/host";
 
 const record = (startedAt: string, finishedAt: string, ok: boolean[]) => ({
   startedAt,
@@ -13,40 +11,27 @@ const record = (startedAt: string, finishedAt: string, ok: boolean[]) => ({
   steps: ok.map((o, i) => ({ kind: "chat" as const, ok: o, summary: `step ${i + 1}` })),
 });
 
-const states: Record<string, RoutineStateView> = {
-  nightly: {
-    running: false,
-    history: [record("2026-09-21T22:04:00Z", "2026-09-22T07:15:00Z", [true, false, true])],
-  },
-  weekly: {
-    running: false,
-    history: [
-      record("2026-09-20T08:00:00Z", "2026-09-20T08:30:00Z", [true]),
-      record("2026-09-13T08:00:00Z", "2026-09-13T08:30:00Z", [false]),
-    ],
-  },
-};
+const nightly = record("2026-09-21T22:04:00Z", "2026-09-22T07:15:00Z", [true, false, true]);
 
-describe("dashboard runs", () => {
-  test("flattens every routine's history into one newest-first stream", () => {
-    const runs = flattenRuns(states);
-    expect(runs.map((r) => `${r.routine}@${r.startedAt}`)).toEqual([
-      "nightly@2026-09-21T22:04:00Z",
-      "weekly@2026-09-20T08:00:00Z",
-      "weekly@2026-09-13T08:00:00Z",
-    ]);
-    expect(runs[0]!.id).toBe("nightly@2026-09-21T22:04:00Z");
+describe("a sprout's runs", () => {
+  test("a link finds its run by its id in any sprout, or by its sprout and start; nothing else will do", () => {
+    const weekly = { ...record(nightly.startedAt, nightly.finishedAt, [true]), id: "w1" };
+    const states = { nightly: { history: [nightly] }, weekly: { history: [weekly] } };
+    expect(findRun(states, { runId: "w1" })).toEqual({ routine: "weekly", run: weekly });
+    expect(findRun(states, { routine: "nightly", startedAt: nightly.startedAt })).toEqual({ routine: "nightly", run: nightly });
+    expect(findRun(states, { runId: "gone" })).toBeUndefined();
+    expect(findRun(states, { routine: "nightly", startedAt: "2026-09-21T22:05:00Z" })).toBeUndefined();
   });
 
   test("only failed steps need you; passing steps collapse into resolved", () => {
-    const { needs, resolved } = splitSteps(flattenRuns(states)[0]);
+    const { needs, resolved } = splitSteps(nightly);
     expect(needs.map((s) => s.index)).toEqual([1]);
     expect(resolved.map((s) => s.index)).toEqual([0, 2]);
   });
 
   test("a step needs you only if its latest attempt failed in a run that isn't ok", () => {
     const run = (status: "ok" | "failed", steps: RunRecord["steps"]) =>
-      ({ routine: "r", id: "r@x", startedAt: "x", finishedAt: "y", status, digest: "", steps });
+      ({ status, steps });
     const retried: RunRecord["steps"] = [
       { kind: "chat", id: "lint", round: 1, ok: false, summary: "boom" },
       { kind: "chat", id: "check", round: 1, ok: true, verdict: "FAIL", summary: "" },
@@ -57,23 +42,13 @@ describe("dashboard runs", () => {
     expect(splitSteps(run("ok", retried)).resolved).toHaveLength(4);
     expect(splitSteps(run("failed", retried)).needs).toEqual([]);
     expect(splitSteps(run("failed", retried.slice(0, 2))).needs.map((s) => s.id)).toEqual(["lint"]);
-    expect(groupRuns(flattenRuns({ r: { running: false, history: [run("ok", retried)] } }))[0]!.needs).toBe(0);
-  });
-
-  test("no selected run means nothing needs you", () => {
-    expect(splitSteps(undefined)).toEqual({ needs: [], resolved: [] });
   });
 
   test("a todo-labelled step names its todo instead of claiming a step number", () => {
     // A todo-driven run records one pass of every step per todo, so array position is not the
     // routine's step number — the runner's `[todo: ...] ` prefix is what disambiguates.
     const { needs } = splitSteps({
-      routine: "queue",
-      id: "queue@x",
-      startedAt: "x",
-      finishedAt: "y",
       status: "failed",
-      digest: "",
       steps: [
         { kind: "chat", ok: true, summary: "[todo: ship the docs] wrote the page" },
         { kind: "chat", ok: false, summary: "[todo: rotate the token] no write access" },
@@ -87,12 +62,7 @@ describe("dashboard runs", () => {
   test("a todo prefix truncated by the summary cap is still a todo, never a step number", () => {
     const long = `[todo: ${"x".repeat(400)}`.slice(0, 200); // no closing "]" survives the cap
     const { needs } = splitSteps({
-      routine: "queue",
-      id: "queue@x",
-      startedAt: "x",
-      finishedAt: "y",
       status: "failed",
-      digest: "",
       steps: [{ kind: "chat", ok: false, summary: long }],
     });
     expect(needs[0]!.todo).toBe("");
@@ -100,59 +70,8 @@ describe("dashboard runs", () => {
   });
 
   test("an unlabelled step keeps its position-based step number", () => {
-    expect(stepLabel(splitSteps(flattenRuns(states)[0]).needs[0]!)).toBe("step 2");
+    expect(stepLabel(splitSteps(nightly).needs[0]!)).toBe("step 2");
   });
-
-  test("groups the rail by local day, then by routine, with each day's runs in one bucket", () => {
-    // Two runs of the same routine on one local day must be ONE rail row whose runs the spine
-    // reads in order — that is the whole point of the bucket.
-    const twice: Record<string, RoutineStateView> = {
-      nightly: {
-        running: false,
-        history: [
-          record("2026-09-21T22:04:00", "2026-09-21T23:15:00", [true, false]),
-          record("2026-09-21T06:00:00", "2026-09-21T06:30:00", [true]),
-          record("2026-09-19T06:00:00", "2026-09-19T06:30:00", [true]),
-        ],
-      },
-      weekly: { running: false, history: [record("2026-09-21T08:00:00", "2026-09-21T08:30:00", [false])] },
-    };
-    const days = groupRuns(flattenRuns(twice));
-    expect(days.map((d) => [d.date, d.runCount, d.needs])).toEqual([
-      ["2026-09-21", 3, 2],
-      ["2026-09-19", 1, 0],
-    ]);
-    const [today] = days;
-    expect(today!.buckets.map((b) => [b.routine, b.runs.length, b.needs])).toEqual([
-      ["nightly", 2, 1],
-      ["weekly", 1, 1],
-    ]);
-    // Newest-first at every level, buckets included — the spine reads the latest run at the top
-    // and labels it with its chronological ordinal (RUN 2 above RUN 1).
-    expect(today!.buckets[0]!.runs.map((r) => r.startedAt)).toEqual([
-      "2026-09-21T22:04:00",
-      "2026-09-21T06:00:00",
-    ]);
-    // Keys stay unique when two routines run on the same day.
-    expect(today!.buckets.map((b) => b.key)).toEqual(["2026-09-21|nightly", "2026-09-21|weekly"]);
-  });
-
-  test("everything is unread until you review it, run by run", () => {
-    const runs = flattenRuns(states);
-    expect(unreadRuns(runs, new Set())).toHaveLength(3);
-    const oneDay = runs.filter((r) => r.routine === "weekly").map((r) => r.id);
-    const reviewed = new Set(reviewRuns(new Set(), oneDay, runs));
-    // Reviewing one day leaves every other day unread — the whole point of scoping the button
-    // to the panel instead of stamping a "seen up to here" time.
-    expect(unreadRuns(runs, reviewed).map((r) => r.routine)).toEqual(["nightly"]);
-  });
-
-  test("reviewing drops ids for runs that have rolled out of the capped history", () => {
-    const runs = flattenRuns(states);
-    const stale = new Set(["nightly@1999-01-01T00:00:00Z"]);
-    expect(reviewRuns(stale, [runs[0]!.id], runs)).toEqual([runs[0]!.id]);
-  });
-
 });
 
 describe("gated runs", () => {
@@ -186,38 +105,12 @@ describe("gated runs", () => {
 
   test("a route that matched no label (NO MATCH) is where the run stopped, but no NEEDS YOU card", () => {
     const triage = { kind: "chat" as const, id: "triage", round: 1, verdict: "NO MATCH", ok: true, summary: "hmm" };
-    const run = { routine: "dev", id: "dev@1", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "needs-attention" as const, digest: "", steps: [triage] };
+    const run = { startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "needs-attention" as const, digest: "", steps: [triage] };
     expect(attentionOf(run)).toMatchObject({ at: "triage", verdict: "NO MATCH", step: { id: "triage", summary: "hmm" } });
     expect(executedPath(run)).toBe("triage ✗");
     expect(splitSteps(run).needs).toEqual([]);
     // No stopping step at all (e.g. an undeliverable sink) keeps the fallback.
     expect(attentionOf({ ...run, steps: [{ ...triage, verdict: "bug", chose: "bug" }] })).toEqual({ at: "an unknown step" });
-  });
-
-  test("flattenRuns keeps the record's uuid for the attempts lookup", () => {
-    const [run] = flattenRuns({ dev: { running: false, history: [{ id: "abc", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "ok", digest: "", steps: [] }] } });
-    expect(run).toMatchObject({ id: "dev@2026-10-01T10:00:00Z", recordId: "abc" });
-  });
-
-  test("groupRuns counts a needs-attention run even when no step failed", () => {
-    const [day] = groupRuns([{ routine: "dev", id: "dev@1", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "needs-attention", digest: "", steps }]);
-    expect(day!.buckets[0]!.attention).toBe(1);
-    expect(day!.buckets[0]!.needs).toBe(0);
-  });
-
-  test("groupRuns counts a run cut off before any step, but not one the user stopped", () => {
-    const cut = { routine: "dev", id: "dev@1", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "failed" as const, digest: "", steps: [] };
-    const needs = (run: DashRun) => { const [day] = groupRuns([run]); return [day!.needs, day!.buckets[0]!.needs]; };
-    expect(needs(cut)).toEqual([1, 1]);
-    expect(needs({ ...cut, stopped: true })).toEqual([0, 0]);
-    expect(needs({ ...cut, status: "ok" })).toEqual([0, 0]);
-    expect(splitSteps(cut).needs).toEqual([]);
-  });
-
-  test("a run a minute either side of local midnight lands in its own day", () => {
-    const run = (startedAt: string) => ({ routine: "r", id: `r@${startedAt}`, startedAt, finishedAt: startedAt, status: "ok" as const, digest: "", steps: [] });
-    const days = groupRuns([run(new Date(2026, 8, 22, 0, 1).toISOString()), run(new Date(2026, 8, 21, 23, 59).toISOString())]);
-    expect(days.map((d) => d.date)).toEqual(["2026-09-22", "2026-09-21"]);
   });
 });
 
@@ -281,7 +174,7 @@ describe("attempt sessions", () => {
 
 describe("stepFullOutput", () => {
   const run = (summaries: string[]) => ({
-    routine: "r", id: "r@t", startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T00:01:00Z", status: "ok" as const, digest: "d",
+    startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T00:01:00Z", status: "ok" as const, digest: "d",
     steps: summaries.map((summary, i) => ({ kind: "delegate" as const, ok: true, summary, id: `s${i}`, round: 1 })),
   });
   const attempt = (i: number, output: string, over: object = {}) => ({ stepIndex: i, stepId: `s${i}`, round: 1, kind: "delegate" as const, ok: true, output, ...over });
