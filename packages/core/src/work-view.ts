@@ -14,7 +14,7 @@ import { ENDED_BEFORE_RUN } from "./todo-store.js";
 import { ticketText } from "./watch.js";
 import { filesOf, IMAGE_KINDS, removeWorkFile, type WorkFile } from "./work-files.js";
 import {
-  addVerdict, combineWorks, entriesOf, listWorks, openWorkFor, sameSide, seeChatLegs,
+  addVerdict, combineWorks, entriesOf, listWorks, openWorkFor, sameSide, seeChatLegs, ticketOf,
   type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkPlan, type WorkState, type WorkVerdict, type WorkView,
 } from "./work-store.js";
 
@@ -234,9 +234,8 @@ function chatFacts(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry
 function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow {
   const entries = entriesOf(db, w.id);
   const asking = entries.find((e) => e.id === w.entryId);
-  const refOf = db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1");
-  const refs = (id: string): { ref: string; url: string | null } | undefined => refOf.get(id) as { ref: string; url: string | null } | undefined;
-  const ref = refs(w.id);
+  // A question's own ticket: "Open the ticket" is where its answer goes.
+  const ref = ticketOf(db, w.id, asking?.kind === "question" ? asking.payload.ref : undefined);
   const live = liveLegs(entries);
   const chat = w.origin === "chat" ? chatFacts(w, entries, entries.find((e) => e.id === w.entryId)) : undefined;
   const run = chat ? undefined : live.findLast((l) => l.status === "running");
@@ -259,7 +258,7 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const children = db.prepare("SELECT id, title FROM works WHERE parent_id = ? AND state <> 'closed' ORDER BY rowid").all(w.id) as { id: string; title: string }[];
   return {
     id: w.id, title: w.title, state: w.state, createdAt: w.createdAt, updatedAt: w.updatedAt,
-    openChildren: children.map(({ id, title }) => { const r = refs(id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
+    openChildren: children.map(({ id, title }) => { const r = ticketOf(db, id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
     ...(w.project !== undefined ? { project: w.project } : {}),
     ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
     ...(w.ask ? { ask: w.ask } : {}), ...(w.entryId ? { entryId: w.entryId } : {}),

@@ -82,6 +82,8 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   `deriveState` derives each side with what was added since (`pathsOf`) and takes the strongest: a verdict or a newer run of one side never answers the other's,
   so combining closes nothing by itself. A send-back still open on one side makes later runs ask to accept. Code that looks back over a work's entries for a verdict or an
   earlier run of a sprout must go by side too (`sameSide`, `pathsOf`).
+- A combined work has several tickets. `payload.ref` says which one an entry is about (null = it came from work without one, absent = the work's own, the first);
+  a task made from an entry, its leg, and the poll or newer question that settles a question all go by it. New code that opens a leg because of another entry passes `ref` on.
 - `combined_into` always names the work that is open now, also after a second combine. Only `workGet` follows it; an action on the old id is refused, so a stale Close
   can't close the other work. The page goes by `detail.work.id`, not the id it was opened with.
 - `WorkRow.combinable` offers it (an older core would answer `ok` to an action it doesn't know).

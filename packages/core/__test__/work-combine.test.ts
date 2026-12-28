@@ -6,9 +6,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dbFile, workFilesDir } from "../src/config.js";
 import { closeDb, openDb } from "../src/db.js";
 import type { Routine } from "../src/routine-store.js";
+import { insertTodo, listTodos } from "../src/todo-store.js";
+import { workRunAct, type WorkRunDeps } from "../src/work-actions.js";
 import { storeFile } from "../src/work-files.js";
 import {
-  addQuestion, addVerdict, bindWork, entriesOf, openLeg, openRunLegs, openWorkFor, settleLeg, settleQuestion, settleRunLegs, type LegAsk, type SettledLegStatus,
+  addQuestion, addVerdict, bindWork, entriesOf, handTodoOn, markTodoRun, openLeg, openRunLegs, openWorkFor, sendLegs, settleLeg, settleQuestion, settleRunLegs, settleTodoLeg,
+  startTodoLeg, type LegAsk, type SettledLegStatus,
 } from "../src/work-store.js";
 import { WORK_CHANGED, workAct, workGet, type WorkFacts, type WorkRecordAction } from "../src/work-view.js";
 
@@ -161,6 +164,86 @@ describe("combine (#1794)", () => {
     settleRunLegs(db, legs, "quiet", {}, now);
     expect(state(b)).toBe("closed:auto");
     expect(entriesOf(db, b)).toHaveLength(3);
+  });
+
+  describe("with a question of one ticket on another's work", () => {
+    const work = (n: string) => ({ ref: `o/r#${n}`, title: `T${n}`, url: `https://x/${n}` });
+    const poll = (n: string) => insertTodo(db, { routine: "dev", text: `poll ${n}`, work: work(n) }, undefined, now);
+    const legRef = (todoId: string) => entriesOf(db, b).flatMap((e) => (e.kind === "leg" && e.todoId === todoId ? [e.payload.ref] : []));
+    const deps: WorkRunDeps = {
+      facts: async () => ({ ...facts, routines: [sprout("dev"), sprout("check", "dev")] }), withSprout: (_n, fn) => fn(), standby: () => undefined, runTodo: async () => ({ status: "next" }),
+      startRun: async () => ({ started: true }), stopRun: () => true, now,
+    };
+    let a: string;
+    let b: string;
+    let q: string;
+    beforeEach(() => {
+      [a, b] = [make("Ticket A", work("1")), make("Ticket B", work("2"))];
+      q = ask(a);
+      run(b, "dev", "pass");
+      combine(a, b);
+    });
+
+    it("answers on the ticket it was asked on, and links to that one", async () => {
+      expect(get(b).work).toMatchObject({ title: "T2", ask: "decide", entryId: q, ref: "o/r#1", url: "https://x/1" });
+      await workRunAct(dir, b, { kind: "answer", entryId: q, choices: [0] }, deps);
+      const [todo] = await listTodos(dbFile(dir), "check");
+      expect(todo!.text).toMatch(/^Answers for o\/r#1\n/);
+      expect(todo!.text).toContain("> https://x/1");
+      expect(todo!.text).not.toMatch(/#2|T2|x\/2/);
+      expect(legRef(todo!.id)).toEqual(["o/r#1"]); // a follow-up question is about that ticket too
+      expect(get(b).work.ref).toBe("o/r#2");
+    });
+
+    it("only a poll of that ticket settles it", () => {
+      poll("2");
+      expect(get(b).work).toMatchObject({ ask: "decide", entryId: q });
+      poll("1");
+      expect(entriesOf(db, b).find((e) => e.id === q)).toMatchObject({ payload: { settled: { by: "ticket" } } });
+    });
+
+    it("a new question about the other ticket doesn't replace it, one about its own does", () => {
+      const asks = (n: string) => {
+        const todo = poll(n);
+        startTodoLeg(db, todo.id, now);
+        settleTodoLeg(db, todo.id, "done", undefined, now, { report: { lines: [{ op: "ask", title: n, questions: [{ text: "?", options: ["a", "b"] }] }], refused: [] } });
+      };
+      const open = () => entriesOf(db, b).flatMap((e) => (e.kind === "question" && !e.payload.settled ? [e.payload.ref] : []));
+      asks("2");
+      expect(open()).toEqual(["o/r#1", "o/r#2"]);
+      asks("1");
+      expect(open()).toEqual(["o/r#2", "o/r#1"]);
+      asks("1");
+      expect(open()).toEqual(["o/r#2", "o/r#1"]);
+    });
+
+    it("a poll doesn't settle what an unlinked run asked; its answer goes to the ticket it joined", async () => {
+      settleQuestion(db, q, { by: "ticket" }, now);
+      const loose = make("loose");
+      const asked = ask(loose);
+      combine(loose, b);
+      poll("2");
+      expect(get(b).work).toMatchObject({ entryId: asked, ref: "o/r#2" });
+      await workRunAct(dir, b, { kind: "answer", entryId: asked, choices: [0] }, deps);
+      expect((await listTodos(dbFile(dir), "check"))[0]!.text).toMatch(/^Answers for o\/r#2\n/);
+    });
+
+    it("a result is sent back about its own ticket, and what follows from it stays with that", async () => {
+      settleQuestion(db, q, { by: "ticket" }, now);
+      const other = make("Ticket C", work("3"));
+      const result = run(other, "check", "accept");
+      combine(other, b);
+      await workRunAct(dir, b, { kind: "sendBack", entryId: result, text: "Bigger" }, deps);
+      const todo = (await listTodos(dbFile(dir), "dev"))[0]!;
+      expect(todo.text).toMatch(/^Change to finished work o\/r#3\n/);
+      startTodoLeg(db, todo.id, now);
+      markTodoRun(db, todo.id, "r1");
+      settleTodoLeg(db, todo.id, "done", undefined, now, { runId: "r1", handoff: "pending" });
+      sendLegs(db, "h1", "r1", [todo.id], now);
+      const next = insertTodo(db, { routine: "docs", text: "next" }, undefined, now);
+      handTodoOn(db, "h1", { id: next.id, routine: "docs", text: "next" }, false, undefined, now);
+      expect(legRef(next.id)).toEqual(["o/r#3"]);
+    });
   });
 
   it("a parent keeps its follow-up, once", () => {
