@@ -829,10 +829,13 @@ export function openRunLegs(
     if (stuck) db.prepare("UPDATE works SET title = ?1 WHERE id = ?2 AND substr(title, 1, length(?3)) = ?3").run(title, stuck.id, `${routine} · `);
     const open = retried.map((id) => workRow(db, id)?.combinedInto ?? id).filter((id) => (workRow(db, id)?.state ?? "closed") !== "closed");
     const works = new Set([...open, ...handedWorks(db, handoffs, routine, project, now), ...(stuck ? [stuck.id] : [])]);
-    /** A retry is about what its sprout's last run there was. */
-    const retriedRef = (id: string): TicketRef | undefined => (open.includes(id) ? (db.prepare(
-      "SELECT json_extract(payload, '$.ref') AS ref FROM work_entries WHERE work_id = ? AND routine = ? AND kind = 'leg' ORDER BY rowid DESC LIMIT 1",
-    ).get(id, routine) as { ref: TicketRef } | undefined)?.ref ?? undefined : undefined);
+    /** A retry is about the ticket of the run it retries: the one that asks. */
+    const retriedRef = (id: string): TicketRef | undefined => {
+      if (!open.includes(id)) return undefined;
+      const entries = entriesOf(db, id);
+      const { entryId } = deriveState(entries);
+      return entries.find((e): e is WorkLeg => e.kind === "leg" && e.id === entryId)?.payload.ref ?? undefined;
+    };
     if (works.size === 0) works.add(bindWork(db, { title, routine, ...(project ? { project } : {}) }, now).id);
     const legs = [...works].map((id) => openLeg(db, id, { routine, runId, status: "running", asks, series, ref: handedRef(db, handoffs, id) ?? retriedRef(id) }, now));
     for (const id of handoffs) endHandoff(db, id, now);

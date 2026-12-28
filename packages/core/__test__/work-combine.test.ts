@@ -10,7 +10,7 @@ import { insertTodo, listTodos } from "../src/todo-store.js";
 import { workRunAct, type WorkRunDeps } from "../src/work-actions.js";
 import { storeFile } from "../src/work-files.js";
 import {
-  addQuestion, addVerdict, bindWork, entriesOf, handTodoOn, markTodoRun, openLeg, openRunLegs, openWorkFor, sendLegs, settleLeg, settleQuestion, settleRunLegs, settleTodoLeg,
+  addQuestion, addVerdict, bindWork, entriesOf, handTodoOn, markTodoRun, openLeg, openRunLegs, openWorkFor, queueTodoLeg, sendLegs, settleLeg, settleQuestion, settleRunLegs, settleTodoLeg,
   startTodoLeg, type LegAsk, type SettledLegStatus,
 } from "../src/work-store.js";
 import { WORK_CHANGED, workAct, workGet, type WorkFacts, type WorkRecordAction } from "../src/work-view.js";
@@ -215,6 +215,37 @@ describe("combine (#1794)", () => {
       expect(open()).toEqual(["o/r#2", "o/r#1"]);
       asks("1");
       expect(open()).toEqual(["o/r#2", "o/r#1"]);
+    });
+
+    it("a retry stays with the failed run's ticket, not that of a newer run of its sprout", async () => {
+      settleQuestion(db, q, { by: "ticket" }, now);
+      const report = { lines: [{ op: "ask" as const, title: "Q", questions: [{ text: "?", options: ["a", "b"] }] }], refused: [] };
+      const asked = () => entriesOf(db, b).flatMap((e) => (e.kind === "question" && !e.payload.settled ? [e] : []));
+      // A plain sprout's run, through Retry.
+      const plain = make("Ticket C", work("3"));
+      const failed = run(plain, "docs", undefined, "failed");
+      run(b, "docs", "accept");
+      expect(combine(plain, b)).toMatchObject({ ok: true, work: { entryId: failed } });
+      let legs: string[] = [];
+      const startRun = async (routine: string, works: readonly string[]) => { legs = openRunLegs(db, { routine, runId: "r1", works }, now); return { started: true as const }; };
+      const plainFacts = async (): Promise<WorkFacts> => ({ ...facts, routines: [{ ...sprout("docs"), todoDriven: false }] });
+      expect(await workRunAct(dir, b, { kind: "retry", entryId: failed }, { ...deps, facts: plainFacts, startRun })).toMatchObject({ ok: true });
+      settleRunLegs(db, legs, "ok", { report }, now);
+      expect(asked().map((e) => e.payload.ref)).toEqual(["o/r#3"]);
+      run(b, "dev", "accept"); // keeps b open
+      settleQuestion(db, asked()[0]!.id, { by: "ticket" }, now);
+
+      // A task's.
+      const tasked = make("Ticket D", work("4"));
+      const todo = insertTodo(db, { routine: "dev", on: tasked, text: "do it" }, undefined, now);
+      startTodoLeg(db, todo.id, now);
+      settleTodoLeg(db, todo.id, "failed", "boom", now);
+      run(b, "dev", "accept");
+      expect(combine(tasked, b)).toMatchObject({ ok: true });
+      queueTodoLeg(db, todo, undefined, now);
+      startTodoLeg(db, todo.id, now);
+      settleTodoLeg(db, todo.id, "done", undefined, now, { report });
+      expect(asked().map((e) => e.payload.ref)).toEqual(["o/r#4"]);
     });
 
     it("a poll doesn't settle what an unlinked run asked; its answer goes to the ticket it joined", async () => {
