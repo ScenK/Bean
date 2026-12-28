@@ -93,14 +93,19 @@ const liveLegs = (entries: readonly WorkEntry[]): WorkLeg[] =>
   entries.filter((e): e is WorkLeg => e.kind === "leg" && (e.status === "queued" || e.status === "running"));
 
 export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
+  const check = (name: string): NonNullable<WorkRow["sendTo"]> => {
+    const to = routines.find((r) => r.name === name);
+    const problem = !to ? "was deleted" : isArchived(to, now) ? "is archived" : hasEnded(to, now) ? "has ended"
+      : to.todoDriven !== true || to.steps.length === 0 ? "doesn't take tasks" : undefined;
+    return { name, ...(problem ? { problem } : {}) };
+  };
+  // Where it was sent back before; the declared one takes over only when that can't take it any more.
+  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined)?.payload.to;
+  const again = before === undefined ? undefined : check(before);
+  if (again && !again.problem) return again;
   const from = routines.find((r) => r.name === asking?.routine);
-  const name = (from && asksOf(from).asks?.sendTo)
-    ?? entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.to !== undefined)?.payload.to;
-  if (name === undefined) return undefined;
-  const to = routines.find((r) => r.name === name);
-  const problem = !to ? "was deleted" : isArchived(to, now) ? "is archived" : hasEnded(to, now) ? "has ended"
-    : to.todoDriven !== true || to.steps.length === 0 ? "doesn't take tasks" : undefined;
-  return { name, ...(problem ? { problem } : {}) };
+  const declared = from && asksOf(from).asks?.sendTo;
+  return declared === undefined ? again : check(declared);
 }
 
 /** Why the leg is stuck, in words; its own `problem` comes last. */

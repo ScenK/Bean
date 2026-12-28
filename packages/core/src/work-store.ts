@@ -164,6 +164,7 @@ export function deriveState(entries: readonly WorkEntry[]): DerivedState {
       if (handsOn(leg)) result = "pass";
       else if (sentBack) result = "accept";
     }
+    if (result === "read" && sentBack) result = "accept";
     if (result === "pass" && !handsOn(leg) && legs.indexOf(leg) < legs.findLastIndex((l) => l.routine !== routine)) continue;
     results.push({ result, entry: leg });
   }

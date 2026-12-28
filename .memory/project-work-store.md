@@ -58,6 +58,8 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
 - `work-actions.ts` `workRunAct`: verdict, task and leg are one transaction, the start comes after it. A start that fails or is
   refused leaves the task `queued`; never undo the verdict for it.
 - `sendTo` is checked inside that transaction, in the target sprout's lane. `runTodo` takes that lane itself, so call it outside.
+- After a send-back a run that went well asks to **accept**, also when its sprout declares `read`. The next send-back goes to the same
+  sprout; the asking sprout's own `sendTo` counts only when that one can't take tasks any more.
 - The owner's text and the ticket go into the task with `> ` before **every line**. A `<<<` fence would not do: the runner's own
   `quoteFence` rewrites the markers inside a task, and then a real one and an imitated one look the same.
 - Stop goes by the leg's run id to the live job, then by that job's id to `stopRuns`, with no `await` in between: the job id

@@ -342,7 +342,8 @@ describe("a series of reports (#1781)", () => {
     addVerdict(db, back, { action: "sent-back" }, now);
     issue({ status: "ok", work: back });
     const [a, b] = [issue({ status: "ok", runId: "one" }).work, issue({ status: "ok", runId: "one" }).work];
-    expect([other, shared, back, a, b].map(state)).toEqual(Array(5).fill("waiting:read"));
+    expect([other, shared, a, b].map(state)).toEqual(Array(4).fill("waiting:read"));
+    expect(state(back)).toBe("waiting:accept"); // what was sent back is accepted, not just read
     expect(state(going)).toBe("moving");
     settle(live, "failed");
     expect(state(going)).toBe("waiting:stuck");
