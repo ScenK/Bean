@@ -10,6 +10,13 @@
   `requires`/`then`/`writes` is removed for the same reason (dirty = JSON compare).
 - **Deep link** `openComponent("routines", { routine, tab?, prefillWrite? })` edits the *draft* only,
   and asks before leaving another sprout's unsaved edits.
+- **Signals view (#1670, #1796)** (`SignalsView.tsx`; wording and edits in the pure `signals.ts`), opened by `{ view: "signals", signal? }`
+  or its rail row, which is hidden until something uses signals (`boardList` probed with `limit: 1`). It covers the editor:
+  the open sprout and its unsaved edits stay behind it, and only a *new* sprout's draft is asked about.
+  An edit is checked against the entry seen when it opened (`Edit.seen`), never the polled one; editing a pinned
+  signal sends `pin` again, because `set` would end the pin. Its status line speaks only for the owner's own
+  actions, never a poll. An unknown key's deep link ("Set it now") opens an edit at version 0.
+  A work on hold links here through `WorkRow.hold.signal`.
 - **Then queue in…** offers only todo-driven targets; `queuePreview` words the timing on the core's clock (not
   `todoRunHint`, which is Node-side and in the core's process zone). No gate for a core without `queue`: its save refuses.
 - **Refusals:** an on-demand sprout's standing never says "blocked", so the refused Run now's own

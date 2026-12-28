@@ -4688,8 +4688,10 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-chat-window .bean-status-action:hover:not(:disabled) { text-decoration: underline; }
 .bean-chat-window .bean-status-action:disabled { color: var(--bean-text-dim); cursor: default; }
 
-/* Dashboard Remembered section (#860): the daily memory digest's rows by day, with Forget. */
-.bean-dash-dot--remembered { background: var(--bean-text-dim); }
+/* Persona's Recent view (#860, #1796): the daily memory digest's rows by day, with Forget. */
+.bean-persona-views { align-self: flex-start; flex: none; }
+.bean-persona-day { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.bean-persona-day > h2 { margin: 0; font-size: 15px; color: var(--bean-text); }
 .bean-dash-remembered-group { display: flex; flex-direction: column; gap: 2px; }
 .bean-dash-remembered-row {
   display: flex;
@@ -4701,9 +4703,12 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-dash-remembered-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bean-dash-remembered-text { font-size: 13.5px; line-height: 1.5; color: var(--bean-text); overflow-wrap: anywhere; }
 .bean-dash-remembered-row .bean-dash-meta { overflow-wrap: anywhere; }
-.bean-dash-footer .bean-dash-link { margin-left: 8px; }
 
-/* Dashboard Signals pane (#1670); its rows and notes are the Sprouts editor's coordination ones. */
+/* The Sprouts window's Signals view (#1670, #1796); its rows and notes are the editor's coordination ones. */
+.bean-routines-signals .bean-skills-row-name { font-size: 12.5px; }
+.bean-routines-signals.bean-skills-row--selected { color: var(--bean-text); background: var(--bean-surface-2); outline: 1px solid var(--bean-border); }
+.bean-routines-signals.bean-skills-row--selected .bean-skills-row-name { color: var(--bean-text); }
+.bean-routines-signals.bean-skills-row--selected .bean-dash-dot { box-shadow: none; }
 .bean-dash-dot--signals { background: var(--bean-text-dim); }
 .bean-dash-signals, .bean-dash-signals-section { display: flex; flex-direction: column; }
 .bean-dash-signals { gap: 18px; outline: none; }

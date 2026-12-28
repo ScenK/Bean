@@ -11,7 +11,7 @@ import { scheduleZone } from "../routines/core-zone.js";
 import { AnswerForm, unsentDraft } from "./AnswerForm.js";
 import { deadlineText } from "./answers.js";
 import { CombineBox } from "./CombineBox.js";
-import { ACTION_LABELS, closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
+import { ACTION_LABELS, closedBy, movingView, openSignal, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
@@ -202,7 +202,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
         </>
       );
     }
-    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{said}</>;
+    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{r.hold?.signal !== undefined ? <div class="bean-work-acts">{button(ACTION_LABELS.signal, () => openSignal(r), true, false)}</div> : null}{said}</>;
   };
 
   const page = () => {

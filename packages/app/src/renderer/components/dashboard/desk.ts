@@ -29,10 +29,10 @@ export function headingOf(waiting: WorkPage["waiting"], project: string | undefi
   return { text, elsewhere: total - here };
 }
 
-/** `ticket` opens its link, `openChat` its chat, `open`, `answer`, `review` and `read` its page; the rest act on the core. */
-export type DeskAction = "ticket" | "answer" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway" | "openChat" | "done";
+/** `ticket` opens its link, `openChat` its chat, `signal` what it waits on in Sprouts, `open`, `answer`, `review` and `read` its page; the rest act on the core. */
+export type DeskAction = "ticket" | "answer" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway" | "signal" | "openChat" | "done";
 export const ACTION_LABELS: Record<DeskAction, string> = {
-  ticket: "Open the ticket", answer: "Answer", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway",
+  ticket: "Open the ticket", answer: "Answer", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway", signal: "See the signal",
   openChat: "Open chat", done: "Done",
 };
 
@@ -88,7 +88,7 @@ const stepText = ({ running: r }: WorkRow, now: Date, who?: string): string =>
 export function movingView(w: WorkRow, now: Date, who?: string): { line: string; actions: DeskAction[] } {
   if (w.chat) return { line: [w.reason, w.chat.running ? elapsed(w.chat.startedAt, now) : ""].filter(Boolean).join(" · "), actions: chatActions(w.chat) };
   if (w.running) return { line: stepText(w, now, who), actions: ["stop"] };
-  if (w.hold) return { line: w.hold.off ? w.hold.text : `On hold: ${w.hold.text}`, actions: w.hold.canForce ? ["runAnyway"] : [] };
+  if (w.hold) return { line: w.hold.off ? w.hold.text : `On hold: ${w.hold.text}`, actions: [...(w.hold.canForce ? ["runAnyway" as const] : []), ...(w.hold.signal !== undefined ? ["signal" as const] : [])] };
   if (w.leg?.finishedAt) return { line: `${w.leg.routine} finished ${atText(w.leg.finishedAt, now)}. Waiting for the next sprout.`, actions: [] };
   return { line: w.reason ?? "Waiting for the next sprout.", actions: [] };
 }
@@ -104,6 +104,9 @@ export const closedBy = (w: WorkRow): string =>
 /** Where a work stands, in a few words. */
 export const stateWord = (w: WorkRow, now: Date): string =>
   w.state === "waiting" ? waitingView(w, now).word : w.state === "closed" ? closedBy(w) : "In progress";
+
+/** Opens the signal a work on hold waits on. */
+export const openSignal = (w: WorkRow): void => { if (w.hold?.signal !== undefined) void window.bean.openComponent("routines", { view: "signals", signal: w.hold.signal }); };
 
 /** The run a leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
 export function runOf(leg: { routine?: string; runId?: string; startedAt: string }, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {

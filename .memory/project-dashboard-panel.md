@@ -67,7 +67,7 @@ Mapping decisions worth keeping:
   *flipped away from their default* — newest day open, older days shut — not separate
   collapsed/expanded sets.
 - **Deep links (#379, #1795).** What announces a result (notification, bubble, chat run card, seed, Sprouts history) opens the
-  Dashboard with a `DashboardTarget`: `{ work }`, `{ run }` or the Signals view (#1668), validated in main (`parseDashboardTarget`).
+  Dashboard with a `DashboardTarget`: `{ work }` or `{ run }`, validated in main (`parseDashboardTarget`).
   Prefer `{ run: { runId } }`: the legs carry that id, so it works before the record is written and after the history dropped it.
   A run's works are those of its legs *and* its questions: one it asked on a follow-up has no leg there.
   `{ routine, startedAt }` must be the record's own start. `DashboardWindow` looks the run's works up (`workList`, section `run`):
@@ -78,25 +78,14 @@ Mapping decisions worth keeping:
   suppressing the `buckets[0]` fallback meanwhile; a rail click cancels it. Notification clicks route on `meta`
   (`notificationOpens`): digest → Dashboard, watch alarm → Routines, else Chat. Shown
   `Notification`s are retained (cap 20) or Electron drops their click handler.
-- **Remembered (#860)** is a separate rail section above Runs, not a run: one entry per local day
-  in the last `REMEMBERED_DAYS` (7) that has rows, read live from `listMemories()` +
-  `memoryOwnerIds()` on the same 5s poll — nothing stored, no new channel. `rememberedDays()`
-  (`remembered.ts`) applies the digest's visibility rule (shared + owner ids, never a member's
-  private row). Rows group by core `memorySource()` (shared with `formatMemoryDigest`); Forget is
-  `deleteMemories([id])`, so Persona loses the row too. It stays out of the run day folds and the
-  default selection (`buckets[0]`, else the newest Remembered day) on purpose — merging it into
-  the day headers made a memory-only today fold the run days the contrast guard measures.
-- **Signals (#1670)** is one rail row above Remembered (`SignalsView.tsx`; wording and edits in the pure
-  `signals.ts`). The row is hidden until something uses signals (the panel probes `boardList` with `limit: 1`),
-  is never the default selection, and stays selected once picked. The badge comes from `routinesState` alone.
-  An edit is checked against the entry seen when it opened (`Edit.seen`), never the polled one; editing a pinned
-  signal sends `pin` again, because `set` would end the pin. Its status line speaks only for the owner's own
-  actions, never a poll. An unknown key's deep link ("Set it now") opens an edit at version 0.
+- **Signals and Remembered moved out (#1796)**: Signals is a view of Sprouts
+  ([[convention-sprout-coordination-ui]]), Remembered is Persona's Recent ([[project-bean-memory]]).
+  A dashboard target `{ view: "signals" }` still works: main sends it to Sprouts (`componentToOpen`).
 - **Discuss (#1715)** on every DIGEST block attaches exactly `run.digest` to a separate chat, unsent, over the
   avatar's file-drop route (`openComponent("chat", [DroppedImage])`) — not `runInChat`, which always sends.
   Dashboard only; the Sprouts History tab links here instead. Name, bytes and recognition: `shared/report-file.ts`.
 - **Desk (#1786)** (`DeskView.tsx`, pure `desk.ts`, `use-desk.ts`) reads `workList` on the same 5 s poll; while Runs shows, only the
-  waiting section, for the rail's count. `DashboardPanel` stays mounted behind it: main pushes run and Signals links to it and
+  waiting section, for the rail's count. `DashboardPanel` stays mounted behind it: main pushes run links to it and
   the preload's listeners can't unsubscribe. `routinesState` finds the record a work's leg points at (`runOf`).
 - **Desk rows don't move under the owner.** The pointer or *keyboard* focus in a section freezes its row list and every section above it
   (`showRows`): text updates, a row that left stays with its buttons off, new ones wait
@@ -105,7 +94,7 @@ Mapping decisions worth keeping:
   so the line under it says how many works wait undrawn ("1 new. It shows when you leave the list.", `undrawn`, #1817); keep that text
   to one line at 320 px, its height is held too.
 - **Work page (#1787)** (`WorkPage.tsx`, `WorkFiles.tsx`, pure `work-page.ts`, `use-work.ts`) takes the Desk's place; the window opens on the
-  Desk, and a run or Signals link still lands on Runs. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
+  Desk, and a run that has no work lands on Runs. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
   The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.
   Files load as blobs by file id, so a poll never restarts a video. HTML is only listed: `workFileReveal` (host-bound) takes ids, main finds the path and answers a boolean.
 - **Answers (#1791)** (`AnswerForm.tsx`, pure `answers.ts`): drafts live by question id while the window is open. A question settled some other way stays

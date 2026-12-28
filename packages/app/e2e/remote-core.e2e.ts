@@ -530,7 +530,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
       const { bean } = window as unknown as { bean: Window["bean"] };
       return Promise.all([bean.workGet("w1"), bean.workGet("w2")]);
     })).toMatchObject([{ work: { id: "w1", ask: "accept" } }, { gone: true }]);
-    // #1786: the Desk reads the works over the wire; a run or signals link goes back to Runs.
+    // #1786: the Desk reads the works over the wire; a run link goes back to Runs.
     await dashboard.getByRole("button", { name: /^Desk/ }).click();
     await expect(dashboard.locator(".bean-desk-heading")).toHaveText("1 thing needs you");
     await expect(dashboard.locator(".bean-desk-wait")).toContainText("Fix CI");
@@ -548,9 +548,9 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
       return v.currentTime >= 1 && v.paused;
     })).toBe(true);
     await expect(dashboard.locator(".bean-work-listed")).toHaveText(/a\.html.*Only on me@box/);
-    // #1670: a signal's deep link opens the Signals pane on it; an edit the core refuses keeps what was typed.
-    await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
-    const ci = dashboard.locator('[data-signal="ci"]');
+    // #1670: a signal's deep link opens Sprouts' Signals on it; an edit the core refuses keeps what was typed.
+    await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("routines", { view: "signals", signal: "ci" }));
+    const ci = sprouts.locator('[data-signal="ci"]');
     await expect(ci).toHaveClass(/bean-dash-signal--lit/);
     await ci.getByRole("button", { name: "Edit ci" }).click();
     await ci.getByLabel("Value of ci").fill("ok");
@@ -781,7 +781,6 @@ test("remote core: update the core from About", async () => {
     await expect(sprouts.locator(".bean-routines-rail-view")).toHaveCount(0);
     const dashboard = await open("dashboard");
     await expect(dashboard.locator("#bean-dashboard-list .bean-panel-empty")).toHaveText("Nothing has run yet — sprouts report here once they finish.");
-    await expect(dashboard.locator(".bean-dash-remembered-unavailable")).toHaveText("This core is too old for that — update it in About.");
     // #1786: nor the Desk.
     await expect(dashboard.getByRole("button", { name: "Desk" })).toBeDisabled();
     await expect(dashboard.locator(".bean-desk-rail-note")).toHaveText("This core is too old for that — update it in About.");
@@ -794,13 +793,15 @@ test("remote core: update the core from About", async () => {
     await expect(persona.locator(".bean-persona-name")).toHaveText("Pip");
     await expect(persona.locator(".bean-memory-search")).toHaveCount(0);
     await expect(persona.locator("body")).toContainText("The persona and memories can be edited only on the core's machine.");
+    await persona.getByRole("button", { name: "Recent", exact: true }).click();
+    await expect(persona.locator(".bean-memory-empty")).toHaveText("This core is too old for that — update it in About.");
     const notes = await open("notes");
     await expect(notes.locator(".bean-panel-empty-text")).toHaveText(/core's machine/);
-    // #1670: an older core's Dashboard has no Signals; its deep link says why, with nothing to press.
-    await expect(dashboard.locator("[data-signals-row]")).toHaveCount(0);
-    await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
-    await expect(dashboard.locator(".bean-dash-signals")).toContainText("This core ignores holds and handoffs");
-    await expect(dashboard.locator(".bean-dash-signals .bean-routines-todo-link")).toHaveCount(0);
+    // #1670: an older core's Sprouts has no Signals; its deep link says why, with nothing to press.
+    await expect(sprouts.locator("[data-signals-row]")).toHaveCount(0);
+    await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("routines", { view: "signals", signal: "ci" }));
+    await expect(sprouts.locator(".bean-dash-signals")).toContainText("This core ignores holds and handoffs");
+    await expect(sprouts.locator(".bean-dash-signals .bean-routines-todo-link")).toHaveCount(0);
     // #1668: refused in the shell, never sent.
     expect(await dashboard.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.boardList({ section: "signals" }).then(() => "answered", (e: Error) => e.message)))
       .not.toBe("answered");

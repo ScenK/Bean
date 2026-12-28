@@ -60,6 +60,7 @@ describe("Desk text (#1786)", () => {
     expect(movingView(work("w", { running: { who: "codex", step: 2, steps: 4, startedAt: at(27, 14, 14) } }), now, "Codex")).toEqual({ line: "Step 2 of 4 · Codex · 18 min", actions: ["stop"] });
     expect(movingView(work("w"), now)).toEqual({ line: "Dev finished at 12:04. Waiting for the next sprout.", actions: [] });
     expect(movingView(work("w", { hold: { text: "Codex quota is low", canForce: true } }), now)).toEqual({ line: "On hold: Codex quota is low", actions: ["runAnyway"] });
+    expect(movingView(work("w", { hold: { text: "ci = red", canForce: false, signal: "ci" } }), now).actions).toEqual(["signal"]);
     expect(movingView(work("w", { hold: { text: "Dev is turned off, so this won't start.", canForce: false, off: true } }), now)).toEqual({ line: "Dev is turned off, so this won't start.", actions: [] });
   });
 
@@ -387,6 +388,19 @@ describe("Dashboard window", () => {
     await flush();
     expect((find("Desk") as HTMLButtonElement).disabled).toBe(true);
     expect(text(".bean-desk-rail-note")).toContain("That isn't available on remote cores");
+  });
+
+  it("a work on hold opens the signal it waits on, from its row and its page (#1796)", async () => {
+    const held = work("w", { state: "moving", hold: { text: "ci = red", canForce: false, signal: "ci" } });
+    lists.moving = [held];
+    details.w = { work: held, entries: [], older: 0, children: [], files: [] };
+    await mount();
+    await click("See the signal: w");
+    const opened = ["openComponent", "routines", { view: "signals", signal: "ci" }];
+    expect(hits).toEqual([opened]);
+    await click("w");
+    await click("See the signal");
+    expect(hits).toEqual([opened, opened]);
   });
 
   it("Set ending opens the sprout's Recipe tab", async () => {

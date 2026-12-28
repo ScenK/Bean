@@ -67,6 +67,41 @@ describe("PersonaPanel", () => {
     const root = await mount(PersonaPanel);
     expect(root.textContent).toContain("The persona and memories can be edited only on the core's machine.");
     expect(root.querySelector(".bean-memory-search")).toBeNull();
+    await act(async () => { button(root, "Recent")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-memory-empty")!.textContent).toMatch(/remote cores|About/);
+  });
+
+  it("Recent lists the last days' facts the owner may see; Forget removes one everywhere, or says why not (#1796)", async () => {
+    const createdAt = new Date().toISOString();
+    let stored = [{ id: "a", text: "Likes tea", createdAt }, { id: "b", text: "Mine", subjectId: "me", createdAt }, { id: "c", text: "Kim's", subjectId: "kim", createdAt }];
+    let owners = true;
+    let fail = true;
+    stub({
+      ...local, getPersona: persona, listMemories: async () => [...stored], listProjects: [],
+      memoryOwnerIds: async () => { if (!owners) throw ipcError("no owner"); return ["me"]; },
+      deleteMemories: async (ids: string[]) => { if (fail) throw ipcError("db locked"); stored = stored.filter((m) => !ids.includes(m.id)); },
+    });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    const press = async (text: string): Promise<void> => { await act(async () => { button(root, text)!.click(); }); await flush(); };
+    const rows = (): (string | undefined)[] => [...root.querySelectorAll<HTMLElement>(".bean-dash-remembered-row")].map((r) => r.dataset.memoryId);
+    await press("Recent");
+    expect(root.querySelector(".bean-persona-day h2")!.textContent).toBe("Today");
+    expect(rows()).toEqual(["a", "b"]);
+    await press("Forget");
+    expect(root.querySelector("[role=alert]")!.textContent).toBe("Forget failed: db locked");
+    expect(rows()).toEqual(["a", "b"]);
+    fail = false;
+    await press("Forget");
+    expect(root.querySelector("[role=alert]")).toBeNull();
+    expect(rows()).toEqual(["b"]);
+    await press("Persona");
+    expect(root.querySelector('[data-memory-id="a"]')).toBeNull();
+    owners = false; // which ones are the owner's isn't known: said, never a shorter list
+    await press("Recent");
+    expect(rows()).toEqual([]);
+    expect(root.querySelector(".bean-read-failed")!.textContent).toContain("which memories are yours");
   });
 });
 

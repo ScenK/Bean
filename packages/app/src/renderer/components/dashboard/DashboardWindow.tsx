@@ -42,7 +42,6 @@ export function DashboardWindow() {
   }, []);
   useEffect(() => {
     if (!target) return;
-    if ("view" in target) return toRuns(target);
     if (desk.support === "unknown") return;
     if (tooOld) return toRuns("run" in target ? target : undefined);
     if ("work" in target) { list("desk"); setWorks([target.work]); return; }

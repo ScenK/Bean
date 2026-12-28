@@ -65,8 +65,8 @@ export interface WorkRow {
   openChildren: { id: string; ref?: string; title: string }[];
   /** `step` counts from 1; `who` = the CLI of that step, else its kind. */
   running?: { who: string; step: number; steps: number; startedAt: string };
-  /** `off` = its sprout is turned off, and `text` is a whole sentence. */
-  hold?: { text: string; canForce: boolean; off?: true };
+  /** `off` = its sprout is turned off, and `text` is a whole sentence. `signal` = the one it waits on (absent also from an older core). */
+  hold?: { text: string; canForce: boolean; off?: true; signal?: string };
   /** Its newest image. */
   thumb?: { fileId: string; bytes: number };
   /** It has a video. */
@@ -183,7 +183,7 @@ function stuckText({ status, routine, payload: { outline = [], problem, summary 
 function queueHold(r: Routine, f: WorkFacts, now: Date): WorkRow["hold"] {
   if (!r.enabled) return { text: `${r.name} is turned off, so this won't start.`, canForce: false, off: true };
   const hold = runHold(r, f.signals, f.groups, now);
-  return hold && { text: hold.text, canForce: hold.canForce };
+  return hold && { text: hold.text, canForce: hold.canForce, ...(hold.signal !== undefined ? { signal: hold.signal } : {}) };
 }
 
 function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined, elsewhere: boolean): string | undefined {
@@ -247,8 +247,10 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const step = at && f.routines.find((r) => r.name === run!.routine)?.steps[at.step];
   const queued = live.findLast((l) => l.status === "queued");
   const target = queued && f.routines.find((r) => r.name === queued.routine);
+  const next = w.onHold && f.routines.find((r) => r.name === w.onHold!.target);
+  const nextSignal = next && queueHold(next, f, now)?.signal;
   const held = target && !run ? queueHold(target, f, now)
-    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false } : undefined;
+    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false, ...(nextSignal !== undefined ? { signal: nextSignal } : {}) } : undefined;
   // The verdict's own leg first: that is what was accepted or read.
   const answered = entries.findLast((e) => e.kind === "verdict")?.payload.answers;
   const about = asking ?? (w.state === "closed" ? entries.find((e) => e.id === answered) : undefined);

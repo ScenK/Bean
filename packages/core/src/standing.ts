@@ -90,14 +90,14 @@ export function groupHoldOf(r: Routine, holds: readonly GroupHold[], now: Date):
 export const groupPausedText = (h: GroupHold): string => `${h.group} is paused${h.pausedUntil ? ` until ${whenText(new Date(h.pausedUntil))}` : ""}`;
 
 /** What keeps `r` from running at `now`, for a confirm card. `on` = the same in a few words ("deploy", "the
- * iTester group"); `canForce` = the owner may still run it once anyway. Names signals: owner only. */
-export interface RunHold { text: string; on: string; canForce: boolean; group?: true }
+ * iTester group"); `canForce` = the owner may still run it once anyway; `signal` = the first one it waits on. Names signals: owner only. */
+export interface RunHold { text: string; on: string; canForce: boolean; group?: true; signal?: string }
 export function runHold(r: Routine, signals: readonly SignalEntry[], groupHolds: readonly GroupHold[], now: Date): RunHold | undefined {
   const canForce = !r.needsOwnerApproval && !hasEnded(r, now);
   const hold = groupHoldOf(r, groupHolds, now);
   if (hold?.pausedAt !== undefined) return { text: groupPausedText(hold), on: `the ${hold.group} group`, canForce, group: true };
   const { blocked } = evaluateGuards(coordinationOf(r).requires, signals, now);
-  return blocked.length > 0 ? { text: guardsText(blocked), on: [...new Set(blocked.map((b) => b.guard.key))].join(", "), canForce } : undefined;
+  return blocked[0] ? { text: guardsText(blocked), on: [...new Set(blocked.map((b) => b.guard.key))].join(", "), canForce, signal: blocked[0].guard.key } : undefined;
 }
 
 /** One line on where `routine` stands, the first that applies: archived → ended → fix → review → off

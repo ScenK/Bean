@@ -1,6 +1,7 @@
 import type { RoutineStep, RunRecord, StepKind } from "@bean/core";
 import { stepGroups } from "@bean/core/routine-graph";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
+import { localDate } from "../../shared/local-date.js";
 
 /** One routine run, tagged with the routine it came from — the dashboard reads every
  * routine's history as a single newest-first stream, not one routine at a time. */
@@ -248,11 +249,6 @@ export interface DayGroup {
   runCount: number;
   needs: number;
 }
-
-export const localDate = (iso: string): string => {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
 
 export const bucketKey = (date: string, routine: string): string => `${date}|${routine}`;
 

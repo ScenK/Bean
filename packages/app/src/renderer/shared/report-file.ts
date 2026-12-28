@@ -1,5 +1,5 @@
 import type { DroppedImage } from "../../channels.js";
-import { localDate } from "../components/dashboard/runs.js";
+import { localDate } from "./local-date.js";
 import { docFileGuard, readImageFile } from "./chat-types.js";
 
 // A sprout report attached to a chat from the Dashboard (#1715). The name's form is how a reopened chat

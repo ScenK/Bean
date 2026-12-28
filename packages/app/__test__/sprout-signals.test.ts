@@ -4,13 +4,13 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { GroupHold, HandoffEvent, OwnerSignalMutation, Routine, SignalEntry, SignalRejection } from "@bean/core";
 import type { BoardQuery, BoardSetResult, RoutineStateView } from "@bean/host";
-import type { CoreStatus } from "../src/channels.js";
-import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
+import type { CoreStatus, SproutsTarget } from "../src/channels.js";
+import { RoutinesPanel } from "../src/renderer/components/routines/RoutinesPanel.js";
 import {
   allowTarget, blockedCauses, connectionLines, handoffStatusText, heldSlotText, impactText, isQuietHandoff, ownerChange, rejectionText, signalsBadge,
-} from "../src/renderer/components/dashboard/signals.js";
+} from "../src/renderer/components/routines/signals.js";
 
-// #1670: the Dashboard's Signals pane. Generic fixtures only.
+// #1670: the Sprouts window's Signals view. Generic fixtures only.
 const now = new Date("2026-07-10T12:00:00Z");
 const utc = { timeZone: "UTC", label: "UTC", unknown: false, differs: false };
 const ago = (min: number): string => new Date(Date.now() - min * 60_000).toISOString();
@@ -72,29 +72,36 @@ describe("signals.ts", () => {
   });
 });
 
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe(): void {} disconnect(): void {} };
 const settle = (ms = 0): Promise<void> => act(async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, ms / 4)); }) as Promise<void>;
 let pushStatus: ((s: CoreStatus) => void) | undefined;
+let pending: SproutsTarget | undefined; // a link that opened the window
+let link: (t: SproutsTarget) => Promise<void>;
 let board: { signals: SignalEntry[]; events: HandoffEvent[]; rejections: SignalRejection[]; groups: GroupHold[]; fail: boolean };
 let answer: (m: OwnerSignalMutation) => BoardSetResult;
 let bean: Record<string, ReturnType<typeof vi.fn>>;
-beforeEach(() => { board = { signals: [entry()], events: [], rejections: [], groups: [], fail: false }; answer = () => ({ ok: true }); });
+beforeEach(() => { pending = undefined; board = { signals: [entry()], events: [], rejections: [], groups: [], fail: false }; answer = () => ({ ok: true }); });
 afterEach(() => { act(() => pushStatus?.({ kind: "local" })); for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; });
 
 const run = { id: "rec-1", startedAt: ago(60), finishedAt: ago(59), status: "ok", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }] };
 const mount = async (routines: Routine[], states: Record<string, RoutineStateView>): Promise<HTMLElement> => {
   bean = {
-    routinesList: vi.fn(async () => routines), routinesState: vi.fn(async () => states), listMemories: vi.fn(async () => []), memoryOwnerIds: vi.fn(async () => []),
-    routinesAttempts: vi.fn(async () => []),
+    availableClis: vi.fn(async () => []), availableModels: vi.fn(async () => []), getPendingSproutsTarget: vi.fn(async () => pending),
+    routinesList: vi.fn(async () => routines), routinesState: vi.fn(async () => states),
+    onSproutsTarget: vi.fn((fn: (t: SproutsTarget) => void) => { link = async (t) => { await act(async () => fn(t)); await settle(); await settle(); }; }),
     onCoreStatus: vi.fn((fn: typeof pushStatus) => { pushStatus = fn; }), coreStatus: vi.fn(async () => ({ kind: "local" })),
     handshake: vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] })),
     boardList: vi.fn(async ({ section }: BoardQuery) => { if (board.fail) throw new Error("database is locked"); return { section, items: board[section] }; }),
     boardSet: vi.fn(async (m: OwnerSignalMutation) => answer(m)), groupHold: vi.fn(async () => ({ ok: true })), openComponent: vi.fn(async () => {}),
     routinesRunNow: vi.fn(async () => ({ started: true })), routinesDropHeld: vi.fn(async () => true),
   };
-  (window as unknown as { bean: unknown }).bean = bean;
+  const lists = ["routinesBuilds", "listSkills", "listProjects", "destinationsList"];
+  (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
+    get: (t, key: string) => t[key] ?? (key.startsWith("on") ? () => () => {} : async () => (lists.includes(key) ? [] : key === "getConfig" || key === "routinesSinkRecipients" ? {} : undefined)),
+  });
   const root = document.createElement("div");
   document.body.append(root);
-  act(() => render(h(DashboardPanel, {}), root));
+  act(() => render(h(RoutinesPanel, null), root));
   await settle();
   return root;
 };
@@ -114,7 +121,7 @@ const attach = async (state: string, ops?: string[]): Promise<void> => {
   await settle();
 };
 
-describe("Signals in the Dashboard", () => {
+describe("Signals in Sprouts", () => {
   test("recent handoffs show a queued task and whether it merged (#1672)", async () => {
     const event = { source: "a", target: "b", runId: "r", edgeId: "q", action: "queue" as const, task: "Triage it", hopCount: 1, createdAt: ago(5) };
     board.events = [{ ...event, id: "2", status: "deduped", reason: "the same task was already waiting" }, { ...event, id: "1", status: "delivered" },
@@ -149,7 +156,7 @@ describe("Signals in the Dashboard", () => {
     board.signals = [entry()];
     await settle(5200);
     expect(railRow(cold)).not.toBeNull();
-    expect(cold.querySelector(".bean-dash-title")!.textContent).toContain("plain");
+    expect(cold.querySelector(".bean-dash-title")).toBeNull();
     await open(cold);
     await settle(5200);
     expect(railRow(cold)!.getAttribute("aria-pressed")).toBe("true");
@@ -219,14 +226,31 @@ describe("Signals in the Dashboard", () => {
 
   test("a deep link highlights its signal; one that was never set opens ready to set", async () => {
     const root = await mount([deploy, report], { deploy: state(), report: state() });
-    await act(async () => { render(h(DashboardPanel, { open: { view: "signals", signal: "ci" } }), root); });
-    await settle();
+    await link({ view: "signals", signal: "ci" });
     expect(root.querySelector("[data-signal=ci]")!.classList).toContain("bean-dash-signal--lit");
-    await act(async () => { render(h(DashboardPanel, { open: { view: "signals", signal: "disk" } }), root); });
-    await settle();
+    await link({ view: "signals", signal: "disk" });
     await type(root, "ok");
     await press(root, "Save");
     expect(bean.boardSet).toHaveBeenCalledWith({ action: "set", key: "disk", version: 0, value: "ok" });
+  });
+
+  test("a link opens a fresh window on Signals; an open sprout keeps its unsaved edits behind the view", async () => {
+    pending = { view: "signals", signal: "ci" };
+    const root = await mount([deploy, probe], { deploy: state(), probe: state() });
+    await settle();
+    expect(root.querySelector("[data-signal=ci]")!.classList).toContain("bean-dash-signal--lit");
+    const sproutRow = (): HTMLElement => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.textContent!.includes("deploy"))!;
+    await act(async () => sproutRow().click());
+    await settle();
+    expect(root.querySelector("[data-signals-said]")).toBeNull();
+    const desc = (): HTMLTextAreaElement => root.querySelector(".bean-routines-desc-text")!;
+    await act(async () => { desc().value = "not saved"; desc().dispatchEvent(new Event("input", { bubbles: true })); });
+    await link({ view: "signals" });
+    expect(root.querySelectorAll(".bean-skills-row--selected")).toHaveLength(1);
+    expect(desc()).toBeNull();
+    await act(async () => sproutRow().click());
+    await settle();
+    expect(desc().value).toBe("not saved");
   });
 
   test("a failed read says so with Retry, never an empty list", async () => {

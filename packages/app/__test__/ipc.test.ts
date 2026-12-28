@@ -1,7 +1,7 @@
 import { describe, expect, it, test, vi } from "vitest";
 import {
   buildThemeHandlers, buildChatopsHandlers, buildLaunchHandler, buildDroppedUrlStore, buildChatPromptStore,
-  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, buildTargetDelivery, openComponentPayload, notificationOpens, registerIpc, type RegisterDeps,
+  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, buildTargetDelivery, openComponentPayload, componentToOpen, notificationOpens, registerIpc, type RegisterDeps,
 } from "../src/ipc.js";
 import { IPC } from "../src/channels.js";
 import type { LaunchSpawnFn } from "@bean/core";
@@ -397,10 +397,10 @@ describe("dashboard targets", () => {
     expect(openComponentPayload("notes", { routine: "r" })).toBeUndefined();
   });
 
-  test("the Dashboard's Signals view and a sprout's prefilled write (#1668); one bad part rejects the target", () => {
-    expect(openComponentPayload("dashboard", { view: "signals", extra: 1 })).toEqual({ view: "signals" });
-    expect(openComponentPayload("dashboard", { view: "signals", signal: "ci.main" })).toEqual({ view: "signals", signal: "ci.main" });
-    expect(openComponentPayload("dashboard", { view: "signals", signal: "Not a key" })).toBeUndefined();
+  test("the Signals view of Sprouts and a sprout's prefilled write (#1668); one bad part rejects the target", () => {
+    expect(openComponentPayload("routines", { view: "signals", extra: 1 })).toEqual({ view: "signals" });
+    expect(openComponentPayload("routines", { view: "signals", signal: "ci.main" })).toEqual({ view: "signals", signal: "ci.main" });
+    expect(openComponentPayload("routines", { view: "signals", signal: "Not a key" })).toBeUndefined();
     const prefillWrite = { key: "ci.main", value: "red", sourceKind: "step", stepId: "s1" };
     const open = (v: unknown) => openComponentPayload("routines", v);
     expect(open({ routine: "r", extra: 1 })).toEqual({ routine: "r" });
@@ -412,21 +412,32 @@ describe("dashboard targets", () => {
     ]) expect(open(bad), JSON.stringify(bad)).toBeUndefined();
   });
 
+  test("the Dashboard's old signals target opens Sprouts, from a renderer and a notification (#1796)", () => {
+    const target = { view: "signals", signal: "ci.main" };
+    expect(componentToOpen("dashboard", target)).toEqual({ kind: "routines", target });
+    expect(notificationOpens({ open: "dashboard", target })).toEqual({ kind: "routines", target });
+    expect(componentToOpen("dashboard", { view: "signals", signal: "Not a key" })).toEqual({ kind: "dashboard" });
+    expect(componentToOpen("dashboard", { routine: "r" })).toEqual({ kind: "dashboard" });
+    expect(componentToOpen("dashboard", { work: "w1" })).toEqual({ kind: "dashboard", target: { work: "w1" } });
+    expect(componentToOpen("routines", target)).toEqual({ kind: "routines", target });
+  });
+
   test("a target waits for a fresh or loading window, once; a mounted one only gets the push", () => {
     const t = buildTargetDelivery();
     const signals = { view: "signals" as const, signal: "ci" };
     const sprout = { routine: "r", tab: "settings" as const };
-    t.deliver("dashboard", signals);
-    t.deliver("routines", sprout);
-    expect([t.takeDashboard(), t.takeDashboard()]).toEqual([signals, undefined]);
-    expect([t.takeSprouts(), t.takeSprouts()]).toEqual([sprout, undefined]);
+    const work = { work: "w1" };
+    t.deliver("dashboard", work);
+    t.deliver("routines", signals); // Sprouts isn't open yet
+    expect([t.takeDashboard(), t.takeDashboard()]).toEqual([work, undefined]);
+    expect([t.takeSprouts(), t.takeSprouts()]).toEqual([signals, undefined]);
     const push = vi.fn();
     t.deliver("routines", sprout, { loading: false, push });
     expect(push).toHaveBeenCalledExactlyOnceWith(IPC.sproutsTarget, sprout);
     expect(t.takeSprouts()).toBeUndefined();
-    t.deliver("dashboard", signals, { loading: true, push });
-    expect(push).toHaveBeenLastCalledWith(IPC.dashboardTarget, signals);
-    expect(t.takeDashboard()).toEqual(signals);
+    t.deliver("dashboard", work, { loading: true, push });
+    expect(push).toHaveBeenLastCalledWith(IPC.dashboardTarget, work);
+    expect(t.takeDashboard()).toEqual(work);
     push.mockClear();
     t.deliver("chat", "https://x.test", { loading: true, push });
     t.deliver("routines", undefined, { loading: true, push });

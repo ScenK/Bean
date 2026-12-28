@@ -28,7 +28,9 @@ import { NO_NOTIFY, RecipeTab, type TriggerKind } from "./RecipeTab.js";
 import { HoldBanner, type HoldRefusal } from "./Coordination.js";
 import { addRow, asTriggered, dependentsText, isOrphan, newEdge, NOTHING_STARTS, plainProblem, prefillWrite, rowFixes, startersOf, standingLine } from "./coordination-text.js";
 import { asksOf, coordinationOf, describeCoordinationErrors } from "@bean/core/coordination-types";
-import type { SproutsTarget } from "../../../channels.js";
+import type { SproutsTarget, SproutTarget } from "../../../channels.js";
+import { SignalsView } from "./SignalsView.js";
+import { signalsBadge, usesSignals } from "./signals.js";
 import { QueueTab } from "./QueueTab.js";
 import { HistoryTab, statusText } from "./HistoryTab.js";
 import { SettingsTab } from "./SettingsTab.js";
@@ -197,6 +199,23 @@ export function RoutinesPanel() {
   const latestHolds = useRef(readHolds);
   latestHolds.current = readHolds;
   useEffect(() => { void latestHolds.current(); }, [groupsOn]);
+  // The Signals view takes the editor's place; the open sprout and its unsaved edits stay behind it.
+  const [signalsOpen, setSignalsOpen] = useState(false);
+  const [signalFocus, setSignalFocus] = useState<{ signal: string } | undefined>(undefined);
+  // Whether the core keeps any signal or handoff: the rail's Signals row stays away until there's something.
+  const [boardUsed, setBoardUsed] = useState(false);
+  const readBoardUsed = async (): Promise<void> => {
+    if (board !== "yes" || boardUsed) return;
+    try {
+      const pages = await Promise.all((["signals", "events"] as const).map((section) => window.bean.boardList({ section, limit: 1 })));
+      setBoardUsed(pages.some((p) => p.items.length > 0));
+    } catch {
+      setBoardUsed(true); // not known to be empty: the view says what failed
+    }
+  };
+  const latestBoardUsed = useRef(readBoardUsed);
+  latestBoardUsed.current = readBoardUsed;
+  useEffect(() => { void latestBoardUsed.current(); }, [board]);
   const [groupBusy, setGroupBusy] = useState(false);
   const [groupError, setGroupError] = useState("");
   const [byGroup, setByGroup] = useState(loadByGroup);
@@ -223,7 +242,7 @@ export function RoutinesPanel() {
   const [restoreFor, setRestoreFor] = useState<string | undefined>(undefined);
   // A deep link (#1669): the sprout and tab to open, and a refused signal write to offer in its draft.
   const [deepLink, setDeepLink] = useState<SproutsTarget | undefined>(undefined);
-  const [prefillFor, setPrefillFor] = useState<SproutsTarget | undefined>(undefined);
+  const [prefillFor, setPrefillFor] = useState<SproutTarget | undefined>(undefined);
   /** The declared signal (row) whose lifetime gets the cursor once Settings shows it. */
   const [focusTtl, setFocusTtl] = useState<number | undefined>(undefined);
   // "Choose a sprout…": the source being opened, to add a handoff to `target` in its draft…
@@ -313,6 +332,8 @@ export function RoutinesPanel() {
     // Piggyback on the same 5s poll so "running now" chips update live while a todo-driven
     // routine is open.
     const t = setInterval(() => {
+      void latestBoardUsed.current();
+      if (signalsOpen) { void refresh(); return; } // its connections come from every sprout's definition
       void window.bean.routinesState().then((st) => {
         setStates(st);
         // A sprout that ended (or came back) since the last read: re-read the definitions too, so an
@@ -324,7 +345,7 @@ export function RoutinesPanel() {
       if (todosSupported) void refreshTodos();
     }, 5000);
     return () => clearInterval(t);
-  }, [selected, draft.todoDriven, todosSupported]);
+  }, [selected, draft.todoDriven, todosSupported, signalsOpen]);
   // A Stop's "Stopping…" ends once that sprout has no live runs left.
   useEffect(() => {
     if (stopping && !states[stopping]?.runningCount) setStopping(undefined);
@@ -430,7 +451,13 @@ export function RoutinesPanel() {
     void window.bean.getPendingSproutsTarget().then((t) => { if (t) open(t); }, () => {});
   }, []);
   useEffect(() => {
-    if (!deepLink || !listLoaded) return;
+    if (!deepLink) return;
+    if ("view" in deepLink) {
+      setDeepLink(undefined);
+      if (openSignals()) setSignalFocus(deepLink.signal !== undefined ? { signal: deepLink.signal } : undefined);
+      return;
+    }
+    if (!listLoaded) return;
     setDeepLink(undefined);
     const { routine: name } = deepLink;
     if (!leaveDraft(name)) return;
@@ -514,7 +541,7 @@ export function RoutinesPanel() {
   }, [pickFor, selected]);
 
   const select = (name: string): void => {
-    setSelected(name); setCreating(false); setDescribing(false); setSelectedBuild(undefined); setEditorFor(undefined); setError(""); setInterrupted(undefined);
+    setSelected(name); setCreating(false); setDescribing(false); setSelectedBuild(undefined); setEditorFor(undefined); setError(""); setInterrupted(undefined); setSignalsOpen(false);
     setRefusal(undefined); setFocusTtl(undefined);
   };
   // A sprout that went away leaves a blank draft behind (no name): nothing to lose.
@@ -522,6 +549,13 @@ export function RoutinesPanel() {
   /** Asks before going to `name` drops unsaved edits. Only for what the owner clicks to navigate: restore, pause and errors go through `select`. */
   const leaveDraft = (name: string): boolean =>
     name === selected || !unsaved || confirm(`Open "${name}"?\n\nYour unsaved changes to ${draft.name ? `"${draft.name}"` : "the new sprout"} will be lost.`);
+  /** Whether it opened. A new sprout has no row to come back to, so its draft is asked about. */
+  const openSignals = (): boolean => {
+    if (creating && !leaveDraft("Signals")) return false;
+    setCreating(false); setDescribing(false); setSelectedBuild(undefined); setError(""); setInterrupted(undefined); setSignalsOpen(true); setSignalFocus(undefined);
+    void refresh();
+    return true;
+  };
   const openSprout = (name: string): void => { if (leaveDraft(name)) select(name); };
   // Listed under lives in the editor, so a needs-review sprout skips its review card here.
   const pickProjects = (name: string): void => { if (!leaveDraft(name)) return; select(name); setEditorFor(name); setPickFor(name); setTab("settings"); };
@@ -541,10 +575,10 @@ export function RoutinesPanel() {
     }
   };
   const selectBuild = (name: string): void => {
-    setSelectedBuild(name); setSelected(undefined); setCreating(false); setDescribing(false); setError(""); setInterrupted(undefined);
+    setSelectedBuild(name); setSelected(undefined); setCreating(false); setDescribing(false); setError(""); setInterrupted(undefined); setSignalsOpen(false);
   };
   const startNew = (): void => {
-    setSelected(undefined); setSelectedBuild(undefined); setCreating(false); setBriefSeed(undefined); setDescribing(true); setError(""); setInterrupted(undefined);
+    setSelected(undefined); setSelectedBuild(undefined); setCreating(false); setBriefSeed(undefined); setDescribing(true); setError(""); setInterrupted(undefined); setSignalsOpen(false);
   };
   useNewShortcut(startNew);
   const startBlank = (): void => {
@@ -891,7 +925,7 @@ export function RoutinesPanel() {
   const routineRow = (sectionKey: string, { routine: r, also, problems }: SproutRow) => sectionKey === ARCHIVED ? (
     <div
       key={`${sectionKey}:${r.name}`}
-      class={`bean-skills-row bean-routines-row bean-routines-row--off${selected === r.name ? " bean-skills-row--selected" : ""}`}
+      class={`bean-skills-row bean-routines-row bean-routines-row--off${selected === r.name && !signalsOpen ? " bean-skills-row--selected" : ""}`}
       onClick={() => openSprout(r.name)}
     >
       <div class="bean-skills-row-main">
@@ -908,7 +942,7 @@ export function RoutinesPanel() {
   ) : (
     <div
       key={`${sectionKey}:${r.name}`}
-      class={`bean-skills-row bean-routines-row${r.enabled || !(r.watch || r.triggered || states[r.name]?.ended) ? "" : " bean-routines-row--off"}${needsReview(r, states[r.name]) ? " bean-routines-row--review" : ""}${selected === r.name ? " bean-skills-row--selected" : ""}`}
+      class={`bean-skills-row bean-routines-row${r.enabled || !(r.watch || r.triggered || states[r.name]?.ended) ? "" : " bean-routines-row--off"}${needsReview(r, states[r.name]) ? " bean-routines-row--review" : ""}${selected === r.name && !signalsOpen ? " bean-skills-row--selected" : ""}`}
       onClick={() => openSprout(r.name)}
     >
       <button
@@ -1038,6 +1072,9 @@ export function RoutinesPanel() {
     </div>
   );
 
+  const badge = signalsBadge(states);
+  // Hidden until something uses signals; a deep link opens it anyway.
+  const signalsShown = signalsOpen || badge > 0 || usesSignals(routines) || groupHolds.length > 0 || boardUsed;
   const selectedState = selected ? states[selected] : undefined;
   const ended = selectedState?.ended;
   const savedRoutine = selected ? routines.find((r) => r.name === selected) : undefined;
@@ -1143,6 +1180,17 @@ export function RoutinesPanel() {
             <button type="button" class="bean-routines-todo-link" onClick={() => setGroupError("")}>Dismiss</button>
           </div>
         ) : null}
+        {signalsShown ? (
+          <div
+            class={`bean-skills-row bean-routines-signals${signalsOpen ? " bean-skills-row--selected" : ""}`} data-signals-row
+            role="button" tabIndex={0} aria-pressed={signalsOpen} onClick={() => openSignals()}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openSignals(); } }}
+          >
+            <span class="bean-dash-dot bean-dash-dot--signals" />
+            <div class="bean-skills-row-main"><div class="bean-skills-row-name">Signals</div></div>
+            {badge > 0 ? <span class="bean-dash-row-badge" title="On hold, or refused writes">{badge}</span> : null}
+          </div>
+        ) : null}
         {canGroup ? (
           <div class="bean-rb-seg bean-rb-seg--small bean-routines-rail-view" role="group" aria-label="List sprouts">
             {([["By project", false], ["By group", true]] as const).map(([label, group]) => (
@@ -1201,7 +1249,12 @@ export function RoutinesPanel() {
       </div>
 
       <div class="bean-skills-detail">
-        {describing ? (
+        {signalsOpen ? (
+          <>
+            {error ? <div class="bean-status bean-status--error" role="alert">{error}</div> : null}
+            <SignalsView routines={routines} states={states} zone={zone} away={away} focus={signalFocus} onFocused={() => setSignalFocus(undefined)} refresh={refresh} />
+          </>
+        ) : describing ? (
           <DescribePane
             initial={briefSeed}
             taken={routines.map((r) => r.name)}

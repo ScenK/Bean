@@ -222,18 +222,21 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
       await expect.poll(outcomes, { timeout: 10_000 }).toEqual(want);
     }
     expect((await win.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.todosList("newsfeed"))).map((t) => t.text)).toEqual(["Item 2"]);
-    const [dashboard] = await Promise.all([
-      app.waitForEvent("window"),
-      avatar.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals" })),
-    ]);
-    await expect(dashboard.locator("[data-connection]", { hasText: "newsfeed" })).toContainText("checks its watch");
-    const checked = dashboard.locator("[data-handoff]", { hasText: "newsfeed" }).nth(1);
+    // #1796: Signals is a view of Sprouts. The Dashboard's old target lands there: in the open window, and in a fresh one.
+    const oldTarget = () => avatar.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals" } as never));
+    await oldTarget();
+    await expect(win.locator("[data-connection]", { hasText: "newsfeed" })).toContainText("checks its watch");
+    await win.close();
+    const [signals] = await Promise.all([app.waitForEvent("window"), oldTarget()]);
+    await expect(signals.locator("[data-connection]", { hasText: "newsfeed" })).toContainText("checks its watch");
+    expect(signals.url()).toMatch(/routines\.html$/);
+    const checked = signals.locator("[data-handoff]", { hasText: "newsfeed" }).nth(1);
     await expect(checked).toContainText("checked");
     await expect(checked).toContainText("1 new, queued");
 
     // #1795: its notification opens the run's work, also once that was accepted.
     const clickNotification = () => app.evaluate(() => { (globalThis as { shown?: Electron.Notification }).shown!.emit("click"); });
-    await clickNotification();
+    const [dashboard] = await Promise.all([app.waitForEvent("window"), clickNotification()]);
     await expect(dashboard.locator(".bean-work h1")).toContainText("prober · ");
     await dashboard.getByRole("button", { name: "Accept", exact: true }).click();
     await expect(dashboard.locator(".bean-desk-word")).toHaveText("You accepted it");
