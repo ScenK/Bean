@@ -39,7 +39,7 @@ const RowProblem = ({ draft, field, i, started }: { draft: Routine; field: "writ
 
 interface EditorProps { draft: Routine; setDraft: (r: Routine) => void; selected: string | undefined; routines: Routine[]; board: Support }
 
-const openSignal = (signal?: string): void => void window.bean.openComponent("dashboard", { view: "signals", ...(signal ? { signal } : {}) });
+const openSignal = (signal?: string): void => void window.bean.openComponent("routines", { view: "signals", ...(signal ? { signal } : {}) });
 
 /** Guards in words, for When's read view and an older core. Nothing without guards. */
 export function GuardsRead({ draft, board }: { draft: Routine; board: Support }) {

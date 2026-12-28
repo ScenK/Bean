@@ -213,7 +213,7 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
     await press(root, "Run anyway");
     await press(root, "Drop this run");
     await press(root, "Open signal");
-    expect(hits).toEqual([["routinesRunNow", "daily", true], ["routinesDropHeld", "daily", slot], ["openComponent", "dashboard", { view: "signals", signal: "quota" }]]);
+    expect(hits).toEqual([["routinesRunNow", "daily", true], ["routinesDropHeld", "daily", slot], ["openComponent", "routines", { view: "signals", signal: "quota" }]]);
   });
 
   it("a queue offers one task; a plain Run now never sends force", async () => {
@@ -231,7 +231,7 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
     expect(hits).toEqual([["routinesRunNow", "asked"]]);
     expect(root.querySelector(".bean-routines-hold")!.textContent).toContain("quota = low · set by probe 12m ago · until cleared");
     await press(root, "Open signal");
-    expect(hits.pop()).toEqual(["openComponent", "dashboard", { view: "signals", signal: "quota" }]);
+    expect(hits.pop()).toEqual(["openComponent", "routines", { view: "signals", signal: "quota" }]);
     await press(root, "Run anyway");
     expect(hits[1]).toEqual(["routinesRunNow", "asked", true]);
   });

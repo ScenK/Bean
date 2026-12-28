@@ -813,7 +813,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     !state?.lastPoll || new Date(state.lastPoll).getTime() + watchEveryMinutes(routine.watch) * 60_000 <= at.getTime();
 
   /** New items on a notify-only watch: the digest is built here (no model, no runRoutine) and
-   * one RunRecord is written per fire, so the Dashboard and run list show it. */
+   * one RunRecord is written per fire, so the History tab shows it. */
   /** The fire's run id. Undefined = `lost()` turned true before delivery started (lease gone): nothing was delivered. */
   async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean): Promise<string | undefined> {
     const id = randomUUID();

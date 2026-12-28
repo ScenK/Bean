@@ -113,7 +113,7 @@ test("status bubbles grow the avatar around a fixed bean and collapse when jobs 
 });
 
 // #379, #1795: a finished routine bubble is one click to what its run did — it dismisses itself and opens
-// the run's work, or the run on its (folded, older) day when it has none; an already-open Dashboard follows the next click.
+// the run's work, or the run in its sprout's History when it has none; an already-open Dashboard follows the next click.
 test("a finished routine bubble opens the work of its run in the Dashboard", async () => {
   const home = await makeBeanHome({ disabledClis: ["claude", "codex", "opencode", "agy"] });
   await seedWorks(home);
@@ -147,11 +147,11 @@ test("a finished routine bubble opens the work of its run in the Dashboard", asy
     await expect.poll(() => app.evaluate(() => (globalThis as { dismissed?: string }).dismissed)).toBe("routine:nightly");
     await expect(dash.locator(".bean-work h1")).toHaveText("Checked");
 
-    // Dashboard already open: the push moves it; a run that made no work shows itself.
+    // Dashboard already open: the push reaches it; a run that made no work shows in Sprouts (#1797).
     await push([finished("weekly", "11111111-2222-4333-8444-555555555555")]);
-    await page.locator('.bean-bubble[data-id="routine:weekly"]').click();
-    await expect(dash.locator(".bean-dash-title")).toContainText("weekly");
-    await expect(dash.getByText("This run has no work.")).toBeVisible();
+    const [sprouts] = await Promise.all([app.waitForEvent("window"), page.locator('.bean-bubble[data-id="routine:weekly"]').click()]);
+    await expect(sprouts.locator(".bean-routines-name-text")).toHaveText("weekly");
+    await expect(sprouts.locator("details[open]").getByText("This run has no work.")).toBeVisible();
 
     // The menu's tile says how much waits.
     const waiting = await dash.locator(".bean-desk-nav-count").textContent();

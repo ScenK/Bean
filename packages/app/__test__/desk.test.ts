@@ -60,6 +60,7 @@ describe("Desk text (#1786)", () => {
     expect(movingView(work("w", { running: { who: "codex", step: 2, steps: 4, startedAt: at(27, 14, 14) } }), now, "Codex")).toEqual({ line: "Step 2 of 4 · Codex · 18 min", actions: ["stop"] });
     expect(movingView(work("w"), now)).toEqual({ line: "Dev finished at 12:04. Waiting for the next sprout.", actions: [] });
     expect(movingView(work("w", { hold: { text: "Codex quota is low", canForce: true } }), now)).toEqual({ line: "On hold: Codex quota is low", actions: ["runAnyway"] });
+    expect(movingView(work("w", { hold: { text: "ci = red", canForce: false, signal: "ci" } }), now).actions).toEqual(["signal"]);
     expect(movingView(work("w", { hold: { text: "Dev is turned off, so this won't start.", canForce: false, off: true } }), now)).toEqual({ line: "Dev is turned off, so this won't start.", actions: [] });
   });
 
@@ -80,8 +81,8 @@ describe("Desk text (#1786)", () => {
   });
 
   it("tracks from the first work, and looks back a day at least", () => {
-    expect(trackedText(undefined, now)).toBe("Work is tracked from today, Dec 27. Earlier runs are under Runs.");
-    expect(trackedText(at(24, 9), now)).toBe("Work is tracked from Dec 24. Earlier runs are under Runs.");
+    expect(trackedText(undefined, now)).toBe("Work is tracked from today, Dec 27. Earlier runs are in each sprout's History.");
+    expect(trackedText(at(24, 9), now)).toBe("Work is tracked from Dec 24. Earlier runs are in each sprout's History.");
     expect(recentSince(undefined, now)).toBe(at(26, 14, 32));
     expect(recentSince(at(27, 14), now)).toBe(at(26, 14, 32));
     expect(recentSince(at(20, 8), now)).toBe(at(20, 8));
@@ -307,36 +308,24 @@ describe("Dashboard window", () => {
     expect(hits).toEqual([]);
   });
 
-  it("Review opens the work, and its run is the leg's own, not the day's newest", async () => {
-    const [early, late] = [new Date(2026, 11, 26, 9).toISOString(), new Date(2026, 11, 26, 15).toISOString()];
-    history = [run({ id: "late", startedAt: late, digest: "LATE REPORT" }), run({ id: "a-run", startedAt: early, digest: "EARLY REPORT" })];
-    lists.waiting = [work("a", { ask: "accept" }), work("gone", { ask: "accept", leg: { id: "l", routine: "Dev", runId: "pruned", startedAt: new Date(2026, 11, 26, 8).toISOString() } })];
-    const leg = (id: string, runId: string, startedAt: string) => ({ id, workId: id, kind: "leg", status: "ok", routine: "Dev", runId, startedAt, finishedAt: startedAt, payload: {} }) as const;
-    details = {
-      a: { work: lists.waiting[0]!, entries: [leg("a", "a-run", early)], older: 0, children: [], files: [] },
-      gone: { work: lists.waiting[1]!, entries: [leg("gone", "pruned", new Date(2026, 11, 26, 8).toISOString())], older: 0, children: [], files: [] },
-    };
+  it("Review opens the work, and Open the run goes to the leg's own in Sprouts, by its record's start", async () => {
+    const early = new Date(2026, 11, 26, 9).toISOString();
+    history = [run({ id: "a-run", startedAt: early })];
+    lists.waiting = [work("a", { ask: "accept" })];
+    details = { a: { work: lists.waiting[0]!, entries: [{ id: "a", workId: "a", kind: "leg", status: "ok", routine: "Dev", runId: "a-run", startedAt: at(26, 8), finishedAt: early, payload: {} }], older: 0, children: [], files: [] } };
     await mount();
     await click("Review: a");
     expect(text("h1")).toBe("a");
     await click("DevFinished");
     await click("Open the run");
-    expect(text(".bean-dash-digest-body")).toContain("EARLY REPORT");
-    expect(root.textContent).not.toContain("LATE REPORT");
-    // One the history no longer has is said, never swapped for another run of that day.
-    await click("Desk");
-    await click("Review: gone");
-    await click("DevFinished");
-    await click("Open the run");
-    await poll(); await poll(); await poll();
-    expect(text(".bean-desk-runs")).toContain("That run isn't in the history anymore.");
+    expect(hits).toEqual([["openComponent", "routines", { run: { routine: "Dev", startedAt: early } }]]);
+    expect(text("h1")).toBe("a");
   });
 
-  it("a link opens the work of its run, a list when it did several, else the run (#1795)", async () => {
+  it("a link opens the work of its run, a list when it did several, else the run in Sprouts (#1795, #1797)", async () => {
     const accepted = work("done", { state: "closed", closeReason: "accepted", closedAt: at(27, 13) });
     const page = (w: WorkRow): WorkDetail => ({ work: w, entries: [], older: 0, children: [], files: [] });
     details = { done: page(accepted), w1: page(work("w1", { ask: "read" })) };
-    history = [run({ id: "quiet-run", digest: "NOTHING NEW" })];
     await mount();
     const go = async (t: DashboardTarget): Promise<void> => { await act(async () => push(t)); await flush(); };
     // Accepted since the notification was shown.
@@ -357,17 +346,14 @@ describe("Dashboard window", () => {
     expect(text("h1")).toBe("done");
 
     lists.run = [];
+    hits.length = 0;
     await go({ run: { runId: "quiet-run" } });
-    expect(find("Runs").getAttribute("aria-current")).toBe("page");
-    expect(text(".bean-desk-runs")).toContain("This run has no work.");
-    expect(text(".bean-desk-runs")).toContain("NOTHING NEW");
+    expect(hits.at(-1)).toEqual(["openComponent", "routines", { run: { runId: "quiet-run" }, noWork: true }]);
 
     // An older core refuses the lookup: the run itself, without a claim about its work.
-    await click("Desk");
     fail = true;
-    await go({ run: { routine: "Dev", startedAt: history[0]!.startedAt } });
-    expect(text(".bean-desk-runs")).toContain("NOTHING NEW");
-    expect(text(".bean-desk-runs")).not.toContain("has no work");
+    await go({ run: { runId: "r1" } });
+    expect(hits.at(-1)).toEqual(["openComponent", "routines", { run: { runId: "r1" } }]);
   });
 
   it("a slow lookup doesn't pull the owner back from where they went", async () => {
@@ -379,14 +365,33 @@ describe("Dashboard window", () => {
     expect(text("h1")).toBe("Library");
   });
 
-  it("a core whose rows don't name their run gets no Desk", async () => {
+  it("a core whose rows don't name their run gets no Desk: it says so, and links and runs go to Sprouts", async () => {
     await act(async () => status({ kind: "remote", state: "reconnecting", host: "devbox" }));
     handshake = { capabilities: [], ops: ["workList"] };
     await act(async () => status({ kind: "remote", state: "attached", host: "devbox" }));
     act(() => render(h(DashboardWindow, null), root));
     await flush();
     expect((find("Desk") as HTMLButtonElement).disabled).toBe(true);
-    expect(text(".bean-desk-rail-note")).toContain("That isn't available on remote cores");
+    expect(root.querySelector("[aria-current]")).toBeNull();
+    expect(text("main")).toContain("That isn't available on remote cores");
+    await click("Open Sprouts");
+    await act(async () => push({ run: { runId: "r1" } }));
+    await act(async () => push({ work: "w1" }));
+    await flush();
+    expect(hits).toEqual([["openComponent", "routines"], ["openComponent", "routines", { run: { runId: "r1" } }]]);
+  });
+
+  it("a work on hold opens the signal it waits on, from its row and its page (#1796)", async () => {
+    const held = work("w", { state: "moving", hold: { text: "ci = red", canForce: false, signal: "ci" } });
+    lists.moving = [held];
+    details.w = { work: held, entries: [], older: 0, children: [], files: [] };
+    await mount();
+    await click("See the signal: w");
+    const opened = ["openComponent", "routines", { view: "signals", signal: "ci" }];
+    expect(hits).toEqual([opened]);
+    await click("w");
+    await click("See the signal");
+    expect(hits).toEqual([opened, opened]);
   });
 
   it("Set ending opens the sprout's Recipe tab", async () => {

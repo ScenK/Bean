@@ -3,11 +3,11 @@ import { coordinationOf, SIGNAL_TOKEN_RE } from "@bean/core/coordination-types";
 import { nextRun } from "@bean/core/cron";
 import { deriveConnections, guardsText, signalImpact, signalValue } from "@bean/core/standing";
 import type { RoutineStateView } from "@bean/host";
-import type { SproutsTarget } from "../../../channels.js";
-import { wallClock, whenLabel, type ScheduleZone } from "../routines/core-zone.js";
-import { failureCount } from "../routines/watch-status.js";
+import type { SproutTarget } from "../../../channels.js";
+import { wallClock, whenLabel, type ScheduleZone } from "./core-zone.js";
+import { failureCount } from "./watch-status.js";
 
-// What the Dashboard's Signals pane says (#1670). Pure, so it's unit-tested; SignalsView.tsx renders it.
+// What the Signals view says (#1670). Pure, so it's unit-tested; SignalsView.tsx renders it.
 
 type States = Record<string, RoutineStateView>;
 
@@ -100,7 +100,7 @@ export const rejectionText = (r: SignalRejection): string => isUnreadable(r)
   : `tried to ${r.op === "clear" ? `clear ${r.key}` : `set ${r.key} = ${r.value ?? ""}`} (not allowed)${byModel(r) && r.op === "set" ? " · value suggested by the model" : ""}`;
 
 /** "Allow…": its Settings with the write drafted. A clear, or a value no declaration could hold, only opens them. */
-export const allowTarget = (r: SignalRejection): SproutsTarget => ({
+export const allowTarget = (r: SignalRejection): SproutTarget => ({
   routine: r.routine, tab: "settings",
   ...(r.op === "set" && r.value !== undefined && SIGNAL_TOKEN_RE.test(r.value)
     ? { prefillWrite: { key: r.key, value: r.value, ...(r.sourceKind === "watch" ? { sourceKind: "poll" as const } : { sourceKind: "step" as const, ...(r.stepId ? { stepId: r.stepId } : {}) }) } }

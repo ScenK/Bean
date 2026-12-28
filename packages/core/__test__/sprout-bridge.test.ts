@@ -430,7 +430,7 @@ describe("blocked sprouts (#1666)", () => {
     const then = [{ id: "a", target: "ship", action: "start" as const }];
     const drain: Routine = { ...schedule, todoDriven: true, requires, then };
     const facts = await sproutRunFacts(file, drain);
-    expect(facts.held).toEqual(held);
+    expect(facts.held).toEqual({ ...held, signal: "deploy" });
     expect(planSproutRun(drain, 2, true, undefined, facts.held)).toMatchObject({ plan: { held: { text: held.text, canForce: true }, todoDriven: true, thenTargets: ["ship"] } });
     expect((await sproutRunFacts(file, { ...drain, needsOwnerApproval: true })).held).toMatchObject({ canForce: false });
     // A guard doesn't stop a watch with steps from being checked; its paused group does.

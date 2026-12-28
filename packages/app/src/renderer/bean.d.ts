@@ -79,8 +79,8 @@ declare global {
        * Finder, HTML and video in their default app, any other file in the configured editor, or
        * reveals it. Invalid or missing = ignored. `inEditor` = the editor for HTML and video too. */
       chatOpenPath(raw: string, mountId: string, inEditor?: boolean): void;
-      /** The same open for a local link in a Dashboard report; relative paths are ignored. */
-      dashboardOpenPath(raw: string): void;
+      /** The same open for a local link in a sprout report; relative paths are ignored. */
+      reportOpenPath(raw: string): void;
       /** Read-only preview for a clicked `file://` or path link in the chat (works on remote cores too). */
       chatPreviewFile(raw: string, mountId: string): Promise<import("../channels.js").ChatFilePreview>;
       onTerminalEvent(cb: (e: TerminalEvent) => void): void;

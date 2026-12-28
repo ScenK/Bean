@@ -51,16 +51,20 @@ export interface CoreListing {
 export type AvatarMode = "normal" | "hover" | "menu" | "drag";
 /** A run by its record's id, else by its sprout and the record's `startedAt`. */
 export type DashboardRunTarget = RunKey;
+/** What to open in the Dashboard: a work, or what a run worked on (#1795). */
+export type DashboardTarget = { work: string } | { run: DashboardRunTarget };
+/** A run to show in its sprout's History (#1797). `noWork` = the Dashboard looked it up and it has none: said on the run. */
+export type SproutRunTarget = { run: DashboardRunTarget; noWork?: true };
+/** The Signals view of the Sprouts window (#1668), on one signal's key if named. */
 export type SignalsTarget = { view: "signals"; signal?: string };
-/** What to open in the Dashboard: a work, what a run worked on (#1795), or its Signals (#1668), on one signal's key if named. */
-export type DashboardTarget = { work: string } | { run: DashboardRunTarget } | SignalsTarget;
 /** A sprout to open in the Sprouts panel (#1668). `prefillWrite` = a refused signal write to offer as
  * a new declared one, in the draft only. */
-export interface SproutsTarget {
+export interface SproutTarget {
   routine: string;
   tab?: "recipe" | "queue" | "history" | "settings";
   prefillWrite?: { key: string; value: string; sourceKind: "poll" | "step"; stepId?: string };
 }
+export type SproutsTarget = SproutTarget | SproutRunTarget | SignalsTarget;
 /** An image, PDF or text file dropped on the avatar, forwarded to chat. `data` (base64) is absent when the
  * avatar didn't read it — unattachable, so the chat only needs type/size to say why. `name` = a document with
  * no file on disk (a sprout report, #1715): `path` is then empty, and only Bean can take it. */
@@ -122,7 +126,7 @@ export const IPC = {
   terminalRunning: "bean:terminal-running",
   terminalOpenLink: "bean:terminal-open-link",
   chatOpenPath: "bean:chat-open-path",
-  dashboardOpenPath: "bean:dashboard-open-path",
+  reportOpenPath: "bean:report-open-path",
   chatPreviewFile: "bean:chat-preview-file",
   terminalEvent: "bean:terminal-event",
   availableClis: "bean:available-clis",

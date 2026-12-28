@@ -39,7 +39,7 @@ rather than promising it.
 - **Sprouts** — agents that run on their own, fired on a schedule or by a watch (polling a feed
   or a command for new items). Steps can delegate to a coding agent, chat on your own model,
   or run a shell check, with pass/fail gates that stop, branch, or loop. Results go to a chat
-  channel, a note, or a desktop notification; the Dashboard shows run history. Describe a
+  channel, a note, or a desktop notification; each sprout's History (in Sprouts) shows its runs. Describe a
   sprout in plain words and you'll draft it. A retro step can review recent runs and suggest
   skill improvements for the user to approve.
 - **Skills self-authoring** — via the `generate-skill` skill you can draft a new skill and

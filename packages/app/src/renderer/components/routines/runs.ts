@@ -1,18 +1,21 @@
 import type { RoutineStep, RunRecord, StepKind } from "@bean/core";
 import { stepGroups } from "@bean/core/routine-graph";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
+import type { DashboardRunTarget } from "../../../channels.js";
 
-/** One routine run, tagged with the routine it came from — the dashboard reads every
- * routine's history as a single newest-first stream, not one routine at a time. */
-export interface DashRun extends RunRecord {
-  routine: string;
-  /** `${routine}@${startedAt}` — stable across polls, so the selection survives a refresh. */
-  id: string;
-  /** The record's own uuid (RunRecord.id, which `id` shadows) — keys its step attempts in bean.db. */
-  recordId?: string;
+/** Stable across polls, so what is open stays open. */
+export const runKey = (run: RunRecord): string => run.id ?? (run.startedAt || run.finishedAt);
+
+/** The run a link names, in any sprout's history. */
+export function findRun(states: Record<string, Pick<RoutineStateView, "history">>, want: DashboardRunTarget): { routine: string; run: RunRecord } | undefined {
+  for (const [routine, { history }] of Object.entries(states)) {
+    const run = history.find((r) => ("runId" in want ? r.id === want.runId : routine === want.routine && r.startedAt === want.startedAt));
+    if (run) return { routine, run };
+  }
+  return undefined;
 }
 
-export interface DashStep {
+export interface RunStep {
   /** Position in the run's recorded step list — NOT the routine's step number when the
    * routine is todo-driven (the runner appends one pass of every step per todo). `todo`
    * disambiguates those; see stepLabel(). */
@@ -48,7 +51,7 @@ const TODO_OPEN = "[todo: ";
  * "step N", which would be a wrong claim. A `]` inside the todo text itself only truncates the
  * displayed name (cosmetic): matching to the LAST `]` would misread the far more common case
  * of a `]` in the step's own output. */
-export function parseStep(step: { kind: StepKind; ok: boolean; summary: string } & Partial<RecordedStep>, index: number): DashStep {
+export function parseStep(step: { kind: StepKind; ok: boolean; summary: string } & Partial<RecordedStep>, index: number): RunStep {
   const extra = {
     ...(step.summary.length >= SUMMARY_CAP ? { cut: true as const } : {}),
     ...(step.id ? { id: step.id } : {}), ...(step.round ? { round: step.round } : {}),
@@ -66,18 +69,18 @@ export function parseStep(step: { kind: StepKind; ok: boolean; summary: string }
 /** A recorded step's whole output: the run's attempts are kept in the order the steps were
  * recorded, so step `index` is attempt `index` — trusted only when the counts agree and the
  * attempt is the same step (a refused todo records a step with no attempt). */
-export function stepAttempt(step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): StepAttemptView | undefined {
+export function stepAttempt(step: RunStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): StepAttemptView | undefined {
   const a = attempts?.length === stepCount ? attempts[step.index] : undefined;
   if (!a || a.kind !== step.kind || (step.id !== undefined && a.stepId !== step.id)) return undefined;
   return step.round === undefined || a.round === step.round ? a : undefined;
 }
 
-export const stepFullOutput = (step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string | undefined =>
+export const stepFullOutput = (step: RunStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string | undefined =>
   stepAttempt(step, stepCount, attempts)?.output;
 
 /** What a card shows for a step: its whole output once the attempts are loaded, else the record's
  * 200-char cut marked with "…". */
-export const stepText = (step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string =>
+export const stepText = (step: RunStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string =>
   stepFullOutput(step, stepCount, attempts) ?? (step.cut ? `${step.summary}…` : step.summary);
 
 /** A gated step can finish `ok` with a FAIL verdict (the gate routed it), and a route that stopped
@@ -168,7 +171,7 @@ export function sessionSummary(attempts: readonly (SessionAttempt & { cli?: stri
 
 /** A gate stopped (or exhausted) this run: where it stopped and the verdict it stopped on — the
  * last step that didn't pass (a later todo pass may have succeeded after it). */
-export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: string; verdict?: string; step?: DashStep } | undefined {
+export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: string; verdict?: string; step?: RunStep } | undefined {
   if (run.status !== "needs-attention") return undefined;
   const index = run.steps.findLastIndex((s) => !stepPassed(s));
   if (index < 0) return { at: "an unknown step" };
@@ -177,113 +180,16 @@ export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: str
 }
 
 /** What to call a step in the UI. A todo-labelled pass can't honestly claim "step N". */
-export const stepLabel = (step: DashStep): string =>
+export const stepLabel = (step: RunStep): string =>
   step.todo === undefined ? `step ${step.index + 1}` : "todo";
 
-export const runId = (routine: string, startedAt: string): string => `${routine}@${startedAt}`;
-
-/** Flattens routinesState() into one newest-first list of runs across every routine. */
-export function flattenRuns(states: Record<string, RoutineStateView>): DashRun[] {
-  const runs: DashRun[] = [];
-  for (const [routine, state] of Object.entries(states)) {
-    for (const record of state.history) {
-      runs.push({ ...record, routine, id: runId(routine, record.startedAt), ...(record.id ? { recordId: record.id } : {}) });
-    }
-  }
-  return runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-}
-
-/** A failed step is the only thing in a run that gets a NEEDS YOU card (a run with no steps at all:
- * isCutOff); everything else resolved without you and collapses to one line. A step's latest
+/** A failed step is the only thing in a run that gets a NEEDS YOU card (one cut off before
+ * any step has none); everything else resolved without you and collapses to one line. A step's latest
  * attempt decides: a failure that a later attempt of the same step (same todo) got past — a group member retried on a loop —
  * resolved, and nothing in an `ok` run needs you. */
-export function splitSteps(run: DashRun | undefined): { needs: DashStep[]; resolved: DashStep[] } {
-  const steps: DashStep[] = (run?.steps ?? []).map(parseStep);
-  const needsYou = (s: DashStep, k: number): boolean => !s.ok && run?.status !== "ok" &&
+export function splitSteps(run: Pick<RunRecord, "status" | "steps">): { needs: RunStep[]; resolved: RunStep[] } {
+  const steps: RunStep[] = run.steps.map(parseStep);
+  const needsYou = (s: RunStep, k: number): boolean => !s.ok && run.status !== "ok" &&
     !(s.id !== undefined && steps.slice(k + 1).some((t) => t.id === s.id && t.todo === s.todo && t.ok));
   return { needs: steps.filter(needsYou), resolved: steps.filter((s, k) => !needsYou(s, k)) };
-}
-
-/** A run that failed before it recorded any step — Bean quit or crashed under it. It counts as one
- * thing that needs you though no step can say so; one the user stopped doesn't. */
-export const isCutOff = (run: Pick<RunRecord, "status" | "steps" | "stopped">): boolean =>
-  run.status === "failed" && run.steps.length === 0 && !run.stopped;
-
-/** Runs you haven't marked reviewed — the rail's unread dot. Reviewing is per run rather than
- * a single "seen up to here" timestamp, because the panel marks one day at a time: a timestamp
- * would silently clear every older day too. */
-export function unreadRuns(runs: DashRun[], reviewed: ReadonlySet<string>): DashRun[] {
-  return runs.filter((r) => !reviewed.has(r.id));
-}
-
-/** Adds `ids` to the reviewed set, dropping any that no longer exist in `runs` — history is
- * capped, so without the prune the stored list would grow past what it can ever match. */
-export function reviewRuns(reviewed: ReadonlySet<string>, ids: string[], runs: DashRun[]): string[] {
-  const live = new Set(runs.map((r) => r.id));
-  return [...new Set([...reviewed, ...ids])].filter((id) => live.has(id));
-}
-
-/** Every run a routine did on one local day — the dashboard's unit of selection and of
- * reading. The spine renders the whole bucket as one timeline, run after run. */
-export interface RunBucket {
-  /** `${date}|${routine}` — the selection key, stable across polls. */
-  key: string;
-  routine: string;
-  /** Local calendar date of these runs, ISO `YYYY-MM-DD`; the panel formats the label. */
-  date: string;
-  /** Newest-first, like every other level — the latest run reads at the top of the spine. A
-   * run's displayed ordinal is its chronological place in the day, so the first run of the day
-   * is still RUN 1, it just sits at the bottom. */
-  runs: DashRun[];
-  /** Failed steps plus cut-off runs across the whole bucket — what the day still needs from you. */
-  needs: number;
-  /** Runs a gate stopped (status needs-attention). */
-  attention: number;
-}
-
-export interface DayGroup {
-  /** The local date, which is also its fold key. */
-  date: string;
-  buckets: RunBucket[];
-  runCount: number;
-  needs: number;
-}
-
-export const localDate = (iso: string): string => {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
-
-export const bucketKey = (date: string, routine: string): string => `${date}|${routine}`;
-
-/** Rail shape: local day → routine → that routine's runs on that day. A routine that fires
- * several times a day becomes ONE row, whose runs the spine then reads newest-first. Input must
- * already be newest-first (flattenRuns' order), which every level here preserves. */
-export function groupRuns(runs: DashRun[]): DayGroup[] {
-  const days: DayGroup[] = [];
-  const byDate = new Map<string, DayGroup>();
-  const byBucket = new Map<string, RunBucket>();
-  for (const run of runs) {
-    const date = localDate(run.startedAt);
-    let day = byDate.get(date);
-    if (!day) {
-      day = { date, buckets: [], runCount: 0, needs: 0 };
-      byDate.set(date, day);
-      days.push(day);
-    }
-    const key = bucketKey(date, run.routine);
-    let bucket = byBucket.get(key);
-    if (!bucket) {
-      bucket = { key, routine: run.routine, date, runs: [], needs: 0, attention: 0 };
-      byBucket.set(key, bucket);
-      day.buckets.push(bucket);
-    }
-    bucket.runs.push(run);
-    const failed = splitSteps(run).needs.length + (isCutOff(run) ? 1 : 0);
-    bucket.needs += failed;
-    if (run.status === "needs-attention") bucket.attention++;
-    day.runCount++;
-    day.needs += failed;
-  }
-  return days;
 }

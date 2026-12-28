@@ -9,7 +9,7 @@ import { closeDb, openDb } from "../src/db.js";
 import type { Routine } from "../src/routine-store.js";
 import { locateWorkFile, readWorkFile, storeFile, WORK_FILE_MAX_BYTES, workFilePath, type WorkFileKind } from "../src/work-files.js";
 import {
-  addQuestion, addVerdict, bindWork, openLeg, openRunLegs, settleLeg, settleRunLegs,
+  addQuestion, addVerdict, bindWork, openLeg, openRunLegs, sendLegs, settleLeg, settleRunLegs,
   type LegAsk, type LegPayload, type SettledLegStatus,
 } from "../src/work-store.js";
 import { WORK_CHANGED, WORK_ENTRIES, WORK_PAGE, workAct, workGet, workList, type WorkAction, type WorkFacts, type WorkListFilter, type WorkRow } from "../src/work-view.js";
@@ -117,10 +117,21 @@ describe("rows", () => {
     const ids = ["dev", "docs", "docs"].map((routine) => { const w = make(routine, { project: "P" }); openLeg(db, w, { routine }, now); return w; });
     expect(list({ section: "moving" })).toMatchObject({ items: [], queued: [{ routine: "docs", count: 2 }, { routine: "dev", count: 1 }] });
     facts = { ...facts, signals: [red] };
-    expect(list({ section: "moving" })).toMatchObject({ items: [{ id: ids[0], hold: { text: "quota = low", canForce: true } }], queued: [{ routine: "docs", count: 2 }] });
+    expect(list({ section: "moving" })).toMatchObject({ items: [{ id: ids[0], hold: { text: "quota = low", canForce: true, signal: "quota" } }], queued: [{ routine: "docs", count: 2 }] });
     expect(list({ section: "moving", project: "Q" }).queued).toEqual([]);
     facts = { ...facts, routines: [sprout("dev", { enabled: false }), sprout("docs")] };
     expect(list({ section: "moving" }).items).toMatchObject([{ id: ids[0], queued: true, leg: { routine: "dev" }, hold: { text: "dev is turned off, so this won't start.", canForce: false, off: true } }]);
+  });
+
+  it("names the signal that a handoff on hold waits on, while it does", () => {
+    const w = make();
+    settleLeg(db, openLeg(db, w, { routine: "dev", status: "running", runId: "r1" }, now), "ok", { handoff: "pending" }, now);
+    db.prepare("INSERT INTO handoff_events (id, source, run_id, edge_id, target, action, correlation_id, hop_count, definition_hash, status, reason, created_at) VALUES ('h', 'dev', 'r1', 'e', 'docs', 'start', 'c', 1, 'x', 'held', 'on hold', ?)").run(now().toISOString());
+    sendLegs(db, "h", "r1", undefined, now);
+    facts = { ...facts, routines: [sprout("dev"), sprout("docs", { requires: [{ mode: "needs", key: "ci", is: "ok" }] })] };
+    expect(row(w).hold).toEqual({ text: "docs: on hold", canForce: false, signal: "ci" });
+    facts = { ...facts, signals: [{ key: "ci", value: "ok", setBy: "owner", updatedAt: now().toISOString(), version: 1 }] };
+    expect(row(w).hold).toEqual({ text: "docs: on hold", canForce: false });
   });
 
   it("name where a send-back goes and why it can't", () => {

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Routine } from "@bean/core";
 import { nextRunShort, nextRunView, scheduleZone, UNKNOWN_TZ, whenLabel } from "../src/renderer/components/routines/core-zone.js";
-import { watchDashboardText, watchStatusLine } from "../src/renderer/components/routines/watch-status.js";
+import { watchNextText, watchStatusLine } from "../src/renderer/components/routines/watch-status.js";
 import { canDesktopNotify, destinations } from "../src/renderer/components/routines/chat-sinks.js";
 import type { SproutStanding } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
-import { nextRunText } from "../src/renderer/components/dashboard/DashboardPanel.js";
+import { nextRunText } from "../src/renderer/components/routines/HistoryTab.js";
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 const here = (d: Date): string => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
@@ -39,7 +39,7 @@ describe("schedule text in the core's zone", () => {
     expect(whenLabel(new Date("2026-07-13T00:00:00Z"), new Date("2026-07-12T23:30:00Z"), "Asia/Tokyo")).toBe("today 09:00");
     expect(whenLabel(new Date("2026-07-15T00:00:00Z"), new Date("2026-07-12T23:30:00Z"), "Asia/Tokyo")).toBe("Wed 09:00");
   });
-  it("the Dashboard's nextRunText uses it too", () => {
+  it("the History tab's nextRunText uses it too", () => {
     const r: Routine = { name: "r", enabled: true, cron: "0 9 * * *", steps: [], sinks: {} };
     expect(nextRunText(r, undefined, tokyo, now)).toBe(`next run 09:00 devbox time (Asia/Tokyo) (${here(next)} here)`);
     expect(nextRunShort("0 9 * * *", now, { ...tokyo, differs: false })).toBe("next run 09:00 devbox time (Asia/Tokyo)");
@@ -73,33 +73,33 @@ describe("schedule text in the core's zone", () => {
   it("a watch window is judged on the core's clock", () => {
     // 01:00 UTC = 10:00 Tokyo: inside a 09:00–17:00 window there, whatever this computer's clock says.
     const w: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x", window: { from: "09:00", to: "17:00" } }, steps: [], sinks: {} };
-    expect(watchDashboardText(w, undefined, now, tokyo)).toBe("watching for new items · not checked yet");
+    expect(watchNextText(w, undefined, now, tokyo)).toBe("watching for new items · not checked yet");
     // 12:00 UTC = 21:00 Tokyo: outside, and the opening time is labelled with the core's clock.
     const late = new Date("2026-07-10T12:00:00Z");
     const sameZone = { ...tokyo, differs: false };
-    expect(watchDashboardText(w, undefined, late, sameZone)).toBe("next check 09:00 devbox time (Asia/Tokyo) · not checked yet");
+    expect(watchNextText(w, undefined, late, sameZone)).toBe("next check 09:00 devbox time (Asia/Tokyo) · not checked yet");
     expect(watchStatusLine(w, undefined, late, sameZone).text).toContain("next check 09:00 devbox time (Asia/Tokyo) · ");
     // With the zones differing, the opening also reads in this computer's time.
     const opens = new Date("2026-07-11T00:00:00Z");
     const tokyoElsewhere = tokyo; // this computer isn't in Tokyo ("Not/This")
-    expect(watchDashboardText(w, undefined, late, tokyoElsewhere)).toBe(`next check 09:00 devbox time (Asia/Tokyo) (${here(opens)} here) · not checked yet`);
+    expect(watchNextText(w, undefined, late, tokyoElsewhere)).toBe(`next check 09:00 devbox time (Asia/Tokyo) (${here(opens)} here) · not checked yet`);
     expect(watchStatusLine(w, undefined, late, tokyoElsewhere).text).toContain(`(${here(opens)} here)`);
   });
   it("a window opening that spring-forward skips reads as when polling really resumes, on both clocks", () => {
     // New York 2026-03-08: 02:30 doesn't exist; the 02:30–04:00 window opens at 03:00 EDT = 07:00Z.
     const ny = scheduleZone({ host: "devbox", tz: "America/New_York" }, "Not/This");
     const w: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x", window: { from: "02:30", to: "04:00" } }, steps: [], sinks: {} };
-    expect(watchDashboardText(w, undefined, new Date("2026-03-08T05:00:00Z"), ny))
+    expect(watchNextText(w, undefined, new Date("2026-03-08T05:00:00Z"), ny))
       .toBe(`next check 03:00 devbox time (America/New_York) (${here(new Date("2026-03-08T07:00:00Z"))} here) · not checked yet`);
   });
   it("a window judged on this computer's clock (unknown core zone) says so, inside the window too", () => {
     const unknown = scheduleZone({ host: "devbox", tz: undefined });
     const always: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x", window: { from: "00:00" } }, steps: [], sinks: {} };
-    expect(watchDashboardText(always, undefined, now, unknown)).toBe(`watching for new items · not checked yet · ${UNKNOWN_TZ}`);
+    expect(watchNextText(always, undefined, now, unknown)).toBe(`watching for new items · not checked yet · ${UNKNOWN_TZ}`);
     expect(watchStatusLine(always, undefined, now, unknown).text).toContain(UNKNOWN_TZ);
     // No window, nothing judged on any clock: no notice.
     const plain: Routine = { ...always, watch: { kind: "command", command: "x" } };
-    expect(watchDashboardText(plain, undefined, now, unknown)).not.toContain(UNKNOWN_TZ);
+    expect(watchNextText(plain, undefined, now, unknown)).not.toContain(UNKNOWN_TZ);
   });
 });
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { Routine } from "@bean/core";
@@ -30,7 +30,7 @@ const stubBean = (): void => {
     get: (t, key: string) => {
       if (key in t) return t[key as keyof typeof t];
       if (key === "routinesList") return async () => routines;
-      if (key === "routinesState") return async () => states;
+      if (key === "routinesState") return async () => ({ ...states }); // a new object each read, as over IPC
       if (key === "openComponent") return async (kind: string, payload: unknown) => { opened.push([kind, payload]); };
       if (key === "routinesSave") return async (r: Routine) => { saved.push(r); routines = routines.map((x) => (x.name === r.name ? r : x)); };
       if (key === "onSproutsTarget") return (cb: (t: SproutsTarget) => void) => { push = cb; };
@@ -67,19 +67,77 @@ describe("History tab", () => {
     expect(entries).toHaveLength(5);
     expect(entries.map((e) => e.querySelector(".bean-routines-history-status")!.textContent)).toEqual(["needs attention", "done", "done", "failed", "done"]);
     expect(entries.map((e) => e.open)).toEqual([true, false, false, false, false]);
-    expect(entries[0]!.querySelector(".bean-routines-history-digest")!.textContent).toBe("digest of the 18th");
+    expect(entries[0]!.querySelector(".bean-dash-digest-body")!.textContent!.trim()).toBe("digest of the 18th");
     expect(entries[0]!.textContent).toContain("4m 12s");
     expect(root.textContent).not.toContain("older run");
   });
 
-  it("Open in Dashboard ↗ opens the newest run's work and a run's time its own; one without an id goes by its start", async () => {
+  const entries = (root: HTMLElement): HTMLDetailsElement[] => [...root.querySelectorAll<HTMLDetailsElement>(".bean-routines-history-entry")];
+  const link = async (t: SproutsTarget): Promise<void> => { await act(async () => push(t)); await flush(); };
+
+  it("a run opens in place, and its Open in Dashboard ↗ goes to its work; one without an id goes by its start", async () => {
     routines = [sprout()];
     states = { nightly: { history: [run(18, "ok"), { ...run(17, "ok"), id: undefined } as never], running: false, runningCount: 0 } };
     const root = await mount("History");
-    act(() => button(root, "Open in Dashboard ↗")!.click());
-    for (const time of root.querySelectorAll<HTMLButtonElement>("button.bean-routines-history-time")) act(() => time.click());
-    const newest = ["dashboard", { run: { runId: "run-18" } }];
-    expect(opened).toEqual([newest, newest, ["dashboard", { run: { routine: "nightly", startedAt: "2026-12-17T09:00:00.000Z" } }]]);
+    act(() => entries(root)[1]!.querySelector("summary")!.click());
+    expect(entries(root).map((e) => e.open)).toEqual([true, true]);
+    for (const b of [...root.querySelectorAll<HTMLButtonElement>("button")].filter((x) => x.textContent === "Open in Dashboard ↗")) act(() => b.click());
+    expect(opened).toEqual([["dashboard", { run: { runId: "run-18" } }], ["dashboard", { run: { routine: "nightly", startedAt: "2026-12-17T09:00:00.000Z" } }]]);
+    act(() => entries(root)[0]!.querySelector("summary")!.click());
+    expect(entries(root).map((e) => e.open)).toEqual([false, true]);
+  });
+
+  it("a run cut off before any step is failed, with its digest and no card; the tab says when the next one is", async () => {
+    routines = [sprout()];
+    states = { nightly: { history: [run(18, "failed")], running: false, runningCount: 0 } };
+    const root = await mount("History");
+    expect(entries(root)[0]!.className).toContain("--failed");
+    expect(entries(root)[0]!.textContent).toContain("digest of the 18th");
+    expect(root.querySelector(".bean-dash-card")).toBeNull();
+    expect(root.querySelector(".bean-routines-history")!.textContent).toContain("on demand — runs only when you start it");
+  });
+
+  it("a link to a run opens its sprout's History on that run alone, and says when it has no work (#1797)", async () => {
+    routines = [sprout(), sprout({ name: "zeta" })];
+    states = { nightly: { history: [], running: false, runningCount: 0 }, zeta: { history: [run(18, "ok"), run(17, "ok")], running: false, runningCount: 0 } };
+    const root = await mount("Recipe");
+    await link({ run: { runId: "run-17" }, noWork: true });
+    expect(root.querySelector(".bean-routines-name-text")!.textContent).toBe("zeta");
+    expect(root.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toBe("History");
+    expect(entries(root).map((e) => e.open)).toEqual([false, true]);
+    expect(entries(root)[1]!.textContent).toContain("This run has no work.");
+    // Already on that tab: the next link opens its run too, without the claim.
+    await link({ run: { routine: "zeta", startedAt: "2026-12-18T09:00:00.000Z" } });
+    expect(entries(root).map((e) => e.open)).toEqual([true, true]);
+    expect(root.textContent).not.toContain("This run has no work.");
+  });
+
+  it("a link waits two polls for a run that isn't recorded yet, then says it's gone; the owner going elsewhere ends the wait", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const poll = async (): Promise<void> => { await act(async () => { vi.advanceTimersByTime(5000); }); await flush(); };
+      const set = (history: RoutineStateView["history"]): void => { states = { nightly: { history, running: false, runningCount: 0 }, zeta: { history: [], running: false, runningCount: 0 } }; };
+      routines = [sprout(), sprout({ name: "zeta" })];
+      set([run(17, "ok")]);
+      const root = await mount("History");
+      await link({ run: { runId: "run-18" } });
+      expect(root.textContent).not.toContain("isn't in the history");
+      set([run(18, "ok"), run(17, "ok")]);
+      await poll();
+      expect(entries(root).map((e) => e.open)).toEqual([true, true]);
+
+      await link({ run: { runId: "pruned" } });
+      await poll();
+      await poll();
+      expect(root.querySelector('[role="alert"]')!.textContent).toBe("That run isn't in the history anymore.");
+
+      await link({ run: { runId: "run-19" } });
+      act(() => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.textContent!.includes("zeta"))!.click());
+      await flush();
+      set([run(19, "ok")]);
+      await poll();
+      expect(root.querySelector(".bean-routines-name-text")!.textContent).toBe("zeta");
+    } finally { vi.useRealTimers(); }
   });
 
   it("says so when there are no runs yet", async () => {

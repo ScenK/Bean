@@ -75,7 +75,7 @@ export function sproutResultsTo(r: Routine, action: "run" | "check", home: strin
   if (r.feedBrain || r.sinks.home) out.push(`${home} (Seeds & check-ins)`);
   // A run's end comes back to the chat that started it (#921); a check's doesn't.
   if (action === "run") return out.length > 0 ? `this chat, ${out.join(", ")}` : "this chat";
-  return out.length > 0 ? out.join(", ") : "Dashboard only";
+  return out.length > 0 ? out.join(", ") : "Sprouts only";
 }
 
 /** The card for "run the X sprout", from the saved definition, its pending todos, and whether a

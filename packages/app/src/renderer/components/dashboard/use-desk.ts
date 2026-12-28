@@ -8,7 +8,7 @@ import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { recentSince } from "./desk.js";
 
 const VISIT_KEY = "bean.dashboard.deskVisit";
-const POLL_MS = 5000; // the Runs panel's cadence
+const POLL_MS = 5000; // the Sprouts panel's cadence
 
 export type DeskSection = "waiting" | "moving" | "recent";
 export interface DeskData {
@@ -22,9 +22,8 @@ export interface DeskData {
 
 const readVisit = (): string | undefined => { try { return localStorage.getItem(VISIT_KEY) ?? undefined; } catch { return undefined; } };
 
-/** Reads the works while the window is open: everything unless Runs shows, then only how much waits. */
-export function useDesk(view: "desk" | "library" | "runs", project: string | undefined) {
-  const active = view !== "runs"; // a work's page, also from the Library, needs the sprouts and projects
+/** Reads the works while the window is open. */
+export function useDesk(view: "desk" | "library", project: string | undefined) {
   const caps = useCapabilities();
   // A core from before #1786 runs workList, but its rows don't name their run: no Desk either.
   const listed = caps.support("workList");
@@ -57,14 +56,12 @@ export function useDesk(view: "desk" | "library" | "runs", project: string | und
     };
     try {
       const now = new Date();
-      const [w, rest] = await Promise.all([list("waiting"), active ? Promise.all([
-        list("moving"), list("recent", { since: recentSince(lastVisit, now) }), window.bean.routinesList(), window.bean.routinesState(),
-      ]) : undefined]);
+      const [w, moving, recent, routines, states] = await Promise.all([
+        list("waiting"), list("moving"), list("recent", { since: recentSince(lastVisit, now) }), window.bean.routinesList(), window.bean.routinesState(),
+      ]);
       if (mine !== seq.current) return;
       setWaiting(w.waiting);
       setError("");
-      if (!rest) return;
-      const [moving, recent, routines, states] = rest;
       setData({ project, waiting: w, moving, recent, routines, states, at: now, pages });
       if (view === "desk") try { localStorage.setItem(VISIT_KEY, now.toISOString()); } catch { /* private mode: every open is the first */ }
     } catch (err) {
@@ -83,8 +80,8 @@ export function useDesk(view: "desk" | "library" | "runs", project: string | und
     return () => clearInterval(t);
   }, []);
   useEffect(() => {
-    if (support === "yes" && active) window.bean.listProjects().then(setProjects, () => {}); // a broken registry still lists work
-  }, [support, active]);
+    if (support === "yes") window.bean.listProjects().then(setProjects, () => {}); // a broken registry still lists work
+  }, [support]);
 
   return {
     support, caps, away, data, waiting, projects, error, firstVisit: lastVisit === undefined,
