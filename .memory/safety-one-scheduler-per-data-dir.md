@@ -16,6 +16,12 @@ re-checked after `tick()`'s awaits and inside automatic watch polls before every
 notify delivery — also after its history save —, seen-mark, state). A lost poll drops its results
 so the new holder re-offers them.
 
+**Early takeover (#1839)**: a waiting desktop app doesn't sit out the 90s of a crashed one. Only when the
+claim's label is exactly `desktop app (pid <n> on <this hostname>)` and that pid is gone (`pidAlive`; `EPERM`
+= alive): it deletes the row for that holder id, then claims it the normal way, so two reopened apps
+still end with one holder. Keep it this narrow: `bean-core` is out on both sides (a container has its own pids,
+so a missing one proves nothing), and a live or reused pid, another host or an odd label waits for expiry.
+
 - **Desktop** (`createHost` without `headless`): refused → standby + a sticky "Sprouts and reminders paused" bubble, takes
   over (recover todos, then start) when the holder releases or expires. Lost (Mac slept past the TTL and the bot took it) →
   scheduler stopped, bubble says relaunch. The update relaunch skips before-quit, so `main.ts`'s
