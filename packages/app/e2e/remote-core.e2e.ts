@@ -1,10 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTRACT_VERSION } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
+import { CLIP } from "./fixtures/bean-home.js";
 import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 
@@ -159,7 +160,8 @@ process.stdin.on("data", (d) => {
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
       : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : m.args[0].section === "groups" ? [{ group: "Ops", pausedAt: ago, version: 2 }] : [] }
       : m.op === "workList" ? { items: m.args[0].section === "waiting" ? [{ id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", ...(core().mode === "v10" ? {} : { leg: { id: "e1", routine: "nightly", startedAt: ago, finishedAt: ago } }), openChildren: [], updatedAt: ago }] : [], waiting: [{ count: 1 }], queued: [], undeclared: [], hidden: 0, bytes: 0 }
-      : m.op === "workGet" ? (m.args[0] === "w1" ? { work: { id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", openChildren: [], updatedAt: ago }, entries: [], older: 0, children: [], files: [] } : { gone: true })
+      : m.op === "workGet" ? (m.args[0] === "w1" ? { work: { id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", openChildren: [], updatedAt: ago }, entries: [], older: 0, children: [], deliverable: "e1", files: [{ id: "v", entryId: "e1", name: "a.mp4", kind: "mp4", bytes: 3000 }, { id: "h", entryId: "e1", name: "a.html", kind: "html", bytes: 900 }] } : { gone: true })
+      : m.op === "workFile" ? { mime: "video/mp4", data: ${JSON.stringify(readFileSync(CLIP).toString("base64"))} }
       : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
       : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
       : m.op === "routinesDropHeld" ? true
@@ -494,6 +496,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     // #1534: a new core runs its sprouts from the Dashboard — answered on admission — and a run's output
     // reads with its remote truncation marked and its resume command for the core's machine.
     const dashboard = await open("dashboard");
+    await dashboard.getByRole("button", { name: "Runs", exact: true }).click();
     await dashboard.getByRole("button", { name: "Retry last step" }).click();
     await expect(dashboard.locator(".bean-dash-notice")).toHaveText("Started — running in background");
     await dashboard.getByRole("button", { name: "Run from the start" }).click();
@@ -531,6 +534,20 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await dashboard.getByRole("button", { name: /^Desk/ }).click();
     await expect(dashboard.locator(".bean-desk-heading")).toHaveText("1 thing needs you");
     await expect(dashboard.locator(".bean-desk-wait")).toContainText("Fix CI");
+    // #1787: its video comes over the wire, plays and seeks; an HTML file only says where it is.
+    await dashboard.getByRole("button", { name: "Review: Fix CI" }).click();
+    const video = dashboard.locator("video.bean-work-media");
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+    expect(await video.evaluate(async (v: HTMLVideoElement) => {
+      const sought = new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+      v.currentTime = 1;
+      await sought;
+      v.muted = true;
+      await v.play();
+      v.pause();
+      return v.currentTime >= 1 && v.paused;
+    })).toBe(true);
+    await expect(dashboard.locator(".bean-work-listed")).toHaveText(/a\.html.*Only on me@box/);
     // #1670: a signal's deep link opens the Signals pane on it; an edit the core refuses keeps what was typed.
     await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
     const ci = dashboard.locator('[data-signal="ci"]');

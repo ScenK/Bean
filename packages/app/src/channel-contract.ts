@@ -269,6 +269,7 @@ export const CHANNEL_CONTRACT = {
   workGet: core(str),
   workAct: core(str, workActionGuard),
   workFile: core(str, str),
+  workFileReveal: bound("pathOpen", str, str),
   routinesDropHeld: core(str, str),
   routinesRunNow: core(str, opt(bool)),
   routinesRetryLast: core(str, str, opt(bool)),

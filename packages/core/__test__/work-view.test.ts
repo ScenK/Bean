@@ -7,7 +7,7 @@ import { dbFile, workFilesDir } from "../src/config.js";
 import type { SignalEntry } from "../src/coordination-types.js";
 import { closeDb, openDb } from "../src/db.js";
 import type { Routine } from "../src/routine-store.js";
-import { readWorkFile, storeFile, WORK_FILE_MAX_BYTES, workFilePath, type WorkFileKind } from "../src/work-files.js";
+import { locateWorkFile, readWorkFile, storeFile, WORK_FILE_MAX_BYTES, workFilePath, type WorkFileKind } from "../src/work-files.js";
 import {
   addQuestion, addVerdict, bindWork, openLeg, openRunLegs, settleLeg, settleRunLegs,
   type LegAsk, type LegPayload, type SettledLegStatus,
@@ -290,6 +290,50 @@ describe("actions", () => {
     expect(readdirSync(workFilesDir(dir))).toEqual([]);
     expect(act(w, { kind: "removeFile", fileId: id })).toMatchObject({ refused: "This file is already gone", work: { id: w } });
   });
+});
+
+it("workGet names the parent, the result to look at, and what ended after it (#1787)", () => {
+  const child = make("Child", { ref: "o/r#2", parent: { ref: "o/r#1", title: "Epic" } });
+  const epic = row(child).id && (workGet(dir, child, facts) as { parent?: { id: string } }).parent!.id;
+  expect(workGet(dir, child, facts)).toMatchObject({ parent: { id: epic, ref: "o/r#1", title: "Epic" } });
+  run(child, "early");
+  const checked = openLeg(db, epic, { routine: "check", status: "running", runId: "r1", asks: "accept" }, now);
+  const same = openLeg(db, child, { routine: "check", status: "running", runId: "r1" }, now);
+  settleLeg(db, checked, "ok", {}, now);
+  addFile(checked, "a.mp4", "mp4");
+  settleLeg(db, same, "ok", {}, now); // the same run's result on the child
+  run(epic, "watcher", undefined, "quiet");
+  expect(workGet(dir, epic, facts)).toMatchObject({ deliverable: checked, changed: [] });
+
+  run(child, "fix");
+  const at = new Date(clock).toISOString();
+  run(epic, "merge", "pass");
+  expect(workGet(dir, epic, facts)).toMatchObject({
+    deliverable: checked, changed: [{ name: "merge", at: new Date(clock).toISOString() }, { id: child, name: "o/r#2", at }],
+  });
+  // Files that couldn't be kept are a result too: the older recording isn't passed off as the newest.
+  const lost = run(epic, "check", "accept", "ok", { notKept: [{ name: "b.mp4", reason: "it is over 10 MB" }] });
+  expect(workGet(dir, epic, facts)).toMatchObject({ deliverable: lost, changed: [] });
+  // Without files it is what asks; a failure is no result.
+  const report = make("Report");
+  const read = run(report, "news", "read");
+  expect(workGet(dir, report, facts)).toMatchObject({ deliverable: read });
+  const failed = make("Failed");
+  run(failed, "news", "read", "failed");
+  expect(workGet(dir, failed, facts)).not.toHaveProperty("deliverable");
+});
+
+it("locateWorkFile finds only that work's own regular file", () => {
+  const w = make();
+  const html = addFile(run(w, "a", "accept"), "a.html", "html", "<script>");
+  const path = workFilePath(dir, { id: html, kind: "html" });
+  expect(locateWorkFile(dir, w, html)).toBe(path);
+  expect(locateWorkFile(dir, make(), html)).toBeUndefined();
+  expect(locateWorkFile(dir, w, "../bean.db")).toBeUndefined();
+  rmSync(path);
+  expect(locateWorkFile(dir, w, html)).toBeUndefined();
+  symlinkSync(dbFile(dir), path);
+  expect(locateWorkFile(dir, w, html)).toBeUndefined();
 });
 
 it("readWorkFile reads only that work's own regular file, within the size limit", async () => {

@@ -1,5 +1,5 @@
 import {
-  isWorkRunAction, readWorkFile, workAct, workGet, workList, workRunAct,
+  isWorkRunAction, locateWorkFile, readWorkFile, workAct, workGet, workList, workRunAct,
   type WorkAction, type WorkActResult, type WorkDetail, type WorkFacts, type WorkFileData, type WorkListFilter, type WorkPage, type WorkRunDeps,
 } from "@bean/core";
 
@@ -11,5 +11,7 @@ export function buildWorkHandlers({ dir, facts, ...run }: { dir: string; facts: 
     act: async (id: string, action: WorkAction): Promise<WorkActResult> =>
       isWorkRunAction(action) ? workRunAct(dir, id, action, { facts, ...run }) : workAct(dir, id, action, await facts()),
     file: (id: string, fileId: string): Promise<WorkFileData> => readWorkFile(dir, id, fileId),
+    /** Its path: never a remote op, and never sent to a renderer. */
+    locate: (id: string, fileId: string): string | undefined => locateWorkFile(dir, id, fileId),
   };
 }

@@ -197,6 +197,7 @@ contextBridge.exposeInMainWorld("bean", {
   workGet: (id: string): Promise<WorkDetail> => ipcRenderer.invoke(IPC.workGet, id),
   workAct: (id: string, action: WorkAction): Promise<WorkActResult> => ipcRenderer.invoke(IPC.workAct, id, action),
   workFile: (id: string, fileId: string): Promise<WorkFileData> => ipcRenderer.invoke(IPC.workFile, id, fileId),
+  workFileReveal: (id: string, fileId: string): Promise<boolean> => ipcRenderer.invoke(IPC.workFileReveal, id, fileId),
   routinesDropHeld: (name: string, slotAt: string): Promise<boolean> => ipcRenderer.invoke(IPC.routinesDropHeld, name, slotAt),
   // `force` rides only when exactly true: an older core refuses the extra argument.
   routinesRunNow: (name: string, force?: boolean): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRunNow, name, ...(force === true ? [true] : [])),

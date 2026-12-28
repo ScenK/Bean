@@ -1,12 +1,11 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { RoutineStep, WorkAction, WorkActResult, WorkRow } from "@bean/core";
-import type { DashboardRunTarget } from "../../../channels.js";
 import { spineAt, stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  ACTION_LABELS, clock, CLOSED_BY, doneAt, foldText, headingOf, movingView, runOf, showRows, ticketUrl, trackedText, waitingView,
+  ACTION_LABELS, clock, CLOSED_BY, doneAt, foldText, headingOf, movingView, showRows, ticketUrl, trackedText, waitingView,
   type DeskAction, type ShownRow,
 } from "./desk.js";
 import type { Desk, DeskSection } from "./use-desk.js";
@@ -61,9 +60,12 @@ function StepStrip({ steps, at }: { steps: RoutineStep[]; at: number }) {
 const startedText = (r: { started?: "started" | "next" | "queued"; ahead?: number }, done: string): string =>
   r.started === "next" ? "It runs next." : r.started === "queued" ? (r.ahead ? `Queued, ${r.ahead} task${r.ahead === 1 ? "" : "s"} ahead of it.` : "Queued.") : done;
 
+/** Where the Desk was when a work's page took its place: Back returns there. */
+export interface DeskPlace { work: string; scroll: number; readsOpen: boolean }
+
 /** What needs you, what is moving, what just finished (#1786). */
-export function DeskView({ desk, project, showAll, openRun }: {
-  desk: Desk; project: string | undefined; showAll: () => void; openRun: (t: DashboardRunTarget) => void;
+export function DeskView({ desk, project, showAll, from, open }: {
+  desk: Desk; project: string | undefined; showAll: () => void; from: DeskPlace | undefined; open: (place: DeskPlace) => void;
 }) {
   const bean = usePersonaName();
   const { away, waiting, error } = desk;
@@ -72,7 +74,7 @@ export function DeskView({ desk, project, showAll, openRun }: {
   const now = new Date();
   const [, redraw] = useState(0);
   const [message, setMessage] = useState("");
-  const [readsOpen, setReadsOpen] = useState(false);
+  const [readsOpen, setReadsOpen] = useState(from?.readsOpen ?? false);
   const [confirm, setConfirm] = useState<{ id: string; entryId: string; others: string[] } | undefined>(undefined);
   const acting = useRef(false);
   const [busy, setBusy] = useState("");
@@ -84,6 +86,13 @@ export function DeskView({ desk, project, showAll, openRun }: {
   const hover = useRef<DeskSection | undefined>(undefined);
   const focus = useRef<{ section: DeskSection; id: string; keyboard: boolean } | undefined>(undefined);
   const acted = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    if (!from) return;
+    const row = [...root.current?.querySelectorAll<HTMLElement>("[data-row]") ?? []].find((el) => el.dataset.row === from.work);
+    (row?.querySelector<HTMLElement>(".bean-desk-title button") ?? heading.current)?.focus({ preventScroll: true });
+    if (root.current?.parentElement) root.current.parentElement.scrollTop = from.scroll;
+  }, []);
+  const show = (w: WorkRow): void => open({ work: w.id, scroll: root.current?.parentElement?.scrollTop ?? 0, readsOpen });
   type Drawn = { project: string | undefined; pages: Record<DeskSection, number>; rows: Record<DeskSection, ShownRow[]>; queued: Counts; undeclared: Counts };
   const drawn = useRef<Drawn | undefined>(undefined);
   const holdsTo = (): number => Math.max(...[hover.current, focus.current?.keyboard ? focus.current.section : undefined].map((s) => (s ? SECTIONS.indexOf(s) : -1)));
@@ -136,7 +145,7 @@ export function DeskView({ desk, project, showAll, openRun }: {
     const from = order.indexOf(lost.id); // -1: a button below the rows
     const next = order.slice(from < 0 ? -1 : from).flatMap((id) => {
       const row = buttons.find((el) => el.dataset.row === id);
-      return row?.querySelector<HTMLElement>("button:not([aria-disabled=true]), a[href]") ?? [];
+      return row?.querySelector<HTMLElement>(".bean-desk-actions :is(button:not([aria-disabled=true]), a[href])") ?? row?.querySelector<HTMLElement>("button") ?? [];
     })[0];
     focus.current = undefined;
     (next ?? heading.current)?.focus();
@@ -173,8 +182,7 @@ export function DeskView({ desk, project, showAll, openRun }: {
 
   const press = (w: WorkRow, action: DeskAction): void => {
     if (action === "open" || action === "review" || action === "read") {
-      const run = runOf(w, data?.states ?? {});
-      if (run && !away) openRun(run);
+      show(w);
       return;
     }
     if (action === "dismiss") { void act(w, { kind: "dismiss" }, "Closed without finishing."); return; }
@@ -193,7 +201,7 @@ export function DeskView({ desk, project, showAll, openRun }: {
   };
   const title = (w: WorkRow) => (
     <h3 class="bean-desk-title">
-      <i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" />{w.title}
+      <i class="bean-desk-spine" style={{ background: spineAt(desk.projects.findIndex((p) => p.name === w.project)) }} aria-hidden="true" /><button type="button" onClick={() => show(w)}>{w.title}</button>
     </h3>
   );
   const where = (w: WorkRow): string => [w.project ?? "No project", w.leg?.routine].filter(Boolean).join(" · ");

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { DashboardPanel } from "./DashboardPanel.js";
-import { DeskView } from "./DeskView.js";
+import { DeskView, type DeskPlace } from "./DeskView.js";
+import { WorkPage } from "./WorkPage.js";
 import { useDesk } from "./use-desk.js";
 import { checksOf } from "./desk.js";
 import { spineAt } from "../../shared/marks.js";
@@ -9,7 +10,10 @@ import type { DashboardRunTarget, Theme } from "../../../channels.js";
 
 export function DashboardWindow() {
   const [theme, setTheme] = useState<Theme>("hearth");
-  const [picked, setPicked] = useState<"desk" | "runs">("runs"); // the Desk opens first once it has work pages (#1787)
+  const [picked, setPicked] = useState<"desk" | "runs">("desk");
+  /** The open work, below it the ones Back goes through; empty = the list. */
+  const [works, setWorks] = useState<string[]>([]);
+  const [place, setPlace] = useState<DeskPlace | undefined>(undefined);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [run, setRun] = useState<DashboardRunTarget | undefined>(undefined);
   const runsNav = useRef<HTMLButtonElement>(null);
@@ -29,9 +33,11 @@ export function DashboardWindow() {
   const total = desk.waiting.reduce((n, w) => n + w.count, 0);
   // The registry's, then any other that something waits in: a project that was removed or renamed.
   const names = [...new Set([...desk.projects.map((p) => p.name), ...desk.waiting.flatMap((w) => w.project ?? []), ...(project !== undefined ? [project] : [])])];
+  const list = (): void => { setWorks([]); setPlace(undefined); setPicked("desk"); };
+  const work = works.at(-1);
   const checks = view === "desk" && desk.data ? checksOf(desk.data.routines, desk.data.states, desk.data.at) : undefined;
   const filter = (name: string | undefined, index: number) => (
-    <button key={name ?? ""} type="button" class="bean-desk-nav" aria-pressed={project === name} onClick={() => { setProject(name); setPicked("desk"); }}>
+    <button key={name ?? ""} type="button" class="bean-desk-nav" aria-pressed={project === name} onClick={() => { setProject(name); list(); }}>
       <span class="bean-desk-nav-name">
         {name === undefined ? "All projects" : <><i class="bean-desk-spine" style={{ background: spineAt(index) }} aria-hidden="true" />{name}</>}
       </span>
@@ -43,7 +49,7 @@ export function DashboardWindow() {
       <div class="bean-desk-app">
         <nav class="bean-desk-rail" aria-label="Dashboard">
           <div class="bean-desk-views">
-            <button type="button" class="bean-desk-nav" aria-current={view === "desk" ? "page" : undefined} disabled={tooOld} onClick={() => setPicked("desk")}>
+            <button type="button" class="bean-desk-nav" aria-current={view === "desk" ? "page" : undefined} disabled={tooOld} onClick={list}>
               Desk{total > 0 && !tooOld ? <span class="bean-desk-nav-count">{total}</span> : null}
             </button>
             <button ref={runsNav} type="button" class="bean-desk-nav" aria-current={view === "runs" ? "page" : undefined} onClick={() => setPicked("runs")}>Runs</button>
@@ -73,9 +79,14 @@ export function DashboardWindow() {
             </footer>
           ) : null}
         </nav>
-        {view === "desk" ? (
-          <DeskView desk={desk} project={project} showAll={() => setProject(undefined)} openRun={(t) => { setRun({ ...t }); setPicked("runs"); runsNav.current?.focus(); }} />
-        ) : null}
+        {view !== "desk" ? null : work !== undefined ? (
+          <WorkPage
+            key={work} id={work} desk={desk} back={() => setWorks(works.slice(0, -1))} open={(id) => setWorks([...works, id])}
+            openRun={(t) => { setRun({ ...t }); setPicked("runs"); runsNav.current?.focus(); }}
+          />
+        ) : (
+          <DeskView desk={desk} project={project} showAll={() => setProject(undefined)} from={place} open={(p) => { setPlace(p); setWorks([p.work]); }} />
+        )}
         {/* Stays mounted: main pushes a run or signals link to it, whichever view is up. */}
         <div class="bean-desk-runs" hidden={view !== "runs"}>
           <DashboardPanel open={run} onTarget={() => setPicked("runs")} />

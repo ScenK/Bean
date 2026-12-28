@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { Routine, WorkListFilter, WorkPage, WorkRow } from "@bean/core";
+import type { Routine, WorkDetail, WorkListFilter, WorkPage, WorkRow } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import { DashboardWindow } from "../src/renderer/components/dashboard/DashboardWindow.js";
 import { checksOf, foldText, headingOf, movingView, recentSince, runOf, showRows, trackedText, waitingView } from "../src/renderer/components/dashboard/desk.js";
@@ -40,8 +40,7 @@ describe("Desk text (#1786)", () => {
     expect(said({ ask: "stuck", stuck: "stalled" })).toBe("Stalled open");
     expect(said({ ask: "accept" })).toBe("Ready to accept review");
     expect(said({ ask: "read" })).toBe("Ready to read read");
-    // No sprout took it: no run to open.
-    expect(said({ ask: "stuck", stuck: "stalled", leg: undefined })).toBe("Stalled dismiss");
+    expect(said({ ask: "stuck", stuck: "stalled", leg: undefined })).toBe("Stalled open");
     // A script link is no ticket.
     expect(said({ ask: "decide", url: "javascript:alert(1)" })).toBe("Needs your answer open");
   });
@@ -63,9 +62,9 @@ describe("Desk text (#1786)", () => {
   });
 
   it("opens the run as its record has it", () => {
-    expect(runOf(work("w"), { Dev: state({ history: [run({ id: "w-run", startedAt: "S" })] }) })).toEqual({ routine: "Dev", startedAt: "S" });
-    expect(runOf(work("w"), {})).toEqual({ routine: "Dev", startedAt: at(27, 11) });
-    expect(runOf(work("w", { leg: undefined }), {})).toBeUndefined();
+    expect(runOf(work("w").leg!, { Dev: state({ history: [run({ id: "w-run", startedAt: "S" })] }) })).toEqual({ routine: "Dev", startedAt: "S" });
+    expect(runOf(work("w").leg!, {})).toEqual({ routine: "Dev", startedAt: at(27, 11) });
+    expect(runOf({ startedAt: "S" }, {})).toBeUndefined();
   });
 
   it("counts the sprouts that found nothing, apart from the watches that can't check", () => {
@@ -116,6 +115,7 @@ describe("Dashboard window", () => {
   let extra: Partial<WorkPage> = {};
   let fail = false;
   let answer: unknown;
+  let details: Record<string, WorkDetail> = {};
   let history: RoutineStateView["history"] = [];
   let handshake: object;
   let status: (s: unknown) => void = () => {};
@@ -131,7 +131,7 @@ describe("Dashboard window", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
     (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe(): void {} disconnect(): void {} };
     localStorage.clear();
-    hits.length = 0; history = []; handshake = { capabilities: [], ops: ["workList"], workRows: true }; extra = {}; fail = false; answer = { ok: true };
+    hits.length = 0; history = []; handshake = { capabilities: [], ops: ["workList"], workRows: true }; extra = {}; fail = false; answer = { ok: true }; details = {};
     lists = { waiting: [], moving: [], recent: [] } as unknown as typeof lists;
     const fixed: Record<string, unknown> = {
       getTheme: "hearth", coreStatus: { kind: "local" }, routinesList: [sprout("Dev")],
@@ -147,6 +147,7 @@ describe("Dashboard window", () => {
           return { items, waiting, queued: [], undeclared: [], hidden: 0, bytes: 0, ...extra };
         };
         if (key === "workAct" || key === "openComponent") return async (...args: unknown[]) => { hits.push([key, ...args]); return answer; };
+        if (key === "workGet") return async (id: string) => details[id] ?? { gone: true };
         if (key === "handshake") return async () => handshake;
         if (key === "routinesState") return async () => ({ Dev: state({ history }) });
         if (key === "onCoreStatus") return (fn: (s: unknown) => void) => { status = fn; };
@@ -163,14 +164,13 @@ describe("Dashboard window", () => {
     document.body.innerHTML = "";
     vi.useRealTimers();
   });
-  const mount = async (): Promise<void> => { act(() => render(h(DashboardWindow, null), root)); await flush(); await click("Desk"); };
+  const mount = async (): Promise<void> => { act(() => render(h(DashboardWindow, null), root)); await flush(); };
 
-  it("opens on Runs, and a filter still says what waits elsewhere", async () => {
+  it("opens on the Desk, and a filter still says what waits elsewhere", async () => {
     lists.waiting = [work("a", { ask: "stuck", stuck: "check", project: "Bean" })];
     act(() => render(h(DashboardWindow, null), root));
     await flush();
-    expect(find("Runs").getAttribute("aria-current")).toBe("page");
-    await click("Desk");
+    expect(find("Desk").getAttribute("aria-current")).toBe("page");
     expect(text(".bean-desk-heading")).toBe("1 thing needs you");
     await click("Atlas");
     expect(text(".bean-desk-heading") + text(".bean-desk-sub")).toBe("Nothing in Atlas needs you.1 in other projects. Show all");
@@ -219,17 +219,25 @@ describe("Dashboard window", () => {
     expect(hits).toEqual([]);
   });
 
-  it("Review opens the leg's own run, not the day's newest", async () => {
+  it("Review opens the work, and its run is the leg's own, not the day's newest", async () => {
     const [early, late] = [new Date(2026, 11, 26, 9).toISOString(), new Date(2026, 11, 26, 15).toISOString()];
     history = [run({ id: "late", startedAt: late, digest: "LATE REPORT" }), run({ id: "a-run", startedAt: early, digest: "EARLY REPORT" })];
     lists.waiting = [work("a", { ask: "accept" }), work("gone", { ask: "accept", leg: { id: "l", routine: "Dev", runId: "pruned", startedAt: new Date(2026, 11, 26, 8).toISOString() } })];
+    const leg = (id: string, runId: string, startedAt: string) => ({ id, workId: id, kind: "leg", status: "ok", routine: "Dev", runId, startedAt, finishedAt: startedAt, payload: {} }) as const;
+    details = {
+      a: { work: lists.waiting[0]!, entries: [leg("a", "a-run", early)], older: 0, children: [], files: [] },
+      gone: { work: lists.waiting[1]!, entries: [leg("gone", "pruned", new Date(2026, 11, 26, 8).toISOString())], older: 0, children: [], files: [] },
+    };
     await mount();
     await click("Review: a");
+    expect(text("h1")).toBe("a");
+    await click("Open the run");
     expect(text(".bean-dash-digest-body")).toContain("EARLY REPORT");
     expect(root.textContent).not.toContain("LATE REPORT");
     // One the history no longer has is said, never swapped for another run of that day.
     await click("Desk");
     await click("Review: gone");
+    await click("Open the run");
     await poll(); await poll(); await poll();
     expect(text(".bean-desk-runs")).toContain("That run isn't in the history anymore.");
   });

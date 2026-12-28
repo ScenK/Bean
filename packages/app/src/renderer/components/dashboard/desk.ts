@@ -9,7 +9,7 @@ const day = (d: Date): string => d.toLocaleDateString("en-US", { month: "short",
 export const clock = (d: Date): string => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 const sameDay = (a: Date, b: Date): boolean => a.toDateString() === b.toDateString();
 /** "at 12:04", or "Dec 25, 12:04" on another day. */
-const atText = (iso: string, now: Date): string => {
+export const atText = (iso: string, now: Date): string => {
   const d = new Date(iso);
   return sameDay(d, now) ? `at ${clock(d)}` : `${day(d)}, ${clock(d)}`;
 };
@@ -28,7 +28,7 @@ export function headingOf(waiting: WorkPage["waiting"], project: string | undefi
   return { text, elsewhere: total - here };
 }
 
-/** `ticket` opens its link, `open`, `review` and `read` its run; the rest act on the core. */
+/** `ticket` opens its link, `open`, `review` and `read` its page; the rest act on the core. */
 export type DeskAction = "ticket" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway";
 export const ACTION_LABELS: Record<DeskAction, string> = {
   ticket: "Open the ticket", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway",
@@ -55,21 +55,19 @@ const STUCK: Record<NonNullable<WorkRow["stuck"]>, { word: string; actions: Desk
 
 /** A row of "Waiting for you". */
 export function waitingView(w: WorkRow, now: Date): RowView {
-  // Its run is what Open shows; work no sprout ever took has none.
-  const open: DeskAction = w.leg?.routine ? "open" : ticketUrl(w) ? "ticket" : "dismiss";
   // A retry under way, or waiting its turn: said beside why it's stuck, and not offered twice.
   const again = w.running ? `Running again. ${stepText(w, now)}` : w.queued ? "Queued to run again." : undefined;
-  if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [ticketUrl(w) ? "ticket" : open] };
+  if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [ticketUrl(w) ? "ticket" : "open"] };
   if (w.ask === "accept" || w.ask === "read") {
     const left = w.openChildren.map((c) => (c.ref ? shortRef(c.ref) : c.title));
     const more = [w.ask === "accept" && left.length > 0 ? `${left.length} still open: ${left.join(", ")}` : undefined, again].filter(Boolean).join(" · ");
-    return { word: w.ask === "accept" ? "Ready to accept" : "Ready to read", line: w.summary ?? "", ...(more ? { more } : {}), actions: [open !== "open" ? open : w.ask === "accept" ? "review" : "read"] };
+    return { word: w.ask === "accept" ? "Ready to accept" : "Ready to read", line: w.summary ?? "", ...(more ? { more } : {}), actions: [w.ask === "accept" ? "review" : "read"] };
   }
   const { word, actions } = STUCK[w.stuck ?? "stalled"];
   const last = w.leg?.finishedAt ? ` Last: ${w.leg.routine} finished ${atText(w.leg.finishedAt, now)}.` : "";
   return {
     word, line: w.stuck === "stalled" ? `${w.reason}.${last}` : w.reason ?? "", ...(again ? { more: again } : {}),
-    actions: actions.map((a) => (a === "open" ? open : a)).filter((a) => a !== "retry" || !again),
+    actions: actions.filter((a) => a !== "retry" || !again),
   };
 }
 
@@ -92,10 +90,9 @@ export const CLOSED_BY: Record<WorkCloseReason, string> = {
   accepted: "You accepted it", read: "You read it", auto: "Closed on its own", dismissed: "Closed without finishing", replaced: "A newer report took its place", combined: "Combined with other work",
 };
 
-/** The run a row's leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
-export function runOf(w: WorkRow, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {
-  const { leg } = w;
-  if (!leg?.routine) return undefined;
+/** The run a leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
+export function runOf(leg: { routine?: string; runId?: string; startedAt: string }, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {
+  if (!leg.routine) return undefined;
   const record = leg.runId ? states[leg.routine]?.history.find((r) => r.id === leg.runId) : undefined;
   return { routine: leg.routine, startedAt: record?.startedAt ?? leg.startedAt };
 }

@@ -94,7 +94,11 @@ Mapping decisions worth keeping:
   (`showRows`): text updates, a row that left stays with its buttons off, new ones wait
   (but the page Show more asked for), and everything held keeps its measured height (`pin`). Focus a click left behind must not freeze
   (`:focus-visible`), or the result of the owner's own Stop never shows. The heading's count is never frozen.
-- The Desk opens the leg's own run (`landed`): one the history dropped is said, never swapped for the day's newest. Links fall back to that.
+- **Work page (#1787)** (`WorkPage.tsx`, `WorkFiles.tsx`, pure `work-page.ts`, `use-work.ts`) takes the Desk's place; the window opens on the
+  Desk, and a run or Signals link still lands on Runs. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
+  The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.
+  Files load as blobs by file id, so a poll never restarts a video. HTML is only listed: `workFileReveal` (host-bound) takes ids, main finds the path and answers a boolean.
+- Open the run opens the leg's own run (`landed`): one the history dropped is said, never swapped for the day's newest. Links fall back to that.
 - The Desk is gated on the handshake's `workRows`, not on `workList` alone: older cores run it without `leg`/`stuck`.
 - The Desk's last visit is `localStorage` `bean.dashboard.deskVisit`, read once per window. Spine and agent colours: `shared/marks.ts`.
 - `runs.ts` is pure and unit-tested (`__test__/dashboard-runs.test.ts`); the panel holds the JSX.

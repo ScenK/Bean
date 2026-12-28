@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { join } from "node:path";
 import { appendMemories, dbFile } from "@bean/core";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -7,10 +7,27 @@ import { startStubOpenAI } from "./fixtures/stub-openai.js";
 
 type Bean = { bean: Window["bean"] };
 
+/** #1787: the video plays, seeks and pauses. */
+async function playsAndSeeks(win: Page): Promise<void> {
+  const video = win.locator("video.bean-work-media");
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+  expect(await video.evaluate(async (v: HTMLVideoElement) => {
+    const sought = new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+    v.currentTime = 1;
+    await sought;
+    const at = v.currentTime;
+    v.muted = true;
+    await v.play();
+    const playing = !v.paused;
+    v.pause();
+    return [at, playing, v.paused];
+  })).toEqual([1, true, true]);
+}
+
 // #1786: real works through the real core: every state's line and actions, one action of each kind, and
-// the layout down to the narrowest window. The rows' own logic is in __test__/desk*.test.ts.
-test("dashboard: the Desk shows work in every state, acts on it, and stacks at 320 px; Remembered's Forget reaches Persona", async () => {
-  test.setTimeout(60_000);
+// the layout down to the narrowest window. #1787: a work's page: look at the result, send it back, accept, undo. The rows' own logic is in __test__/desk*.test.ts.
+test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 px, and opens work to accept or send back; Remembered's Forget reaches Persona", async () => {
+  test.setTimeout(90_000);
   const home = await makeBeanHome();
   await seedWorks(home);
   const stub = await startStubOpenAI();
@@ -24,8 +41,6 @@ test("dashboard: the Desk shows work in every state, acts on it, and stacks at 3
   try {
     const avatar = await app.firstWindow();
     const [win] = await Promise.all([app.waitForEvent("window"), avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("dashboard"))]);
-    await expect(win.locator(".bean-dash-title")).toContainText("weekly"); // still opens on Runs
-    await win.getByRole("button", { name: /^Desk/ }).click();
     await expect(win.locator(".bean-desk-heading")).toHaveText("14 things need you");
     await expect(win.locator(".bean-desk-sub")).toContainText("Work is tracked from ");
 
@@ -50,7 +65,7 @@ test("dashboard: the Desk shows work in every state, acts on it, and stacks at 3
 
     const moving = win.locator('[data-section="moving"]');
     await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" })).toContainText("On hold: needs quota = ok (never set)");
-    await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" }).getByRole("button")).toHaveText(["Run anyway"]);
+    await expect(moving.locator(".bean-desk-row", { hasText: "Task 1 for held" }).locator(".bean-desk-actions button")).toHaveText(["Run anyway"]);
     await expect(moving.locator(".bean-desk-row", { hasText: "Task 2 for off" })).toContainText("off is turned off, so this won't start.");
     await expect(moving.locator(".bean-desk-row", { hasText: "Its child" })).toContainText("Waiting for the next sprout.");
     const recent = win.locator('[data-section="recent"]');
@@ -102,8 +117,54 @@ test("dashboard: the Desk shows work in every state, acts on it, and stacks at 3
     await expect(waiting.filter({ hasText: "This has moved on." })).toHaveCount(0);
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/dashboard.html"))!.setSize(1200, 780); });
 
-    // Open lands on the leg's run in Runs.
+    // #1787: a result's page. Its script and remote image do nothing; HTML is only pointed at.
+    await app.evaluate(({ shell }) => { shell.showItemInFolder = (p) => { (globalThis as { shown?: string }).shown = p; }; });
+    const fetched: string[] = [];
+    win.on("request", (r) => { if (/^https?:/.test(r.url())) fetched.push(r.url()); });
+    await win.getByRole("button", { name: "Review: Accept me" }).click();
+    await expect(win.getByRole("heading", { level: 1 })).toHaveText("Accept me");
+    await playsAndSeeks(win);
+    await expect(win.locator(".bean-work-prose h1")).toHaveText("Validation report");
+    expect([await win.title(), await win.locator(".bean-work-prose :is(img, script)").count(), fetched]).toEqual([expect.not.stringContaining("hacked"), 0, []]);
+    await win.getByRole("button", { name: "Show in Finder: page.html" }).click();
+    await expect.poll(() => app.evaluate(() => (globalThis as { shown?: string }).shown)).toMatch(/\.bean\/work\/[0-9a-f-]{36}\.html$/);
+    const panel = win.locator(".bean-work-panel");
+    await expect(panel).toContainText("Still open: #11 Its child. It carries on by itself if you accept.");
+    await expect(panel).toContainText(/Changed since this was recorded: #11 finished /);
+    await expect(panel).toContainText("Send back undoes nothing: your comment goes to held, and this returns here once it has been checked again.");
+
+    // Escape closes the comment and keeps its text, also over Back, which returns to the same place.
+    await panel.getByRole("button", { name: "Send back" }).click();
+    await win.getByLabel("What should change?").fill("Make it bigger");
+    await win.keyboard.press("Escape");
+    await expect(win.getByLabel("What should change?")).toHaveCount(0);
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+    const opener = win.getByRole("button", { name: "Review: Accept me" });
+    await expect(opener).toBeInViewport();
+    await opener.click();
+    await panel.getByRole("button", { name: "Send back" }).click();
+    await expect(win.getByLabel("What should change?")).toHaveValue("Make it bigger");
+    await panel.getByRole("button", { name: "Send back" }).last().click();
+    await expect(win.getByRole("status")).toHaveText("Sent to held, 2 tasks ahead of it.");
+    await expect(win.locator(".bean-work-path")).toContainText("You sent it back to held");
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+
+    // Reopen, accept, undo, and accept with a ticket.
+    await win.getByRole("button", { name: "Was accepted" }).click();
+    await win.getByRole("button", { name: "More actions" }).click();
+    await win.getByRole("button", { name: "Reopen" }).click();
+    await panel.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(win.getByRole("status")).toHaveText("Accepted. It's in the Library. Undo");
+    await win.getByRole("button", { name: "Undo" }).click();
+    await panel.getByRole("button", { name: "Accept, and open a ticket" }).click();
+    await win.getByLabel("What should the new ticket fix?").fill("The small gap");
+    await panel.getByRole("button", { name: "Accept and open the ticket" }).click();
+    await expect(win.getByRole("status")).toHaveText("Accepted. held was asked to open the ticket.");
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+
+    // Open the run lands on the leg's own in Runs.
     await win.getByRole("button", { name: "Open: Checked" }).click();
+    await win.getByRole("button", { name: /^Open the run: nightly/ }).click();
     await expect(win.locator(".bean-desk")).toHaveCount(0);
     await expect(win.getByRole("button", { name: "Runs", exact: true })).toHaveAttribute("aria-current", "page");
     // On that run, not the day's newest: its digest is the open one, in view.

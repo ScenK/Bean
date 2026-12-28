@@ -71,7 +71,14 @@ export interface WorkPage {
   trackedSince?: string;
   next?: string;
 }
-export type WorkDetail = { work: WorkRow; entries: WorkEntry[]; older: number; children: WorkRow[]; files: WorkFile[] } | { gone: true };
+export type WorkDetail = {
+  work: WorkRow; entries: WorkEntry[]; older: number; children: WorkRow[]; files: WorkFile[];
+  parent?: { id: string; ref?: string; title: string };
+  /** The leg whose result there is to look at: the newest that handed files in, else the one that is or was asked about. */
+  deliverable?: string;
+  /** What ended after that leg: another sprout on this work (`name`), or a child (`id`, and its ref or title). */
+  changed?: { id?: string; name: string; at: string }[];
+} | { gone: true };
 /** What starts or stops something (`workRunAct`). `entryId` = the leg it is about. */
 export type WorkRunAction =
   | { kind: "sendBack" | "acceptAndTicket"; entryId: string; text: string }
@@ -331,11 +338,35 @@ export function workGet(dir: string, id: string, facts: WorkFacts, now: Date = n
     left -= Buffer.byteLength(JSON.stringify(entries[from - 1]), "utf8");
     if (left < 0) break;
   }
+  const row = toRow(db, work, facts, now);
+  const files = filesOf(db, id);
+  const children = all.filter((w) => w.parentId === id).reverse().map((w) => toRow(db, w, facts, now)); // in the order they were made
+  const parent = all.find((w) => w.id === work.parentId);
+  const legs = legsOf(entries);
+  const result = legs.findLast((l) => files.some((f) => f.entryId === l.id) || l.payload.notKept?.length)
+    ?? (work.ask === "accept" || work.ask === "read" || work.closeReason === "accepted" || work.closeReason === "read" ? legs.find((l) => l.id === row.leg?.id) : undefined);
   return {
-    work: toRow(db, work, facts, now), entries: entries.slice(from), older: from,
-    children: all.filter((w) => w.parentId === id).reverse().map((w) => toRow(db, w, facts, now)), // in the order they were made
-    files: filesOf(db, id),
+    work: row, entries: entries.slice(from), older: from, children, files,
+    ...(parent ? { parent: { id: parent.id, title: parent.title, ...firstRef(db, parent.id) } } : {}),
+    ...(result ? { deliverable: result.id, changed: endedAfter(result, legs, children.map((c) => ({ id: c.id, name: c.ref ?? c.title, legs: legsOf(entriesOf(db, c.id)) }))) } : {}),
   };
+}
+
+const legsOf = (entries: readonly WorkEntry[]): WorkLeg[] => entries.filter((e): e is WorkLeg => e.kind === "leg");
+function firstRef(db: DatabaseSync, id: string): { ref?: string } {
+  const row = db.prepare("SELECT ref FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1").get(id) as { ref: string } | undefined;
+  return row ? { ref: row.ref } : {};
+}
+
+/** The runs that did something after `result` ended, the last one of each sprout or child. Its own run's other legs are the same result. */
+function endedAfter(result: WorkLeg, own: readonly WorkLeg[], children: readonly { id: string; name: string; legs: readonly WorkLeg[] }[]): { id?: string; name: string; at: string }[] {
+  const later = (legs: readonly WorkLeg[]): WorkLeg[] => legs.filter((l) => result.finishedAt !== undefined && l.finishedAt !== undefined && l.finishedAt > result.finishedAt
+    && l.status !== "quiet" && l.status !== "cancelled" && (l.runId === undefined || l.runId !== result.runId)).sort((a, b) => (a.finishedAt! < b.finishedAt! ? -1 : 1));
+  const mine = new Map(later(own).map((l) => [l.routine ?? "Bean", l.finishedAt!]));
+  return [
+    ...[...mine].map(([name, at]) => ({ name, at })),
+    ...children.flatMap(({ id, name, legs }) => { const at = later(legs).at(-1)?.finishedAt; return at ? [{ id, name, at }] : []; }),
+  ];
 }
 
 export function rowOf(db: DatabaseSync, id: string, facts: WorkFacts, now: Date): WorkRow | undefined {
