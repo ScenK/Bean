@@ -122,4 +122,23 @@ describe("continuing an expired plan in the chat window", () => {
     expect(shown().textContent).toContain("Expired at step 2");
     expect(shown().textContent).not.toContain("isn't running on the core");
   });
+
+  it("a plan the core lost goes on as a new card, which starts nothing by itself (#1793)", async () => {
+    const work = { id: "w1", title: "ship it", state: "waiting", ask: "stuck", entryId: "e1", openChildren: [], createdAt: "", updatedAt: "", chat: { startedAt: "" } };
+    const payload = { planId: "p1", steps: [{ id: "test", who: "command" }, { id: "ship", who: "command" }], statuses: ["passed", "interrupted"], rounds: [1, 0], current: 1, state: "interrupted" };
+    bean.workGet = vi.fn(async () => ({ work, entries: [{ id: "e1", kind: "plan", payload }], older: 0, children: [], files: [] }));
+    bean.planControl!.mockResolvedValue({ error: "This plan isn't running on the core any more.", gone: true });
+    // Through "none", so the window reads this core's handshake (it is kept module-wide).
+    bean.handshake = vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] }));
+    await act(async () => { listeners.onCoreStatus!({ kind: "none" }); });
+    await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    await flush();
+    await click(button(OFFER));
+    expect(shown().textContent).toContain("Step 2 may already have done some of this.");
+    await click(button("Continue from step 2"));
+    expect(button("Continue from step 2")).toBeUndefined();
+    expect(bean.planStart).toHaveBeenCalledTimes(1); // the first plan's own
+    await click(button("Start"));
+    expect(bean.planStart).toHaveBeenLastCalledWith({ ...plan, steps: [plan.steps[1]] }, mountId);
+  });
 });

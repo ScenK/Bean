@@ -1,7 +1,7 @@
 import { basename, extname } from "node:path";
 import { CHAT_PATH_LIMIT, parseChatFileRef } from "@bean/host";
 
-// Cmd+click on a path printed in the chat (#779), or a click on a local link in a Dashboard report (#1771). The text is untrusted model/CLI output, so every
+// Cmd+click on a path printed in the chat (#779), or a click on a local link in a sprout report (#1771). The text is untrusted model/CLI output, so every
 // check lives here in main; the renderer only sends the raw token. See .memory/safety-chat-open-path.md.
 
 export const PATH_LIMIT = CHAT_PATH_LIMIT;

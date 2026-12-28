@@ -665,7 +665,8 @@ CREATE TABLE IF NOT EXISTS work_entries (
   status      TEXT,
   started_at  TEXT NOT NULL,
   finished_at TEXT,
-  payload     TEXT NOT NULL
+  payload     TEXT NOT NULL,
+  side        TEXT
 );
 CREATE INDEX IF NOT EXISTS work_entries_work ON work_entries(work_id);
 CREATE INDEX IF NOT EXISTS work_entries_run ON work_entries(run_id);
@@ -724,6 +725,8 @@ export function openDb(file: string): DatabaseSync {
     !(db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[]).some((c) => c.name === column);
   const columns: [table: string, column: string, type: string][] = [
     ["notes", "starred", "INTEGER NOT NULL DEFAULT 0"],
+    // Combined works (#1794): NULL = added to the work it is on.
+    ["work_entries", "side", "TEXT"],
     // Note archive (#304): NULL = live.
     ["notes", "archived_at", "TEXT"],
     // skill_proposals' approve/undo bookkeeping (#263), added after the table first shipped.

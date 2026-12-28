@@ -8,7 +8,7 @@ import {
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox, countOutbox,
-  answerRoutineTrigger, answerTodoRun, createCoordinationCards, getDispatch, getTodo, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
+  answerRoutineTrigger, answerTodoRun, createCoordinationCards, getDispatch, getTodo, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, openOfDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
   applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
   deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
@@ -25,7 +25,7 @@ import {
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
-import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, canRunSproutOnce, routeSynced, type HomeMirror } from "./chat.js";
+import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, canRunSproutOnce, routeSynced, type HomeMirror, type SproutWork } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
 import { createBotHeld } from "./bot-held.js";
 import { buildChatReact } from "./chat-react.js";
@@ -386,6 +386,7 @@ export async function createHost(deps: HostDeps) {
   // relaunch (which skips before-quit). Synchronous on purpose (see delegate-tasks.ts's
   // interruptAll): no preventDefault-then-requeue.
   const killChildren = (): void => {
+    plans?.releaseAll();
     delegateTasks.interruptAll();
     // Live agent sessions run permissions-bypassed in their own process groups: SIGKILL every
     // tree now (no outbox notice — the next boot's sweepDeadRuns clears their records silently).
@@ -418,6 +419,16 @@ export async function createHost(deps: HostDeps) {
   // Routine host + scheduler (core routine-wiring.ts), on the same resolved login-shell PATH
   // spawn as delegate-tasks (safety-packaged-app-path-detection).
   let pulseHandle: PulseHandle | undefined;
+  /** What a finished run's chat card opens. A card without it still says how the run went. */
+  const sproutWork = (d: Dispatch): SproutWork => {
+    try {
+      const w = openOfDispatch(db, d);
+      return w ? { open: w.open, ...(w.asks ? { asks: true as const } : {}) } : {};
+    } catch (err) {
+      console.error("bean: looking up a sprout run's work failed", err);
+      return {};
+    }
+  };
   const postHomeNotice = (body: string): void => {
     try {
       insertHomePost(db, { sprout: loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), body, kind: "reminder" });
@@ -447,8 +458,8 @@ export async function createHost(deps: HostDeps) {
     // Headless, `notification` is an owner DM (ownerNotices): a sprout's notify sink never rides it
     // (#1221) — it's skipped and each run records why. Reminders, alarms and missed notices still do.
     ...(deps.headless ? {} : {
-      notify: async ({ target, ...msg }: { title: string; body: string; target?: { routine: string; startedAt: string } }) => {
-        const meta = target ? { open: "dashboard", target } : undefined;
+      notify: async ({ target, ...msg }: { title: string; body: string; target?: { runId: string } }) => {
+        const meta = target ? { open: "dashboard", target: { run: target } } : undefined;
         if (deps.notification.available()) await deps.notification.send({ ...msg, ...(meta ? { meta } : {}) });
       },
     }),
@@ -814,6 +825,7 @@ export async function createHost(deps: HostDeps) {
       await createRoutine(routinesPath, r, cliModels);
     },
     // Mount-scoped pushes to the shell only — never `deps.notification` / owner DMs.
+    record: chatWork.plan,
     push: (k, event) => push(k, "plan", event),
     newId: () => randomUUID(),
   });
@@ -899,10 +911,11 @@ export async function createHost(deps: HostDeps) {
           : a.status === "refused" && a.reason === "blocked" ? "It's on hold — waiting on a signal" : "It couldn't start now",
           ...(held ? { blocked: held } : {}) };
     },
+    sproutWork,
     sproutOutcomes: (thread) => threadDispatches(db, thread).map((d) => {
       if (d.status === undefined) return { jobId: d.id };
       markDispatchDelivered(db, d.id);
-      return { jobId: d.id, status: d.status, text: dispatchContext(d) };
+      return { jobId: d.id, status: d.status, text: dispatchContext(d), ...sproutWork(d) };
     }),
     onChatTurn: (mountId) => {
       const id = `chat:${randomUUID()}`;

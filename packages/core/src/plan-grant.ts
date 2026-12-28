@@ -131,7 +131,7 @@ export interface PlanGrant {
   readonly exhausted?: true;
   /** Ended by sitting idle while paused or at a checkpoint; `current` is the step it waited at. */
   readonly expired?: true;
-  /** Paused or expired while waiting at a checkpoint: the step at `current` never started in this entry, so
+  /** Paused, expired or released while waiting at a checkpoint: the step at `current` never started in this entry, so
    * an expired plan can be continued there (`continueExpiredPlan`). Resume, Skip and One more drop it. */
   readonly unstarted?: true;
 }
@@ -340,7 +340,7 @@ export function invalidatePlan(g: PlanGrant, why: PlanInvalidation, now: number,
     ...g, state, generation: g.generation + 1, lastActivity: expired ? g.lastActivity : now,
     ...(reason !== undefined ? { reason } : {}),
     ...(isPlanWaiting(g) && expired && (why === "expiry" || why === "steering") ? { expired: true as const } : {}),
-    ...(g.state === "checkpoint" && (why === "expiry" || why === "steering") ? { unstarted: true as const } : {}),
+    ...(g.state === "checkpoint" && (why === "expiry" || why === "steering" || why === "release") ? { unstarted: true as const } : {}),
   });
 }
 

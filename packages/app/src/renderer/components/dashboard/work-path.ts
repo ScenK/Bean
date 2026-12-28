@@ -2,7 +2,7 @@
 import type { Routine, WorkAsk, WorkEntry, WorkRow } from "@bean/core";
 import { agentMark, stepWho, type AgentMark } from "../../shared/marks.js";
 import { atText, shortRef, stateWord } from "./desk.js";
-import { whenText, type Detail } from "./work-page.js";
+import { planWord, whenText, type Detail } from "./work-page.js";
 
 /** `entries` = one entry, or the repeated rounds of one sprout; `now` = the work waits for the owner. */
 export type PathStep = { key: string } & ({ kind: "own"; entries: WorkEntry[] } | { kind: "child"; child: WorkRow } | { kind: "now"; ask: WorkAsk; at: string });
@@ -63,6 +63,10 @@ export function stepView(s: PathStep, routines: readonly Routine[], bean: string
   }
   const e = s.entries.at(-1)!;
   if (e.kind === "verdict") return yours("You", VERDICT[e.payload.action], whenText(e, now));
+  if (e.kind === "plan") {
+    const word = planWord(e);
+    return view("Plan", word[0]!.toUpperCase() + word.slice(1), whenText(e, now), e.payload.steps.map((x) => x.who));
+  }
   const agent = e.kind === "leg" ? e.payload.agent : undefined;
   const title = `${e.routine ?? (agent ? agentMark(agent, bean).label : "Bean")}${s.entries.length > 1 ? ` ×${s.entries.length}` : ""}`;
   if (e.kind === "question") return view(title, !e.payload.settled ? "Asked" : e.payload.settled.by === "replaced" ? "Asked again later" : "Answered", whenText(e, now), planned(e.routine));

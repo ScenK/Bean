@@ -38,6 +38,7 @@ function setup() {
     sproutRun: sproutRun as never,
     todoDispatch,
     sproutOutcomes: sproutOutcomes as never,
+    sproutWork: () => ({ open: { work: "w1" }, asks: true as const }),
   });
   return { sessions, saved, incognito, push, sproutRun, todoDispatch, sproutOutcomes };
 }
@@ -82,7 +83,7 @@ describe("a desktop chat's sprout run (#921)", () => {
     t.push.mockClear(); // the admission
     expect(t.sessions.deliverSprout(ended())).toBe(true);
     expect(t.push).toHaveBeenCalledTimes(1);
-    expect(t.push).toHaveBeenCalledWith(A, "sprout", expect.objectContaining({ mountId: A, jobId: "job-1", status: "ok" }));
+    expect(t.push).toHaveBeenCalledWith(A, "sprout", expect.objectContaining({ mountId: A, jobId: "job-1", status: "ok", open: { work: "w1" }, asks: true }));
     // The brief rides fenced, as data.
     expect(t.push.mock.calls[0]![2].text).toContain("<<<\n3 items\n>>>");
   });

@@ -73,11 +73,11 @@ describe("home posts", () => {
     expect(listPendingHomePosts(file, at(4)).map((p) => p.id)).toEqual(["p1"]);
   });
 
-  it("caps a long body with a Dashboard tail, under the transcript's per-text cap", () => {
+  it("caps a long body with a tail that points to Sprouts, under the transcript's per-text cap", () => {
     insertHomePost(file, { sprout: "a", body: "x".repeat(HOME_POST_MAX_CHARS + 10) });
     const [post] = listPendingHomePosts(file);
     expect(post!.body.length).toBe(HOME_POST_MAX_CHARS);
-    expect(post!.body).toMatch(/full digest in Dashboard\)$/);
+    expect(post!.body).toMatch(/full digest in Sprouts\)$/);
   });
 
   it("keeps only the newest HOME_PENDING_CAP undrained posts", () => {

@@ -3,23 +3,22 @@ import type { GroupHold, HandoffEvent, OwnerSignalMutation, Routine, SignalEntry
 import { deriveConnections, signalValue } from "@bean/core/standing";
 import { SIGNAL_TOKEN_RE } from "@bean/core/coordination-types";
 import type { RoutineStateView } from "@bean/host";
-import type { DashboardRunTarget } from "../../../channels.js";
 import { readBoard } from "../../shared/board.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { useCoreRead } from "../../shared/core-read.js";
 import { ReadFailed } from "../../shared/ReadFailed.js";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
-import { OLD_CORE_NOTICE } from "../routines/Coordination.js";
-import { signalSourceText, valuesOf } from "../routines/coordination-text.js";
-import { holdText, membersOf, resumeChange, resumeNote } from "../routines/group-text.js";
-import { wallClock, whenLabel, type ScheduleZone } from "../routines/core-zone.js";
-import { agoText } from "../routines/watch-status.js";
+import { OLD_CORE_NOTICE } from "./Coordination.js";
+import { signalSourceText, valuesOf } from "./coordination-text.js";
+import { holdText, membersOf, resumeChange, resumeNote } from "./group-text.js";
+import { wallClock, whenLabel, type ScheduleZone } from "./core-zone.js";
+import { agoText } from "./watch-status.js";
 import {
   allowTarget, blockedCauses, connectionLines, handoffStatusText, heldSlotText, impactText, isQuietHandoff, isUnreadable, ownerChange, PIN_FOR, rejectionText, runOf,
   shadowValue, sortSignals, type SignalEditKind,
 } from "./signals.js";
 
-// The Dashboard's Signals pane (#1670): what's on hold, the signals and the owner's hand on them, how
+// The Sprouts window's Signals view (#1670, #1796): what's on hold, the signals and the owner's hand on them, how
 // the sprouts are wired, and what started what. Wording and edits are signals.ts.
 
 const EVENTS_PAGE = 20;
@@ -36,9 +35,9 @@ export function SignalsView(props: {
   routines: Routine[]; states: Record<string, RoutineStateView>; zone: ScheduleZone; away: string | undefined;
   /** A deep link's key: shown, or offered to set when there's no such signal. */
   focus: { signal: string } | undefined; onFocused: () => void;
-  refresh: () => Promise<void>; openRun: (target: DashboardRunTarget) => void;
+  refresh: () => Promise<unknown>;
 }) {
-  const { routines, states, zone, away, focus, onFocused, refresh, openRun } = props;
+  const { routines, states, zone, away, focus, onFocused, refresh } = props;
   const caps = useCapabilities();
   const board = caps.support("boardList");
   // An older core has no group pauses to ask for.
@@ -141,8 +140,7 @@ export function SignalsView(props: {
   };
 
   const runLink = (routine: string, runId: string | undefined, label?: string) => {
-    const run = runOf(states, routine, runId);
-    return run ? <> · <button type="button" class="bean-dash-link" aria-label={label ? undefined : `Open the run of ${routine}`} onClick={() => openRun({ routine, startedAt: run.startedAt })}>{label ?? "Run"}</button></> : null;
+    return runId !== undefined && runOf(states, routine, runId) ? <> · <button type="button" class="bean-dash-link" aria-label={label ? undefined : `Open the run of ${routine}`} onClick={() => void window.bean.openComponent("dashboard", { run: { runId } })}>{label ?? "Run"}</button></> : null;
   };
   const sproutLink = (name: string) => routines.some((r) => r.name === name)
     ? <button type="button" class="bean-dash-link" onClick={() => openSprout(name)}>{name}</button>

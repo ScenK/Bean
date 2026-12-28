@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Routine, WorkEntry, WorkLeg, WorkRow } from "@bean/core";
 import { buildPath, stepView } from "../src/renderer/components/dashboard/work-path.js";
+import { entryView, outlineOf } from "../src/renderer/components/dashboard/work-page.js";
 
 const now = new Date(2026, 11, 27, 18);
 const at = (hour: number, min = 0): string => new Date(2026, 11, 27, hour, min).toISOString();
@@ -38,6 +39,15 @@ describe("the path of a work (#1788)", () => {
     expect(path(entries)).toEqual([["a+b"], ["c"]]);
     const [first] = buildPath({ work: row("w"), entries, children: [] });
     expect(stepView(first![0]!, [], "Bean", now)).toMatchObject({ title: "Codex ×2", agents: [{ label: "Codex" }] });
+  });
+
+  it("shows a chat's plan with how far each step got (#1793)", () => {
+    const plan: WorkEntry = { id: "p", workId: "w", kind: "plan", startedAt: at(9), finishedAt: at(9, 20), payload: {
+      planId: "p1", steps: [{ id: "impl", who: "codex" }, { id: "test", who: "command" }], statuses: ["passed", "interrupted"], rounds: [2, 0], current: 1, state: "interrupted" } };
+    const [first] = buildPath({ work: row("w"), entries: [plan], children: [] });
+    expect(stepView(first![0]!, [], "Bean", now)).toMatchObject({ title: "Plan", word: "Interrupted", when: "09:00, 20 min", agents: [{ label: "Codex" }, {}] });
+    expect(entryView(plan, now)).toMatchObject({ who: "Plan", result: "interrupted" });
+    expect(outlineOf(plan)).toEqual([{ who: "codex", label: "impl", ok: true, verdict: "done", round: 2 }, { who: "command", label: "test", ok: true, verdict: "interrupted" }]);
   });
 
   it("leaves quiet runs out, so rounds fold across them, but keeps one that needs the owner", () => {

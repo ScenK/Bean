@@ -27,7 +27,7 @@ import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conve
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
-import { PlanBar, PlanCard, planEnded, planOffered } from "./PlanCard.js";
+import { planAgain, PlanBar, PlanCard, planEnded, planOffered, withProgress } from "./PlanCard.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
@@ -38,7 +38,7 @@ import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/c
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
 import type {
-  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
+  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
@@ -564,6 +564,8 @@ export function ChatSession({
   incognitoRef.current = incognito;
   const removedNoticeRef = useRef<string | undefined>(undefined);
   const readWorkRef = useRef<() => void>(() => {});
+  /** How far the chat's last plan got, from its work (#1793). */
+  const [planProgress, setPlanProgress] = useState<PlanProgress | undefined>(undefined);
   const workRef = useRef<WorkRow | undefined>(undefined);
   // Sent from the toggle itself, not an effect: a close right after the click must not beat it.
   const toggleIncognito = (): void => {
@@ -2721,6 +2723,7 @@ export function ChatSession({
     planAgentRef.current = e.state === "running" && e.active?.kind === "delegate" ? e.active.agent : undefined;
     patchPlan(card.id, (it) => ({ ...it, run }));
     if (rows.length) setItems((prev) => [...prev, ...rows]);
+    readWorkRef.current();
     flushRef.current = true;
     if (hiddenRef.current && e.state !== "running") onUnread();
   }
@@ -2740,6 +2743,17 @@ export function ChatSession({
     }
     patchItems((xs) => adoptPlan(xs, id, r.planId));
   };
+  /** An interrupted plan goes on as a new card (#1793), confirmed like any plan. */
+  const continuePlan = (id: string): void => {
+    const card = planCard((it) => it.id === id);
+    const again = card && planAgain(card, itemsRef.current, planProgress);
+    if (!again || readOnly()) return;
+    patchItems((xs) => [
+      ...xs.map((it) => (it.kind === "plan" && it.state === "pending" ? { ...it, state: "expired" as const } : it)),
+      { kind: "plan", id: newId(), plan: again.plan, state: "pending", ...(again.note ? { note: again.note } : {}) },
+    ]);
+    flushRef.current = true;
+  };
   const cancelPlan = (id: string): void => patchPlan(id, (it) => (it.state === "pending" ? { ...it, state: "cancelled" } : it));
   const controlPlan = async (id: string, action: PlanControl): Promise<void> => {
     const card = planCard((it) => it.id === id);
@@ -2752,9 +2766,13 @@ export function ChatSession({
     // The core holds no grant for it (restarted, or the chat was released there): the card is over.
     if ("gone" in r && r.gone) {
       // An ended plan keeps its outcome (only its controls go); one still on reads interrupted.
-      patchPlan(id, ({ planId: _p, ...it }) => (planEnded(it) ? it : {
-        ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
-      }));
+      patchPlan(id, ({ planId, ...rest }) => {
+        const it = { ...rest, ...(planId !== undefined ? { ranAs: planId } : {}) };
+        return planEnded(it) ? it : {
+          ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
+        };
+      });
+      readWorkRef.current();
       if (planEnded(card) && action !== "status") addStatus(r.error, "error");
       return;
     }
@@ -3373,7 +3391,7 @@ export function ChatSession({
   const readWork = (): void => {
     const id = threadRef.current?.id;
     const mine = ++workSeq.current;
-    if (unsavableRef.current) { setWork(undefined); return; } // off the record: its work is gone
+    if (unsavableRef.current) { setWork(undefined); setPlanProgress(undefined); return; } // off the record: its work is gone
     if (hiddenRef.current || document.visibilityState !== "visible" || id === undefined || homeRef.current || !canWork) return;
     const take = (w: WorkRow | undefined): void => {
       if (goneRef.current || mine !== workSeq.current) return;
@@ -3381,7 +3399,12 @@ export function ChatSession({
       if (w?.ask !== "read" || !w.entryId || hiddenRef.current || document.visibilityState !== "visible") return;
       window.bean.workAct(w.id, { kind: "seen", entryId: w.entryId }).then((r) => { if ("ok" in r && r.work && mine === workSeq.current && !goneRef.current) setWork(r.work); }, () => {});
     };
-    window.bean.workGet(id).then((got) => take(got && !("gone" in got) ? got.work : undefined), () => {});
+    window.bean.workGet(id).then((got) => {
+      const detail = got && !("gone" in got) ? got : undefined;
+      take(detail?.work);
+      if (goneRef.current || mine !== workSeq.current) return;
+      setPlanProgress(detail?.entries.findLast((e) => e.kind === "plan")?.payload);
+    }, () => {});
   };
   readWorkRef.current = readWork;
   useEffect(readWork, [hidden, threadRef.current?.id, incognito, canWork]);
@@ -3951,7 +3974,9 @@ export function ChatSession({
         rail={rail}
         renderPlan={(it) => (
           <PlanCard
-            item={it}
+            item={withProgress(it, planProgress)}
+            again={planAgain(it, items, planProgress)}
+            onAgain={() => continuePlan(it.id)}
             projectName={projects.find((x) => x.path === it.plan.projectPath)?.name ?? it.plan.projectPath}
             canOpenNote={canOpenNote}
             canGraduate={canGraduate}

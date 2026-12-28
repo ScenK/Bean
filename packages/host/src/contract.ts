@@ -196,7 +196,7 @@ export const groupHoldGuard: Guard = either(
 export const WORK_TEXT_MAX = 4_000;
 const workText: Guard = (v) => typeof v === "string" && v.length <= WORK_TEXT_MAX;
 export const workFilterGuard: Guard = guard.exact({
-  section: oneOf("waiting", "moving", "recent", "library"), project: opt(workText), q: opt(workText),
+  section: oneOf("waiting", "moving", "recent", "library", "run"), run: opt(either(guard.exact({ runId: str }), guard.exact({ routine: str, startedAt: str }))), project: opt(workText), q: opt(workText),
   kind: opt(oneOf("accepted", "reports", "decisions", "auto", "unfinished")), since: opt(str), undeclared: opt(bool), sort: opt(oneOf("date", "bytes")),
 });
 export const workActionGuard: Guard = either(
@@ -207,6 +207,7 @@ export const workActionGuard: Guard = either(
   guard.exact({ kind: oneOf("stop"), entryId: str, all: opt(bool) }),
   guard.exact({ kind: oneOf("dismiss", "reopen") }),
   guard.exact({ kind: oneOf("rename"), text: workText }),
+  guard.exact({ kind: oneOf("combine"), into: str }),
   guard.exact({ kind: oneOf("removeFile"), fileId: str }),
 );
 

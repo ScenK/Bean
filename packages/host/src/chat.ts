@@ -636,8 +636,11 @@ export type ReconnectReply = { linked: BoundView; session?: { agent: LiveCli; se
  * running; `text` = the finish line + the run's brief, fenced as data (dispatchContext) — the
  * result turn the chat loops back. Pushed (`sprout` mount push, with `mountId`) when the run's
  * dispatch is delivered, and listed with a restored thread (`sprouts`) for the cards it holds. */
-export interface SproutOutcome { jobId: string; status?: DispatchStatus; text?: string }
-export type SproutEvent = Required<SproutOutcome> & { mountId: string };
+export interface SproutOutcome extends SproutWork { jobId: string; status?: DispatchStatus; text?: string }
+/** `open` = the work the run did, or the run when that is several; `asks` = one waits on something the run asked (#1795).
+ * Absent = no run to open, or the core is older. */
+export interface SproutWork { open?: { work: string } | { run: { runId: string } }; asks?: true }
+export type SproutEvent = SproutWork & Required<Pick<SproutOutcome, "jobId" | "status" | "text">> & { mountId: string };
 /** A run's admission, pushed the same way before its end (no `status`): a remote shell whose start
  * reply a dropped link lost learns the run's job id from it (#922). The chat ignores it. */
 export interface SproutStarted { mountId: string; jobId: string; name: string }

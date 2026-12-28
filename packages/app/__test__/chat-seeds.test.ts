@@ -115,9 +115,9 @@ describe("Home Seeds (#1159)", () => {
     const pop = shownChat().querySelector(".bean-seeds-pop")!;
     expect(pop.querySelectorAll(".bean-seed")).toHaveLength(2);
 
-    // The source chip opens the run in the Dashboard.
+    // The source chip opens what the run did.
     await click(pop.querySelector(".bean-seed-source"));
-    expect(bean.openComponent).toHaveBeenCalledWith("dashboard", { routine: "Flights", startedAt: "2026-11-27T09:00:00.000Z" });
+    expect(bean.openComponent).toHaveBeenCalledWith("dashboard", { run: { routine: "Flights", startedAt: "2026-11-27T09:00:00.000Z" } });
   });
 
   it("lists every awake seed, past ten too (#1654)", async () => {

@@ -1,5 +1,5 @@
 import { STOPPING_LINE, type TaskJob } from "@bean/host/task-status";
-import type { DashboardRunTarget } from "../channels.js";
+import type { DashboardTarget } from "../channels.js";
 
 // Design 2a "speech bubble": one bubble per running job or failure, stacked above the bean, newest
 // nearest the bean and the only one with a tail. Click a bubble to expand its detail (read-only);
@@ -58,7 +58,7 @@ export function liveBadgeAgent(jobs: readonly TaskJob[]): TaskJob["agent"] {
 
 const iconKey = (j: TaskJob): keyof typeof ICONS => (j.state === "running" || j.kind === "home" ? j.kind : j.state);
 
-const opensRun = (j: TaskJob): boolean => j.kind === "routine" && j.state !== "running";
+const opensRun = (j: TaskJob): boolean => j.kind === "routine" && j.state !== "running" && j.runId !== undefined;
 // A chat's delegate, live session or Bean turn: the chat is where you answer it ("Waiting for you").
 const opensChat = (j: TaskJob): boolean =>
   ((j.kind === "live" || j.kind === "delegate") && (j.mountId !== undefined || j.synced !== undefined))
@@ -114,7 +114,7 @@ export const HOLD_MS = 10_000;
 
 export function createTaskBubbles(
   container: HTMLElement, onHeight: (h: number) => void, onDismiss: (id: string) => void, onOpenMemory: () => void = () => {},
-  onOpenRun: (target: DashboardRunTarget) => void = () => {},
+  onOpenRun: (target: DashboardTarget) => void = () => {},
   onOpenChat: (mountId: string) => void = () => {},
   onStop: (routine: string, run: string) => void = () => {},
   onOpenHome: () => void = () => {},
@@ -258,8 +258,7 @@ export function createTaskBubbles(
     if (job && opensRun(job)) {
       dismiss(id);
       render();
-      const routine = job.routine ?? job.name; // `name` may be a queued task's text
-      onOpenRun(job.runStartedAt ? { routine, startedAt: job.runStartedAt } : { routine });
+      onOpenRun({ run: { runId: job.runId! } });
       return;
     }
     if (job && opensChat(job)) {

@@ -378,7 +378,7 @@ describe("ChatWindow synced chats", () => {
       const row = { id: "w1", title: "Fix CI", state: "waiting", ask: "read", entryId: "leg1", openChildren: [], createdAt: now, updatedAt: now, chat: { threadId: DESK, agent: "codex", startedAt: now } };
       let visible: DocumentVisibilityState = "hidden";
       vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visible);
-      bean.workGet = vi.fn(async () => ({ work: row }));
+      bean.workGet = vi.fn(async () => ({ work: row, entries: [] }));
       bean.workAct = vi.fn(async (_id: string, a: { kind: string }) => ({ ok: true, work: { ...row, state: a.kind === "done" ? "closed" : "moving", ask: undefined } }));
       bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK }));
       await mount();

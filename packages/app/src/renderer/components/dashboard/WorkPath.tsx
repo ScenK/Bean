@@ -5,7 +5,7 @@ import type { DashboardRunTarget } from "../../../channels.js";
 import { agentMark } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { runOf } from "./desk.js";
-import { entryView, type Detail } from "./work-page.js";
+import { entryView, outlineOf, type Detail } from "./work-page.js";
 import { buildPath, stepView, type PathStep } from "./work-path.js";
 
 const COL = 116; // .bean-work-path's columns and gap
@@ -52,7 +52,7 @@ export function WorkPath({ detail, routines, states, open, openRun }: {
   const entry = (e: WorkEntry) => {
     const v = entryView(e, now);
     const run = e.kind === "leg" && e.runId ? runOf(e, states) : undefined;
-    const outline = e.kind === "leg" ? e.payload.outline ?? [] : [];
+    const outline = outlineOf(e);
     const who = [...new Set(outline.map((o) => agentMark(o.who, bean).label))].join(" and ");
     return (
       <li key={e.id}>

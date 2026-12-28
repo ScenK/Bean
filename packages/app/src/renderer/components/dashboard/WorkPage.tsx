@@ -10,7 +10,8 @@ import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js
 import { scheduleZone } from "../routines/core-zone.js";
 import { AnswerForm, unsentDraft } from "./AnswerForm.js";
 import { deadlineText } from "./answers.js";
-import { ACTION_LABELS, closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
+import { CombineBox } from "./CombineBox.js";
+import { ACTION_LABELS, closedBy, movingView, openSignal, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
@@ -33,6 +34,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const { detail: got, error, away, refresh } = useWork(id);
   const detail = got && !("gone" in got) ? got : undefined;
   const w = detail?.work;
+  const workId = w?.id ?? id; // another one, once this was combined with it
   const now = new Date();
   const zone = scheduleZone(useCapabilities());
   const routines = desk.data?.routines ?? [];
@@ -42,6 +44,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const [text, setText] = useState(drafts.get(id) ?? "");
   const [title, setTitle] = useState<string | undefined>(undefined);
   const [removing, setRemoving] = useState<WorkFile | undefined>(undefined);
+  const [combining, setCombining] = useState(false);
   const [busy, setBusy] = useState(false);
   const acting = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -76,8 +79,8 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     setBusy(true);
     setMessage(undefined);
     try {
-      const r = await window.bean.workAct(id, action);
-      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "answer" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
+      const r = await window.bean.workAct(workId, action);
+      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "answer" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== workId ? { newer: r.work.id } : {}) });
     } catch (err) {
       setMessage({ text: isConnectionLost(err) ? `${stripIpcPrefix(err)} It may have gone through.` : stripIpcPrefix(err) });
     }
@@ -103,7 +106,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const rename = async (): Promise<void> => {
     if (title?.trim()) await act({ kind: "rename", text: title }, () => { setTitle(undefined); return { text: "Renamed." }; });
   };
-  const closeInline = (): void => { setTitle(undefined); setRemoving(undefined); heading.current?.focus(); };
+  const closeInline = (): void => { setTitle(undefined); setRemoving(undefined); setCombining(false); heading.current?.focus(); };
   const openForm = (kind: FormKind): void => { opener.current = document.activeElement as HTMLElement | null; setForm(kind); };
   const remove = async (file: WorkFile): Promise<void> => {
     setRemoving(undefined);
@@ -199,16 +202,16 @@ export function WorkPage({ id, desk, back, open, openRun }: {
         </>
       );
     }
-    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{said}</>;
+    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{r.hold?.signal !== undefined ? <div class="bean-work-acts">{button(ACTION_LABELS.signal, () => openSignal(r), true, false)}</div> : null}{said}</>;
   };
 
   const page = () => {
     if (!detail || !w) return null;
     const { media, reports, listed, earlier } = filesFor(detail);
     const notes = notesOf(detail, routines, now);
-    const files = (list: readonly WorkFile[]) => list.map((f) => <FileView key={f.id} workId={id} file={f} />);
-    const report = (list: readonly WorkFile[]) => list.map((f) => <section key={f.id} class="bean-desk-section"><h2 class="bean-desk-label">{f.name}</h2><FileView workId={id} file={f} /></section>);
-    const list = (of: readonly WorkFile[]) => (of.length > 0 ? <ul class="bean-work-list">{of.map((f) => <ListedFile key={f.id} workId={id} file={f} />)}</ul> : null);
+    const files = (list: readonly WorkFile[]) => list.map((f) => <FileView key={f.id} workId={w.id} file={f} />);
+    const report = (list: readonly WorkFile[]) => list.map((f) => <section key={f.id} class="bean-desk-section"><h2 class="bean-desk-label">{f.name}</h2><FileView workId={w.id} file={f} /></section>);
+    const list = (of: readonly WorkFile[]) => (of.length > 0 ? <ul class="bean-work-list">{of.map((f) => <ListedFile key={f.id} workId={w.id} file={f} />)}</ul> : null);
     const questions = detail.entries.filter((e) => e.kind === "question");
     const question = w.ask === "decide" ? questions.find((q) => q.id === w.entryId) : undefined;
     // One that was settled while an answer was being typed stays, locked.
@@ -275,6 +278,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
                 <div class="bean-chip-menu-list" role="group" aria-label="More actions">
                   {/* A chat's work goes by the chat's name. */}
                   {w.chat?.threadId ? null : <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setTitle(w.title); }}>Rename</button>}
+                  {w.combinable ? <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setCombining(true); }}>Combine with…</button> : null}
                   {detail!.files.map((f) => <button key={f.id} type="button" class="bean-chip-menu-row" onClick={() => { close(); setRemoving(f); }}>Remove file: {f.name}</button>)}
                 </div>
               )}
@@ -294,6 +298,9 @@ export function WorkPage({ id, desk, back, open, openRun }: {
             {button("Keep it", closeInline)}
             {button("Remove file", () => void remove(removing), false)}
           </div>
+        ) : null}
+        {combining && w ? (
+          <CombineBox key={w.id} work={w} off={off} cancel={closeInline} combine={(into) => void act({ kind: "combine", into: into.id }, () => { setCombining(false); return { text: `Combined with "${into.title}".` }; })} />
         ) : null}
         {page()}
       </div>

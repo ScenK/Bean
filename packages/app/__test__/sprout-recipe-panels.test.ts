@@ -116,10 +116,10 @@ describe("Recipe tab panels", () => {
     expect(line()).toBe("Posts a digest to your Daily Dashboard, 1 Discord channel");
   });
 
-  it("with no sink the read view says results stay in the Dashboard", async () => {
+  it("with no sink the read view says results stay in History", async () => {
     routines = [sprout({ sinks: {} })];
     const root = await mount();
-    expect(root.querySelector(".bean-routines-report .bean-routines-digest-line")!.textContent).toBe("No digest sink — results stay in the Dashboard.");
+    expect(root.querySelector(".bean-routines-report .bean-routines-digest-line")!.textContent).toBe("No digest sink — results stay in History.");
   });
 });
 

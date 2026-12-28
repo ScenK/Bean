@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { boardOutDir, dbFile, routinesDir } from "../src/config.js";
 import { closeDb, openDb } from "../src/db.js";
+import { openOfDispatch } from "../src/dispatch-store.js";
 import { createRoutineHost } from "../src/routine-host.js";
 import { makeRoutineSteps } from "../src/routine-steps.js";
 import { saveRoutine, type Routine, type RoutineStep } from "../src/routine-store.js";
@@ -14,6 +15,7 @@ import { claimSchedulerLease } from "../src/scheduler-lease.js";
 import { queueWatchItems } from "../src/watch-store.js";
 import { parseWorkOut } from "../src/work-out.js";
 import { addVerdict, bindWork, decideRunHandoffs, getWork, listWorks, openLeg, openRunLegs, settleLeg, settleRunLegs, type WorkEntry, type WorkLeg } from "../src/work-store.js";
+import { workList } from "../src/work-view.js";
 
 let dir: string;
 let file: string;
@@ -146,6 +148,11 @@ describe("whose work a line may name", () => {
     expect(own).toMatchObject({ state: "moving" });
     expect(titled("Child")).toMatchObject({ parentId: own.id, ask: "decide", routine: "s" });
     expect(refs(titled("Child").id)).toEqual(["o/r#2"]);
+    // #1795: the run's links reach the child it asked on, though its only leg is on the ticket.
+    const { runId, todoId } = legs(own.id)[0]!;
+    const facts = { routines: [], signals: [], groups: [], running: () => undefined };
+    expect(workList(dir, { section: "run", run: { runId: runId! } }, undefined, facts).items.map((w) => w.title).sort()).toEqual(["Child", "Ticket"]);
+    for (const d of [{ runIds: [runId!] }, { todoId, runIds: [runId!] }]) expect(openOfDispatch(file, d)).toEqual({ open: { run: { runId } }, asks: true });
     db.exec("DELETE FROM work_entries WHERE kind = 'question'");
     await onTicket(child, { op: "end", as: "close", ref: "o/r#2" }, { op: "end", as: "pass" });
     expect(titled("Child")).toMatchObject({ state: "closed", closeReason: "auto" });

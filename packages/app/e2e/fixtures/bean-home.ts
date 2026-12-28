@@ -12,7 +12,7 @@ import {
 export const CLIP = join(dirname(fileURLToPath(import.meta.url)), "clip.mp4");
 
 /** The earlier of nightly's two runs on Jan 2: what the work "Checked" is about. */
-const EARLIER_RUN = "22222222-2222-4333-8444-555555555555";
+export const EARLIER_RUN = "22222222-2222-4333-8444-555555555555";
 
 export interface BeanHome {
   homeDir: string;
@@ -60,7 +60,7 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
     "utf8",
   );
   // A few finished runs — two of the same routine on one local day, one on an earlier day, plus
-  // a second routine — so the Dashboard rail renders its real routine/day grouping and its
+  // a second routine — so Sprouts' History renders real runs and their
   // cards, not the empty state.
   const routinesPath = join(beanDir, "routines");
   await mkdir(routinesPath, { recursive: true });
@@ -68,8 +68,8 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
     name, enabled: true, cron, steps: [{ kind: "chat", instruction: "check the build" }], sinks: {},
   });
   await writeFile(join(routinesPath, "nightly.json"), JSON.stringify(routine("nightly", "0 22 * * *"), null, 2), "utf8");
-  // Gated, matching its seeded run below, so the Dashboard draws the run's flow diagram with the
-  // loop it took highlighted (under the contrast guard).
+  // Gated, matching its seeded run below, so its History shows the loop it took
+  // (under the contrast guard).
   await writeFile(join(routinesPath, "weekly.json"), JSON.stringify({
     ...routine("weekly", "0 8 * * 1"),
     steps: [
@@ -115,23 +115,19 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
   await writeFile(
     join(routinesPath, ".state.json"),
     JSON.stringify({
-      // Midday UTC so the two Jan 2 runs stay on one *local* day in any plausible TZ — the
-      // Dashboard buckets by local date, and a fixture that split them would never render the
-      // multi-run spine this is here to cover.
       nightly: {
         lastRun,
         history: [
           run("2026-01-02T20:00:00.000Z", "2026-01-02T20:45:00.000Z", false),
           { ...run("2026-01-02T14:00:00.000Z", "2026-01-02T14:30:00.000Z", true), id: EARLIER_RUN },
           run("2026-01-01T14:00:00.000Z", "2026-01-01T14:30:00.000Z", true),
-          // A fourth run so the Routines panel's 3-entry history cap is visible, not implied.
           run("2025-12-31T14:00:00.000Z", "2025-12-31T14:30:00.000Z", true),
         ],
       },
       weekly: {
         lastRun,
         history: [
-          // Newest of all, so the Dashboard opens on it: a gated run a loop exhausted — the
+          // A gated run a loop exhausted — the
           // needs-attention card, executed path and amber tone render under the contrast guard.
           {
             id: "11111111-2222-4333-8444-555555555555",

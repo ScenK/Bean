@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from "vitest";
-import { h, render } from "preact";
+import { render } from "preact";
 import { act } from "preact/test-utils";
 import type { RunRecord } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
-import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
 import { sshCommand } from "../src/renderer/shared/ssh-command.js";
+import { openHistory } from "./open-history.js";
 
 const started = new Date(Date.now() - 60_000).toISOString();
 const run = (summary3: string, extra: Partial<RunRecord> = {}): RunRecord => ({
@@ -20,32 +20,18 @@ const run = (summary3: string, extra: Partial<RunRecord> = {}): RunRecord => ({
 });
 
 let pushStatus: ((s: CoreStatus) => void) | undefined;
-const mount = async (state: Partial<RoutineStateView>, retry = vi.fn()): Promise<{ root: HTMLElement; retry: typeof retry; runNow: ReturnType<typeof vi.fn> }> => {
+const mount = async (state: Partial<RoutineStateView>, retry = vi.fn()): Promise<{ root: HTMLElement; bean: Record<string, unknown>; retry: typeof retry; runNow: ReturnType<typeof vi.fn> }> => {
   const runNow = vi.fn(async () => ({ started: true }));
-  (window as unknown as { bean: unknown }).bean = {
-    routinesList: async () => [{ name: "Nightly", enabled: false, steps: [] }],
-    routinesState: async () => ({ Nightly: { history: [], ...state } }),
-    listMemories: async () => [],
-    memoryOwnerIds: async () => [],
-    onDashboardTarget: () => {},
-    getPendingDashboardTarget: async () => undefined,
-    routinesAttempts: async () => [],
-    routinesRunNow: runNow,
-    routinesRetryLast: retry,
+  const { root, bean } = await openHistory({
+    routinesState: { Nightly: { history: [], ...state } }, routinesRunNow: runNow, routinesRetryLast: retry,
     onCoreStatus: (fn: (s: CoreStatus) => void) => { pushStatus = fn; },
-    coreStatus: async () => ({ kind: "local" }),
-    // #1532: the controls follow the core's op support, which needs its handshake.
-    handshake: async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] }),
-  };
-  const root = document.createElement("div");
-  document.body.append(root);
-  await act(async () => { render(h(DashboardPanel, {}), root); });
-  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-  return { root, retry, runNow };
+  });
+  return { root, bean, retry, runNow };
 };
 const buttons = (root: HTMLElement): string[] => [...root.querySelectorAll(".bean-dash-card-actions button")].map((b) => b.textContent ?? "");
 
-afterEach(() => { act(() => pushStatus?.({ kind: "local" })); document.body.innerHTML = ""; });
+const unmount = (): void => { for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; };
+afterEach(() => { act(() => pushStatus?.({ kind: "local" })); unmount(); });
 
 test("a run the core flags gets Retry last step beside Run from the start, busy while it starts", async () => {
   let finish: (v: { started: boolean }) => void = () => {};
@@ -66,8 +52,7 @@ test("a run the core flags gets Retry last step beside Run from the start, busy 
 });
 
 test("local: once the polled state says the sprout runs, Retry last step and Run from the start wait for it (#1534)", async () => {
-  const { root } = await mount({ history: [run("boom")], retryLast: "rec-1" });
-  const bean = (window as unknown as { bean: { routinesState: () => Promise<unknown> } }).bean;
+  const { root, bean } = await mount({ history: [run("boom")], retryLast: "rec-1" });
   bean.routinesState = async () => ({ Nightly: { history: [run("boom")], retryLast: "rec-1", running: true, runningCount: 1 } });
   const btn = [...root.querySelectorAll("button")].find((b) => b.textContent === "Run from the start")!;
   await act(async () => { btn.click(); await new Promise((r) => setTimeout(r, 0)); });
@@ -92,17 +77,16 @@ test("without the core's flag only Run from the start shows; a todo card keeps R
   const plain = await mount({ history: [run("boom")] });
   expect(buttons(plain.root)).toEqual(["Ask Bean", "Run from the start"]);
   expect(plain.root.textContent).not.toContain("may already have done");
-  document.body.innerHTML = "";
+  unmount();
   // A flag for another run (not this record) shows nothing either.
   expect(buttons((await mount({ history: [run("boom")], retryLast: "rec-0" })).root)).toEqual(["Ask Bean", "Run from the start"]);
-  document.body.innerHTML = "";
+  unmount();
   const todo = await mount({ history: [run("[todo: ship it] boom")], retryLast: "rec-1" });
   expect(buttons(todo.root)).toEqual(["Ask Bean", "Retry todo"]);
 });
 
 test("a re-queued todo reads as success and its button settles on Queued; a refusal stays an error with Retry", async () => {
-  const { root } = await mount({ history: [run("[todo: ship it] boom")] });
-  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  const { root, bean } = await mount({ history: [run("[todo: ship it] boom")] });
   bean.routinesAttempts = async () => [0, 1, 2].map((stepIndex) => ({ stepIndex, round: 0, kind: "chat", ok: stepIndex < 2, output: "out", todoId: "t1" }));
   const todosRetry = vi.fn(async (_id: string) => {}).mockRejectedValueOnce(new Error("only failed todos can be retried"));
   bean.todosRetry = todosRetry;
@@ -123,8 +107,7 @@ test("a re-queued todo reads as success and its button settles on Queued; a refu
 test("re-queueing a todo settles every card of it, not another todo's", async () => {
   const rec = run("[todo: ship it] boom");
   rec.steps = ["ship it", "ship it", "other"].map((t) => ({ kind: "chat", ok: false, summary: `[todo: ${t}] boom` }));
-  const { root } = await mount({ history: [rec] });
-  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  const { root, bean } = await mount({ history: [rec] });
   bean.routinesAttempts = async () => ["t1", "t1", "t2"].map((todoId, stepIndex) => ({ stepIndex, round: 0, kind: "chat", ok: false, output: "out", todoId }));
   bean.todosRetry = async () => {};
   const btn = [...root.querySelectorAll("button")].find((b) => b.textContent === "Retry todo")!;
@@ -159,13 +142,12 @@ test("a run or a retry a hold refuses says what holds it, and Run anyway forces 
 
 test("a todo re-queued on a held sprout says it waits, not that the next pass takes it (#1670)", async () => {
   const standing = { kind: "blocked" as const, text: "", runningCount: 0, blocked: [{ guard: { mode: "blockIf" as const, key: "ci", is: "red" }, why: "set" as const }] };
-  const { root, runNow } = await mount({ history: [run("[todo: ship it] boom")], standing });
-  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  const { root, bean, runNow } = await mount({ history: [run("[todo: ship it] boom")], standing });
   bean.routinesAttempts = async () => [0, 1, 2].map((stepIndex) => ({ stepIndex, round: 0, kind: "chat", ok: stepIndex < 2, output: "out", todoId: "t1" }));
   bean.todosRetry = async () => {};
   await press(root, "Retry todo");
   expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Queued again · Blocked · ci = red");
-  await press(root, "Run anyway");
+  await press(root.querySelector(".bean-routines-history")!, "Run anyway");
   expect(runNow).toHaveBeenLastCalledWith("Nightly", true);
   expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Started — running in background");
 });
@@ -190,8 +172,7 @@ test("reused steps read Reused from <time> in the resolved list", async () => {
 
 // Last in the file: it swaps the window's cached handshake for a new core's.
 test("a new remote core runs both, with truncated output marked and resume commands copyable as ssh (#1534)", async () => {
-  const { root, retry } = await mount({ history: [run("boom")], retryLast: "rec-1" }, vi.fn(async () => ({ started: true })));
-  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  const { root, bean, retry } = await mount({ history: [run("boom")], retryLast: "rec-1" }, vi.fn(async () => ({ started: true })));
   bean.handshake = async () => ({ contract: 9, core: "1.0.0", platform: "linux", capabilities: [], ops: ["routinesRunNow", "routinesRetryLast", "routinesAttempts", "todosRetry"] });
   bean.routinesAttempts = async () => [
     { stepIndex: 0, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…tail", truncated: true, resume: "claude --resume abc" },

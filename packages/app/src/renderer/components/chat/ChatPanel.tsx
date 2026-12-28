@@ -1562,7 +1562,7 @@ export function ChatPanel({
                   todo={it.todo}
                   state={it.state}
                   {...(it.result ? { result: it.result } : {})}
-                  {...(it.state === "done" ? { outcome: sproutOutcome(it) } : {})}
+                  {...(it.state === "done" ? { outcome: sproutOutcome(it), ...(it.open ? { open: it.open } : {}) } : {})}
                   canForce={canForce}
                   onRun={() => onTodoDispatch(it.id, "run")}
                   onQueue={() => onTodoDispatch(it.id, "queue")}
@@ -1618,7 +1618,7 @@ export function ChatPanel({
                   plan={it.plan}
                   state={it.state}
                   result={it.result}
-                  {...(it.state === "done" ? { outcome: sproutOutcome(it) } : {})}
+                  {...(it.state === "done" ? { outcome: sproutOutcome(it), ...(it.open ? { open: it.open } : {}) } : {})}
                   canForce={canForce}
                   onTrigger={() => onSproutTrigger(it.id)}
                   onDismiss={() => onSproutDismiss(it.id)}

@@ -27,9 +27,6 @@ export interface TaskJob {
   /** Repeats merged into one error bubble (see `error()`); absent means 1. The Home bubble: its
    * pending post count. */
   count?: number;
-  /** A finished routine's run record `startedAt` — what its click opens in the Dashboard. The id is
-   * reused per routine, so `start` and `finish` always set it rather than inheriting the last run's. */
-  runStartedAt?: string;
   /** The desktop chat (mount id) that owns a delegate or live session — what its click opens. */
   mountId?: string;
   /** The Discord/Teams conversation a bot's live session runs in — its click opens that synced chat. */
@@ -37,7 +34,7 @@ export interface TaskJob {
   /** A sprout run's own name, from the host's start event (`name` may be a todo's text) — what its
    * Stop stops. */
   routine?: string;
-  /** That run's record id: finds the job of a work's leg. */
+  /** That run's record id: finds the job of a work's leg, and is what a finished bubble's click opens. */
   runId?: string;
 }
 
@@ -117,12 +114,12 @@ export function createRoutineBubbles(status: TaskStatus) {
     onStatus(e: RoutineHostStatus): void {
       if (e.type === "start") {
         stopping.delete(e.id);
-        status.upsert(e.id, { kind: "routine", name: e.name, routine: e.routine, runId: e.runId, line: e.steps[0] ?? "", detail: e.detail, steps: e.steps, step: 0, startedAt: e.startedAt, state: "running", runStartedAt: undefined });
+        status.upsert(e.id, { kind: "routine", name: e.name, routine: e.routine, runId: e.runId, line: e.steps[0] ?? "", detail: e.detail, steps: e.steps, step: 0, startedAt: e.startedAt, state: "running" });
       } else if (e.type === "step") {
         if (!stopping.has(e.id)) status.upsert(e.id, { step: e.step, line: e.line });
       } else {
         stopping.delete(e.id);
-        status.finish(e.id, e.state, e.line, e.stopped ? false : undefined, { runStartedAt: e.startedAt });
+        status.finish(e.id, e.state, e.line, e.stopped ? false : undefined);
       }
     },
     stopping(routine: string, run?: string): void {

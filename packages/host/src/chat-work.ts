@@ -1,4 +1,4 @@
-import { endChatLeg, HOME_THREAD_ID, LEG_SUMMARY_MAX, openChatLeg, setChatWorkProject, type CliName } from "@bean/core";
+import { endChatLeg, HOME_THREAD_ID, isPlanStateOver, LEG_SUMMARY_MAX, openChatLeg, openChatPlan, saveChatPlan, setChatWorkProject, type CliName, type PlanProgress } from "@bean/core";
 
 /** One turn of an agent in a chat: a live session's, or a whole delegate run. */
 export interface ChatTurnStart {
@@ -23,9 +23,17 @@ export interface ChatWorkDeps {
 export function createChatWork(deps: ChatWorkDeps) {
   const now = deps.now ?? (() => new Date());
   const turns = new Map<string, ChatTurnStart & { startedAt: Date; legId?: string; end?: ChatTurnEnd & { at: Date } }>();
+  /** Plans still on, by plan id → their entry. */
+  const plans = new Map<string, string>();
   // The record must never break the agent's own event flow.
   const guarded = (fn: () => void): void => {
     try { fn(); } catch (err) { console.error("bean: recording a chat agent's turn failed:", err instanceof Error ? err.message : String(err)); }
+  };
+
+  const setProject = (workId: string, path: string): void => {
+    void deps.projectName(path)
+      .then((name) => { if (name !== undefined) setChatWorkProject(deps.dbFile, workId, name); })
+      .catch((err: unknown) => console.error("bean: finding a chat work's project failed:", err));
   };
 
   const write = (runId: string): void => guarded(() => {
@@ -37,9 +45,7 @@ export function createChatWork(deps: ChatWorkDeps) {
       const leg = threadId === undefined ? undefined : openChatLeg(deps.dbFile, { threadId, agent: t.agent, runId }, () => t.startedAt);
       if (!leg) return;
       t.legId = leg.legId;
-      void deps.projectName(t.projectPath)
-        .then((name) => { if (name !== undefined) setChatWorkProject(deps.dbFile, leg.workId, name); })
-        .catch((err: unknown) => console.error("bean: finding a chat work's project failed:", err));
+      setProject(leg.workId, t.projectPath);
     }
     const { end } = t;
     if (!end) return;
@@ -61,6 +67,19 @@ export function createChatWork(deps: ChatWorkDeps) {
       t.end = { status, ...(text ? { summary: text } : {}), at: now() };
       write(runId);
     },
+    /** Where a plan of the saved chat `threadId` is now (#1793). It gets an entry only as it begins: one whose chat
+     * went off the record meanwhile must not come back. */
+    plan: (threadId: string, progress: PlanProgress, projectPath: string): void => guarded(() => {
+      const over = isPlanStateOver(progress.state);
+      const id = plans.get(progress.planId);
+      if (over) plans.delete(progress.planId);
+      if (id !== undefined) { saveChatPlan(deps.dbFile, id, progress, now); return; }
+      if (over || threadId === HOME_THREAD_ID) return;
+      const entry = openChatPlan(deps.dbFile, threadId, progress, now);
+      if (!entry) return;
+      plans.set(progress.planId, entry.id);
+      setProject(entry.workId, projectPath);
+    }),
     /** The chat was saved: its turns so far go on record. */
     saved(mountId: string): void {
       for (const [runId, t] of [...turns]) if (!t.legId && "mountId" in t.at && t.at.mountId === mountId) write(runId);
@@ -70,6 +89,6 @@ export function createChatWork(deps: ChatWorkDeps) {
       for (const [runId, t] of [...turns]) if (!t.legId && "mountId" in t.at && t.at.mountId === mountId) turns.delete(runId);
     },
     /** Runs of this process that are still going: a recovery must not call them interrupted. */
-    running: (): string[] => [...turns].flatMap(([runId, t]) => (t.legId ? [runId] : [])),
+    running: (): string[] => [...[...turns].flatMap(([runId, t]) => (t.legId ? [runId] : [])), ...plans.keys()],
   };
 }

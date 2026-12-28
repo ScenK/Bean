@@ -1,7 +1,7 @@
 # Schedules display on the core's clock
 
 Sprout cron and watch windows run on the **core's** clock (`TZ` of `bean-core`), not the shell's.
-Every renderer schedule display (Sprouts editor next-run line, watch status, Dashboard `nextRunText`,
+Every renderer schedule display (Sprouts editor next-run line, watch status, the History tab's `nextRunText`,
 builder caption) goes through `renderer/components/routines/core-zone.ts`: `scheduleZone(caps)` from
 the handshake's `tz`, then `nextRun(expr, from, timeZone)` / `inWatchWindow(w, at, timeZone)` (both
 default to local time — the scheduler itself never passes a zone; a zoned scan, like the local one, skips a fall-back hour it has already passed). A remote core reads

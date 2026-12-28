@@ -29,10 +29,10 @@ export function headingOf(waiting: WorkPage["waiting"], project: string | undefi
   return { text, elsewhere: total - here };
 }
 
-/** `ticket` opens its link, `openChat` its chat, `open`, `answer`, `review` and `read` its page; the rest act on the core. */
-export type DeskAction = "ticket" | "answer" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway" | "openChat" | "done";
+/** `ticket` opens its link, `openChat` its chat, `signal` what it waits on in Sprouts, `open`, `answer`, `review` and `read` its page; the rest act on the core. */
+export type DeskAction = "ticket" | "answer" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway" | "signal" | "openChat" | "done";
 export const ACTION_LABELS: Record<DeskAction, string> = {
-  ticket: "Open the ticket", answer: "Answer", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway",
+  ticket: "Open the ticket", answer: "Answer", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway", signal: "See the signal",
   openChat: "Open chat", done: "Done",
 };
 
@@ -60,7 +60,7 @@ export const chatActions = (chat: NonNullable<WorkRow["chat"]>): DeskAction[] =>
 
 /** A row of "Waiting for you". */
 export function waitingView(w: WorkRow, now: Date): RowView {
-  if (w.chat) return { word: w.ask === "read" ? "Ready to read" : STUCK[w.stuck ?? "failed"].word, line: w.reason ?? "", actions: chatActions(w.chat) };
+  if (w.chat) return { word: w.ask === "read" ? "Ready to read" : w.ask === "decide" ? "Waiting for you" : STUCK[w.stuck ?? "failed"].word, line: w.reason ?? "", actions: chatActions(w.chat) };
   // A retry under way, or waiting its turn: said beside why it's stuck, and not offered twice.
   const again = w.running ? `Running again. ${stepText(w, now)}` : w.queued ? "Queued to run again." : undefined;
   if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [w.answerable ? "answer" : ticketUrl(w) ? "ticket" : "open"] };
@@ -88,7 +88,7 @@ const stepText = ({ running: r }: WorkRow, now: Date, who?: string): string =>
 export function movingView(w: WorkRow, now: Date, who?: string): { line: string; actions: DeskAction[] } {
   if (w.chat) return { line: [w.reason, w.chat.running ? elapsed(w.chat.startedAt, now) : ""].filter(Boolean).join(" · "), actions: chatActions(w.chat) };
   if (w.running) return { line: stepText(w, now, who), actions: ["stop"] };
-  if (w.hold) return { line: w.hold.off ? w.hold.text : `On hold: ${w.hold.text}`, actions: w.hold.canForce ? ["runAnyway"] : [] };
+  if (w.hold) return { line: w.hold.off ? w.hold.text : `On hold: ${w.hold.text}`, actions: [...(w.hold.canForce ? ["runAnyway" as const] : []), ...(w.hold.signal !== undefined ? ["signal" as const] : [])] };
   if (w.leg?.finishedAt) return { line: `${w.leg.routine} finished ${atText(w.leg.finishedAt, now)}. Waiting for the next sprout.`, actions: [] };
   return { line: w.reason ?? "Waiting for the next sprout.", actions: [] };
 }
@@ -105,7 +105,10 @@ export const closedBy = (w: WorkRow): string =>
 export const stateWord = (w: WorkRow, now: Date): string =>
   w.state === "waiting" ? waitingView(w, now).word : w.state === "closed" ? closedBy(w) : "In progress";
 
-/** The run a leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
+/** Opens the signal a work on hold waits on. */
+export const openSignal = (w: WorkRow): void => { if (w.hold?.signal !== undefined) void window.bean.openComponent("routines", { view: "signals", signal: w.hold.signal }); };
+
+/** The run a leg belongs to. Its record's own start, when the history still has it: Sprouts finds a run by that. */
 export function runOf(leg: { routine?: string; runId?: string; startedAt: string }, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {
   if (!leg.routine) return undefined;
   const record = leg.runId ? states[leg.routine]?.history.find((r) => r.id === leg.runId) : undefined;
@@ -171,7 +174,7 @@ export function checksOf(routines: readonly Routine[], states: Record<string, Ro
 /** What the first open says, with the day the first work was made. */
 export function trackedText(since: string | undefined, now: Date): string {
   const from = since ? new Date(since) : now;
-  return `Work is tracked from ${sameDay(from, now) ? "today, " : ""}${day(from)}. Earlier runs are under Runs.`;
+  return `Work is tracked from ${sameDay(from, now) ? "today, " : ""}${day(from)}. Earlier runs are in each sprout's History.`;
 }
 
 /** `since` for "Recently finished": the last visit, at least the last 24 hours. */

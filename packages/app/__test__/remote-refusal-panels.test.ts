@@ -5,8 +5,8 @@ import { act } from "preact/test-utils";
 import type { Routine } from "@bean/core";
 import type { SkillProposalView, StepAttemptView } from "@bean/host";
 import { RoutinesPanel } from "../src/renderer/components/routines/RoutinesPanel.js";
-import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
 import { ProposalsInbox } from "../src/renderer/components/skills/ProposalsInbox.js";
+import { openHistory } from "./open-history.js";
 
 // #1532: a failed or refused core read never leaves a panel stuck, empty-looking or misfiled.
 // Generic, offline fixtures only.
@@ -167,19 +167,17 @@ describe("RoutinesPanel review and build panes on a v9 core", () => {
   });
 });
 
-describe("DashboardPanel full output", () => {
+describe("a run's full output", () => {
   const started = new Date(Date.now() - 60_000).toISOString();
   const record = { id: "rec-1", startedAt: started, finishedAt: started, status: "ok", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }] };
   const attempt: StepAttemptView = { runId: "rec-1", stepIndex: 0, round: 1, kind: "chat", ok: true, output: "the whole output" } as StepAttemptView;
 
   it("a failed attempts read shows the error with Retry — never cached as no output kept", async () => {
     let fail = true;
-    stub({
-      ...local, routinesList: [{ name: "Nightly", enabled: false, steps: [] }], routinesState: { Nightly: { history: [record] } },
-      listMemories: [], memoryOwnerIds: [], getPendingDashboardTarget: undefined,
+    const { root } = await openHistory({
+      routinesState: { Nightly: { history: [record] } },
       routinesAttempts: async () => { if (fail) throw ipcError("database is locked"); return [attempt]; },
     });
-    const root = await mount(h(DashboardPanel, {}));
     const head = [...root.querySelectorAll<HTMLButtonElement>(".bean-dash-digest-head")].find((b) => b.textContent!.includes("FULL OUTPUT"))!;
     await act(async () => { head.click(); });
     await flush();

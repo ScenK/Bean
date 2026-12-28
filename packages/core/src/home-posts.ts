@@ -26,7 +26,7 @@ export interface HomePost {
 /** The renderer's per-text transcript cap (chat-thread.ts THREAD_TEXT_MAX) — keep in step, so a
  * drained post is never cut again. */
 export const HOME_POST_MAX_CHARS = 20_000;
-const CUT_TAIL = "\n\n… (cut — full digest in Dashboard)";
+const CUT_TAIL = "\n\n… (cut — full digest in Sprouts)";
 /** Undrained rows kept (newest win), so a core no shell ever drains stays bounded. */
 export const HOME_PENDING_CAP = 50;
 /** Drained rows are only bookkeeping: pruned this long after their drain. */
@@ -43,7 +43,7 @@ const toPost = (r: HomePostRow): HomePost => ({
 
 const PENDING = "drained_at IS NULL AND (expires_at IS NULL OR expires_at > ?)";
 
-/** A post's stored body: capped at HOME_POST_MAX_CHARS with a Dashboard tail. The owner-DM copy
+/** A post's stored body: capped at HOME_POST_MAX_CHARS with a tail that points to Sprouts. The owner-DM copy
  * (#1067) uses it too, so its main-log turn matches the drain's byte for byte. */
 export const homePostBody = (body: string): string =>
   body.length > HOME_POST_MAX_CHARS ? body.slice(0, HOME_POST_MAX_CHARS - CUT_TAIL.length) + CUT_TAIL : body;

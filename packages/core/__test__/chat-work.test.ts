@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dbFile } from "../src/config.js";
 import { closeDb, openDb } from "../src/db.js";
 import { DESKTOP_CHAT_RETENTION_DAYS, deleteDesktopChat, getDesktopChat, listDesktopChats, renameDesktopChat, saveDesktopChat } from "../src/desktop-chats.js";
-import { endChatLeg, entriesOf, hasChatWork, interruptLegs, openChatLeg } from "../src/work-store.js";
+import { endChatLeg, entriesOf, hasChatWork, interruptLegs, openChatLeg, openChatPlan, saveChatPlan } from "../src/work-store.js";
+import type { PlanProgress } from "../src/plan-progress.js";
 import { workRunAct } from "../src/work-actions.js";
 import { workAct, workGet, workList, WORK_CHANGED, type WorkFacts, type WorkRecordAction, type WorkRow } from "../src/work-view.js";
 
@@ -144,5 +145,96 @@ describe("a chat's work (#1792)", () => {
     expect(endChatLeg(file, a.legId, "ok", "late", now)).toBe(false);
     expect(hasChatWork(file, CHAT)).toBe(false);
     expect(openDb(file).prepare("SELECT (SELECT COUNT(*) FROM works) + (SELECT COUNT(*) FROM work_entries) AS n").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("a chat's plan (#1793)", () => {
+  const at = (current: number, over: Partial<PlanProgress> = {}): PlanProgress => ({
+    planId: "p1", steps: [{ id: "impl", who: "claude" }, { id: "test", who: "command" }, { id: "review", who: "codex" }],
+    statuses: ["passed", "passed", "passed"].map((s, i) => (i < current ? s : i === current ? "running" : "pending")) as PlanProgress["statuses"],
+    rounds: [0, 0, 0], current, state: "running", ...over,
+  });
+  const start = (p = at(0)) => openChatPlan(file, CHAT, p, now)!;
+  const to = (id: string, p: PlanProgress) => saveChatPlan(file, id, p, now);
+  const plan = () => entriesOf(openDb(file), row().id).findLast((e) => e.kind === "plan")!;
+
+  it("is one entry that says where the plan is, whatever its agents' turns come to", () => {
+    const { id, workId } = start();
+    expect(row()).toMatchObject({ state: "moving", reason: "Step 1 of 3 · Claude Code", chat: { agent: "claude", running: true, threadId: CHAT } });
+    turn("ok", "claude"); // its first step's turn: not "Ready to read"
+    to(id, at(1));
+    expect(row()).toMatchObject({ state: "moving", reason: "Step 2 of 3 · Check" });
+    expect(row().chat).not.toHaveProperty("agent");
+    expect(act(workId, { kind: "done" })).toMatchObject({ refused: "A plan is still on in this chat" });
+    for (const state of ["checkpoint", "paused"] as const) {
+      to(id, at(2, { state }));
+      expect(row()).toMatchObject({ state: "waiting", ask: "decide", entryId: id, reason: "Plan is waiting for your OK at step 3 of 3" });
+    }
+    expect(entriesOf(openDb(file), workId).filter((e) => e.kind === "plan")).toHaveLength(1);
+  });
+
+  it("done is ready to read until the chat is looked at, stopped is the owner's turn", () => {
+    const { id, workId } = start();
+    to(id, at(2, { state: "done" }));
+    expect(row()).toMatchObject({ ask: "read", entryId: id, reason: "Plan finished" });
+    expect(act(workId, { kind: "seen", entryId: id })).toMatchObject({ ok: true, work: { state: "moving", reason: "Your turn" } });
+    const next = start(at(0, { planId: "p2" }));
+    to(next.id, at(0, { planId: "p2", state: "stopped" }));
+    expect(row()).toMatchObject({ state: "moving", reason: "Your turn" });
+    expect(act(workId, { kind: "done" })).toMatchObject({ ok: true, work: { state: "closed" } });
+    start(at(0, { planId: "p3" })); // a new one opens it again
+    expect(row()).toMatchObject({ state: "moving", reason: "Step 1 of 3 · Claude Code" });
+  });
+
+  it("expired or failed is stuck, and a later turn goes on from there", () => {
+    const { id } = start();
+    to(id, at(2, { state: "interrupted", expired: true }));
+    expect(row()).toMatchObject({ ask: "stuck", stuck: "interrupted", reason: "Plan expired at step 3 of 3. Open the chat to go on." });
+    to(id, at(2, { state: "failed" }));
+    expect(row()).toMatchObject({ ask: "stuck", stuck: "failed", reason: "Plan failed at step 3 of 3" });
+    turn("stopped");
+    expect(row()).toMatchObject({ state: "moving", reason: "Your turn" });
+  });
+
+  it("a restart interrupts it at its step, but never one of this process", () => {
+    const { id } = start();
+    begin("codex"); // the agent of its third step
+    to(id, at(2));
+    interruptLegs(openDb(file), ["p1"], now);
+    expect(plan()).toMatchObject({ payload: { state: "running" } });
+    interruptLegs(openDb(file), [], now);
+    expect(plan()).toMatchObject({ id, finishedAt: expect.any(String), payload: { state: "interrupted", current: 2, statuses: ["passed", "passed", "interrupted"] } });
+    expect(row()).toMatchObject({ ask: "stuck", stuck: "interrupted", entryId: id, reason: "Interrupted at step 3 of 3. Nothing is running." });
+  });
+
+  it("a quit during an agent's step still says which step, also once the recovery ends that agent's turn", () => {
+    const { id } = start();
+    begin("claude");
+    to(id, at(0, { state: "interrupted", statuses: ["interrupted", "pending", "pending"] }));
+    interruptLegs(openDb(file), [], now);
+    expect(row()).toMatchObject({ ask: "stuck", entryId: id, reason: "Interrupted at step 1 of 3. Nothing is running." });
+    const later = begin("claude"); // the owner went on without the plan
+    interruptLegs(openDb(file), [], now);
+    expect(row()).toMatchObject({ ask: "stuck", entryId: later.legId, reason: "Bean stopped before Claude Code finished. Nothing was re-run." });
+  });
+
+  it("a restart at a checkpoint says the step never started, and one after a failed check keeps that", () => {
+    const { id } = start();
+    to(id, at(2, { state: "checkpoint", statuses: ["passed", "passed", "waiting"] }));
+    interruptLegs(openDb(file), [], now);
+    expect(plan()).toMatchObject({ payload: { statuses: ["passed", "passed", "pending"] } });
+    const second = start(at(0, { planId: "p2" }));
+    to(second.id, at(1, { planId: "p2", state: "paused", statuses: ["passed", "failed", "pending"] }));
+    interruptLegs(openDb(file), [], now);
+    expect(plan()).toMatchObject({ payload: { state: "interrupted", statuses: ["passed", "failed", "pending"] } });
+  });
+
+  it("goes with a chat that goes off the record, and isn't made for one that isn't saved", () => {
+    const { id, workId } = start();
+    deleteDesktopChat(file, CHAT, true);
+    to(id, at(1));
+    expect(entriesOf(openDb(file), workId)).toEqual([]);
+    expect(openChatPlan(file, CHAT, at(1), now)).toBeUndefined();
+    expect(hasChatWork(file, CHAT)).toBe(false);
   });
 });

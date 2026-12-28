@@ -12,6 +12,6 @@
   flight finishes but claims no more todos. `force` passes for one admission.
 - The group block is checked before the guards. Its `reason` names no group; `text` does (owner surfaces only).
 - **UI gate is `support("groupHold") === "yes"`**, not `boardList`: a core can have signals and no group pauses, and
-  must not be asked for `section: "groups"`. A pause of a group no sprout is in any more shows only in the Dashboard's Signals.
+  must not be asked for `section: "groups"`. A pause of a group no sprout is in any more shows only in Sprouts' Signals.
 
 Related: [[convention-blocks-are-state-not-runs]], [[convention-sprout-coordination-ui]], [[convention-signals]].

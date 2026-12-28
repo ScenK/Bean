@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { launchBean } from "./fixtures/launch-app.js";
-import { makeBeanHome } from "./fixtures/bean-home.js";
+import { EARLIER_RUN, makeBeanHome, seedWorks } from "./fixtures/bean-home.js";
 
 // The status bubbles (design 2a): a pushed job list renders above the bean, the avatar window
 // grows upward to hold the stack without moving the bean, and an empty list shrinks it back.
@@ -112,11 +112,11 @@ test("status bubbles grow the avatar around a fixed bean and collapse when jobs 
   } finally { await app.close(); await home.cleanup(); }
 });
 
-// #379: a finished routine bubble is one click to that run in the Dashboard — it dismisses itself,
-// opens the Dashboard on the run's (folded, older) day, and an already-open Dashboard follows the
-// next click instead of keeping its old selection.
-test("a finished routine bubble opens its run in the Dashboard", async () => {
+// #379, #1795: a finished routine bubble is one click to what its run did — it dismisses itself and opens
+// the run's work, or the run in its sprout's History when it has none; an already-open Dashboard follows the next click.
+test("a finished routine bubble opens the work of its run in the Dashboard", async () => {
   const home = await makeBeanHome({ disabledClis: ["claude", "codex", "opencode", "agy"] });
+  await seedWorks(home);
   const app = await launchBean({ HOME: home.homeDir });
   try {
     const page = await app.firstWindow();
@@ -133,26 +133,33 @@ test("a finished routine bubble opens its run in the Dashboard", async () => {
     await app.evaluate(({ ipcMain }) => {
       ipcMain.on("bean:dismiss-task", (_e, id) => { (globalThis as { dismissed?: string }).dismissed = id; });
     });
-    const finished = (name: string, runStartedAt?: string) => ({
+    const finished = (name: string, runId: string) => ({
       id: `routine:${name}`, kind: "routine", name, line: "Done · 2 steps", detail: "", steps: ["a", "b"],
-      startedAt: Date.now(), state: "done", ...(runStartedAt ? { runStartedAt } : {}),
+      startedAt: Date.now(), state: "done", runId,
     });
 
-    await push([finished("nightly", "2026-01-01T14:00:00.000Z")]);
+    await push([finished("nightly", EARLIER_RUN)]);
     const bubble = page.locator('.bean-bubble[data-id="routine:nightly"]');
     await expect(bubble).toHaveAttribute("title", "Open in Dashboard");
     await expect(bubble).not.toHaveAttribute("aria-expanded", /.*/);
     const [dash] = await Promise.all([app.waitForEvent("window"), bubble.click()]);
     await dash.waitForLoadState("domcontentloaded");
     await expect.poll(() => app.evaluate(() => (globalThis as { dismissed?: string }).dismissed)).toBe("routine:nightly");
-    await expect(dash.locator(".bean-dash-title")).toContainText("nightly"); // not the newest bucket (weekly)
-    await expect(dash.locator(".bean-skills-row--selected")).toContainText("nightly");
+    await expect(dash.locator(".bean-work h1")).toHaveText("Checked");
 
-    // Dashboard already open: the push moves it; an unrecorded run lands on the latest one + a notice.
-    await push([finished("weekly")]);
-    await page.locator('.bean-bubble[data-id="routine:weekly"]').click();
-    await expect(dash.locator(".bean-dash-title")).toContainText("weekly");
-    await expect(dash.getByRole("status")).toHaveText("That run wasn't recorded — showing the latest recorded one.");
+    // Dashboard already open: the push reaches it; a run that made no work shows in Sprouts (#1797).
+    await push([finished("weekly", "11111111-2222-4333-8444-555555555555")]);
+    const [sprouts] = await Promise.all([app.waitForEvent("window"), page.locator('.bean-bubble[data-id="routine:weekly"]').click()]);
+    await expect(sprouts.locator(".bean-routines-name-text")).toHaveText("weekly");
+    await expect(sprouts.locator("details[open]").getByText("This run has no work.")).toBeVisible();
+
+    // The menu's tile says how much waits.
+    const waiting = await dash.locator(".bean-desk-nav-count").textContent();
+    await page.evaluate(() => {
+      document.getElementById("bean")!.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+      window.dispatchEvent(new MouseEvent("mouseup"));
+    });
+    await expect(page.locator('.bean-petal--menu[data-kind="dashboard"] .bean-petal-badge')).toHaveText(waiting!);
   } finally { await app.close(); await home.cleanup(); }
 });
 
