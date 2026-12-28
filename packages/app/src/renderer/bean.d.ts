@@ -217,6 +217,8 @@ declare global {
       workGet(id: string): Promise<WorkDetail>;
       workAct(id: string, action: WorkAction): Promise<WorkActResult>;
       workFile(id: string, fileId: string): Promise<WorkFileData>;
+      /** Shows Bean's copy in Finder (`has("pathOpen")` only). False = the file is gone. */
+      workFileReveal(id: string, fileId: string): Promise<boolean>;
       routinesDropHeld(name: string, slotAt: string): Promise<boolean>;
       /** `force` = past its guards, once: pass it only when `support("boardList")` is "yes". */
       routinesRunNow(name: string, force?: boolean): Promise<Admission>;
