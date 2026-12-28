@@ -50,7 +50,9 @@ describe("dispatch-store", () => {
     leg("Four", "r3");
     // Of several runs, the one that asked.
     expect(openOfDispatch(file, { runIds: ["r2", "r3"] })).toEqual({ open: { run: { runId: "r2" } }, asks: true });
-    expect(openOfDispatch(file, { runIds: ["none"] })).toBeUndefined();
+    // A quiet run whose leg was dropped still opens as a run; none at all opens nothing.
+    expect(openOfDispatch(file, { runIds: ["quiet"] })).toEqual({ open: { run: { runId: "quiet" } }, asks: false });
+    expect(openOfDispatch(file, { runIds: [] })).toBeUndefined();
     // A later run of another sprout asks on the same work: that isn't this run's question.
     const shared = bindWork(db, { title: "Shared", ref: "o/r#1" });
     settleLeg(db, openLeg(db, shared.id, { routine: "r", runId: "r4", status: "running", asks: "pass" }), "ok");

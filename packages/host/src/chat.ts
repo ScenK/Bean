@@ -638,7 +638,7 @@ export type ReconnectReply = { linked: BoundView; session?: { agent: LiveCli; se
  * dispatch is delivered, and listed with a restored thread (`sprouts`) for the cards it holds. */
 export interface SproutOutcome extends SproutWork { jobId: string; status?: DispatchStatus; text?: string }
 /** `open` = the work the run did, or the run when that is several; `asks` = one waits on something the run asked (#1795).
- * Absent = it has none, or the core is older. */
+ * Absent = no run to open, or the core is older. */
 export interface SproutWork { open?: { work: string } | { run: { runId: string } }; asks?: true }
 export type SproutEvent = SproutWork & Required<Pick<SproutOutcome, "jobId" | "status" | "text">> & { mountId: string };
 /** A run's admission, pushed the same way before its end (no `status`): a remote shell whose start

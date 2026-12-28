@@ -27,7 +27,7 @@ const RECENT_MS = 24 * 3_600_000;
 /** A run by its record's id, or as the history has it. */
 export type RunKey = { runId: string } | { routine: string; startedAt: string };
 export interface WorkListFilter {
-  /** `run` = every work the run `run` names had a leg on, whatever its state. */
+  /** `run` = every work the run `run` names had a leg on or asked something on, whatever its state. */
   section: "waiting" | "moving" | "recent" | "library" | "run";
   run?: RunKey;
   project?: string;
@@ -376,7 +376,7 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   const ofKind = kind && kindFilter(db, kind);
   const { run } = filter;
   const ofRun = section === "run" && run && "runId" in run
-    ? new Set((db.prepare("SELECT work_id FROM work_entries WHERE run_id = ? AND kind = 'leg'").all(run.runId) as { work_id: string }[]).map((r) => r.work_id)) : undefined;
+    ? new Set((db.prepare("SELECT work_id FROM work_entries WHERE run_id = ? AND kind IN ('leg', 'question')").all(run.runId) as { work_id: string }[]).map((r) => r.work_id)) : undefined;
   const matching = inProject.filter((w) => (section === "run" ? ofRun?.has(w.id) : section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
     && (since === undefined || Date.parse(w.closedAt ?? "") >= since) && (!ofKind || ofKind(w)) && (!found || found(w)));
 

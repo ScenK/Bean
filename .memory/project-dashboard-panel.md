@@ -68,7 +68,8 @@ Mapping decisions worth keeping:
   collapsed/expanded sets.
 - **Deep links (#379, #1795).** What announces a result (notification, bubble, chat run card, seed, Sprouts history) opens the
   Dashboard with a `DashboardTarget`: `{ work }`, `{ run }` or the Signals view (#1668), validated in main (`parseDashboardTarget`).
-  Prefer `{ run: { runId } }`: the legs carry that id, so it works before the record is written and after the history dropped it;
+  Prefer `{ run: { runId } }`: the legs carry that id, so it works before the record is written and after the history dropped it.
+  A run's works are those of its legs *and* its questions: one it asked on a follow-up has no leg there.
   `{ routine, startedAt }` must be the record's own start. `DashboardWindow` looks the run's works up (`workList`, section `run`):
   one opens, several are listed (`RunWorks`), none lands on the run in Runs ("This run has no work."), as does an older core that
   refuses the filter. Going anywhere else drops a lookup still under way. Main stores a target for a fresh window (pulled on
