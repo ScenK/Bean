@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import type { Routine, WorkDetail, WorkListFilter, WorkPage, WorkRow } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import { DashboardWindow } from "../src/renderer/components/dashboard/DashboardWindow.js";
-import { checksOf, foldText, headingOf, movingView, recentSince, runOf, showRows, trackedText, waitingView } from "../src/renderer/components/dashboard/desk.js";
+import { checksOf, foldText, headingOf, movingView, recentSince, runOf, showRows, trackedText, undrawn, undrawnText, waitingView } from "../src/renderer/components/dashboard/desk.js";
 
 const now = new Date(2026, 11, 27, 14, 32);
 const at = (d: number, hour: number, min = 0): string => new Date(2026, 11, d, hour, min).toISOString();
@@ -101,6 +101,15 @@ describe("showRows", () => {
     const first = showRows([], [a, b], false, new Set());
     expect(ids(showRows(first, [b, c], true, new Set(), true))).toEqual(["a gone", "b", "c"]);
   });
+  it("counts each work a hold leaves out, once", () => {
+    const rows = showRows([], [a, b], false, new Set());
+    const none = { rows: [], next: [] };
+    expect(undrawn([{ rows, next: [a, b] }, none])).toBe(0);
+    expect(undrawn([{ rows: showRows(rows, [b, c], true, new Set()), next: [b, c] }, { rows: [], next: [c] }])).toBe(1);
+    // It moved to another held section: its old row says so, its new one waits.
+    expect(undrawn([{ rows: showRows(rows, [b], true, new Set()), next: [b] }, { rows: [], next: [a] }])).toBe(1);
+    expect([1, 2].map(undrawnText)).toEqual(["1 new. It shows when you leave the list.", "2 new. They show when you leave the list."]);
+  });
   it("folds more than three reports", () => {
     const reads = [19, 20, 21, 22].map((d) => work(`r${d}`, { ask: "read", leg: { id: "l", startedAt: at(d, 8), finishedAt: at(d, 9) } }));
     expect(showRows([], [a, ...reads.slice(1)], false, new Set()).some((r) => r.folded)).toBe(false);
@@ -188,10 +197,44 @@ describe("Dashboard window", () => {
     await poll();
     expect(rows("waiting")).toEqual(["b", "c"]);
     expect(text(".bean-desk-heading")).toBe("3 things need you");
+    expect(text(".bean-desk-sub")).toBe("2 new. They show when you leave the list.");
+    expect(text("[role=status]")).toBe("");
     await click("Close without finishing: b"); // gone: nothing to act on
     expect(hits).toEqual([]);
     act(() => { section.dispatchEvent(new MouseEvent("mouseleave")); });
     expect(rows("waiting")).toEqual(["a", "c", "d"]);
+    expect(text(".bean-desk-sub")).not.toContain("new");
+  });
+
+  it("the pointer on In progress holds the empty list above it, and the line says what waits", async () => {
+    await mount();
+    expect(text(".bean-desk-sub")).toContain("Work is tracked from");
+    const section = root.querySelector("[data-section=moving]")!;
+    act(() => { section.dispatchEvent(new MouseEvent("mouseenter")); });
+    lists.waiting = [work("a", { ask: "stuck", stuck: "cancelled" })];
+    lists.recent = [work("done", { state: "closed", closeReason: "auto" })]; // below the pointer: drawn, not counted
+    await poll();
+    expect([rows("waiting"), rows("recent")]).toEqual([[], ["done"]]);
+    expect(text(".bean-desk-heading")).toBe("1 thing needs you");
+    expect(text(".bean-desk-sub")).toBe("1 new. It shows when you leave the list.");
+    fail = true;
+    await poll();
+    expect(text(".bean-desk-sub")).toMatch(/^Couldn't refresh\./);
+    await act(async () => status({ kind: "remote", state: "reconnecting", host: "devbox" }));
+    expect(text(".bean-desk-sub")).toMatch(/^Reconnecting to devbox/);
+    act(() => { section.dispatchEvent(new MouseEvent("mouseleave")); });
+    expect(rows("waiting")).toEqual(["a"]);
+  });
+
+  it("with a filter on, the line says both what is new and what waits elsewhere", async () => {
+    const stuck = { ask: "stuck", stuck: "cancelled" } as const;
+    lists.waiting = [work("x", { ...stuck, project: "Atlas" })];
+    await mount();
+    await click("Bean");
+    act(() => { root.querySelector("[data-section=waiting]")!.dispatchEvent(new MouseEvent("mouseenter")); });
+    lists.waiting = [...lists.waiting, work("a", { ...stuck, project: "Bean" })];
+    await poll();
+    expect(text(".bean-desk-sub")).toBe("1 new · 1 in other projects. Show all");
   });
 
   it("asks before a stop that ends other work too", async () => {

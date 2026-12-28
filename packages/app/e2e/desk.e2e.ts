@@ -124,7 +124,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
       return rail.bottom <= desk.getBoundingClientRect().top + 1 && desk.scrollWidth <= desk.clientWidth;
     })).toBe(true);
 
-    // A refresh under a still pointer: rows above it leave, and the same button stays under it.
+    // A refresh under a still pointer: rows above it leave, a new one waits (#1817), and the same button stays under it.
     const target = win.getByRole("button", { name: "Close without finishing: Not handed on" });
     await target.scrollIntoViewIfNeeded();
     await target.hover();
@@ -133,9 +133,16 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
       const { bean } = (window as unknown as Bean);
       for (const w of (await bean.workList({ section: "waiting" })).items) if (["Stalled", "Asked without one"].includes(w.title)) await bean.workAct(w.id, { kind: "dismiss" });
     });
+    const db = new DatabaseSync(dbFile(join(home.homeDir, ".bean")));
+    settleLeg(db, openLeg(db, bindWork(db, { title: "Came in late", project: "demo" }).id, { routine: "weekly", status: "running" }), "failed", { summary: "Late" });
+    db.close();
     await expect(waiting.filter({ hasText: "This has moved on." })).toHaveCount(2, { timeout: 15_000 });
+    const hint = win.locator(".bean-desk-sub span");
+    await expect(hint).toHaveText("1 new. It shows when you leave the list.", { timeout: 15_000 });
+    expect(await hint.evaluate((el) => el.getClientRects().length)).toBe(1); // one line at 320 px: its height is held
     expect(await target.boundingBox()).toEqual(place);
     await win.mouse.move(5, 5);
+    await expect(waiting.filter({ hasText: "Came in late" })).toHaveCount(1);
     await expect(waiting.filter({ hasText: "This has moved on." })).toHaveCount(0);
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/dashboard.html"))!.setSize(1200, 780); });
 

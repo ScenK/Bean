@@ -98,7 +98,9 @@ Mapping decisions worth keeping:
 - **Desk rows don't move under the owner.** The pointer or *keyboard* focus in a section freezes its row list and every section above it
   (`showRows`): text updates, a row that left stays with its buttons off, new ones wait
   (but the page Show more asked for), and everything held keeps its measured height (`pin`). Focus a click left behind must not freeze
-  (`:focus-visible`), or the result of the owner's own Stop never shows. The heading's count is never frozen.
+  (`:focus-visible`), or the result of the owner's own Stop never shows. The heading's count is never frozen,
+  so the line under it says how many works wait undrawn ("1 new. It shows when you leave the list.", `undrawn`, #1817); keep that text
+  to one line at 320 px, its height is held too.
 - **Work page (#1787)** (`WorkPage.tsx`, `WorkFiles.tsx`, pure `work-page.ts`, `use-work.ts`) takes the Desk's place; the window opens on the
   Desk, and a run or Signals link still lands on Runs. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
   The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.

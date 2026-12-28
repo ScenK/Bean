@@ -5,7 +5,7 @@ import { spineAt, stepAgent } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, movingView, showRows, ticketUrl, trackedText, waitingView,
+  ACTION_LABELS, clock, closedBy, doneAt, foldText, headingOf, movingView, showRows, ticketUrl, trackedText, undrawn, undrawnText, waitingView,
   type DeskAction, type ShownRow,
 } from "./desk.js";
 import type { Desk, DeskSection } from "./use-desk.js";
@@ -287,6 +287,7 @@ export function DeskView({ desk, project, showAll, from, open }: {
 
   const { text, elsewhere } = headingOf(waiting, project);
   const time = desk.data ? ` Showing ${clock(desk.data.at)}.` : "";
+  const fresh = shown && data ? undrawn(SECTIONS.map((s) => ({ rows: shown.rows[s], next: data[s].items }))) : 0;
   const reads = shown?.rows.waiting.filter((r) => r.folded) ?? [];
   const sum = (c: Counts): number => c.reduce((n, x) => n + x.count, 0);
   return (
@@ -297,7 +298,8 @@ export function DeskView({ desk, project, showAll, from, open }: {
         <p class="bean-desk-sub">
           {away ? <span>{away}{time}</span>
             : error ? <span>{desk.data ? `Couldn't refresh.${time}` : error} <button type="button" class="bean-desk-link" onClick={() => void desk.refresh()}>Retry</button></span>
-            : data && elsewhere > 0 ? <span>{elsewhere} in other projects. <button type="button" class="bean-desk-link" onClick={showAll}>Show all</button></span>
+            : data && elsewhere > 0 ? <span>{fresh > 0 ? `${fresh} new · ` : ""}{elsewhere} in other projects. <button type="button" class="bean-desk-link" onClick={showAll}>Show all</button></span>
+            : fresh > 0 ? <span>{undrawnText(fresh)}</span>
             : data && desk.firstVisit ? <span>{trackedText(data.waiting.trackedSince, now)}</span> : null}
         </p>
         {shown && data ? (
