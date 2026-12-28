@@ -18,8 +18,6 @@ function setup(extra: Record<string, unknown> = {}) {
     routinesState: async () => ({ Nightly: { history: [{ id: "r1", startedAt: iso, finishedAt: iso, status: "ok", digest: `[report](${LINK}) [web](https://example.com) [mail](mailto:a@b.c)`, steps: [] }] } }),
     listMemories: async () => [],
     memoryOwnerIds: async () => [],
-    onDashboardTarget: () => {},
-    getPendingDashboardTarget: async () => undefined,
     routinesAttempts: async () => [],
     onCoreStatus: (cb: (s: CoreStatus) => void) => { listeners.push(cb); },
     coreStatus: async () => ({ kind: "local" }),

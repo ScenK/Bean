@@ -24,8 +24,12 @@ export const WORK_ENTRIES = 200;
 export const WORK_ENTRIES_BYTES = 8 * 1024 * 1024;
 const RECENT_MS = 24 * 3_600_000;
 
+/** A run by its record's id, or as the history has it. */
+export type RunKey = { runId: string } | { routine: string; startedAt: string };
 export interface WorkListFilter {
-  section: "waiting" | "moving" | "recent" | "library";
+  /** `run` = every work the run `run` names had a leg on, whatever its state. */
+  section: "waiting" | "moving" | "recent" | "library" | "run";
+  run?: RunKey;
   project?: string;
   /** Searches titles, refs and summaries. */
   q?: string;
@@ -309,7 +313,7 @@ function compare(a: Key, b: Key): number {
  * starts where the last one ended. */
 function orderOf(db: DatabaseSync, { section, sort }: WorkListFilter): { name: string; down: boolean; key: (w: WorkView) => Key } {
   if (section === "waiting") return { name: "ask", down: false, key: (w) => [ASK_ORDER[w.ask!], w.createdAt, w.id] };
-  if (section === "moving") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
+  if (section === "moving" || section === "run") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
   if (sort !== "bytes") return { name: "closed", down: true, key: (w) => [w.closedAt ?? "", w.id] };
   const sizes = new Map((db.prepare("SELECT work_id, SUM(bytes) AS n FROM work_files GROUP BY work_id").all() as { work_id: string; n: number }[]).map((r) => [r.work_id, r.n]));
   return { name: "bytes", down: true, key: (w) => [sizes.get(w.id) ?? 0, w.closedAt ?? "", w.id] };
@@ -348,7 +352,7 @@ function kindFilter(db: DatabaseSync, kind: NonNullable<WorkListFilter["kind"]>)
   }
 }
 
-/** One page of a section. `cursor` is the previous page's `next`. */
+/** One page of a section. `cursor` is the previous page's `next`. A `run` without its `runId` finds nothing: its caller looks that up. */
 export function workList(dir: string, filter: WorkListFilter, cursor: string | undefined, facts: WorkFacts, now: Date = new Date()): WorkPage {
   const db = openDb(dbFile(dir));
   const { section, project, q, kind } = filter;
@@ -370,12 +374,15 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   if (Number.isNaN(since)) throw new Error("since must be a time");
   const found = q?.trim() ? searchWorks(db, q) : undefined;
   const ofKind = kind && kindFilter(db, kind);
-  const matching = inProject.filter((w) => (section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
+  const { run } = filter;
+  const ofRun = section === "run" && run && "runId" in run
+    ? new Set((db.prepare("SELECT work_id FROM work_entries WHERE run_id = ? AND kind = 'leg'").all(run.runId) as { work_id: string }[]).map((r) => r.work_id)) : undefined;
+  const matching = inProject.filter((w) => (section === "run" ? ofRun?.has(w.id) : section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
     && (since === undefined || Date.parse(w.closedAt ?? "") >= since) && (!ofKind || ofKind(w)) && (!found || found(w)));
 
   const noEnding = section === "recent" || section === "library" ? undeclaredWorks(db) : new Map<string, string>();
   const undeclared = matching.flatMap((w) => noEnding.get(w.id) ?? []);
-  const listed = matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
+  const listed = section === "run" ? matching : matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
 
   const order = orderOf(db, filter);
   const sign = order.down ? -1 : 1;

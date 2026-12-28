@@ -12,7 +12,7 @@ import {
 export const CLIP = join(dirname(fileURLToPath(import.meta.url)), "clip.mp4");
 
 /** The earlier of nightly's two runs on Jan 2: what the work "Checked" is about. */
-const EARLIER_RUN = "22222222-2222-4333-8444-555555555555";
+export const EARLIER_RUN = "22222222-2222-4333-8444-555555555555";
 
 export interface BeanHome {
   homeDir: string;

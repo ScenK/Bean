@@ -176,7 +176,7 @@ describe("DashboardPanel full output", () => {
     let fail = true;
     stub({
       ...local, routinesList: [{ name: "Nightly", enabled: false, steps: [] }], routinesState: { Nightly: { history: [record] } },
-      listMemories: [], memoryOwnerIds: [], getPendingDashboardTarget: undefined,
+      listMemories: [], memoryOwnerIds: [],
       routinesAttempts: async () => { if (fail) throw ipcError("database is locked"); return [attempt]; },
     });
     const root = await mount(h(DashboardPanel, {}));

@@ -4,6 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { Routine, WorkDetail, WorkListFilter, WorkPage, WorkRow } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
+import type { DashboardTarget } from "../src/channels.js";
 import { DashboardWindow } from "../src/renderer/components/dashboard/DashboardWindow.js";
 import { checksOf, closedBy, foldText, headingOf, idleText, movingView, recentSince, runOf, showRows, trackedText, undrawn, undrawnText, waitingView } from "../src/renderer/components/dashboard/desk.js";
 
@@ -151,6 +152,7 @@ describe("Dashboard window", () => {
   let history: RoutineStateView["history"] = [];
   let handshake: object;
   let status: (s: unknown) => void = () => {};
+  let push: (t: DashboardTarget) => void = () => {};
   let root: HTMLElement;
   const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
   const poll = async (): Promise<void> => { await act(async () => { vi.advanceTimersByTime(5000); }); await flush(); };
@@ -164,7 +166,7 @@ describe("Dashboard window", () => {
     (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe(): void {} disconnect(): void {} };
     localStorage.clear();
     hits.length = 0; history = []; handshake = { capabilities: [], ops: ["workList"], workRows: true }; extra = {}; fail = false; answer = { ok: true }; details = {};
-    lists = { waiting: [], moving: [], recent: [] } as unknown as typeof lists;
+    lists = { waiting: [], moving: [], recent: [], run: [] } as unknown as typeof lists;
     const fixed: Record<string, unknown> = {
       getTheme: "hearth", coreStatus: { kind: "local" }, routinesList: [sprout("Dev")],
       listProjects: [{ name: "Bean", path: "/b" }, { name: "Atlas", path: "/a" }], listMemories: [], memoryOwnerIds: [], boardList: { section: "signals", items: [] },
@@ -172,6 +174,7 @@ describe("Dashboard window", () => {
     (window as unknown as { bean: unknown }).bean = new Proxy({}, {
       get: (_t, key: string) => {
         if (key === "workList") return async (f: WorkListFilter): Promise<WorkPage> => {
+          if (f.section === "run") hits.push(["run", f.run]);
           if (fail) throw new Error("disk is busy");
           const all = lists.waiting;
           const items = (lists[f.section as keyof typeof lists] ?? []).filter((w) => f.project === undefined || w.project === f.project);
@@ -183,6 +186,7 @@ describe("Dashboard window", () => {
         if (key === "handshake") return async () => handshake;
         if (key === "routinesState") return async () => ({ Dev: state({ history }) });
         if (key === "onCoreStatus") return (fn: (s: unknown) => void) => { status = fn; };
+        if (key === "onDashboardTarget") return (fn: typeof push) => { push = fn; };
         if (key.startsWith("on")) return () => () => {};
         return async () => fixed[key];
       },
@@ -326,6 +330,53 @@ describe("Dashboard window", () => {
     await click("Open the run");
     await poll(); await poll(); await poll();
     expect(text(".bean-desk-runs")).toContain("That run isn't in the history anymore.");
+  });
+
+  it("a link opens the work of its run, a list when it did several, else the run (#1795)", async () => {
+    const accepted = work("done", { state: "closed", closeReason: "accepted", closedAt: at(27, 13) });
+    const page = (w: WorkRow): WorkDetail => ({ work: w, entries: [], older: 0, children: [], files: [] });
+    details = { done: page(accepted), w1: page(work("w1", { ask: "read" })) };
+    history = [run({ id: "quiet-run", digest: "NOTHING NEW" })];
+    await mount();
+    const go = async (t: DashboardTarget): Promise<void> => { await act(async () => push(t)); await flush(); };
+    // Accepted since the notification was shown.
+    lists.run = [accepted];
+    await go({ run: { runId: "r1" } });
+    expect(hits).toEqual([["run", { runId: "r1" }]]);
+    expect([text("h1"), text(".bean-desk-word")]).toEqual(["done", "You accepted it"]);
+
+    lists.run = [1, 2, 3, 4, 5].map((n) => work(`w${n}`, { ask: "read" }));
+    await go({ run: { runId: "r5" } });
+    expect(text("h1")).toBe("This run worked on 5 things");
+    expect(document.activeElement?.tagName).toBe("H1");
+    await click("w1");
+    expect(text("h1")).toBe("w1");
+    await click("Back");
+    expect(text("h1")).toBe("This run worked on 5 things");
+    await go({ work: "done" });
+    expect(text("h1")).toBe("done");
+
+    lists.run = [];
+    await go({ run: { runId: "quiet-run" } });
+    expect(find("Runs").getAttribute("aria-current")).toBe("page");
+    expect(text(".bean-desk-runs")).toContain("This run has no work.");
+    expect(text(".bean-desk-runs")).toContain("NOTHING NEW");
+
+    // An older core refuses the lookup: the run itself, without a claim about its work.
+    await click("Desk");
+    fail = true;
+    await go({ run: { routine: "Dev", startedAt: history[0]!.startedAt } });
+    expect(text(".bean-desk-runs")).toContain("NOTHING NEW");
+    expect(text(".bean-desk-runs")).not.toContain("has no work");
+  });
+
+  it("a slow lookup doesn't pull the owner back from where they went", async () => {
+    await mount();
+    lists.run = [work("late")];
+    act(() => { push({ run: { runId: "r1" } }); });
+    act(() => { find("Library").click(); });
+    await flush();
+    expect(text("h1")).toBe("Library");
   });
 
   it("a core whose rows don't name their run gets no Desk", async () => {

@@ -25,19 +25,19 @@ export interface HistoryTabProps {
 }
 
 // The History tab (D6): every run the core keeps for this sprout, newest first, the newest open.
-// The whole timeline with step output lives in the Dashboard; each run's time opens it there.
+// Each run's time opens what it worked on in the Dashboard.
 export function HistoryTab(props: HistoryTabProps) {
   const { selected, selectedState } = props;
   if (!selected) return null;
   const history = selectedState?.history ?? [];
-  const openDashboard = (startedAt?: string): void =>
-    void window.bean.openComponent("dashboard", { routine: selected, ...(startedAt ? { startedAt } : {}) });
+  const openRun = ({ id, startedAt }: RoutineStateView["history"][number]): void =>
+    void window.bean.openComponent("dashboard", { run: id ? { runId: id } : { routine: selected, startedAt } });
   return (
     <section class="bean-routines-recipe-section bean-routines-history">
       <div class="bean-routines-section-head">
         <div class="bean-field-label">RUNS</div>
         <span class="bean-skills-spacer" />
-        {history.length > 0 ? <button type="button" class="bean-routines-step-editlink" onClick={() => openDashboard()}>Open in Dashboard ↗</button> : null}
+        {history.length > 0 ? <button type="button" class="bean-routines-step-editlink" onClick={() => openRun(history[0]!)}>Open in Dashboard ↗</button> : null}
       </div>
       {history.length === 0 ? (
         <div class="bean-routines-queue-empty">No runs yet. Its first run will show here with its digest.</div>
@@ -52,8 +52,8 @@ export function HistoryTab(props: HistoryTabProps) {
                   <span class="bean-routines-history-dot" />
                   <span class="bean-routines-history-status">{STATUS_WORD[h.status] ?? h.status}</span>
                   {h.startedAt ? (
-                    <button type="button" class="bean-routines-history-time" title="Open this run in the Dashboard"
-                      onClick={(e) => { e.preventDefault(); openDashboard(h.startedAt); }}>{new Date(h.finishedAt).toLocaleString()}</button>
+                    <button type="button" class="bean-routines-history-time" title="Open what this run did"
+                      onClick={(e) => { e.preventDefault(); openRun(h); }}>{new Date(h.finishedAt).toLocaleString()}</button>
                   ) : <span class="bean-routines-history-time">{new Date(h.finishedAt).toLocaleString()}</span>}
                   {took ? <span class="bean-routines-section-note">{took}</span> : null}
                 </summary>

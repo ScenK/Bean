@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  addTodo, claimTodo, closeDispatch, deliverDispatches, dispatchNotice, enqueueDispatchNotice, getDispatch, interruptOpenDispatches,
-  markDispatchDelivered, openDispatch, recoverInterruptedTodos, threadDispatches, todoDispatchOrigins, undeliveredDispatches, updateTodoStatus, withDispatch,
+  addTodo, addVerdict, bindWork, claimTodo, closeDispatch, deliverDispatches, dispatchNotice, enqueueDispatchNotice, getDispatch, interruptOpenDispatches,
+  markDispatchDelivered, openDispatch, openLeg, openOfDispatch, settleLeg, recoverInterruptedTodos, threadDispatches, todoDispatchOrigins, undeliveredDispatches, updateTodoStatus, withDispatch,
   type Dispatch, type TriggerOutcome,
 } from "../src/index.js";
 import { closeDb, openDb } from "../src/db.js";
@@ -34,6 +34,35 @@ const restart = async (deliver: (d: Dispatch) => Promise<boolean>): Promise<void
 };
 
 describe("dispatch-store", () => {
+  it("a run's card opens its one work, or the run when it did several, and says when that asks (#1795)", async () => {
+    const db = openDb(file);
+    const leg = (title: string, runId: string, asks?: "accept") => {
+      const work = bindWork(db, { title }).id;
+      const id = openLeg(db, work, { routine: "r", runId, status: "running", ...(asks ? { asks } : {}) });
+      settleLeg(db, id, "ok");
+      return { work, id };
+    };
+    const one = leg("One", "r1", "accept");
+    expect(openOfDispatch(file, { runIds: ["r1"] })).toEqual({ open: { work: one.work }, asks: true });
+    addVerdict(db, one.work, { action: "accepted", answers: one.id });
+    expect(openOfDispatch(file, { runIds: ["r1"] })).toEqual({ open: { work: one.work }, asks: false });
+    leg("Two", "r2", "accept"); leg("Three", "r2");
+    leg("Four", "r3");
+    // Of several runs, the one that asked.
+    expect(openOfDispatch(file, { runIds: ["r2", "r3"] })).toEqual({ open: { run: { runId: "r2" } }, asks: true });
+    expect(openOfDispatch(file, { runIds: ["none"] })).toBeUndefined();
+    // A later run of another sprout asks on the same work: that isn't this run's question.
+    const shared = bindWork(db, { title: "Shared", ref: "o/r#1" });
+    settleLeg(db, openLeg(db, shared.id, { routine: "r", runId: "r4", status: "running", asks: "pass" }), "ok");
+    settleLeg(db, openLeg(db, shared.id, { routine: "q", runId: "r5", status: "running", asks: "accept" }), "ok");
+    expect(openOfDispatch(file, { runIds: ["r4"] })).toEqual({ open: { work: shared.id }, asks: false });
+    // A task's card is about that task, not the others its run took.
+    const todo = await addTodo(file, "r", "Fix it");
+    await claimTodo(file, "r");
+    await updateTodoStatus(file, todo.id, "done", "ok", undefined, { runId: "r2" });
+    expect(openOfDispatch(file, { todoId: todo.id, runIds: [] })?.open).toHaveProperty("work");
+  });
+
   it("a restart between admission and the run's end gives one interrupted notice at the origin", async () => {
     const id = openDispatch(file, { surface: "teams", conversation: "c1", actor: "u1", routine: "digest" });
     const s = sink();

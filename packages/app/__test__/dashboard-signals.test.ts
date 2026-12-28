@@ -4,7 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { GroupHold, HandoffEvent, OwnerSignalMutation, Routine, SignalEntry, SignalRejection } from "@bean/core";
 import type { BoardQuery, BoardSetResult, RoutineStateView } from "@bean/host";
-import type { CoreStatus, DashboardTarget } from "../src/channels.js";
+import type { CoreStatus } from "../src/channels.js";
 import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
 import {
   allowTarget, blockedCauses, connectionLines, handoffStatusText, heldSlotText, impactText, isQuietHandoff, ownerChange, rejectionText, signalsBadge,
@@ -74,7 +74,6 @@ describe("signals.ts", () => {
 
 const settle = (ms = 0): Promise<void> => act(async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, ms / 4)); }) as Promise<void>;
 let pushStatus: ((s: CoreStatus) => void) | undefined;
-let pushTarget: ((t: DashboardTarget) => void) | undefined;
 let board: { signals: SignalEntry[]; events: HandoffEvent[]; rejections: SignalRejection[]; groups: GroupHold[]; fail: boolean };
 let answer: (m: OwnerSignalMutation) => BoardSetResult;
 let bean: Record<string, ReturnType<typeof vi.fn>>;
@@ -85,7 +84,7 @@ const run = { id: "rec-1", startedAt: ago(60), finishedAt: ago(59), status: "ok"
 const mount = async (routines: Routine[], states: Record<string, RoutineStateView>): Promise<HTMLElement> => {
   bean = {
     routinesList: vi.fn(async () => routines), routinesState: vi.fn(async () => states), listMemories: vi.fn(async () => []), memoryOwnerIds: vi.fn(async () => []),
-    onDashboardTarget: vi.fn((fn: typeof pushTarget) => { pushTarget = fn; }), getPendingDashboardTarget: vi.fn(async () => undefined), routinesAttempts: vi.fn(async () => []),
+    routinesAttempts: vi.fn(async () => []),
     onCoreStatus: vi.fn((fn: typeof pushStatus) => { pushStatus = fn; }), coreStatus: vi.fn(async () => ({ kind: "local" })),
     handshake: vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] })),
     boardList: vi.fn(async ({ section }: BoardQuery) => { if (board.fail) throw new Error("database is locked"); return { section, items: board[section] }; }),
@@ -220,10 +219,10 @@ describe("Signals in the Dashboard", () => {
 
   test("a deep link highlights its signal; one that was never set opens ready to set", async () => {
     const root = await mount([deploy, report], { deploy: state(), report: state() });
-    await act(async () => { pushTarget!({ view: "signals", signal: "ci" }); });
+    await act(async () => { render(h(DashboardPanel, { open: { view: "signals", signal: "ci" } }), root); });
     await settle();
     expect(root.querySelector("[data-signal=ci]")!.classList).toContain("bean-dash-signal--lit");
-    await act(async () => { pushTarget!({ view: "signals", signal: "disk" }); });
+    await act(async () => { render(h(DashboardPanel, { open: { view: "signals", signal: "disk" } }), root); });
     await settle();
     await type(root, "ok");
     await press(root, "Save");

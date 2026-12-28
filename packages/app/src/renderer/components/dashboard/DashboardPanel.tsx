@@ -7,12 +7,12 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import {
-  attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, isCutOff, pathName, reviewRuns, sessionSummary,
+  attemptSessions, attentionOf, executedPath, flattenRuns, groupRuns, isCutOff, pathName, reviewRuns, sessionSummary,
   splitSteps, stepLabel, stepPassed, stepText, unreadRuns,
   type DashRun, type DashStep, type RunBucket, stepAttempt,
 } from "./runs.js";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
-import type { DashboardRunTarget, DashboardTarget } from "../../../channels.js";
+import type { DashboardRunTarget, SignalsTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
 import { nextRunShort, pausedText, scheduleZone, type ScheduleZone } from "../routines/core-zone.js";
 import { isOrphan, plainProblem, standingLine } from "../routines/coordination-text.js";
@@ -119,8 +119,10 @@ const QUEUED = "Queued again — it runs on the sprout's next pass.";
 // The Signals pane's rail key; a run's starts with its date.
 const SIGNALS_KEY = "!signals";
 
-/** `open` = a run the Desk opens here (a new object each time); `onTarget` = a run or signals link arrived. */
-export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget | undefined; onTarget?: () => void }) {
+/** What the window opens here, a new object each time. `noWork` = the run was looked up and has none. */
+export type RunsTarget = { run: DashboardRunTarget; noWork?: true } | SignalsTarget;
+
+export function DashboardPanel({ open }: { open?: RunsTarget | undefined }) {
   const beanName = usePersonaName();
   const caps = useCapabilities();
   const zone = scheduleZone(caps);
@@ -167,10 +169,9 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
   // The run whose report had a local link clicked while its file is on another machine.
   const [elsewhere, setElsewhere] = useState("");
   const [loaded, setLoaded] = useState(false);
-  // A run Bean was asked to open (notification / avatar bubble click), held until it shows up in
-  // the history: the bubble finishes before the scheduler writes the record, so a fast click can
-  // arrive first. Its notice is separate from `notice`, which every selection change clears.
-  const [pending, setPending] = useState<DashboardRunTarget | undefined>(undefined);
+  // A run Bean was asked to open, held until it shows up in the history: a bubble finishes before
+  // the scheduler writes the record, so a fast click can arrive first. Its notice is separate from `notice`, which every selection change clears.
+  const [pending, setPending] = useState<Exclude<RunsTarget, SignalsTarget> | undefined>(undefined);
   const misses = useRef(0);
   const [deepNotice, setDeepNotice] = useState("");
   // The run a target landed on: its digest is the open one, and it is scrolled to.
@@ -218,12 +219,11 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
     await mem;
     await readBoardUsed();
   };
-  // The poll and the target listener are set up once: they call the latest refresh (its op support).
+  // The poll is set up once: it calls the latest refresh (its op support).
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
 
-  const openTarget = (target: DashboardTarget): void => {
-    onTarget?.();
+  const openTarget = (target: RunsTarget): void => {
     misses.current = 0;
     setDeepNotice("");
     if ("view" in target) {
@@ -238,10 +238,6 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
 
   useEffect(() => { void refresh(); }, []);
   useEffect(() => { void readBoardUsed(); }, [board, groupsOn]);
-  useEffect(() => {
-    window.bean.onDashboardTarget(openTarget);
-    void window.bean.getPendingDashboardTarget().then((t) => { if (t) openTarget(t); }, () => {});
-  }, []);
   useEffect(() => { if (open) openTarget(open); }, [open]);
   // Back from a reconnect: read again, and let a failed output read try again.
   useOnAttached(() => { setAttemptErrors({}); void refresh(); });
@@ -275,24 +271,20 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
   }, [buckets, remembered, selectedKey, pending, loaded, loadError]);
   useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setRefused(undefined); setQueued([]); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); setElsewhere(""); }, [selectedKey]);
 
-  // Landing: the target's day for that routine, on the run itself. A link may carry another clock's start
-  // (a bubble's), so it falls back to the day's newest; the Desk names a record, so nothing else will do.
-  // No startedAt means the run itself wasn't recorded — show the routine's latest.
+  // Landing: the target's day for that routine, on the run itself. A link names one record, so nothing else will do.
   useEffect(() => {
     if (!pending || !loaded) return;
-    const key = pending.startedAt
-      ? bucketKeyFor(pending.routine, pending.startedAt)
-      : buckets.find((b) => b.routine === pending.routine)?.key;
-    const hit = buckets.find((b) => b.key === key);
-    const run = hit?.runs.find((r) => r.startedAt === pending.startedAt);
-    if (hit && (run || pending !== open)) {
+    const want = pending.run;
+    const run = runs.find((r) => ("runId" in want ? r.recordId === want.runId : r.routine === want.routine && r.startedAt === want.startedAt));
+    const hit = run && buckets.find((b) => b.runs.some((r) => r.id === run.id));
+    if (hit) {
       setPending(undefined);
-      setLanded(run && { id: run.id });
+      setLanded({ id: run.id });
       setSelectedKey(hit.key);
       setFlippedDigests([]); // the same bucket again: still land with its digest open
       const i = days.findIndex((d) => d.date === hit.date);
       if (i >= 0 && dayOpenByDefault(i) === flipped.includes(hit.date)) toggleDay(hit.date); // folded: unfold
-      if (!pending.startedAt) setDeepNotice("That run wasn't recorded — showing the latest recorded one.");
+      if (pending.noWork) setDeepNotice("This run has no work.");
       return;
     }
     // Each refresh is a look: the immediate one plus a couple of polls covers the record landing.
@@ -923,7 +915,7 @@ export function DashboardPanel({ open, onTarget }: { open?: DashboardRunTarget |
         {signalsOpen ? (
           <SignalsView
             routines={routines} states={states} zone={zone} away={away} focus={signalFocus} onFocused={() => setSignalFocus(undefined)}
-            refresh={refresh} openRun={openTarget}
+            refresh={refresh} openRun={(run) => openTarget({ run })}
           />
         ) : rememberedDay ? rememberedView(rememberedDay) : !bucket ? (
           <PanelEmptyState message={`Pick a day to read what ${beanName} did while you were away.`} />

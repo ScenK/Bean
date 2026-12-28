@@ -1,3 +1,5 @@
+import type { RunKey } from "@bean/core";
+
 export type Theme = "hearth" | "graphite";
 
 /** Open chat from anywhere (#1733): the saved combination (an Electron accelerator; null = Off) and
@@ -47,11 +49,11 @@ export interface CoreListing {
   canUseLocal: boolean;
 }
 export type AvatarMode = "normal" | "hover" | "menu" | "drag";
-/** A run to open in the Dashboard: routine + its run record's `startedAt` (absent = the routine's
- * latest recorded run — the run itself wasn't recorded). */
-export interface DashboardRunTarget { routine: string; startedAt?: string }
-/** What to open in the Dashboard: a run, or its Signals (#1668), on one signal's key if named. */
-export type DashboardTarget = DashboardRunTarget | { view: "signals"; signal?: string };
+/** A run by its record's id, else by its sprout and the record's `startedAt`. */
+export type DashboardRunTarget = RunKey;
+export type SignalsTarget = { view: "signals"; signal?: string };
+/** What to open in the Dashboard: a work, what a run worked on (#1795), or its Signals (#1668), on one signal's key if named. */
+export type DashboardTarget = { work: string } | { run: DashboardRunTarget } | SignalsTarget;
 /** A sprout to open in the Sprouts panel (#1668). `prefillWrite` = a refused signal write to offer as
  * a new declared one, in the draft only. */
 export interface SproutsTarget {

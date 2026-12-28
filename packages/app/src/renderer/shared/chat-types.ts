@@ -1,4 +1,5 @@
 import type { PlanStateEvent } from "@bean/host";
+import type { DashboardTarget } from "../../channels.js";
 import { isTextDocument, MAX_TEXT_DOCUMENT_BYTES } from "@bean/core/text-document";
 import type { CliName, InteractivePlan, ReactionEmoji, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, CoordinationCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
 
@@ -169,12 +170,13 @@ export type ChatItem =
   // (#923) keep the dispatch's `jobId` (through saves): "running" = only this task is running,
   // "queued" = waiting in line; either settles ("done", `result`) when its result is pushed here.
   // "sending" = a tap in flight.
-  | { kind: "todo"; id: string; todo: ProposedTodo; state: "pending" | "sending" | "queued" | "running" | "done" | "dismissed" | "expired"; jobId?: string; result?: string }
+  | { kind: "todo"; id: string; todo: ProposedTodo; state: "pending" | "sending" | "queued" | "running" | "done" | "dismissed" | "expired"; jobId?: string; result?: string; open?: DashboardTarget }
   // "Run the X sprout": the run-vs-check action is frozen in `plan` (main decided it); a tap
   // triggers exactly that. `result` = the outcome line once the tap settles. `jobId` = an admitted
   // run's dispatch (#921): kept through saves, so a restored card still learns how it ended.
+  // `open` = what a settled run or task did, in the Dashboard (#1795).
   // `failed`: a check that errored or never answered (its history record says failed, not checked).
-  | { kind: "sprout"; id: string; plan: SproutRunPlan; state: "pending" | "sending" | "scheduled" | "running" | "done" | "dismissed" | "expired"; result?: string; jobId?: string; failed?: boolean }
+  | { kind: "sprout"; id: string; plan: SproutRunPlan; state: "pending" | "sending" | "scheduled" | "running" | "done" | "dismissed" | "expired"; result?: string; jobId?: string; failed?: boolean; open?: DashboardTarget }
   // A propose_send card: main holds the body and rows (`card.id`); Send hands back the picked option.
   | { kind: "send"; id: string; card: SendCard; state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired" }
   // A propose_routine card (#982): main holds the draft (`card.id`); Save / Open in editor hand back the id.

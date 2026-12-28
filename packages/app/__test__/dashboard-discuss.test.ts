@@ -24,8 +24,6 @@ test("Discuss is on every run with a report, open or folded, and hands the exact
     routinesState: async () => ({ Nightly: { history: [run(0, "ok", ""), run(1, "failed", "it broke"), run(2, "needs-attention", "stopped"), run(3, "ok", DIGEST)] } }),
     listMemories: async () => [],
     memoryOwnerIds: async () => [],
-    onDashboardTarget: () => {},
-    getPendingDashboardTarget: async () => undefined,
     routinesAttempts: async () => [],
     onCoreStatus: () => {},
     coreStatus: async () => ({ kind: "local" }),

@@ -72,13 +72,14 @@ describe("History tab", () => {
     expect(root.textContent).not.toContain("older run");
   });
 
-  it("Open in Dashboard ↗ and a run's time open the Dashboard on the sprout (and that run)", async () => {
+  it("Open in Dashboard ↗ opens the newest run's work and a run's time its own; one without an id goes by its start", async () => {
     routines = [sprout()];
-    states = { nightly: { history: [run(18, "ok")], running: false, runningCount: 0 } };
+    states = { nightly: { history: [run(18, "ok"), { ...run(17, "ok"), id: undefined } as never], running: false, runningCount: 0 } };
     const root = await mount("History");
     act(() => button(root, "Open in Dashboard ↗")!.click());
-    act(() => root.querySelector<HTMLButtonElement>("button.bean-routines-history-time")!.click());
-    expect(opened).toEqual([["dashboard", { routine: "nightly" }], ["dashboard", { routine: "nightly", startedAt: "2026-12-18T09:00:00.000Z" }]]);
+    for (const time of root.querySelectorAll<HTMLButtonElement>("button.bean-routines-history-time")) act(() => time.click());
+    const newest = ["dashboard", { run: { runId: "run-18" } }];
+    expect(opened).toEqual([newest, newest, ["dashboard", { run: { routine: "nightly", startedAt: "2026-12-17T09:00:00.000Z" } }]]);
   });
 
   it("says so when there are no runs yet", async () => {

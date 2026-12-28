@@ -88,7 +88,7 @@ describe("createRoutineHost", () => {
     expect(h.status).toEqual([
       { type: "start", id: "routine:r", runId: expect.any(String), name: "r", routine: "r", detail: "", steps: ["check the build please"], startedAt: expect.any(Number) },
       { type: "step", id: "routine:r", step: 0, line: "check the build please" },
-      { type: "finish", id: "routine:r", state: "done", line: "Done · 1 step", startedAt: res.record.startedAt },
+      { type: "finish", id: "routine:r", state: "done", line: "Done · 1 step" },
     ]);
     expect(listStepAttempts(dbFile(dir), res.record.id!)).toMatchObject([{ sessionId: "11111111-2222-3333-4444-555555555555" }]);
   });
@@ -99,7 +99,7 @@ describe("createRoutineHost", () => {
     });
     const res = await h.runOneRoutine(routine([{ kind: "delegate", project: "/work/proj", instruction: "x" }]));
     expect(res.record.status).toBe("failed");
-    expect(h.status.at(-1)).toEqual({ type: "finish", id: "routine:r", state: "failed", line: "Finished with a failed step", startedAt: res.record.startedAt });
+    expect(h.status.at(-1)).toEqual({ type: "finish", id: "routine:r", state: "failed", line: "Finished with a failed step" });
   });
 
   // The Dashboard keys a run by its record's startedAt; with no record there's nothing to name.
@@ -152,13 +152,13 @@ describe("createRoutineHost", () => {
     const notify = vi.fn(async () => {});
     const h = host({ notify });
     const r = routine([], { sinks: { note: true, notify: true, chatops: [{ transport: "discord", channel: "c1" }] } });
-    await h.deliverDigest(r, { digest: "hello", results: [], record: { startedAt: "2026-10-23T06:00:00.000Z" } as never });
+    await h.deliverDigest(r, { digest: "hello", results: [], record: { id: "run-1", startedAt: "2026-10-23T06:00:00.000Z" } as never });
     const notes = await loadNotes(dbFile(dir));
     expect(notes.map((n) => [n.slug, n.title, n.body])).toEqual([["routine-r", "sprout: r", "hello"]]);
     const out = await claimOutbox(outboxDir(dir), "discord");
     expect(out).toEqual([expect.objectContaining({ id: "id-1", transport: "discord", channel: "c1", title: "Sprout: r", sprout: "r", body: "hello", context: true })]);
     expect(notify).toHaveBeenCalledWith({
-      title: "Sprout: r", body: "hello", target: { routine: "r", startedAt: "2026-10-23T06:00:00.000Z" },
+      title: "Sprout: r", body: "hello", target: { runId: "run-1" },
     });
   });
 

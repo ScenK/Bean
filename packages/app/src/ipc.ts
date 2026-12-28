@@ -36,19 +36,22 @@ export function buildDroppedUrlStore(): { set: (drop: ChatDrop) => void; get: ()
 }
 
 // A Dashboard target crosses from a renderer (bubble click) or a notification's `meta` — both
-// untrusted shapes. Keep only a non-empty routine name and, if present, an ISO `startedAt` — or the
+// untrusted shapes. Keep only a work's id, a run (its id, or a routine name and an ISO `startedAt`), or the
 // Signals view and a signal key; a present-but-invalid part rejects the whole target rather than being coerced.
 export function parseDashboardTarget(v: unknown): DashboardTarget | undefined {
   if (typeof v !== "object" || v === null) return undefined;
-  const { routine, startedAt, view, signal } = v as Record<string, unknown>;
+  const { work, run, view, signal } = v as Record<string, unknown>;
   if (view === "signals") {
     if (signal === undefined) return { view };
     return typeof signal === "string" && SIGNAL_KEY_RE.test(signal) ? { view, signal } : undefined;
   }
+  if (work !== undefined) return typeof work === "string" && work ? { work } : undefined;
+  if (typeof run !== "object" || run === null) return undefined;
+  const { runId, routine, startedAt } = run as Record<string, unknown>;
+  if (runId !== undefined) return typeof runId === "string" && runId ? { run: { runId } } : undefined;
   if (typeof routine !== "string" || !routine) return undefined;
-  if (startedAt === undefined) return { routine };
   const iso = typeof startedAt === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(startedAt) && !Number.isNaN(Date.parse(startedAt));
-  return iso ? { routine, startedAt } : undefined;
+  return iso ? { run: { routine, startedAt } } : undefined;
 }
 
 const SPROUT_TABS = ["recipe", "queue", "history", "settings"] as const;
@@ -101,8 +104,8 @@ const isDroppedImage = (v: unknown): v is DroppedImage => {
     && (data === undefined || (typeof data === "string" && data.length === Math.ceil(size / 3) * 4));
 };
 
-/** `openComponent`'s second argument, by kind: a dropped URL, images or a skill only for chat, a run
- * or signal target only for the dashboard, a sprout one only for Sprouts; anything else is dropped. */
+/** `openComponent`'s second argument, by kind: a dropped URL, images or a skill only for chat, a work,
+ * run or signal target only for the dashboard, a sprout one only for Sprouts; anything else is dropped. */
 export function openComponentPayload(kind: ComponentKind, payload: unknown): ComponentPayload | undefined {
   if (kind === "chat") {
     if (typeof payload === "string") return payload;
@@ -119,8 +122,8 @@ export function openComponentPayload(kind: ComponentKind, payload: unknown): Com
   return undefined;
 }
 
-/** Where a desktop notification's click lands, from its `meta`: a routine digest opens its run in
- * the Dashboard (or Home, when it also posted there — #961), a watch alarm the Routines panel,
+/** Where a desktop notification's click lands, from its `meta`: a routine digest opens what its run
+ * worked on in the Dashboard (or Home, when it also posted there — #961), a watch alarm the Routines panel,
  * a reminder (#1344) Home too, anything else Chat. */
 export function notificationOpens(meta: Record<string, unknown> | undefined): { kind: ComponentKind; target?: DashboardTarget; home?: true } {
   if (meta?.open === "routines") return { kind: "routines" };

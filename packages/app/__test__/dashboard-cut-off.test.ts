@@ -19,8 +19,6 @@ const open = async (history: RunRecord[]): Promise<void> => {
     routinesState: async () => ({ Nightly: { history } }),
     listMemories: async () => [],
     memoryOwnerIds: async () => [],
-    onDashboardTarget: () => {},
-    getPendingDashboardTarget: async () => undefined,
     routinesAttempts: async () => [],
     onCoreStatus: () => {},
     coreStatus: async () => ({ kind: "local" }),

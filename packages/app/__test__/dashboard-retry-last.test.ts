@@ -27,8 +27,6 @@ const mount = async (state: Partial<RoutineStateView>, retry = vi.fn()): Promise
     routinesState: async () => ({ Nightly: { history: [], ...state } }),
     listMemories: async () => [],
     memoryOwnerIds: async () => [],
-    onDashboardTarget: () => {},
-    getPendingDashboardTarget: async () => undefined,
     routinesAttempts: async () => [],
     routinesRunNow: runNow,
     routinesRetryLast: retry,

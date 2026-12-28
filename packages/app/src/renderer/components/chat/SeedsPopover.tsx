@@ -137,8 +137,10 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
     new Date(s.suppressedUntil!).toLocaleDateString("en-US", { timeZone: scheduleZone(caps).timeZone, weekday: "short", month: "short", day: "numeric" });
   const source = (s: MindItem) => (s.sourceSprout ? (
     <button
-      type="button" class="bean-seed-source" title="Open the run in the Dashboard"
-      onClick={() => void window.bean.openComponent("dashboard", { routine: s.sourceSprout!, ...(s.sourceStartedAt ? { startedAt: s.sourceStartedAt } : {}) })}
+      type="button" class="bean-seed-source" title="Open what this run did"
+      onClick={() => void (s.sourceStartedAt
+        ? window.bean.openComponent("dashboard", { run: { routine: s.sourceSprout!, startedAt: s.sourceStartedAt } })
+        : window.bean.openComponent("routines", { routine: s.sourceSprout!, tab: "history" }))}
     >🌱 {s.sourceSprout}</button>
   ) : null);
 

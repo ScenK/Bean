@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, reviewRuns, sessionSummary, splitSteps, stepAttempt, stepFullOutput, stepLabel, stepText, unreadRuns } from "../src/renderer/components/dashboard/runs.js";
+import { attemptSessions, attentionOf, executedPath, flattenRuns, groupRuns, reviewRuns, sessionSummary, splitSteps, stepAttempt, stepFullOutput, stepLabel, stepText, unreadRuns } from "../src/renderer/components/dashboard/runs.js";
 import type { DashRun } from "../src/renderer/components/dashboard/runs.js";
 import type { RoutineStep, RunRecord } from "@bean/core";
 import { stepFlow } from "@bean/core/routine-graph";
@@ -214,16 +214,10 @@ describe("gated runs", () => {
     expect(splitSteps(cut).needs).toEqual([]);
   });
 
-  // Local days, like groupRuns: a run a minute either side of local midnight lands in two buckets,
-  // and the key names the same bucket groupRuns put it in.
-  test("bucketKeyFor names the local-day bucket a run lands in", () => {
-    const late = new Date(2026, 8, 21, 23, 59).toISOString();
-    const early = new Date(2026, 8, 22, 0, 1).toISOString();
-    expect(bucketKeyFor("r", late)).toBe("2026-09-21|r");
-    expect(bucketKeyFor("r", early)).toBe("2026-09-22|r");
+  test("a run a minute either side of local midnight lands in its own day", () => {
     const run = (startedAt: string) => ({ routine: "r", id: `r@${startedAt}`, startedAt, finishedAt: startedAt, status: "ok" as const, digest: "", steps: [] });
-    const keys = groupRuns([run(early), run(late)]).flatMap((d) => d.buckets.map((b) => b.key));
-    expect(keys).toEqual([bucketKeyFor("r", early), bucketKeyFor("r", late)]);
+    const days = groupRuns([run(new Date(2026, 8, 22, 0, 1).toISOString()), run(new Date(2026, 8, 21, 23, 59).toISOString())]);
+    expect(days.map((d) => d.date)).toEqual(["2026-09-22", "2026-09-21"]);
   });
 });
 

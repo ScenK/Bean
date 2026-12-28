@@ -389,3 +389,23 @@ it("readWorkFile reads only that work's own regular file, within the size limit"
   symlinkSync(dbFile(dir), path);
   expect(await readWorkFile(dir, w, md).then((r) => [r, existsSync(path)])).toEqual([missing, true]);
 });
+
+describe("the works of one run (#1795)", () => {
+  it("lists every work it had a leg on, in any state, and follows a combine", () => {
+    const [accepted, open, silent, other] = ["Accepted", "Open", "Undeclared", "Other"].map((t) => make(t)) as [string, string, string, string];
+    const legOf = (work: string, runId: string, asks?: LegAsk) => {
+      const leg = openLeg(db, work, { routine: "dev", runId, status: "running", ...(asks ? { asks } : {}) }, now);
+      settleLeg(db, leg, "ok", {}, now);
+      return leg;
+    };
+    addVerdict(db, accepted, { action: "accepted", answers: legOf(accepted, "r1", "accept") }, now);
+    legOf(open, "r1", "accept"); legOf(silent, "r1"); legOf(other, "r2", "accept");
+    const of = (runId: string) => list({ section: "run", run: { runId } }).items.map((w) => [w.title, w.state]);
+    expect(of("r1")).toEqual([["Undeclared", "closed"], ["Open", "waiting"], ["Accepted", "closed"]]);
+    expect(of("none")).toEqual([]);
+    // Its caller resolves a start to the record's id; one it couldn't finds nothing, never everything.
+    expect(list({ section: "run", run: { routine: "dev", startedAt: "2026-12-27T12:00:00.000Z" } }).items).toEqual([]);
+    expect(act(other, { kind: "combine", into: open })).toMatchObject({ ok: true });
+    expect(of("r2")).toEqual([["Open", "waiting"]]);
+  });
+});

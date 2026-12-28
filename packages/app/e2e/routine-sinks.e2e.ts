@@ -117,7 +117,7 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
   }), "utf8");
   // #1742: prober checks newsfeed, whose own timer doesn't come up during the test.
   await writeFile(join(dir, "prober.json"), JSON.stringify({
-    name: "prober", enabled: false, cron: "0 6 * * *", sinks: {}, steps: [{ kind: "command", command: "echo done" }],
+    name: "prober", enabled: false, cron: "0 6 * * *", sinks: { notify: true }, asks: { for: "accept" }, steps: [{ kind: "command", command: "echo done" }],
   }), "utf8");
   const feed = join(home.homeDir, "feed.jsonl");
   const publish = (...ids: string[]): Promise<void> => writeFile(feed, ids.map((id) => JSON.stringify({ id, text: `Item ${id}` })).join("\n"), "utf8");
@@ -135,6 +135,10 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
       app.waitForEvent("window"),
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("routines")),
     ]);
+    // Notifications are kept instead of shown, so the test can click one.
+    await app.evaluate(({ Notification }) => {
+      Notification.prototype.show = function (this: Electron.Notification) { (globalThis as { shown?: Electron.Notification }).shown = this; };
+    });
     await win.locator(".bean-routines-row", { hasText: "plain" }).click();
     await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel(BRIEF)).toHaveCount(0);
@@ -226,6 +230,18 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
     const checked = dashboard.locator("[data-handoff]", { hasText: "newsfeed" }).nth(1);
     await expect(checked).toContainText("checked");
     await expect(checked).toContainText("1 new, queued");
+
+    // #1795: its notification opens the run's work, also once that was accepted.
+    const clickNotification = () => app.evaluate(() => { (globalThis as { shown?: Electron.Notification }).shown!.emit("click"); });
+    await clickNotification();
+    await expect(dashboard.locator(".bean-work h1")).toContainText("prober · ");
+    await dashboard.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(dashboard.locator(".bean-desk-word")).toHaveText("You accepted it");
+    await dashboard.getByRole("button", { name: "Library" }).click();
+    await expect(dashboard.locator(".bean-work")).toHaveCount(0);
+    await clickNotification();
+    await expect(dashboard.locator(".bean-work h1")).toContainText("prober · ");
+    await expect(dashboard.locator(".bean-desk-word")).toHaveText("You accepted it");
   } finally {
     await app.close();
     await home.cleanup();

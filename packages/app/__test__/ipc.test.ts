@@ -377,21 +377,21 @@ test("buildUpdateHandlers.check does not clean up when the new result has no ext
 // validated before main acts on them.
 describe("dashboard targets", () => {
   const at = "2026-10-23T06:00:00.000Z";
-  test("keeps only a non-empty routine and an ISO startedAt; an invalid date rejects the target", () => {
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: at, extra: "x" })).toEqual({ routine: "nightly", startedAt: at });
-    expect(parseDashboardTarget({ routine: "nightly" })).toEqual({ routine: "nightly" });
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: "yesterday" })).toBeUndefined();
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: "2026-13-45T99:99" })).toBeUndefined();
-    expect(parseDashboardTarget({ routine: "nightly", startedAt: 0 })).toBeUndefined();
-    expect(parseDashboardTarget({ routine: "" })).toBeUndefined();
-    expect(parseDashboardTarget("nightly")).toBeUndefined();
-    expect(parseDashboardTarget(null)).toBeUndefined();
+  test("keeps only a work, or a run by its id or its start; an invalid part rejects the target", () => {
+    expect(parseDashboardTarget({ work: "w1", extra: "x" })).toEqual({ work: "w1" });
+    expect(parseDashboardTarget({ run: { runId: "r1", extra: "x" } })).toEqual({ run: { runId: "r1" } });
+    expect(parseDashboardTarget({ run: { routine: "nightly", startedAt: at, extra: "x" } })).toEqual({ run: { routine: "nightly", startedAt: at } });
+    for (const bad of [
+      { work: "" }, { work: 1 }, { run: null }, { run: "r1" }, { run: {} }, { run: { runId: "" } }, { run: { runId: 1, routine: "nightly", startedAt: at } },
+      { run: { routine: "nightly" } }, { run: { routine: "nightly", startedAt: "yesterday" } }, { run: { routine: "nightly", startedAt: "2026-13-45T99:99" } },
+      { run: { routine: "nightly", startedAt: 0 } }, { run: { routine: "", startedAt: at } }, { routine: "nightly", startedAt: at }, "nightly", null,
+    ]) expect(parseDashboardTarget(bad), JSON.stringify(bad)).toBeUndefined();
   });
 
   test("openComponent payload pairs by kind: URL for chat, target for dashboard, else dropped", () => {
     expect(openComponentPayload("chat", "https://x.test")).toBe("https://x.test");
     expect(openComponentPayload("chat", { routine: "r" })).toBeUndefined();
-    expect(openComponentPayload("dashboard", { routine: "r", startedAt: at })).toEqual({ routine: "r", startedAt: at });
+    expect(openComponentPayload("dashboard", { run: { runId: "r1" } })).toEqual({ run: { runId: "r1" } });
     expect(openComponentPayload("dashboard", "https://x.test")).toBeUndefined();
     expect(openComponentPayload("routines", "https://x.test")).toBeUndefined();
     expect(openComponentPayload("notes", { routine: "r" })).toBeUndefined();
@@ -468,9 +468,9 @@ describe("dashboard targets", () => {
     expect(openComponentPayload("dashboard", { kind: "skill", skill: "deploy" })).toBeUndefined();
   });
 
-  test("a notification click opens the run, the Routines panel, or Chat", () => {
-    expect(notificationOpens({ open: "dashboard", target: { routine: "r", startedAt: at } })).toEqual({ kind: "dashboard", target: { routine: "r", startedAt: at } });
-    expect(notificationOpens({ open: "dashboard", target: { routine: 1 } })).toEqual({ kind: "dashboard" });
+  test("a notification click opens what its run did, the Routines panel, or Chat", () => {
+    expect(notificationOpens({ open: "dashboard", target: { run: { runId: "r1" } } })).toEqual({ kind: "dashboard", target: { run: { runId: "r1" } } });
+    expect(notificationOpens({ open: "dashboard", target: { run: { runId: 1 } } })).toEqual({ kind: "dashboard" });
     expect(notificationOpens({ open: "routines" })).toEqual({ kind: "routines" });
     expect(notificationOpens({ open: "home" })).toEqual({ kind: "chat", home: true }); // #961
     expect(notificationOpens(undefined)).toEqual({ kind: "chat" });

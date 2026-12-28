@@ -66,13 +66,15 @@ Mapping decisions worth keeping:
   RUN 1 rather than the top row claiming to be the day's first. Fold state is a single localStorage list of day headers
   *flipped away from their default* — newest day open, older days shut — not separate
   collapsed/expanded sets.
-- **Deep links (#379).** Routine digest notifications and finished routine bubbles open the
-  Dashboard with a `DashboardTarget` (`routine` + run `startedAt`), validated in main
-  (`parseDashboardTarget`/`openComponentPayload`); #1668 adds its Signals view and the Sprouts panel's own target (`buildTargetDelivery`). Main stores it for a fresh window (pulled on
-  mount) and pushes it to an open one — never stores for an open window, or a later reopen jumps to
-  an old run. The panel holds it as `pending` until `bucketKeyFor()` matches (the bubble finishes
-  before the scheduler persists the record), suppressing the `buckets[0]` fallback meanwhile; a rail
-  click cancels it; ~2 misses → "isn't in the history" notice. Notification clicks route on `meta`
+- **Deep links (#379, #1795).** What announces a result (notification, bubble, chat run card, seed, Sprouts history) opens the
+  Dashboard with a `DashboardTarget`: `{ work }`, `{ run }` or the Signals view (#1668), validated in main (`parseDashboardTarget`).
+  Prefer `{ run: { runId } }`: the legs carry that id, so it works before the record is written and after the history dropped it;
+  `{ routine, startedAt }` must be the record's own start. `DashboardWindow` looks the run's works up (`workList`, section `run`):
+  one opens, several are listed (`RunWorks`), none lands on the run in Runs ("This run has no work."), as does an older core that
+  refuses the filter. Going anywhere else drops a lookup still under way. Main stores a target for a fresh window (pulled on
+  mount, `buildTargetDelivery`) and pushes it to an open one — never stores for an open window, or a later reopen jumps to
+  an old run. The Runs panel holds a run as `pending` until its record shows up (~2 misses → "isn't in the history" notice),
+  suppressing the `buckets[0]` fallback meanwhile; a rail click cancels it. Notification clicks route on `meta`
   (`notificationOpens`): digest → Dashboard, watch alarm → Routines, else Chat. Shown
   `Notification`s are retained (cap 20) or Electron drops their click handler.
 - **Remembered (#860)** is a separate rail section above Runs, not a run: one entry per local day

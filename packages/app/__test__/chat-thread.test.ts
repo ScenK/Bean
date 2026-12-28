@@ -144,6 +144,10 @@ describe("normalizeForSave", () => {
       text: `[sprout result for "digest"]: digest needs attention ⚠\n\n${sproutFailureAsk("digest")}`,
       display: '🌱 Sprout "digest" — needs attention', source: "loopback",
     });
+    // What it did stays on the card, and its history record still reads as finished (#1795).
+    const [asked] = applySproutEnd(items, { ...end, status: "ok", open: { work: "w1" }, asks: true }).items;
+    expect(restoreItems(normalizeForSave([asked!]))[0]).toMatchObject({ result: "Finished, waiting on your Desk", open: { work: "w1" } });
+    expect(cardItemRecord(asked!)).toBe('[card: sprout "digest" — finished]');
     expect(applySproutEnd(first.items, end).loopback).toBeUndefined(); // a repeat is a no-op
     expect(applySproutEnd(items, { ...end, jobId: "other" }).loopback).toBeUndefined();
   });

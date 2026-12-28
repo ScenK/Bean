@@ -48,9 +48,7 @@ export type RoutineHostStatus =
   /** `runId` = the run record's id, which its works' legs carry. `name` is display text (a todo's text for a todo run); `routine` is the sprout's own name. */
   | { type: "start"; id: string; runId: string; name: string; routine: string; detail: string; steps: string[]; startedAt: number }
   | { type: "step"; id: string; step: number; line: string }
-  /** `startedAt` is the run record's — what the Dashboard keys a run by. Absent when nothing was
-   * recorded (the run threw). */
-  | { type: "finish"; id: string; state: "done" | "failed"; line: string; startedAt?: string; stopped?: true };
+  | { type: "finish"; id: string; state: "done" | "failed"; line: string; stopped?: true };
 
 export interface RoutineHostDeps {
   /** ~/.bean — bean.db, outbox, routines and run records all derive from it. */
@@ -79,7 +77,7 @@ export interface RoutineHostDeps {
   onStatus?: (e: RoutineHostStatus) => void;
   /** Desktop notification sink; absent (headless `bean-core`, #1221) = `sinks.notify` is skipped
    * and each run records why. `target` names the run, so a click can open it in Dashboard. */
-  notify?: (msg: { title: string; body: string; target?: { routine: string; startedAt: string } }) => Promise<void>;
+  notify?: (msg: { title: string; body: string; target?: { runId: string } }) => Promise<void>;
   newId?: () => string;
   /** The scheduler lease: only its holder wakes Pulse on `feedBrain` runs. Absent = held. */
   holdsLease?: () => boolean;
@@ -287,7 +285,6 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
         ? (await listTodos(dbFile(dir), routine.name).catch(() => [])).filter((t) => t.status === "pending").length : 0;
       deps.onStatus?.({
         type: "finish", id, state: status === "ok" ? "done" : "failed",
-        ...(result ? { startedAt: result.record.startedAt } : {}),
         ...(result?.stopped ? { stopped: true as const } : {}),
         line: !status ? "Run failed"
           : result?.stopped ? (queued ? `Stopped · ${queued} still queued — disable in Sprouts to hold` : "Stopped")
@@ -387,7 +384,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     if (routine.sinks.notify && deps.notify) {
       await deps.notify({
         title: `Sprout: ${routine.name}`, body: result.digest,
-        target: { routine: routine.name, startedAt: result.record.startedAt },
+        ...(result.record.id !== undefined ? { target: { runId: result.record.id } } : {}),
       });
     }
     return brief ? chatBody : undefined;
