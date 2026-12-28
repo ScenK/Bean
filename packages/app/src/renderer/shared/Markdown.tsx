@@ -84,6 +84,12 @@ export function PlainText({ text }: { text: string }) {
   return <>{useMemo(() => plainText(text), [text])}</>;
 }
 
+/** The local file link a click in rendered Markdown landed on. Markdown already stopped it from navigating the window. */
+export function localLinkOf(e: MouseEvent): string | undefined {
+  const href = (e.target as Element | null)?.closest?.("a[href]")?.getAttribute("href");
+  return href && LOCAL_FILE_URI.test(href) ? href : undefined;
+}
+
 export function Markdown({ text, onToggleTask }: { text: string; onToggleTask?: (index: number) => void }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
   const handleClick = (e: MouseEvent): void => {

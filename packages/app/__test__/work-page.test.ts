@@ -86,6 +86,7 @@ describe("WorkPage", () => {
   let files: Record<string, () => Promise<unknown>>;
   let there = true;
   let coreStatus: object;
+  let capabilities: string[];
   let root: HTMLElement;
   let onStatus: (s: unknown) => void = () => {};
   const opened: string[] = [];
@@ -100,7 +101,7 @@ describe("WorkPage", () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    hits.length = 0; opened.length = 0; answer = { ok: true, work: row() }; files = {}; there = true; coreStatus = { kind: "local" };
+    hits.length = 0; opened.length = 0; answer = { ok: true, work: row() }; files = {}; there = true; capabilities = ["pathOpen"]; coreStatus = { kind: "local" };
     URL.createObjectURL = vi.fn((b: Blob | MediaSource) => `blob:${(b as Blob).type}`);
     URL.revokeObjectURL = vi.fn();
     (window as unknown as { bean: unknown }).bean = new Proxy({}, {
@@ -110,7 +111,8 @@ describe("WorkPage", () => {
         if (key === "workFile") return async (_w: string, id: string) => files[id]!();
         if (key === "workAct" || key === "openComponent") return async (...a: unknown[]) => { hits.push([key, ...a]); return answer; };
         if (key === "workFileReveal") return async (...a: unknown[]) => { hits.push([key, ...a]); return there; };
-        if (key === "handshake") return async () => ({ capabilities: ["pathOpen"], ops: [] });
+        if (key === "handshake") return async () => ({ capabilities, ops: [] });
+        if (key === "reportOpenPath") return (...a: unknown[]) => { hits.push([key, ...a]); };
         if (key === "coreStatus") return async () => coreStatus;
         if (key === "onCoreStatus") return (fn: (s: unknown) => void) => { onStatus = fn; };
         if (key.startsWith("on")) return () => () => {};
@@ -211,6 +213,24 @@ describe("WorkPage", () => {
     got = detail({ work: row({ entryId: "e3" }) });
     await poll();
     expect(said()).toBe("");
+  });
+
+  it("opens a local link in a report, and says where the file is on a remote core", async () => {
+    const LINK = "file:///Users/me/run%201/report.html";
+    const press = async (): Promise<void> => {
+      const e = new MouseEvent("click", { bubbles: true, cancelable: true });
+      await act(async () => { root.querySelector(".bean-work-prose a")!.dispatchEvent(e); });
+      expect(e.defaultPrevented).toBe(true);
+    };
+    await mount(detail({ work: row({ summary: `[Full report](${LINK})` }) }));
+    await press();
+    expect(hits).toEqual([["reportOpenPath", LINK]]);
+    capabilities = [];
+    await act(async () => onStatus({ kind: "remote", host: "me@box", state: "attached" }));
+    await flush();
+    await press();
+    expect(hits).toHaveLength(1);
+    expect(said()).toBe("That file is on me@box. It can't be opened here.");
   });
 
   it("says when no sprout can take changes, and which work is still open", async () => {

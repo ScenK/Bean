@@ -353,12 +353,12 @@ describe("chat thread IPC", () => {
     await vi.waitFor(() => expect(openPath.mock.calls).toEqual([[join(proj, "r.html")]]));
   });
 
-  it("reportOpenPath: only the Sprouts window, validated in main like a chat path, with no project for relative ones", async () => {
+  it("reportOpenPath: only a window that shows reports, validated in main like a chat path, with no project for relative ones", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bean-dash-open-")));
     const report = join(dir, "report.html");
     const { writeFileSync } = await import("node:fs");
     writeFileSync(report, "");
-    const { chat, other, emit } = ipcHarness({ getEditorApp: () => "", getTerminalApp: () => "", isSproutsClient: (id) => id === 2 });
+    const { chat, other, emit } = ipcHarness({ getEditorApp: () => "", getTerminalApp: () => "", isReportClient: (id) => id === 2 });
     const { reveal, openPath } = shell;
     reveal.mockClear();
     openPath.mockClear();

@@ -4,7 +4,7 @@ import type { WorkAction, WorkActResult, WorkFile, WorkQuestion, WorkRow } from 
 import type { DashboardRunTarget } from "../../../channels.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
-import { Markdown } from "../../shared/Markdown.js";
+import { localLinkOf, Markdown } from "../../shared/Markdown.js";
 import { spineAt } from "../../shared/marks.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { scheduleZone } from "../routines/core-zone.js";
@@ -36,7 +36,8 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const w = detail?.work;
   const workId = w?.id ?? id; // another one, once this was combined with it
   const now = new Date();
-  const zone = scheduleZone(useCapabilities());
+  const caps = useCapabilities();
+  const zone = scheduleZone(caps);
   const routines = desk.data?.routines ?? [];
   // `answered` = the entry sent back, answered or retried: the line goes once the work is no longer on its way.
   const [message, setMessage] = useState<{ text: string; undo?: true; newer?: string; answered?: string } | undefined>(undefined);
@@ -111,6 +112,14 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const remove = async (file: WorkFile): Promise<void> => {
     setRemoving(undefined);
     await act({ kind: "removeFile", fileId: file.id }, () => ({ text: `Removed ${file.name}.` }));
+  };
+
+  const openLink = (e: MouseEvent): void => {
+    const href = localLinkOf(e);
+    if (!href) return;
+    if (caps.has("pathOpen")) { window.bean.reportOpenPath(href); return; }
+    setMessage({ text: `That file is on ${caps.host ?? "the core's machine"}. It can't be opened here.` });
+    status.current?.focus(); // the link may be far below it
   };
 
   const off = Boolean(away) || busy;
@@ -256,7 +265,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
 
   const word = w ? stateWord(w, now) : "";
   return (
-    <main class="bean-desk bean-work">
+    <main class="bean-desk bean-work" onClick={openLink}>
       <div class="bean-desk-wrap">
         <button type="button" class="bean-desk-link bean-work-back" onClick={back}>Back</button>
         <div class="bean-work-top">
