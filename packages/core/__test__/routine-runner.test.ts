@@ -302,6 +302,9 @@ describe("runRoutine", () => {
         failing({ command: async () => ({ output, exitCode: 2 }) }))).digest.split("\n")[0];
       expect(await first("Syncing...\nError: no supplier\n")).toBe("Error: no supplier");
       expect(await first("")).toBe("(exit 2)");
+      expect(await first("supplier unreachable\nROUTE: retry")).toBe("supplier unreachable");
+      expect(await first("supplier unreachable\nVERDICT: FAIL\nROUTE: retry\n")).toBe("supplier unreachable");
+      expect(await first("ROUTE: retry")).toBe("(exit 2)");
     });
 
     it("leaves the todo label out of the opening line", async () => {

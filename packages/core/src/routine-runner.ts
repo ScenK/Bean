@@ -455,9 +455,10 @@ async function runChatStep(
 
 /** A failed step's error in one line. A command prints as it goes, so its error is the last line it printed. */
 function errorLine(r: StepResult): string {
-  const lines = cleanStep(r).split("\n").map((l) => l.trim()).filter(Boolean);
-  const exited = r.kind === "command" && /^\(exit \d+\)$/.test(lines.at(-1) ?? "");
-  return (exited ? lines.at(-2) ?? lines.at(-1) : lines[0]) ?? "";
+  // Off before the cleaning: cleanStep drops a ROUTE line only when it is the last one.
+  const exit = r.kind === "command" ? /\n?(\(exit \d+\))$/.exec(r.output) : null;
+  const lines = cleanStep(exit ? { ...r, output: r.output.slice(0, exit.index) } : r).split("\n").map((l) => l.trim()).filter(Boolean);
+  return (exit ? lines.at(-1) ?? exit[1] : lines[0]) ?? "";
 }
 
 /** `notice` (the "Needs attention" lines) opens the digest, except in a failed run's fallback: its error does. */
