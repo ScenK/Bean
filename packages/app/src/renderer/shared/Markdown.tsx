@@ -92,6 +92,14 @@ export function localLinkOf(e: MouseEvent): string | undefined {
   return href && LOCAL_FILE_URI.test(href) ? href : undefined;
 }
 
+/** A block shaped exactly as marked writes a fence: plain text only. Raw HTML in a message can hide text inside a
+ * `<pre>` (`<span hidden>`, a class), and Copy must never put unseen commands on the clipboard. */
+function isPlainCode(pre: Element): boolean {
+  const code = pre.firstElementChild;
+  return pre.attributes.length === 0 && pre.childNodes.length === 1 && code?.tagName === "CODE" && code.children.length === 0
+    && [...code.attributes].every((a) => a.name === "class" && /^language-\S*$/.test(a.value));
+}
+
 /** `copyCode` (chat only, #1847) gives each code block a Copy button. */
 export function Markdown({ text, onToggleTask, copyCode = false }: { text: string; onToggleTask?: (index: number) => void; copyCode?: boolean }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
@@ -100,7 +108,7 @@ export function Markdown({ text, onToggleTask, copyCode = false }: { text: strin
   // place while the code scrolls sideways.
   useLayoutEffect(() => {
     if (!copyCode) return;
-    const undo = [...ref.current!.querySelectorAll("pre")].map((pre) => {
+    const undo = [...ref.current!.querySelectorAll("pre")].filter(isPlainCode).map((pre) => {
       const box = document.createElement("div");
       box.className = "bean-code";
       const slot = document.createElement("span");

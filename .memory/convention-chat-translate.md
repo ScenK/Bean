@@ -14,4 +14,5 @@ rides `normalizeForSave` into `desktop_chats` and `chatTurns` into the model's h
   card never carries a `bean-bubble*` class.
 - Copy (#1847) sits beside it and takes the same text (`messageText()`: none for a bare image/document
   send, its history markers included). A code block's Copy is `Markdown`'s chat-only `copyCode`: added to
-  the DOM after sanitizing, never to the HTML string, and undone when the prop goes off.
+  the DOM after sanitizing, never to the HTML string, only on plain-text blocks shaped like marked's own
+  fences (raw HTML can hide text in a `<pre>` that Copy would put on the clipboard), and undone when the prop goes off.
