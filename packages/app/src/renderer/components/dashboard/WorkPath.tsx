@@ -6,6 +6,7 @@ import { Markdown } from "../../shared/Markdown.js";
 import { agentMark } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { runOf } from "./desk.js";
+import { RunSteps } from "./RunSteps.js";
 import { entryView, outlineOf, type Detail } from "./work-page.js";
 import { buildPath, stepView, type PathStep } from "./work-path.js";
 
@@ -52,7 +53,13 @@ export function WorkPath({ detail, routines, states, open, openRun }: {
 
   const entry = (e: WorkEntry) => {
     const v = entryView(e, now);
-    const run = e.kind === "leg" && e.runId ? runOf(e, states) : undefined;
+    // A run going through several tasks ends some legs before it is over itself: Sprouts has no record of it yet.
+    // One older than the whole history was dropped from it.
+    const state = e.routine ? states[e.routine] : undefined;
+    const oldest = state?.history.at(-1)?.startedAt;
+    const going = e.kind === "leg" && (e.status === "running"
+      || (e.finishedAt !== undefined && state?.running === true && !state.history.some((r) => r.id === e.runId) && !(oldest && e.startedAt < oldest)));
+    const run = e.kind === "leg" && e.runId && !going ? runOf(e, states) : undefined;
     const outline = outlineOf(e);
     const who = [...new Set(outline.map((o) => agentMark(o.who, bean).label))].join(" and ");
     return (
@@ -70,6 +77,7 @@ export function WorkPath({ detail, routines, states, open, openRun }: {
               })}
             </ol>
           ) : null}
+          {going && e.routine && e.runId ? <RunSteps runId={e.runId} todoId={e.todoId} detail={detail} /> : null}
         </div>
       </li>
     );

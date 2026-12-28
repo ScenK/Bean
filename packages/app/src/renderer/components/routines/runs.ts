@@ -91,6 +91,7 @@ export const stepPassed = (step: { ok: boolean; verdict?: string }): boolean =>
 /** Name of an executed step: its id, plus the round when it ran more than once. */
 export const pathName = (step: { kind: StepKind; id?: string; round?: number }): string =>
   `${step.id ?? step.kind}${step.round && step.round > 1 ? ` r${step.round}` : ""}`;
+export const attemptName = (a: StepAttemptView): string => pathName({ kind: a.kind, id: a.stepId ?? `step-${a.stepIndex + 1}`, round: a.round });
 
 /** Step id → its first index in the definition. */
 const idIndex = (steps: readonly RoutineStep[]): Map<string, number> => {
