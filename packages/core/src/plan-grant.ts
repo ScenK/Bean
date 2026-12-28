@@ -134,6 +134,9 @@ export interface PlanGrant {
   /** Paused, expired or released while waiting at a checkpoint: the step at `current` never started in this entry, so
    * an expired plan can be continued there (`continueExpiredPlan`). Resume, Skip and One more drop it. */
   readonly unstarted?: true;
+  /** Paused because the step's agent failed (#1849) — the only pause `reassignPlanStep` accepts. Resume, Skip and
+   * One more drop it. */
+  readonly agentFailed?: true;
 }
 
 const freeze = (g: PlanGrant): PlanGrant => Object.freeze({ ...g, settled: Object.freeze({ ...g.settled }), approved: Object.freeze([...g.approved]) });
@@ -153,7 +156,7 @@ const stepOf = (plan: InteractivePlan, id: string | null): PlanStep | undefined 
 export const isPlanExpired = (g: PlanGrant, now: number): boolean => now - g.lastActivity >= PLAN_IDLE_MS;
 
 export type PlanRefusal =
-  | "ended" | "expired" | "stale" | "state" | "actor" | "step" | "transition" | "rounds" | "approved";
+  | "ended" | "expired" | "stale" | "state" | "actor" | "step" | "transition" | "rounds" | "approved" | "agent";
 export type PlanResult = { ok: true; grant: PlanGrant } | { ok: false; reason: PlanRefusal };
 const no = (reason: PlanRefusal): PlanResult => ({ ok: false, reason });
 
@@ -280,7 +283,7 @@ export function resumePlan(g: PlanGrant, req: { actorId: string }, now: number):
   if (isPlanExpired(g, now)) return no("expired");
   if (req.actorId !== g.actorId) return no("actor");
   if (g.state !== "paused") return no("state");
-  const { reason: _r, exhausted: _x, unstarted: _u, ...rest } = g;
+  const { reason: _r, exhausted: _x, unstarted: _u, agentFailed: _a, ...rest } = g;
   const next = freeze({ ...rest, generation: g.generation + 1 });
   // The paused step starts over: re-entering re-checks its checkpoint and spends its dispatch again.
   return { ok: true, grant: enter(next, g.current, now) };
@@ -300,7 +303,7 @@ export function skipPlanStep(g: PlanGrant, req: { actorId: string; generation: n
   if (req.actorId !== g.actorId) return no("actor");
   if (g.state !== "paused") return no("state");
   if (g.current === null) return no("step");
-  const { reason: _r, exhausted: _x, unstarted: _u, ...rest } = g;
+  const { reason: _r, exhausted: _x, unstarted: _u, agentFailed: _a, ...rest } = g;
   return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), following(g.plan, g.current), now) };
 }
 
@@ -316,7 +319,7 @@ export function oneMoreRound(g: PlanGrant, req: { actorId: string; generation: n
   const onFail = step?.gate?.onFail;
   // Only right after the gate ran out (not an extra round paused before it settled again).
   if (!g.exhausted || !step || typeof onFail !== "object") return no("transition");
-  const { reason: _r, exhausted: _x, unstarted: _u, ...rest } = g;
+  const { reason: _r, exhausted: _x, unstarted: _u, agentFailed: _a, ...rest } = g;
   return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), onFail.goto, now) };
 }
 
@@ -329,7 +332,8 @@ const INVALIDATED: Record<PlanInvalidation, PlanState> = {
   failure: "failed", cancel: "stopped", steering: "paused", release: "interrupted", expiry: "interrupted",
 };
 
-export function invalidatePlan(g: PlanGrant, why: PlanInvalidation, now: number, reason?: string): PlanGrant {
+/** `agentFailed` = the host saw the step's agent fail; it only marks a pause. */
+export function invalidatePlan(g: PlanGrant, why: PlanInvalidation, now: number, reason?: string, agentFailed = false): PlanGrant {
   if (isPlanEnded(g)) return g;
   // An expired grant can't be paused back to life: steering it interrupts it, and its clock never restarts.
   const expired = why === "expiry" || isPlanExpired(g, now);
@@ -341,7 +345,36 @@ export function invalidatePlan(g: PlanGrant, why: PlanInvalidation, now: number,
     ...(reason !== undefined ? { reason } : {}),
     ...(isPlanWaiting(g) && expired && (why === "expiry" || why === "steering") ? { expired: true as const } : {}),
     ...(g.state === "checkpoint" && (why === "expiry" || why === "steering" || why === "release") ? { unstarted: true as const } : {}),
+    ...(agentFailed && state === "paused" ? { agentFailed: true as const } : {}),
   });
+}
+
+/** Whether the user may give the paused step to another agent: its agent failed, and it shares no session with
+ * another step (`continues`, either way). */
+export function canReassignStep(g: PlanGrant): boolean {
+  const step = stepOf(g.plan, g.current);
+  return g.state === "paused" && g.agentFailed === true && step?.kind === "delegate" && step.continues === undefined
+    && !g.plan.steps.some((s) => s.kind === "delegate" && s.continues === step.id);
+}
+
+/** The user gives the step whose agent failed to another agent (#1849), at the generation they saw: a **new** grant,
+ * its plan a copy with only that step's `cli` changed. Settled rounds carry over, approvals don't; the step is
+ * entered like on Resume. The only way a confirmed plan's agent changes — no transition or model output gets here. */
+export function reassignPlanStep(
+  g: PlanGrant, req: { id: string; actorId: string; generation: number; stepId: string; cli: LiveCli }, now: number,
+): PlanResult {
+  const bad = live(g, req.generation, now);
+  if (bad) return no(bad);
+  if (req.actorId !== g.actorId) return no("actor");
+  if (req.stepId !== g.current) return no("step");
+  if (!canReassignStep(g)) return no("state");
+  const step = stepOf(g.plan, g.current);
+  if (step?.kind !== "delegate" || step.cli === req.cli) return no("agent");
+  const plan = structuredClone({ ...g.plan, steps: g.plan.steps.map((s) => (s === step ? { ...step, cli: req.cli } : s)) });
+  if (describePlanError(plan)) return no("agent");
+  const { reason: _r, exhausted: _x, unstarted: _u, agentFailed: _a, ...rest } = g;
+  const next = freeze({ ...rest, id: req.id, plan: deepFreeze(plan), generation: g.generation + 1, createdAt: now, approved: [] });
+  return { ok: true, grant: enter(next, g.current, now) };
 }
 
 /** An expired plan whose step never started (it waited for approval), so it can be picked up there. */

@@ -71,6 +71,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "routinesRunOnce",
   // Reading and closing work (#1784).
   "workList", "workGet", "workAct", "workFile",
+  // Another agent for a failed plan step (#1849).
+  "planReassign",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

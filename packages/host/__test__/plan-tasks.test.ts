@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type PlanProgress, type Routine } from "@bean/core";
 import { createPlanTasks, HOME_PLAN_REFUSED, PLAN_UNSAVED, type PlanStateEvent } from "../src/plan-tasks.js";
@@ -950,6 +951,17 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     expect(plans.control).not.toHaveBeenCalled();
   });
 
+  it("planReassign is mount-checked and refused during a core update (#1849)", async () => {
+    const reassign = vi.fn(async () => ({ ok: true }));
+    const { sessions } = sessionsWith({ plans: { reassign, release: vi.fn() } as never });
+    expect(await sessions.planReassign(CLIENT, M, "p", "fix", "codex", 3)).toEqual({ ok: true });
+    expect(reassign).toHaveBeenCalledExactlyOnceWith(M, "p", "fix", "codex", 3);
+    expect(await sessions.planReassign(CLIENT, "other", "p", "fix", "codex", 3)).toMatchObject({ gone: true });
+    const updating = sessionsWith({ plans: { reassign } as never, refuseStart: () => "Bean is updating." }).sessions;
+    expect(await updating.planReassign(CLIENT, M, "p", "fix", "codex", 3)).toEqual({ error: "Bean is updating." });
+    expect(reassign).toHaveBeenCalledOnce();
+  });
+
   it("controls are mount-checked; a drop pauses, a release ends the plan", async () => {
     const { sessions, plans } = sessionsWith();
     expect(() => sessions.planStart(CLIENT + 1, M, {})).toThrow(/chat window/);
@@ -1088,5 +1100,207 @@ describe("a plan's saved progress (#1793)", () => {
     expect(waiting.saved.at(-1)!.p).toMatchObject({ state: "checkpoint", current: 1, statuses: ["passed", "waiting"] });
     waiting.plans.release(K);
     expect(waiting.saved.at(-1)!.p).toMatchObject({ state: "interrupted", current: 1, statuses: ["passed", "pending"] });
+  });
+});
+
+describe("another agent for a step whose agent failed (#1849)", () => {
+  const two: InteractivePlan = { projectPath: P, steps: [
+    { kind: "command", id: "look", command: "ls" },
+    { kind: "delegate", id: "fix", cli: "claude", instruction: "fix it" },
+    { kind: "command", id: "test", command: "pnpm test", gate: { onFail: { goto: "fix", maxRounds: 3 } } },
+    { kind: "delegate", id: "report", cli: "claude", instruction: "report" },
+  ] };
+  /** Plan `two`, paused on `fix` after claude's turn (s1) failed. */
+  const failedAt = async (opts: Parameters<typeof setup>[0] = {}) => {
+    const t = setup(opts);
+    await t.plans.start(K, two);
+    await flush();
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "LOOKED" });
+    await flush();
+    t.finish("s1", "", { failed: "out of credits" });
+    await flush();
+    return t;
+  };
+  const give = (t: ReturnType<typeof setup>, cli: string, planId = t.last().planId, generation = t.last().generation) =>
+    t.plans.reassign(K, planId, "fix", cli, generation);
+
+  it("offered after a failed turn, an ended session and a failed start, resume or send", async () => {
+    expect((await failedAt()).last()).toMatchObject({ state: "paused", stepIndex: 1, reassignable: true });
+    const one: InteractivePlan = { projectPath: P, steps: [{ kind: "delegate", id: "fix", cli: "claude", instruction: "fix it" }] };
+    const ended = setup();
+    await ended.plans.start(K, one);
+    await flush();
+    ended.plans.observe({ type: "ended", reason: "failed", sessionId: "s1", agent: "claude", mountId: K, seq: 1, error: "crashed" });
+    await flush();
+    expect(ended.last()).toMatchObject({ state: "paused", reassignable: true });
+    const start = setup();
+    start.live.start.mockResolvedValueOnce({ error: "Claude Code couldn't start." });
+    await start.plans.start(K, one);
+    await flush();
+    expect(start.last()).toMatchObject({ state: "paused", reassignable: true });
+    const send = setup();
+    send.sessions.set("own", { agent: "claude", turns: 0, busy: false, mountId: K });
+    send.live.send.mockReturnValueOnce({ error: "That agent session has ended." } as never);
+    await send.plans.start(K, one);
+    await flush();
+    expect(send.last()).toMatchObject({ state: "paused", reassignable: true });
+    ended.sessions.clear();
+    ended.plans.observe({ type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 2, receipt: { sessionId: "cli-1" } } as never);
+    await ended.plans.control(K, "plan-1", "resume", ended.last().generation, "");
+    await flush();
+    expect(ended.live.resume).toHaveBeenCalled(); // "no record"
+    expect(ended.last()).toMatchObject({ state: "paused", reason: "no record", reassignable: true });
+  });
+
+  it("not offered after any other pause", async () => {
+    const one: InteractivePlan = { projectPath: P, steps: [{ kind: "delegate", id: "fix", cli: "claude", instruction: "fix it", gate: { onFail: "stop" } }] };
+    const cases: Record<string, (t: ReturnType<typeof setup>) => unknown> = {
+      interrupt: (t) => t.finish("s1", "", { interrupted: true }),
+      pause: (t) => t.plans.control(K, "plan-1", "pause", 1, ""),
+      steer: (t) => t.plans.steer(K),
+      drop: (t) => t.plans.disconnected(K),
+      "closed chat": async (t) => { t.plans.steer(K); t.drop(); await t.plans.control(K, "plan-1", "resume", t.last().generation, ""); },
+      "ended by the user": (t) => t.plans.observe({ type: "ended", reason: "stopped", sessionId: "s1", agent: "claude", mountId: K, seq: 1 }),
+      "Bean's review": (t) => t.finish("s1", "ok"),
+      "failed gate": (t) => { t.evaluate.mockResolvedValueOnce({ decision: "next", transitionId: "fix:fail" }); t.finish("s1", "bad"); },
+    };
+    for (const [name, act] of Object.entries(cases)) {
+      const t = setup();
+      await t.plans.start(K, one);
+      await flush();
+      await act(t);
+      await flush();
+      expect(t.last().state, name).toBe("paused");
+      expect(t.last().reassignable, name).toBeUndefined();
+      expect(await give(t, "codex"), name).toHaveProperty("error");
+    }
+    const before: Record<string, Parameters<typeof setup>[0] & { prep?: (t: ReturnType<typeof setup>) => void; ask?: string }> = {
+      busy: { prep: (t) => t.sessions.set("x", { agent: "claude", turns: 1, busy: true, mountId: K }) },
+      "another project": { prep: (t) => t.sessions.set("x", { agent: "claude", turns: 1, busy: false, mountId: K, pin: "/other" }) },
+      "another agent in another project": { prep: (t) => {
+        t.sessions.set("x", { agent: "codex", turns: 1, busy: false, mountId: K, pin: "/other" });
+        t.live.start.mockResolvedValueOnce({ error: "This chat's agents are working in another project." });
+      } },
+      "core update": { refuse: () => "Bean is updating." },
+      "too long": { ask: "x".repeat(200_000) },
+      "failed check": {},
+    };
+    for (const [name, { prep, ask, ...opts }] of Object.entries(before)) {
+      const t = setup(opts);
+      prep?.(t);
+      const step = name === "failed check" ? { kind: "command" as const, id: "fix", command: "x" } : { kind: "delegate" as const, id: "fix", cli: "claude" as const, instruction: ask ?? "fix it" };
+      const r = await t.plans.start(K, { projectPath: P, steps: [step] });
+      expect(r, name).toHaveProperty("planId");
+      await flush();
+      t.commands[0]?.result.resolve({ exitCode: 1, output: "" });
+      await flush();
+      expect(t.last().state, name).toBe("paused");
+      expect(t.last().reassignable, name).toBeUndefined();
+    }
+  });
+
+  it("the new agent gets the finished steps, later steps get its output, and a gate loop goes back to it", async () => {
+    const t = await failedAt();
+    expect(await give(t, "codex")).toEqual({ ok: true });
+    await flush();
+    expect(t.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(t.last()).toMatchObject({ planId: "plan-2", replaces: "plan-1", state: "running", active: { kind: "delegate", agent: "codex" }, reassigned: [{ stepId: "fix", from: "claude", cli: "codex" }] });
+    expect(t.last().reassignable).toBeUndefined();
+    expect(t.started[1]!.req).toMatchObject({ agent: "codex", ask: "fix it" });
+    expect(JSON.stringify(t.started[1]!.req.history)).toContain("LOOKED");
+    t.finish("s2", "FIXED BY CODEX");
+    await flush();
+    t.commands[1]!.result.resolve({ exitCode: 1, output: "red" });
+    await flush();
+    expect(t.sent.at(-1)).toMatchObject({ id: "s2", text: "fix it" }); // the loop
+    t.finish("s2", "FIXED AGAIN");
+    await flush();
+    t.commands[2]!.result.resolve({ exitCode: 0, output: "green" });
+    await flush();
+    expect(t.sent.at(-1)).toMatchObject({ id: "s1", text: "report" }); // the other step keeps its agent
+    expect(JSON.stringify(t.sent.at(-1)!.delta)).toContain("FIXED AGAIN");
+    t.finish("s1", "reported");
+    await flush();
+    expect(t.last()).toMatchObject({ state: "done", planId: "plan-2", reassigned: [{ stepId: "fix" }] });
+    // Save as Sprout keeps the replacement.
+    expect(await t.plans.graduate(K, "plan-2", "Fixer")).toEqual({ ok: true });
+    expect(t.createSprout.mock.calls[0]![0].steps.map((s) => ("cli" in s ? s.cli : s.kind))).toEqual(["command", "codex", "command", "claude"]);
+  });
+
+  it("each refusal leaves the plan paused on its old grant and sends nothing", async () => {
+    let thread = TASK;
+    const cases: Record<string, { why: RegExp; prep?: (t: ReturnType<typeof setup>) => void; cli?: string; gen?: number; stepId?: string }> = {
+      "not a live agent": { cli: "cursor", why: /isn't installed or is turned off/ },
+      "turned off": { cli: "opencode", why: /isn't installed or is turned off/ },
+      "same agent": { cli: "claude", why: /different agent/ },
+      stale: { gen: 1, why: /moved on/ },
+      "another step": { stepId: "report", why: /isn't the step/ },
+      moving: { prep: (t) => { t.plans.freeze(K); }, why: /moving to Discord/ },
+      "another thread": { prep: () => { thread = HOME_THREAD_ID; }, why: /task chat/ },
+      closed: { prep: (t) => t.drop(), why: /closed/ },
+      "old agent busy": { prep: (t) => { t.sessions.get("s1")!.busy = true; }, why: /Claude.* still working/ },
+      "new agent busy": { prep: (t) => { t.sessions.set("x", { agent: "codex", turns: 0, busy: true, mountId: K }); }, why: /Codex.* still working/ },
+      "new agent elsewhere": { prep: (t) => { t.sessions.set("x", { agent: "codex", turns: 0, busy: false, mountId: K, pin: "/other" }); }, why: /another project/ },
+    };
+    for (const [name, c] of Object.entries(cases)) {
+      thread = TASK;
+      const t = await failedAt({ thread: () => thread });
+      const pushes = t.pushes.length;
+      c.prep?.(t);
+      expect(await t.plans.reassign(K, "plan-1", c.stepId ?? "fix", c.cli ?? "codex", c.gen ?? t.last().generation), name).toEqual({ error: expect.stringMatching(c.why) });
+      await flush();
+      expect(t.pushes, name).toHaveLength(pushes);
+      expect(t.last(), name).toMatchObject({ planId: "plan-1", state: "paused", reassignable: true });
+      expect(t.started, name).toHaveLength(1);
+      expect(t.sent, name).toHaveLength(0);
+      expect(t.live.interrupt, name).not.toHaveBeenCalled();
+    }
+    const t = await failedAt();
+    expect(await give(t, "codex", "plan-0")).toMatchObject({ gone: true });
+    expect(await t.plans.reassign("other", "plan-1", "fix", "codex", 2)).toMatchObject({ gone: true });
+  });
+
+  it("a second press starts nothing; a second failure offers the choice again, measured from the first agent", async () => {
+    const t = await failedAt({ clis: () => ["claude", "codex", "opencode"] });
+    const gen = t.last().generation;
+    await Promise.all([give(t, "codex", "plan-1", gen), give(t, "codex", "plan-1", gen)]);
+    await flush();
+    expect(await give(t, "codex", "plan-1", gen)).toEqual({ ok: true });
+    await flush();
+    expect(t.last().planId).toBe("plan-2");
+    expect(t.started).toHaveLength(2);
+    t.finish("s2", "", { failed: "nope" });
+    await flush();
+    expect(t.last()).toMatchObject({ state: "paused", reassignable: true });
+    expect(await give(t, "opencode")).toEqual({ ok: true });
+    await flush();
+    expect(t.last()).toMatchObject({ replaces: "plan-2", reassigned: [{ stepId: "fix", from: "claude", cli: "opencode" }] });
+    t.finish("s3", "", { failed: "nope" });
+    await flush();
+    t.sessions.delete("s1"); // its session is gone, with no receipt to resume
+    expect(await give(t, "claude")).toEqual({ ok: true }); // given back
+    await flush();
+    expect(JSON.stringify(t.started.at(-1)!.req.history)).toContain("LOOKED"); // a fresh session gets it all again
+    expect(t.last()).toMatchObject({ state: "running", active: { agent: "claude" } });
+    expect(t.last().reassigned).toBeUndefined();
+  });
+
+  it("the old plan is recorded as stopped before the new one's first push", async () => {
+    const t = await failedAt();
+    const pushed = t.pushes.length;
+    await give(t, "codex");
+    const i = t.saved.findIndex((s) => s.p.planId === "plan-2");
+    expect(t.saved[i - 1]).toMatchObject({ pushed, p: { planId: "plan-1", state: "stopped" } });
+    expect(t.saved[i]!.p.steps[1]).toEqual({ id: "fix", who: "codex" });
+    expect(t.pushes[pushed]!.planId).toBe("plan-2"); // the old one's end is not pushed
+  });
+
+  it("only the user's op reaches the core rule", () => {
+    const src = new URL("../src/", import.meta.url);
+    const using = (re: RegExp): string[] => readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((f) => f.endsWith(".ts") && re.test(readFileSync(new URL(f, src), "utf8"))).sort();
+    expect(using(/reassignPlanStep/)).toEqual(["plan-tasks.ts"]);
+    expect(using(/\.reassign\(/)).toEqual(["chat-sessions.ts"]);
+    expect(using(/\.planReassign\(/)).toEqual(["remote.ts"]);
   });
 });

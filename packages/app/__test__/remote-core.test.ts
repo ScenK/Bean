@@ -461,7 +461,7 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     const call = vi.fn(async () => undefined);
     const { handles, mounts } = setup(call);
     const other = { sender: { id: 9 } };
-    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.delegateStart, [START, MOUNT]], [IPC.liveStop, ["s", MOUNT]]] as const) {
+    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.delegateStart, [START, MOUNT]], [IPC.liveStop, ["s", MOUNT]], [IPC.planReassign, ["p", "fix", "codex", 2, MOUNT]]] as const) {
       await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args))).rejects.toThrow(/only for the chat window/);
     }
     expect(call).not.toHaveBeenCalled();

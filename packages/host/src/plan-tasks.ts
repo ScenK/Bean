@@ -1,6 +1,6 @@
 import {
-  advancePlan, approveCheckpoint, continueExpiredPlan, isPlanContinuable, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
-  isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
+  advancePlan, approveCheckpoint, canReassignStep, continueExpiredPlan, isPlanContinuable, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
+  isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, reassignPlanStep, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
   type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanProgress, type PlanRefusal, type PlanState, type PlanStep, type PlanStepStatus, type Routine,
 } from "@bean/core";
@@ -43,7 +43,11 @@ export interface PlanStateEvent {
   expired?: { stepIndex: number };
   /** This expired plan can be picked up at that step (`continueExpired`, #1643). */
   continuable?: true;
-  /** The id of the expired plan this one continues: its card moves to `planId`. */
+  /** Paused because this step's agent failed: another agent may take it (`reassign`, #1849). */
+  reassignable?: true;
+  /** Steps whose agent isn't the one first confirmed (`from`). */
+  reassigned?: { stepId: string; from: LiveCli; cli: LiveCli }[];
+  /** The id of the plan this one goes on from (expired, or a step got another agent): its card moves to `planId`. */
   replaces?: string;
   /** A command step that just settled (#1456): pushed once, on the next state push after it — the
    * chat shows its output's tail (collapsed on a pass, open on a fail). */
@@ -104,7 +108,7 @@ export interface PlanTasksDeps {
 
 type StepRun =
   | { output: string; exitCode?: number }
-  | { pause: string; cause: "user" | "system" }
+  | { pause: string; cause: "user" | "system"; agentFailed?: true }
   | { stale: true };
 
 interface Waiter { sessionId: string; turn: number; texts: string[]; settle: (r: StepRun) => void }
@@ -113,7 +117,9 @@ interface Entry {
   grant: PlanGrant;
   /** The task chat thread the grant was made in (never Home). */
   thread: string;
-  /** The expired plan `grant` continues. */
+  /** The plan as first confirmed: whose agents `reassigned` compares with. */
+  confirmed: InteractivePlan;
+  /** The plan `grant` replaced (continued after expiry, or a step got another agent). */
   replaces?: string;
   /** The chat moved to Discord: an expired plan isn't offered any more. */
   withdrawn?: true;
@@ -162,11 +168,20 @@ const REFUSAL_TEXT: Record<PlanRefusal, string> = {
   transition: "That move isn't allowed from this step.",
   rounds: "That step has used all its rounds.",
   approved: "That step was already approved.",
+  agent: "Pick a different agent for that step.",
 };
 
 const continuable = (e: Entry): boolean => !e.withdrawn && isPlanContinuable(e.grant);
 const refusalText = (e: Entry, reason: PlanRefusal): string =>
   (reason === "expired" || reason === "ended") && continuable(e) ? "This plan sat idle too long — continue it from its card." : REFUSAL_TEXT[reason];
+
+const agentOff = (cli: unknown): string => `${isLiveCli(cli) ? LIVE_AGENT_NAMES[cli] : String(cli)} isn't installed or is turned off in Settings.`;
+
+const reassignedSteps = (e: Entry): NonNullable<PlanStateEvent["reassigned"]> =>
+  e.grant.plan.steps.flatMap((s, i) => {
+    const was = e.confirmed.steps[i];
+    return s.kind === "delegate" && was?.kind === "delegate" && was.cli !== s.cli ? [{ stepId: s.id, from: was.cli, cli: s.cli }] : [];
+  });
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -200,6 +215,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const ended = isPlanEnded(g);
     const steps = save(e);
     const reason = g.reason ?? e.noteError;
+    const reassigned = reassignedSteps(e);
     const command = e.settledCommand;
     e.settledCommand = undefined;
     deps.push(k, {
@@ -212,6 +228,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       ...(g.exhausted ? { exhausted: true as const } : {}),
       ...(g.expired ? { expired: { stepIndex: index } } : {}),
       ...(continuable(e) ? { continuable: true as const } : {}),
+      ...(canReassignStep(g) ? { reassignable: true as const } : {}),
+      ...(reassigned.length ? { reassigned } : {}),
       ...(e.replaces !== undefined ? { replaces: e.replaces } : {}),
       ...(reason !== undefined ? { reason } : {}),
       cause: e.cause,
@@ -227,9 +245,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
 
   /** The grant stops being trusted to go on: any in-flight decision is dropped, the waiting turn is
    * released, and (Stop / release) the command is killed. */
-  const invalidate = (k: string, e: Entry, why: PlanInvalidation, cause: "user" | "system", reason?: string): void => {
+  const invalidate = (k: string, e: Entry, why: PlanInvalidation, cause: "user" | "system", reason?: string, agentFailed?: boolean): void => {
     const before = e.grant;
-    e.grant = invalidatePlan(e.grant, why, now(), reason);
+    e.grant = invalidatePlan(e.grant, why, now(), reason, agentFailed);
     if (why === "cancel" || why === "release") e.cmd?.abort();
     if (e.grant === before) return;
     // Stop ends the agent turn the plan dispatched too (#1456) — a stopped plan leaves no agent working
@@ -289,6 +307,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     return clientId === undefined ? undefined : { clientId, mountId: k };
   };
 
+  /** One of the chat's open agent sessions works in another project than the plan's: no agent can start in this one. */
+  const inOtherProject = (owner: LiveOwner, e: Entry): boolean =>
+    (Object.keys(LIVE_AGENT_NAMES) as LiveCli[]).some((a) => (deps.live.sessionOf(owner, a)?.pin ?? e.pin) !== e.pin);
+
   /** The step's ask: its confirmed instruction, then the review handoff (cut first to fit ASK_LIMIT). */
   const askFor = (e: Entry, step: PlanStep & { kind: "delegate" }): string => {
     const review = e.review?.stepId === step.id ? e.review.text : "";
@@ -320,6 +342,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const seenTo = e.outputs.length;
     const open = deps.live.sessionOf(owner, step.cli);
     const elsewhere = `${name} is working in another project — end its session (or resume when it's in this plan's project).`;
+    // The agent couldn't take the step — its own failure, unless the chat's agents work in another project.
+    const cantStart = (error: string): StepRun => ({ pause: error, cause: "system", ...(inOtherProject(owner, e) ? {} : { agentFailed: true as const }) });
     let sessionId: string | undefined;
     if (open) {
       if (open.pin !== e.pin) return { pause: elsewhere, cause: "system" };
@@ -330,7 +354,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const cliId = e.cliIds.get(step.cli);
       if (cliId !== undefined) {
         const r = deps.live.resume(owner, cliId, missed);
-        if ("error" in r) return { pause: r.error, cause: "system" };
+        if ("error" in r) return cantStart(r.error);
         if (canonicalPath(r.projectPath) !== e.pin) { deps.live.stop(owner, r.sessionId); return { pause: elsewhere, cause: "system" }; }
         sessionId = r.sessionId;
         e.sessions.add(sessionId);
@@ -340,15 +364,16 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const turn = (deps.live.turnsOf(sessionId) ?? 0) + 1;
       const settled = waitTurn(e, sessionId, turn);
       const sent = deps.live.send(owner, sessionId, ask, open ? missed : undefined, true);
-      if ("error" in sent) { e.waiter?.settle({ stale: true }); return { pause: sent.error, cause: "system" }; }
+      if ("error" in sent) { e.waiter?.settle({ stale: true }); return cantStart(sent.error); }
       e.lastTurn = { sessionId, turn };
       e.seen.set(step.cli, seenTo);
       return settled;
     }
+    e.seen.delete(step.cli); // a fresh session knows nothing of what a lost one had seen
     const gen = e.grant.generation;
     // Aborted by any invalidation: a Stop or steer while the project check awaits means it never spawns.
-    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: missed }, { signal: e.think.signal, pin: e.pin });
-    if ("error" in started) return e.grant.generation === gen ? { pause: started.error, cause: "system" } : { stale: true };
+    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: deltaFor(e, step.cli) }, { signal: e.think.signal, pin: e.pin });
+    if ("error" in started) return e.grant.generation === gen ? cantStart(started.error) : { stale: true };
     e.sessions.add(started.sessionId);
     if (e.grant.generation !== gen) return { stale: true };
     e.seen.set(step.cli, seenTo);
@@ -428,7 +453,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       // The step was working all along, not idle: a long turn mustn't expire the grant under it.
       e.grant = touchPlan(e.grant, now());
       e.active = undefined;
-      if ("pause" in r) { invalidate(k, e, "steering", r.cause, r.pause); return; }
+      if ("pause" in r) { invalidate(k, e, "steering", r.cause, r.pause, r.agentFailed); return; }
       e.outputs.push({ stepId: step.id, ...(step.kind === "delegate" ? { agent: step.cli } : {}), text: r.output });
       if (step.kind === "command") e.settledCommand = { stepId: step.id, exitCode: r.exitCode ?? -1, tail: r.output.slice(-COMMAND_TAIL) };
       if (e.review?.stepId === step.id) e.review = undefined;
@@ -498,7 +523,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return { error: "This chat is already running a plan — stop it first." };
     if (old?.cmd) return { error: "The last plan's command is still stopping — try again in a moment." };
     const off = plan.steps.find((s) => s.kind === "delegate" && (!isLiveCli(s.cli) || !deps.enabledClis().includes(s.cli)));
-    if (off?.kind === "delegate") return { error: `${LIVE_AGENT_NAMES[off.cli] ?? off.cli} isn't installed or is turned off in Settings.` };
+    if (off?.kind === "delegate") return { error: agentOff(off.cli) };
     const thread = deps.threadOf(k)!;
     const token = { cancelled: false };
     admitting.set(k, token);
@@ -535,7 +560,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if ("error" in a) return a;
       const grant = createPlanGrant(plan, { id: deps.newId(), projectPath: plan.projectPath, actorId: DESKTOP_ACTOR, scopeKey: k }, now());
       const e: Entry = {
-        grant, thread: a.thread, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
+        grant, confirmed: grant.plan, thread: a.thread, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
         sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user", at: 0,
       };
       entries.set(k, e);
@@ -637,6 +662,44 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       }
     },
 
+    /** The user gives the step whose agent failed to another agent (#1849): a new grant, and the step runs again. The
+     * entry keeps its outputs, so the new agent gets the finished steps as its catch-up. No await before the swap. */
+    async reassign(k: string, planId: unknown, stepId: unknown, cli: unknown, generation: unknown): Promise<PlanAnswer> {
+      const e = entries.get(k);
+      if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
+      if (planId === e.replaces) { // a double press, or a reply lost in a drop
+        if (!expire(k, e)) emit(k, e);
+        return { ok: true };
+      }
+      if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
+      if (expire(k, e)) return { error: refusalText(e, "expired") };
+      if (!isLiveCli(cli) || !deps.enabledClis().includes(cli)) return { error: agentOff(cli) };
+      if (frozen.has(k)) return { error: "This chat is moving to Discord." };
+      if (!bound(k, e)) return { error: identityRefusal(k) ?? PLAN_MOVED };
+      const owner = ownerOf(k);
+      if (!owner) return { error: "The chat closed." };
+      const step = e.grant.plan.steps.find((s) => s.id === e.grant.current);
+      const r = reassignPlanStep(e.grant, {
+        id: deps.newId(), actorId: DESKTOP_ACTOR, generation: typeof generation === "number" ? generation : NaN,
+        stepId: typeof stepId === "string" ? stepId : "", cli,
+      }, now());
+      if (!r.ok) return { error: refusalText(e, r.reason) };
+      const busy = [...(step?.kind === "delegate" ? [step.cli] : []), cli].find((a) => deps.live.sessionOf(owner, a)?.busy);
+      if (busy) return { error: `${LIVE_AGENT_NAMES[busy]} is still working on a turn — try again once it's done.` };
+      if (inOtherProject(owner, e)) return { error: "This chat's agents are working in another project — end their sessions first." };
+      interruptLast(k, e);
+      const old = e.grant;
+      // The old plan's saved progress ends here, or its entry would keep the chat's work waiting.
+      e.grant = invalidatePlan(old, "cancel", now());
+      save(e);
+      e.grant = r.grant;
+      e.replaces = old.id;
+      e.cause = "user";
+      emit(k, e);
+      drive(k, e);
+      return { ok: true };
+    },
+
     /** Local only: a completed plan becomes a disabled, schedule-pending Sprout (create-only — an
      * existing sprout of that name is never replaced). */
     async graduate(k: string, grantId: unknown, name: unknown): Promise<PlanAnswer> {
@@ -647,7 +710,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (!deps.createSprout) return { error: "Sprouts can't be saved from here." };
       const plan = e.grant.plan;
       const off = plan.steps.find((s) => s.kind === "delegate" && !deps.enabledClis().includes(s.cli));
-      if (off?.kind === "delegate") return { error: `${LIVE_AGENT_NAMES[off.cli]} isn't installed or is turned off in Settings.` };
+      if (off?.kind === "delegate") return { error: agentOff(off.cli) };
       let allowed = false;
       try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ }
       if (!allowed) return { error: "That project isn't configured in Bean anymore." };
@@ -667,10 +730,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const w = e.waiter;
       if (!w || w.sessionId !== event.sessionId) return;
       if (event.type === "text") w.texts.push(event.text);
-      else if (event.type === "ended") w.settle({ pause: `${LIVE_AGENT_NAMES[event.agent]}'s session ended${event.error ? `: ${event.error}` : ""}.`, cause: "system" });
+      else if (event.type === "ended") w.settle({ pause: `${LIVE_AGENT_NAMES[event.agent]}'s session ended${event.error ? `: ${event.error}` : ""}.`, cause: "system", ...(event.reason === "stopped" ? {} : { agentFailed: true }) });
       else if (event.type === "turn" && deps.live.turnsOf(event.sessionId) === w.turn) {
         if (event.interrupted) w.settle({ pause: `${LIVE_AGENT_NAMES[event.agent]}'s turn was interrupted.`, cause: "user" });
-        else if (event.failed) w.settle({ pause: `${LIVE_AGENT_NAMES[event.agent]}'s turn failed: ${event.failed}`, cause: "system" });
+        else if (event.failed) w.settle({ pause: `${LIVE_AGENT_NAMES[event.agent]}'s turn failed: ${event.failed}`, cause: "system", agentFailed: true });
         else w.settle({ output: event.result.trim() || w.texts.join("\n\n") });
       }
     },

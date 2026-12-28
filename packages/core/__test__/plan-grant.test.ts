@@ -1,6 +1,7 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  advancePlan, allowedTransitions, approveCheckpoint, continueExpiredPlan, createPlanGrant, currentStep, describePlanError, finishPlan,
+  advancePlan, allowedTransitions, approveCheckpoint, canReassignStep, reassignPlanStep, continueExpiredPlan, createPlanGrant, currentStep, describePlanError, finishPlan,
   invalidatePlan, isPlanContinuable, oneMoreRound, planOutline, PLAN_IDLE_MS, resumePlan, skipPlanStep, touchPlan, type InteractivePlan, type PlanGrant,
 } from "../src/plan-grant.js";
 
@@ -366,5 +367,82 @@ describe("PlanGrant", () => {
     expect(step(g, "implement:next", T0 + PLAN_IDLE_MS + 5)).toMatchObject({ current: "test" });
     const paused = invalidatePlan(grant(), "steering", T0);
     expect(touchPlan(paused, T0 + 5)).toBe(paused);
+  });
+});
+
+describe("another agent for a step whose agent failed (#1849)", () => {
+  const failed = (g: PlanGrant, at = T0 + 5): PlanGrant => invalidatePlan(g, "steering", at, "Codex's turn failed", true);
+  const req = (g: PlanGrant, over: object = {}) => ({ id: "g2", actorId: "owner", generation: g.generation, stepId: g.current!, cli: "claude" as const, ...over });
+
+  it("a new grant: only that step's agent differs, rounds kept, no approvals, the old one unchanged", () => {
+    let g = step(step(step(grant(), "implement:next"), "test:pass"), "review:fail"); // the loop back to implement
+    g = failed(g);
+    const before = structuredClone(g);
+    const r = reassignPlanStep(g, req(g), T0 + 9);
+    if (!r.ok) throw new Error(r.reason);
+    expect(g).toEqual(before);
+    expect(r.grant).toMatchObject({ id: "g2", state: "running", current: "implement", generation: g.generation + 1, createdAt: T0 + 9, approved: [], dispatches: g.dispatches + 1 });
+    expect(r.grant.settled).toEqual(g.settled);
+    expect(r.grant.reason).toBeUndefined();
+    expect(r.grant.agentFailed).toBeUndefined();
+    expect(r.grant.plan).toEqual({ ...g.plan, steps: g.plan.steps.map((s) => (s.id === "implement" ? { ...s, cli: "claude" } : s)) });
+    expect(Object.isFrozen(r.grant.plan.steps[0])).toBe(true);
+  });
+
+  it("a push checkpoint asks again", () => {
+    let g = grant(plan({ steps: [{ kind: "delegate", id: "push", cli: "codex", instruction: "git push", checkpoint: "push" }] }));
+    const a = approveCheckpoint(g, { stepId: "push", generation: 1, actorId: "owner" }, T0 + 1);
+    if (!a.ok) throw new Error(a.reason);
+    g = failed(a.grant);
+    const r = reassignPlanStep(g, req(g), T0 + 9);
+    expect(r).toMatchObject({ ok: true, grant: { state: "checkpoint", current: "push", approved: [] } });
+  });
+
+  it("refuses everything but the current failed step, by its owner, at the generation seen", () => {
+    const g = failed(grant());
+    const why = (x: PlanGrant, over: object = {}, at = T0 + 9) => { const r = reassignPlanStep(x, req(x, over), at); return r.ok ? "ok" : r.reason; };
+    expect(why(g)).toBe("ok");
+    expect(why(g, { actorId: "someone" })).toBe("actor");
+    expect(why(g, { generation: g.generation - 1 })).toBe("stale");
+    expect(why(g, { stepId: "review" })).toBe("step");
+    expect(why(g, { cli: "codex" })).toBe("agent");
+    expect(why(g, { cli: "cursor" })).toBe("agent");
+    expect(why(g, {}, T0 + 5 + PLAN_IDLE_MS)).toBe("expired");
+    expect(why(invalidatePlan(g, "cancel", T0 + 6), { stepId: "implement" })).toBe("ended");
+    expect(why(grant())).toBe("state"); // running
+    expect(why(invalidatePlan(grant(), "steering", T0 + 5))).toBe("state"); // paused by the user
+    const cmd = failed(step(grant(), "implement:next"));
+    expect(why(cmd)).toBe("state");
+  });
+
+  it("refuses a step that continues another, and one another continues", () => {
+    const p = plan({ steps: [
+      { kind: "delegate", id: "a", cli: "codex", instruction: "x" },
+      { kind: "delegate", id: "b", cli: "codex", instruction: "y", continues: "a" },
+    ] });
+    for (const g of [failed(grant(p)), failed(step(grant(p), "a:next"))]) {
+      expect(canReassignStep(g)).toBe(false);
+      expect(reassignPlanStep(g, req(g), T0 + 9)).toEqual({ ok: false, reason: "state" });
+    }
+  });
+
+  it("Resume, Skip and One more drop the mark; only a pause gets it", () => {
+    const g = failed(grant());
+    const by = { actorId: "owner", generation: g.generation };
+    expect(canReassignStep(g)).toBe(true);
+    const gate = { ...failed(step(step(grant(), "implement:next"), "test:pass")), exhausted: true as const };
+    for (const r of [resumePlan(g, by, T0 + 9), skipPlanStep(g, by, T0 + 9), oneMoreRound(gate, { ...by, generation: gate.generation }, T0 + 9)]) {
+      if (!r.ok) throw new Error(r.reason);
+      expect(r.grant.agentFailed).toBeUndefined();
+    }
+    expect(invalidatePlan(grant(), "cancel", T0 + 1, undefined, true).agentFailed).toBeUndefined();
+  });
+
+  it("nothing else in core reaches it: no model tool, review decision or transition", () => {
+    const src = new URL("../src/", import.meta.url);
+    const users = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((f) => f.endsWith(".ts") && readFileSync(new URL(f, src), "utf8").includes("reassignPlanStep"));
+    expect(users).toEqual(["plan-grant.ts"]);
+    expect(readFileSync(new URL("plan-grant.ts", src), "utf8").match(/reassignPlanStep\(/g)).toHaveLength(1); // its own definition
   });
 });

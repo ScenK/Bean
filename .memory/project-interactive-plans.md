@@ -30,6 +30,11 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   pushes say `continuable` (the offer) and `replaces` (the card's rebind; that old id only re-pushes state). `start` and
   `continueExpired` share `admit()`. The offer ends with the chat, a newer plan, or Continue in Discord — a link (`linked`, on link or relink; plans still on are
   untouched) as much as an older core's move (`handover`). Commands refuse every default-ignorable/format char.
+  **Another agent for a failed step (#1849):** a confirmed plan's agent changes only through the user's `planReassign`
+  (`reassignPlanStep`), always as a **new** grant whose plan differs in that one `cli`; transitions and model output still
+  can't change it. Offered (`reassignable`) only on a pause marked `agentFailed` — a failed turn, an ended session, a
+  failed start; never an interrupt, a busy session or another project — and never on a step in a `continues` chain. The
+  entry keeps its outputs (the new agent's catch-up); the old id is recorded `stopped` first, or its entry keeps the chat's work waiting.
 - **Bean's two plan turns** (`converse.ts`): `evaluatePlanStep` (only `plan_next`/`plan_pause`/
   `plan_done`; anything else = `invalid`, host pauses) and `summarizePlanNote` (zero tools, web search
   off; host writes the note). Both read output only as `quoteFence()`d user data after a constant

@@ -104,6 +104,7 @@ export const CHANNEL_CONTRACT = {
   liveEvent: core(liveEvent),
   planStart: core(obj, str),
   planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
+  planReassign: core(str, str, str, num, str),
   planGraduate: core(str, str, str),
   planState: core(planState),
   terminalStart: bound("pty", str, num, num, str, str),

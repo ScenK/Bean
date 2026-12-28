@@ -115,6 +115,7 @@ export const IPC = {
   // chat window ⇄ main: an interactive plan (#1455, plan-tasks.ts) — host-run, mount-tagged state pushes.
   planStart: "bean:plan-start",
   planControl: "bean:plan-control",
+  planReassign: "bean:plan-reassign",
   planGraduate: "bean:plan-graduate",
   planState: "bean:plan-state",
   // chat window ⇄ main: the chat's own terminal (terminal-tasks.ts), mount-tagged both ways.
