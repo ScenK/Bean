@@ -240,7 +240,7 @@ describe("WorkPage", () => {
     const question = { id: "q", workId: "w", kind: "question", routine: "Triage", startedAt: at(9), payload: { title: "Q", questions: [{ text: "Which?", options: ["A", "B"], recommended: 1 }] } } as const;
     await mount(detail({ work: row({ ask: "decide", entryId: "q", reason: "Triage has 1 question", summary: undefined }), entries: [question] }));
     expect(root.querySelector(".bean-work-result")!.textContent).toBe("Which?AB (recommended)");
-    expect(panel()).toBe("Triage has 1 questionOpen the ticket");
+    expect(panel()).toBe("Triage has 1 questionOpen the ticketClose without finishing");
     expect(find("Open the ticket").getAttribute("href")).toBe("https://x.test/1737");
     got = detail({ work: row({ ask: "read" }) });
     await poll();
@@ -251,6 +251,19 @@ describe("WorkPage", () => {
     got = detail({ work: row({ ask: "stuck", stuck: "handoff" }) });
     await poll();
     expect(find("Retry")).toBeUndefined();
+  });
+
+  it("closes a question without finishing, with or without a ticket link (#1816)", async () => {
+    const asking = row({ ask: "decide", entryId: "q", reason: "Triage has 1 question" });
+    const { url: _url, ...noLink } = asking;
+    await mount(detail({ work: noLink }));
+    expect(panel()).toBe("Triage has 1 questionClose without finishing");
+    got = detail({ work: asking });
+    await poll();
+    got = detail({ work: row({ state: "closed", ask: undefined, entryId: undefined, closeReason: "dismissed" }) });
+    await click("Close without finishing");
+    expect(hits).toEqual([["workAct", "w", { kind: "dismiss" }]]);
+    expect(said()).toBe("Closed without finishing. Undo");
   });
 
   it("loads each file on its own, says what is missing, and never runs or fetches what is in one", async () => {
