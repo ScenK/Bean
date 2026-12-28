@@ -4917,7 +4917,9 @@ video.bean-work-media { background: #000; max-height: 80vh; }
 .bean-work-answers legend { padding: 0; margin-bottom: 4px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .bean-work-option { display: flex; align-items: baseline; gap: 9px; padding: 4px 0; cursor: pointer; }
 .bean-work-option input { flex: none; margin: 0; accent-color: var(--bean-accent-text); }
-.bean-work-option input:disabled { cursor: default; }
+/* Chromium greys a disabled radio and ignores accent-color, so a locked form draws its own to keep the picks readable. */
+.bean-work-option input:disabled { appearance: none; box-sizing: border-box; width: 13px; height: 13px; border: 1px solid var(--bean-control-border); border-radius: 50%; cursor: default; }
+.bean-work-option input:disabled:checked { border: 2px solid var(--bean-accent-text); background: radial-gradient(circle closest-side, var(--bean-accent-text) 60%, transparent 70%); }
 .bean-work-option span { min-width: 0; overflow-wrap: anywhere; }
 .bean-work-option small { font-size: 12px; font-weight: 600; color: var(--bean-accent-text); }
 .bean-work-answers textarea { box-sizing: border-box; width: 100%; margin-top: 4px; resize: vertical; font: 13.5px/1.5 system-ui, sans-serif; color: var(--bean-text); border-color: var(--bean-control-border); }
