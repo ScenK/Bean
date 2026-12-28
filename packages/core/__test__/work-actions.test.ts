@@ -89,7 +89,14 @@ describe("send back", () => {
     expect(await listTodos(file, "dev")).toHaveLength(2);
     expect(await listTodos(file, "docs")).toEqual([]);
     save("dev", { todoDriven: false, asks: { for: "read", sendTo: "docs" } });
-    expect((await row(id)).sendTo).toEqual({ name: "docs" }); // the first can't take it any more
+    // It can't take tasks any more: refused, not sent to docs instead.
+    const before = await row(id);
+    expect(before.sendTo).toEqual({ name: "dev", problem: "doesn't take tasks" });
+    const entries = entriesOf(db, id);
+    expect(await act(id, { kind: "sendBack", entryId: before.entryId!, text: "z" }, over)).toMatchObject({ refused: '"dev" doesn\'t take tasks', work: { ask: "accept" } });
+    expect(entriesOf(db, id)).toEqual(entries);
+    expect(await listTodos(file, "dev")).toHaveLength(2);
+    expect(await listTodos(file, "docs")).toEqual([]);
   });
 
   it("quotes every line of the owner's text and the ticket", async () => {
