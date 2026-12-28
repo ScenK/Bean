@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
 import type { CliName } from "./launcher.js";
 import { isLiveCli, type LiveCli } from "./live-session.js";
 
-/** One delegate session as recorded in bean.db's append-only `delegate_runs` table, so the user
- * can reopen the CLI's own session by hand later (see .memory/project-delegate-session-receipts.md). */
+/** One delegate session as recorded in bean.db's `delegate_runs` table, so the user
+ * can reopen the CLI's own session by hand later. Append-only, except eraseInstructions (see .memory/project-delegate-session-receipts.md). */
 export interface DelegateRunRow {
   surface: "desktop" | "discord" | "teams" | "routine";
   cli: CliName;
@@ -72,6 +73,22 @@ export function recordDelegateSession(file: string, row: DelegateRunRow, now: ()
   } catch (err) {
     console.warn(`bean: couldn't record a ${row.surface} delegate session:`, err instanceof Error ? err.name : "error");
     return false;
+  }
+}
+
+/** The chat of these sessions went off the record (#1840): their rows stay (Continue live needs them)
+ * without what was asked — every row of a session, a copy handed to Discord too. */
+export function eraseInstructions(db: DatabaseSync, sessionIds: readonly string[]): void {
+  if (sessionIds.length === 0) return;
+  db.prepare("UPDATE delegate_runs SET instruction = '' WHERE session_id IN (SELECT value FROM json_each(?))").run(JSON.stringify(sessionIds));
+}
+
+/** eraseInstructions for a running host: never throws, a failure is logged without the rows' values. */
+export function eraseDelegateInstructions(file: string, sessionIds: readonly string[]): void {
+  try {
+    eraseInstructions(openDb(file), sessionIds);
+  } catch (err) {
+    console.error("bean: couldn't erase an off-the-record chat's delegate instructions:", err instanceof Error ? err.name : "error");
   }
 }
 

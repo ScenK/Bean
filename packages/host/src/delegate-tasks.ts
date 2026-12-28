@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import {
   runDelegate, HEAD_SHARE, HOST_DELEGATE_FINAL_MAX, recordRun, releaseRun, updateRunPid, enqueueOutbox, outboxDir, dbFile,
   interruptedRunNotice, BEAN_GIT_IDENTITY, resumeRefusal, DelegateUnconfirmedError,
-  isValidSessionId, isLiveSessionId, isLiveCli, recordDelegateSession, resumeCommand, shQuote, spawnEnv,
+  isValidSessionId, isLiveSessionId, isLiveCli, recordDelegateSession, eraseDelegateInstructions, resumeCommand, shQuote, spawnEnv,
 } from "@bean/core";
 import type { CliModelSelection, CliName, LiveCli, ProposedDelegate, DelegateCallbacks, DelegateHandle, DelegateRequest, DelegateSpawnFn } from "@bean/core";
 
@@ -76,6 +76,8 @@ export interface DelegateTasksDeps {
   /** `cli` overrides the Settings preference (the routine adapter never passes it). */
   resolveCli: (model?: string, cli?: CliName, effort?: string) => CliModelSelection | undefined;
   send: (event: DelegateEvent) => void;
+  /** A task's CLI session id is known. */
+  onSession?: (taskId: string, sessionId: string) => void;
   newId: () => string;
   // Finder-launched Electron gets launchd's minimal PATH; detectClis already resolves the
   // login shell's real PATH for CLI detection — reuse that same string here so the actual
@@ -114,7 +116,11 @@ export function resolvedPathSpawnFn(resolvedPath: string | undefined): DelegateS
 
 export { resolveDelegateSelection } from "@bean/core";
 
+/** A start, from its checks to its end. `offRecord` is read when its session is recorded: the chat may go off the record meanwhile. */
+interface Slot { mountId?: string; cancelled: boolean; offRecord: boolean }
+
 interface Task {
+  slot: Slot;
   cancel: DelegateHandle["cancel"];
   cancelling: boolean;
   projectPath: string;
@@ -137,7 +143,9 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
   const starting = new Map<string, number>();
   // Starts still in their async checks, keyed by task id: a cancel that lands meanwhile marks them so
   // `launch` spawns nothing once the checks resolve (mirrors live-tasks' pending session + `stopping`).
-  const pending = new Map<string, { mountId?: string; cancelled: boolean }>();
+  const pending = new Map<string, Slot>();
+  // Sessions recorded per chat (mount), until its release: its saved transcript may not name them yet.
+  const recorded = new Map<string, Set<string>>();
 
   // Release only once the delegate's own close event has actually fired (done/failed/cancelled
   // all only reach here after that — see delegate.ts's settle()/onCancelled wiring) — i.e. once
@@ -178,7 +186,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       setImmediate(() => deps.send({ taskId, type: "failed", message, ...(req.mountId ? { mountId: req.mountId } : {}) }));
       return taskId;
     };
-    const slot = { ...(req.mountId ? { mountId: req.mountId } : {}), cancelled: false };
+    const slot: Slot = { ...(req.mountId ? { mountId: req.mountId } : {}), cancelled: false, offRecord: req.offRecord === true };
     pending.set(taskId, slot);
     let allowed: boolean;
     let browser: boolean | "" | undefined;
@@ -243,10 +251,12 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
         },
         onSessionStart: (_pid, sessionId) => {
           recordDelegateSession(dbFile(deps.dir), {
-            surface: "desktop", cli: choice.cli, sessionId, projectPath: req.projectPath, instruction: req.offRecord ? "" : req.instruction,
+            surface: "desktop", cli: choice.cli, sessionId, projectPath: req.projectPath, instruction: slot.offRecord ? "" : req.instruction,
             ...(choice.model ? { model: choice.model } : {}),
           });
           if (isValidSessionId(sessionId)) {
+            if (req.mountId) recorded.set(req.mountId, (recorded.get(req.mountId) ?? new Set()).add(sessionId));
+            deps.onSession?.(taskId, sessionId);
             receipt = { receipt: {
               label: `${choice.cli} · ${sessionId.slice(0, 4)}…`,
               command: `cd ${shQuote(req.projectPath)} && ${resumeCommand(choice.cli, sessionId)}`,
@@ -270,6 +280,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     // about-to-exit) process. See run-queue.ts's doc comment.
     if (handle.pid !== undefined) updateRunPid(deps.dir, taskId, handle.pid);
     tasks.set(taskId, {
+      slot,
       cancel: handle.cancel,
       cancelling: false, projectPath: req.projectPath, instruction: req.instruction, mountId: req.mountId,
       ending: (given) => ({ ...receipt, ...final(given) }),
@@ -313,7 +324,16 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     busy: (sessionId: string): boolean => reserved.has(sessionId) || [...tasks.values()].some((t) => t.sessionId === sessionId),
 
     /** A chat (mount) was released: stop just the tasks it started. */
-    cancelMount: (mountId: string): void => cancelWhere((t) => t.mountId === mountId),
+    cancelMount(mountId: string): void {
+      recorded.delete(mountId);
+      cancelWhere((t) => t.mountId === mountId);
+    },
+
+    /** A chat (mount) went off the record (#1840): what it asked leaves the run log, and its runs still starting write none. */
+    forgetMount(mountId: string): void {
+      for (const slot of [...pending.values(), ...[...tasks.values()].map((t) => t.slot)]) if (slot.mountId === mountId) slot.offRecord = true;
+      eraseDelegateInstructions(dbFile(deps.dir), [...(recorded.get(mountId) ?? [])]);
+    },
 
     // Called only when Bean itself is quitting (before-quit) — unlike cancelAll(), doesn't wait
     // for the child to confirm termination or emit any chat event (the window is closing right

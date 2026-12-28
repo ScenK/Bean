@@ -1,4 +1,4 @@
-import { endChatLeg, HOME_THREAD_ID, isPlanStateOver, LEG_SUMMARY_MAX, openChatLeg, openChatPlan, saveChatPlan, setChatWorkProject, type CliName, type PlanProgress } from "@bean/core";
+import { endChatLeg, HOME_THREAD_ID, isPlanStateOver, LEG_SUMMARY_MAX, openChatLeg, openChatPlan, saveChatPlan, setChatLegSession, setChatWorkProject, type CliName, type PlanProgress } from "@bean/core";
 
 /** One turn of an agent in a chat: a live session's, or a whole delegate run. */
 export interface ChatTurnStart {
@@ -22,7 +22,7 @@ export interface ChatWorkDeps {
  * it waits here, with its times, until `saved` — and goes with the chat when that is never saved (off the record). */
 export function createChatWork(deps: ChatWorkDeps) {
   const now = deps.now ?? (() => new Date());
-  const turns = new Map<string, ChatTurnStart & { startedAt: Date; legId?: string; end?: ChatTurnEnd & { at: Date } }>();
+  const turns = new Map<string, ChatTurnStart & { startedAt: Date; legId?: string; sessionId?: string; end?: ChatTurnEnd & { at: Date } }>();
   /** Plans still on, by plan id → their entry. */
   const plans = new Map<string, string>();
   // The record must never break the agent's own event flow.
@@ -46,6 +46,7 @@ export function createChatWork(deps: ChatWorkDeps) {
       if (!leg) return;
       t.legId = leg.legId;
       setProject(leg.workId, t.projectPath);
+      if (t.sessionId) setChatLegSession(deps.dbFile, t.legId, t.sessionId);
     }
     const { end } = t;
     if (!end) return;
@@ -59,6 +60,13 @@ export function createChatWork(deps: ChatWorkDeps) {
       turns.set(turn.runId, { ...turn, startedAt: now() });
       write(turn.runId);
     },
+    /** The CLI session a turn runs in. */
+    session: (runId: string, sessionId: string): void => guarded(() => {
+      const t = turns.get(runId);
+      if (!t) return;
+      t.sessionId = sessionId;
+      if (t.legId) setChatLegSession(deps.dbFile, t.legId, sessionId);
+    }),
     /** A turn that never began here (nothing ran) is none. */
     end(runId: string, { status, summary }: ChatTurnEnd): void {
       const t = turns.get(runId);

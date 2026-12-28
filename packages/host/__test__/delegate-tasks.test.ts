@@ -464,6 +464,32 @@ describe("delegate session receipts", () => {
     expect(rows.map((r) => ({ ...r }))).toEqual([{ session_id: "sess-3", instruction: "" }]);
   });
 
+  it("off the record switched on later: no instruction stays, before or after the session id (#1840)", async () => {
+    const dir = tmp();
+    const h = harness({ dir });
+    const start = (mountId: string) => h.tasks.start({ projectPath: "/p", prompt: "p", instruction: "secret plan", mountId });
+    await start("m1");
+    h.cbs().onSessionStart?.(1, "finished");
+    h.cbs().onDone("ok");
+    await start("m1");
+    h.cbs().onSessionStart?.(1, "running");
+    await start("m1");
+    const waiting = h.cbs();
+    await start("m2");
+    h.cbs().onSessionStart?.(1, "other-chat");
+    const checking = start("m1"); // still in its async checks
+    h.tasks.forgetMount("m1");
+    await checking;
+    waiting.onSessionStart?.(1, "waiting");
+    h.cbs().onSessionStart?.(1, "checking");
+    const db = new DatabaseSync(join(dir, "bean.db"));
+    const rows = db.prepare("SELECT session_id, instruction FROM delegate_runs").all();
+    db.close();
+    expect(Object.fromEntries(rows.map((r) => [r.session_id, r.instruction]))).toEqual({
+      finished: "", running: "", waiting: "", checking: "", "other-chat": "secret plan",
+    });
+  });
+
   it("a cancelled run carries the receipt; a run with no valid session id has none", async () => {
     const h = harness();
     await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "go" });

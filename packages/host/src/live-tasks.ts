@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import {
   startLiveEngine, isLiveCli, recordRun, releaseRun, updateRunPid, killTree, killPendingGroups,
-  spawnEnv, BEAN_GIT_IDENTITY, TURN_QUEUE_FULL, dbFile, isLiveSessionId, recordDelegateSession,
+  spawnEnv, BEAN_GIT_IDENTITY, TURN_QUEUE_FULL, dbFile, isLiveSessionId, recordDelegateSession, eraseDelegateInstructions,
   cliOffersModel, cliOffersEffort, resolveWireModel, ASK_LIMIT, HANDOFF_CAPS, LIVE_AGENT_NAMES, buildHandoff, buildDelta,
   liveTurnKey, liveFinalTurn, liveEndTurn,
 } from "@bean/core";
@@ -219,6 +219,8 @@ export interface LiveTasksDeps {
   botHeld?: (mountId: string) => LiveCli | undefined;
   /** #1588: a session its chat let go of now runs detached under `b` — its bubble's mount route is gone. */
   onDetached?: (sessionId: string, agent: LiveCli, b: LiveBinding) => void;
+  /** Whether this mount's chat is off the record: its sessions are recorded without what was asked (#1840). */
+  offRecord?: (mountId: string) => boolean;
   /** Whether clis.json still offers `model` for `cli` — a resumed run's recorded model is
    * reapplied only then, else the CLI's default. Absent = never reapplied. */
   modelOffered?: (cli: LiveCli, model: string) => boolean;
@@ -244,6 +246,8 @@ export interface LiveTasksDeps {
   /** A turn began or ended (#1792) — told before the event that says so. Neither comes for a turn cut by the host's quit. */
   onTurnBegin?: (turn: ChatTurnStart) => void;
   onTurnEnd?: (runId: string, end: ChatTurnEnd) => void;
+  /** The running turn's CLI session (#1840): a plan step's chat may name it nowhere else after a restart. */
+  onTurnSession?: (runId: string, cliId: string) => void;
   engine?: (req: LiveSessionRequest, cbs: LiveSessionCallbacks, spawnFn?: LiveSessionSpawnFn, idleTimeoutMs?: number) => LiveSessionHandle;
   idleTimeoutMs?: number;
 }
@@ -278,7 +282,8 @@ interface Session {
   /** The CLI's session id once reported — claimed like resumeId, so Continue live can't put a
    * second writer on it while this child is still stopping. */
   cliId?: string;
-  /** The user's ask, or its `/skill` label (fresh sessions only) — the delegate_runs `instruction`, never the handoff. */
+  /** The user's ask, or its `/skill` label (fresh sessions only) — the delegate_runs `instruction`, never the handoff;
+   * "" once its chat is off the record. */
   ask?: string;
   /** claude's child pid the run record was moved to (see trackPid). */
   pid?: number;
@@ -337,6 +342,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   // (#779). The pin keeps every open session of a chat in one project, so this is never ambiguous.
   // Outlives the session (older replies stay clickable); cleared on the chat's release (stopMount).
   const mountProjects = new Map<string, string>();
+  // Sessions recorded per chat (mount), until its release: its saved transcript may not name them yet.
+  const recorded = new Map<string, Set<string>>();
   // Linked chat (desktopId) → the session picked with Steer from Discord, under that binding's generation (#1583).
   const steered = new Map<string, { generation: string; sessionId: string }>();
   // Linked chat (desktopId) → its last ended session's CLI id, under that generation: what `/continue` resumes (#1586).
@@ -424,6 +431,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   };
 
   /** The agent is on a turn. Any sign of one lands here, so a turn already told is left alone. */
+  const tellSession = (s: Session): void => {
+    const id = s.cliId ?? s.resumeId;
+    if (s.turnRun !== undefined && id) deps.onTurnSession?.(s.turnRun, id);
+  };
   const beginTurn = (sessionId: string, s: Session): void => {
     s.busy = true;
     if (s.turnRun !== undefined || s.stopping) return;
@@ -431,6 +442,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     if (!s.mountId && threadId === undefined) return;
     s.turnRun = liveTurnKey(sessionId, s.turns + 1);
     deps.onTurnBegin?.({ runId: s.turnRun, agent: s.agent, projectPath: s.projectPath, at: threadId === undefined ? { mountId: s.mountId } : { threadId } });
+    tellSession(s);
   };
   const endTurn = (s: Session, end: ChatTurnEnd): void => {
     const run = s.turnRun;
@@ -609,9 +621,11 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           onSessionId: (id) => {
             if (sessions.get(sessionId) !== s || !isLiveSessionId(agent, id)) return;
             s.cliId = id;
+            tellSession(s);
             // A resume continues a session that already has its row.
             if (id !== s.resumeId) {
               recordDelegateSession(dbFile(deps.dir), { surface: "desktop", cli: agent, sessionId: id, projectPath, instruction: s.ask ?? "" });
+              if (s.mountId) recorded.set(s.mountId, (recorded.get(s.mountId) ?? new Set()).add(id));
             }
             emit(sessionId, s, { type: "session", receipt: receiptOf(agent, id) });
           },
@@ -677,7 +691,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const sessionId = deps.newId();
       const s: Session = {
         ...owner, agent, projectPath, pin, seq: 0, delta: [], stopping: false, queued: false, turns: 0, origins: [], images: 0, boundN: 0,
-        ask: label || req.ask.trim(), ...(plan ? { planTurn: true } : {}),
+        ask: deps.offRecord?.(owner.mountId) ? "" : label || req.ask.trim(), ...(plan ? { planTurn: true } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         ...(requestId ? { requestId } : {}),
@@ -820,7 +834,21 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** The chat was released (evicted or discarded): its sessions go with it — a linked chat's are detached. */
     stopMount(mountId: string): void {
       mountProjects.delete(mountId);
+      recorded.delete(mountId);
       for (const [id, s] of sessions) if (s.mountId === mountId) letGo(id, s);
+    },
+
+    /** A chat (mount) went off the record (#1840): what it asked leaves the run log — ended sessions' too —
+     * and a session whose CLI id is still to come writes none. */
+    forgetMount(mountId: string): void {
+      const ids = new Set(recorded.get(mountId));
+      for (const s of sessions.values()) {
+        if (s.mountId !== mountId) continue;
+        s.ask = "";
+        const id = s.cliId ?? s.resumeId;
+        if (id) ids.add(id);
+      }
+      eraseDelegateInstructions(dbFile(deps.dir), [...ids]);
     },
 
     /** liveBoundAttach (#1582): a mount of a linked chat takes back the sessions detached under its binding

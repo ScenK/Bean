@@ -31,8 +31,9 @@ export interface ChatSessionsDeps {
     start: (req: DelegateStartRequest, opts?: DelegateStartOpts) => Promise<string>;
     cancelMount: (mountId: string) => void;
     busy: (sessionId: string) => boolean;
+    forgetMount?: (mountId: string) => void;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound">> & {
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetMount">> & {
     projectOf?: (mountId: string) => string | undefined;
   };
   /** Config/secret file paths that `previewFile` must never read. */
@@ -452,6 +453,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       deps.memory.setIncognito(k, on === true);
       // Off the record: a plan here stops at its next step and its note isn't written (#1455).
       if (on === true) steer(k);
+      // Its agents' run log entries lose what was asked (#1840); Home can't go off the record.
+      if (on === true && deps.threads.pinnedOf(k) !== HOME_THREAD_ID) {
+        deps.delegateTasks.forgetMount?.(k);
+        deps.liveTasks.forgetMount?.(k);
+      }
       try { deps.threads.setIncognito(k, on === true); } catch (err) { console.error("chat history delete failed:", err); }
     },
     threadSave: (client: ClientId, mountId: unknown, req: unknown, opts?: { keepNote?: boolean }) => deps.threads.save(key(client, mountId), req, opts),

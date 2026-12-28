@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { dbFile, deleteDesktopChat, interruptLegs, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
+import { chatWorkSessions, dbFile, findDelegateRun, deleteDesktopChat, interruptLegs, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
 import { createChatWork } from "../src/chat-work.js";
 import { createLiveTasks, type LiveBinding } from "../src/live-tasks.js";
 import { createPlanTasks } from "../src/plan-tasks.js";
@@ -39,6 +39,18 @@ describe("a delegate's run", () => {
     expect(work.running()).toEqual([]);
   });
 
+  it("keeps its CLI session, known before or after the chat's first save (#1840)", () => {
+    work.begin(delegate);
+    work.session("t1", "sess-1");
+    save();
+    const db = new DatabaseSync(dbFile(dir));
+    expect(chatWorkSessions(db, CHAT)).toEqual(["sess-1"]);
+    work.begin({ ...delegate, runId: "t2" });
+    work.session("t2", "sess-2");
+    expect(chatWorkSessions(db, CHAT).sort()).toEqual(["sess-1", "sess-2"]);
+    db.close();
+  });
+
   it("is never written for Home, a released chat or a start that ran nothing", () => {
     pins.set("home", HOME_THREAD_ID);
     work.begin({ ...delegate, at: { mountId: "home" } });
@@ -58,7 +70,7 @@ describe("a live session's turns", () => {
     let n = 0;
     const tasks = createLiveTasks({
       dir, enabledClis: () => ["claude", "codex"], cliModels: () => [], projectAllowed: async () => true, newId: () => `s${++n}`, send: () => {},
-      boundOf: () => link.on, bindingActive: () => true, onTurnBegin: work.begin, onTurnEnd: work.end,
+      boundOf: () => link.on, bindingActive: () => true, onTurnBegin: work.begin, onTurnEnd: work.end, onTurnSession: work.session,
       engine: (_req, cb) => { cbs.push(cb); return { pid: undefined, send: () => true, stop: () => {}, interrupt: () => true } as never; },
     });
     return { tasks, cbs, start: () => tasks.start({ clientId: 1, mountId: "m1" }, { agent, projectPath: "/proj", ask: "go", history: [] }) };
@@ -83,6 +95,23 @@ describe("a live session's turns", () => {
     done(cbs[0]!, "", { interrupted: true });
     cbs[0]!.onExit?.();
     expect(legs()).toEqual(["ok", "stopped"]);
+  });
+
+  it("keep their CLI session, so a plan chat reopened after a restart still loses its instruction off the record (#1840)", async () => {
+    save();
+    const { cbs, start, tasks } = live("claude");
+    const r = await start() as { sessionId: string };
+    cbs[0]!.onSessionId?.("sess-plan");
+    done(cbs[0]!);
+    tasks.send(owner, r.sessionId, "more");
+    tasks.forceKillAll(); // no end, so no receipt; the saved transcript ("[]") names no session
+    const db = new DatabaseSync(dbFile(dir));
+    expect(chatWorkSessions(db, CHAT)).toEqual(["sess-plan", "sess-plan"]);
+    db.close();
+    const run = () => findDelegateRun(dbFile(dir), "sess-plan", () => true, "desktop");
+    expect(run()).toMatchObject({ run: { instruction: "go" } });
+    deleteDesktopChat(dbFile(dir), CHAT, true);
+    expect(run()).toMatchObject({ run: { instruction: "" } });
   });
 
   it("fail with the session, stop with it, and stay running when the host quits", async () => {
@@ -139,7 +168,7 @@ describe("a plan (#1793)", () => {
     save();
     const tasks = createLiveTasks({
       dir, enabledClis: () => ["codex"], cliModels: () => [], projectAllowed: async () => true, newId: () => "s1", send: () => {},
-      onTurnBegin: work.begin, onTurnEnd: work.end,
+      onTurnBegin: work.begin, onTurnEnd: work.end, onTurnSession: work.session,
       engine: () => ({ pid: undefined, send: () => true, stop: () => {}, interrupt: () => true }) as never,
     });
     const unused = async (): Promise<never> => { throw new Error("not in this plan"); };

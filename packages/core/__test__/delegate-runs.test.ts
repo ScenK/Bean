@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, vi } from "vitest";
 import { closeDb, openDb } from "../src/db.js";
-import { findDelegateRun, isValidSessionId, recordDelegateSession, resumeCommand, type DelegateRunRow } from "../src/delegate-runs.js";
+import { eraseDelegateInstructions, findDelegateRun, isValidSessionId, recordDelegateSession, resumeCommand, type DelegateRunRow } from "../src/delegate-runs.js";
 
 const row: DelegateRunRow = { surface: "desktop", cli: "claude", sessionId: "3f2a-uuid", projectPath: "/p", instruction: "fix it" };
 
@@ -41,6 +41,28 @@ test("a DB failure is swallowed and logged without the row's values", () => {
   expect(recordDelegateSession(dir, row)).toBe(false);
   expect(JSON.stringify(warn.mock.calls)).not.toMatch(/3f2a|fix it|"\/p"/);
   warn.mockRestore();
+});
+
+test("erasing clears the instruction on every row of the given sessions only; they still resolve (#1840)", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "bean-dr-")), "bean.db");
+  recordDelegateSession(file, { ...row, sessionId: "a", model: "opus" });
+  recordDelegateSession(file, { ...row, sessionId: "a", surface: "discord" });
+  recordDelegateSession(file, { ...row, sessionId: "b" });
+  recordDelegateSession(file, { ...row, sessionId: "c" });
+  eraseDelegateInstructions(file, []);
+  eraseDelegateInstructions(file, ["a", "c"]);
+  const rows = openDb(file).prepare("SELECT session_id AS id, instruction FROM delegate_runs ORDER BY id, rowid").all().map((r) => `${r.id}:${r.instruction}`);
+  expect(rows.sort()).toEqual(["a:", "a:", "b:fix it", "c:"]);
+  expect(findDelegateRun(file, "c", () => true, "desktop")).toEqual({ run: { ...row, sessionId: "c", instruction: "" } });
+  closeDb(file);
+});
+
+test("a failed erase is logged without the rows' values", () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  eraseDelegateInstructions(mkdtempSync(join(tmpdir(), "bean-dr-")), ["3f2a-uuid"]);
+  expect(error).toHaveBeenCalledOnce();
+  expect(JSON.stringify(error.mock.calls)).not.toContain("3f2a");
+  error.mockRestore();
 });
 
 test("an existing bean.db without the table gains it on open", () => {
