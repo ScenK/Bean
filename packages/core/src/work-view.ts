@@ -3,7 +3,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { dbFile } from "./config.js";
 import { asksOf, type GroupHold, type SignalEntry } from "./coordination-types.js";
+import type { CliName } from "./launcher.js";
 import { openDb, transaction } from "./db.js";
+import { LIVE_AGENT_NAMES } from "./handoff.js";
+import { interruptedText } from "./plan-progress.js";
 import type { Routine } from "./routine-store.js";
 import { hasEnded, isArchived } from "./routine-until.js";
 import { runHold } from "./standing.js";
@@ -11,8 +14,8 @@ import { ENDED_BEFORE_RUN } from "./todo-store.js";
 import { ticketText } from "./watch.js";
 import { filesOf, IMAGE_KINDS, removeWorkFile, type WorkFile } from "./work-files.js";
 import {
-  addVerdict, entriesOf, listWorks, openWorkFor,
-  type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkState, type WorkVerdict, type WorkView,
+  addVerdict, combineWorks, entriesOf, listWorks, openWorkFor, sameSide, seeChatLegs, ticketOf,
+  type VerdictPayload, type WorkAsk, type WorkCloseReason, type WorkEntry, type WorkLeg, type WorkPlan, type WorkState, type WorkVerdict, type WorkView,
 } from "./work-store.js";
 
 export const WORK_PAGE = 100;
@@ -21,8 +24,12 @@ export const WORK_ENTRIES = 200;
 export const WORK_ENTRIES_BYTES = 8 * 1024 * 1024;
 const RECENT_MS = 24 * 3_600_000;
 
+/** A run by its record's id, or as the history has it. */
+export type RunKey = { runId: string } | { routine: string; startedAt: string };
 export interface WorkListFilter {
-  section: "waiting" | "moving" | "recent" | "library";
+  /** `run` = every work the run `run` names had a leg on or asked something on, whatever its state. */
+  section: "waiting" | "moving" | "recent" | "library" | "run";
+  run?: RunKey;
   project?: string;
   /** Searches titles, refs and summaries. */
   q?: string;
@@ -44,8 +51,13 @@ export interface WorkRow {
   stuck?: StuckKind;
   /** The leg or question the row is about: what asks or was answered, else what runs or is queued, else the last one. */
   leg?: { id: string; routine?: string; runId?: string; startedAt: string; finishedAt?: string };
+  /** A chat's work (#1792); it has no `leg`. `threadId` = the chat, absent once that was deleted. `agent` = whose turn the row
+   * is about (absent: a plan's check), `running` = it, or the plan it is about, isn't over. */
+  chat?: { threadId?: string; agent?: CliName; startedAt: string; running?: true };
   /** With `decide`: the sprout that asked takes an `answer`. Absent also from an older core. */
   answerable?: true;
+  /** It can be combined with other work (#1794). Absent also from an older core. */
+  combinable?: true;
   /** A leg of it waits in a queue, also beside what asks. */
   queued?: true;
   /** Where a send-back goes; `problem` completes "which …". */
@@ -53,8 +65,8 @@ export interface WorkRow {
   openChildren: { id: string; ref?: string; title: string }[];
   /** `step` counts from 1; `who` = the CLI of that step, else its kind. */
   running?: { who: string; step: number; steps: number; startedAt: string };
-  /** `off` = its sprout is turned off, and `text` is a whole sentence. */
-  hold?: { text: string; canForce: boolean; off?: true };
+  /** `off` = its sprout is turned off, and `text` is a whole sentence. `signal` = the one it waits on (absent also from an older core). */
+  hold?: { text: string; canForce: boolean; off?: true; signal?: string };
   /** Its newest image. */
   thumb?: { fileId: string; bytes: number };
   /** It has a video. */
@@ -94,9 +106,13 @@ export type WorkRunAction =
   /** `all` = also when its run works on others. */
   | { kind: "stop"; entryId: string; all?: boolean };
 export type WorkRecordAction =
-  | { kind: "accept" | "done"; entryId: string }
+  /** `done` on a chat's work closes it and needs no `entryId`. `seen` = its owner looked at the chat after that turn ended. */
+  | { kind: "accept" | "seen"; entryId: string }
+  | { kind: "done"; entryId?: string }
   | { kind: "dismiss" | "reopen" }
   | { kind: "rename"; text: string }
+  /** Moves its path into the work `into`, which is what the answer shows. */
+  | { kind: "combine"; into: string }
   | { kind: "removeFile"; fileId: string };
 export type WorkAction = WorkRecordAction | WorkRunAction;
 export type WorkActResult =
@@ -127,7 +143,7 @@ export function taskProblem(name: string, routines: readonly Routine[], now: Dat
 
 export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | undefined, routines: readonly Routine[], now: Date): WorkRow["sendTo"] {
   // Where it was sent back before, also when that can't take it any more: never quietly somewhere else.
-  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined)?.payload.to;
+  const before = entries.findLast((e): e is WorkVerdict => e.kind === "verdict" && e.payload.action === "sent-back" && e.payload.to !== undefined && (!asking || sameSide(e, asking)))?.payload.to;
   const from = routines.find((r) => r.name === asking?.routine);
   const name = before ?? (from && asksOf(from).asks?.sendTo);
   if (name === undefined) return undefined;
@@ -136,6 +152,8 @@ export function sendToOf(entries: readonly WorkEntry[], asking: WorkEntry | unde
 }
 
 function stuckKind(w: WorkView, asking: WorkEntry | undefined): StuckKind {
+  // An expired one too: an older shell has no word for that.
+  if (asking?.kind === "plan") return asking.payload.state === "failed" ? "failed" : "interrupted";
   if (asking?.kind !== "leg") return w.reason === "Reopened" ? "reopened" : "stalled";
   const { status, payload } = asking;
   if (status === "needs-attention") return "check";
@@ -165,7 +183,7 @@ function stuckText({ status, routine, payload: { outline = [], problem, summary 
 function queueHold(r: Routine, f: WorkFacts, now: Date): WorkRow["hold"] {
   if (!r.enabled) return { text: `${r.name} is turned off, so this won't start.`, canForce: false, off: true };
   const hold = runHold(r, f.signals, f.groups, now);
-  return hold && { text: hold.text, canForce: hold.canForce };
+  return hold && { text: hold.text, canForce: hold.canForce, ...(hold.signal !== undefined ? { signal: hold.signal } : {}) };
 }
 
 function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined, elsewhere: boolean): string | undefined {
@@ -180,34 +198,73 @@ function reasonOf(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry 
   return last && liveLegs(entries).length === 0 ? `${last.routine} finished. Waiting for the next sprout.` : undefined;
 }
 
+function planText({ finishedAt, payload }: WorkPlan): string {
+  const { state, expired, steps, current, seen } = payload;
+  const n = `${current + 1} of ${steps.length}`;
+  const at = `step ${n}`;
+  const who = steps[current]?.who;
+  if (finishedAt === undefined) return state === "running" ? `Step ${n} · ${who === undefined || who === "command" ? "Check" : LIVE_AGENT_NAMES[who]}` : `Plan is waiting for your OK at ${at}`;
+  if (state === "interrupted") return expired ? `Plan expired at ${at}. Open the chat to go on.` : interruptedText(payload);
+  return state === "failed" ? `Plan failed at ${at}` : state === "done" && !seen ? "Plan finished" : "Your turn";
+}
+
+/** What a chat's row says instead of a run. */
+function chatFacts(w: WorkView, entries: readonly WorkEntry[], asking: WorkEntry | undefined): Pick<WorkRow, "chat" | "reason"> {
+  const running = legsOf(entries).findLast((l) => l.status === "running");
+  const about = asking ?? entries.findLast((e) => e.kind === "plan" && e.finishedAt === undefined) ?? running ?? entries.findLast((e) => e.kind === "leg" || e.kind === "plan");
+  if (about?.kind === "plan") {
+    const who = about.payload.steps[about.payload.current]?.who;
+    return {
+      chat: {
+        startedAt: about.startedAt, ...(who !== undefined && who !== "command" ? { agent: who } : {}),
+        ...(w.threadId ? { threadId: w.threadId } : {}), ...(about.finishedAt === undefined ? { running: true as const } : {}),
+      },
+      ...(w.state === "closed" ? {} : { reason: planText(about) }),
+    };
+  }
+  const leg = about;
+  if (leg?.kind !== "leg" || !leg.payload.agent) return {};
+  const name = LIVE_AGENT_NAMES[leg.payload.agent];
+  const said = firstLine(leg.payload.summary);
+  const reason = w.state === "closed" ? undefined : w.ask === "read" ? `${name} finished`
+    : w.ask !== "stuck" ? (running ? `${name} is working` : "Your turn")
+      : leg.status === "interrupted" ? `Bean stopped before ${name} finished. Nothing was re-run.` : `${name} failed${said ? `: ${said}` : ""}`;
+  return {
+    chat: { agent: leg.payload.agent, startedAt: leg.startedAt, ...(w.threadId ? { threadId: w.threadId } : {}), ...(running ? { running: true as const } : {}) },
+    ...(reason ? { reason } : {}),
+  };
+}
+
 function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow {
   const entries = entriesOf(db, w.id);
   const asking = entries.find((e) => e.id === w.entryId);
-  const refOf = db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid LIMIT 1");
-  const refs = (id: string): { ref: string; url: string | null } | undefined => refOf.get(id) as { ref: string; url: string | null } | undefined;
-  const ref = refs(w.id);
+  // A question's own ticket: "Open the ticket" is where its answer goes.
+  const ref = ticketOf(db, w.id, asking?.kind === "question" ? asking.payload.ref : undefined);
   const live = liveLegs(entries);
-  const run = live.findLast((l) => l.status === "running");
+  const chat = w.origin === "chat" ? chatFacts(w, entries, entries.find((e) => e.id === w.entryId)) : undefined;
+  const run = chat ? undefined : live.findLast((l) => l.status === "running");
   const at = run?.runId === undefined ? undefined : f.running(run.runId);
   const step = at && f.routines.find((r) => r.name === run!.routine)?.steps[at.step];
   const queued = live.findLast((l) => l.status === "queued");
   const target = queued && f.routines.find((r) => r.name === queued.routine);
+  const next = w.onHold && f.routines.find((r) => r.name === w.onHold!.target);
+  const nextSignal = next && queueHold(next, f, now)?.signal;
   const held = target && !run ? queueHold(target, f, now)
-    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false } : undefined;
+    : w.onHold && !run ? { text: `${w.onHold.target}: ${w.onHold.reason}`, canForce: false, ...(nextSignal !== undefined ? { signal: nextSignal } : {}) } : undefined;
   // The verdict's own leg first: that is what was accepted or read.
   const answered = entries.findLast((e) => e.kind === "verdict")?.payload.answers;
   const about = asking ?? (w.state === "closed" ? entries.find((e) => e.id === answered) : undefined);
   const summary = (about?.kind === "leg" ? about.payload.summary : undefined)
     ?? entries.findLast((e): e is WorkLeg => e.kind === "leg" && e.payload.summary !== undefined && e.status !== "quiet")?.payload.summary;
   const leg = about ?? run ?? queued ?? entries.findLast((e) => e.kind === "leg" && e.status !== "quiet") ?? entries.findLast((e) => e.kind === "leg");
-  const reason = reasonOf(w, entries, asking, run !== undefined && !at);
+  const reason = chat ? chat.reason : reasonOf(w, entries, asking, run !== undefined && !at);
   const sendTo = w.state === "waiting" ? sendToOf(entries, asking, f.routines, now) : undefined;
   const files = filesOf(db, w.id);
   const thumb = files.findLast((x) => IMAGE_KINDS.includes(x.kind));
   const children = db.prepare("SELECT id, title FROM works WHERE parent_id = ? AND state <> 'closed' ORDER BY rowid").all(w.id) as { id: string; title: string }[];
   return {
     id: w.id, title: w.title, state: w.state, createdAt: w.createdAt, updatedAt: w.updatedAt,
-    openChildren: children.map(({ id, title }) => { const r = refs(id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
+    openChildren: children.map(({ id, title }) => { const r = ticketOf(db, id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
     ...(w.project !== undefined ? { project: w.project } : {}),
     ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),
     ...(w.ask ? { ask: w.ask } : {}), ...(w.entryId ? { entryId: w.entryId } : {}),
@@ -215,8 +272,10 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
     ...(run && at ? { running: { who: step?.kind === "delegate" && step.cli ? step.cli : step?.kind ?? "step", step: at.step + 1, steps: at.steps, startedAt: run.startedAt } } : {}),
     ...(held ? { hold: held } : {}), ...(queued ? { queued: true as const } : {}),
     ...(asking?.kind === "question" && asking.routine !== undefined && !taskProblem(asking.routine, f.routines, now) ? { answerable: true as const } : {}),
+    ...(w.origin === "sprout" && w.state !== "closed" && live.length === 0 ? { combinable: true as const } : {}),
     ...(w.ask === "stuck" ? { stuck: stuckKind(w, asking) } : {}),
-    ...(leg ? { leg: {
+    ...(chat?.chat ? { chat: chat.chat } : {}),
+    ...(leg && !chat ? { leg: {
       id: leg.id, startedAt: leg.startedAt, ...(leg.routine !== undefined ? { routine: leg.routine } : {}),
       ...(leg.runId !== undefined ? { runId: leg.runId } : {}), ...(leg.finishedAt !== undefined ? { finishedAt: leg.finishedAt } : {}),
     } } : {}),
@@ -256,7 +315,7 @@ function compare(a: Key, b: Key): number {
  * starts where the last one ended. */
 function orderOf(db: DatabaseSync, { section, sort }: WorkListFilter): { name: string; down: boolean; key: (w: WorkView) => Key } {
   if (section === "waiting") return { name: "ask", down: false, key: (w) => [ASK_ORDER[w.ask!], w.createdAt, w.id] };
-  if (section === "moving") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
+  if (section === "moving" || section === "run") return { name: "made", down: true, key: (w) => [w.createdAt, w.id] };
   if (sort !== "bytes") return { name: "closed", down: true, key: (w) => [w.closedAt ?? "", w.id] };
   const sizes = new Map((db.prepare("SELECT work_id, SUM(bytes) AS n FROM work_files GROUP BY work_id").all() as { work_id: string; n: number }[]).map((r) => [r.work_id, r.n]));
   return { name: "bytes", down: true, key: (w) => [sizes.get(w.id) ?? 0, w.closedAt ?? "", w.id] };
@@ -295,7 +354,7 @@ function kindFilter(db: DatabaseSync, kind: NonNullable<WorkListFilter["kind"]>)
   }
 }
 
-/** One page of a section. `cursor` is the previous page's `next`. */
+/** One page of a section. `cursor` is the previous page's `next`. A `run` without its `runId` finds nothing: its caller looks that up. */
 export function workList(dir: string, filter: WorkListFilter, cursor: string | undefined, facts: WorkFacts, now: Date = new Date()): WorkPage {
   const db = openDb(dbFile(dir));
   const { section, project, q, kind } = filter;
@@ -317,12 +376,15 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   if (Number.isNaN(since)) throw new Error("since must be a time");
   const found = q?.trim() ? searchWorks(db, q) : undefined;
   const ofKind = kind && kindFilter(db, kind);
-  const matching = inProject.filter((w) => (section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
+  const { run } = filter;
+  const ofRun = section === "run" && run && "runId" in run
+    ? new Set((db.prepare("SELECT work_id FROM work_entries WHERE run_id = ? AND kind IN ('leg', 'question')").all(run.runId) as { work_id: string }[]).map((r) => r.work_id)) : undefined;
+  const matching = inProject.filter((w) => (section === "run" ? ofRun?.has(w.id) : section === "waiting" || section === "moving" ? w.state === section : w.state === "closed")
     && (since === undefined || Date.parse(w.closedAt ?? "") >= since) && (!ofKind || ofKind(w)) && (!found || found(w)));
 
   const noEnding = section === "recent" || section === "library" ? undeclaredWorks(db) : new Map<string, string>();
   const undeclared = matching.flatMap((w) => noEnding.get(w.id) ?? []);
-  const listed = matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
+  const listed = section === "run" ? matching : matching.filter((w) => (filter.undeclared || !noEnding.has(w.id)) && waitsIn(w) === undefined);
 
   const order = orderOf(db, filter);
   const sign = order.down ? -1 : 1;
@@ -344,11 +406,14 @@ export function workList(dir: string, filter: WorkListFilter, cursor: string | u
   };
 }
 
-export function workGet(dir: string, id: string, facts: WorkFacts, now: Date = new Date()): WorkDetail {
+/** `idOrChat` = the work's id, or that of the chat it belongs to. One that was combined answers with the work it is in now. */
+export function workGet(dir: string, idOrChat: string, facts: WorkFacts, now: Date = new Date()): WorkDetail {
   const db = openDb(dbFile(dir));
   const all = listWorks(db, now);
-  const work = all.find((w) => w.id === id);
+  const asked = all.find((w) => w.id === idOrChat || w.threadId === idOrChat);
+  const work = asked?.combinedInto === undefined ? asked : all.find((w) => w.id === asked.combinedInto);
   if (!work) return { gone: true };
+  const { id } = work;
   const entries = entriesOf(db, id);
   let from = entries.length;
   for (let left = WORK_ENTRIES_BYTES; from > 0 && entries.length - from < WORK_ENTRIES; from--) {
@@ -406,12 +471,21 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
     if (!w) return { why: "This work is gone" };
     const last = entriesOf(db, id).findLast((e) => e.kind === "verdict")?.payload;
     const give = (verdict: VerdictPayload): undefined => { addVerdict(db, id, verdict, now); };
+    if (action.kind === "done" && w.origin === "chat") {
+      if (w.state === "closed") return w.closeReason === "accepted" ? undefined : { why: "This work is already closed" };
+      if (action.entryId !== undefined && action.entryId !== w.entryId) return { why: WORK_CHANGED };
+      if (entriesOf(db, id).some((e) => e.kind === "plan" && e.finishedAt === undefined)) return { why: "A plan is still on in this chat" };
+      if (liveLegs(entriesOf(db, id)).length > 0) return { why: "An agent is still working in this chat" };
+      return give({ action: "accepted", ...(w.entryId ? { answers: w.entryId } : {}) });
+    }
     switch (action.kind) {
+      case "seen":
+        return w.origin === "chat" && seeChatLegs(db, id, action.entryId, now) ? undefined : { why: WORK_CHANGED };
       case "accept":
       case "done": {
         const [ask, verdict] = action.kind === "accept" ? ["accept", "accepted"] as const : ["read", "read"] as const;
         if (w.state === "closed" && w.closeReason === verdict && last?.answers === action.entryId) return undefined;
-        if (w.ask !== ask || w.entryId !== action.entryId) return { why: WORK_CHANGED };
+        if (w.ask !== ask || action.entryId === undefined || w.entryId !== action.entryId) return { why: WORK_CHANGED };
         return give({ action: verdict, answers: action.entryId });
       }
       case "dismiss":
@@ -423,9 +497,16 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
           const newer = openWorkFor(db, ref);
           if (newer) return { why: `${ref} is already open in a newer work`, about: newer };
         }
+        if (w.origin === "chat" && !w.threadId) return { why: "Its chat was deleted" };
+        if (w.combinedInto) return { why: "This was combined with other work", about: w.combinedInto };
         return give({ action: "reopened" });
       }
+      case "combine": {
+        const why = combineWorks(db, id, action.into, now);
+        return why === undefined ? undefined : { why };
+      }
       case "rename": {
+        if (w.threadId) return { why: "This work goes by its chat's name: rename the chat" };
         const title = ticketText(action.text.replace(/\s+/g, " "));
         if (!title) return { why: "A title needs 1 to 200 characters" };
         db.prepare("UPDATE works SET title = ? WHERE id = ?").run(title, id);
@@ -433,7 +514,7 @@ export function workAct(dir: string, id: string, action: WorkRecordAction, facts
       }
     }
   });
-  const work = view(refused?.about ?? id);
+  const work = view(refused ? refused.about ?? id : action.kind === "combine" ? action.into : id);
   if (refused) return { refused: refused.why, ...(work ? { work } : {}) };
   return { ok: true, work: work! };
 }

@@ -2,7 +2,7 @@
 import type { Routine, WorkAsk, WorkEntry, WorkRow } from "@bean/core";
 import { agentMark, stepWho, type AgentMark } from "../../shared/marks.js";
 import { atText, shortRef, stateWord } from "./desk.js";
-import { whenText, type Detail } from "./work-page.js";
+import { planWord, whenText, type Detail } from "./work-page.js";
 
 /** `entries` = one entry, or the repeated rounds of one sprout; `now` = the work waits for the owner. */
 export type PathStep = { key: string } & ({ kind: "own"; entries: WorkEntry[] } | { kind: "child"; child: WorkRow } | { kind: "now"; ask: WorkAsk; at: string });
@@ -24,7 +24,7 @@ export function buildPath({ work, entries, children }: Pick<Detail, "work" | "en
     }
     const { e } = item;
     const before = last?.kind === "own" ? last.entries.at(-1) : undefined;
-    if (last?.kind === "own" && e.kind === "leg" && before?.kind === "leg" && before.routine === e.routine) last.entries.push(e);
+    if (last?.kind === "own" && e.kind === "leg" && before?.kind === "leg" && before.routine === e.routine && before.payload.agent === e.payload.agent) last.entries.push(e);
     else path.push([{ key: e.id, kind: "own", entries: [e] }]);
   }
   if (work.state === "waiting" && work.ask) {
@@ -63,8 +63,13 @@ export function stepView(s: PathStep, routines: readonly Routine[], bean: string
   }
   const e = s.entries.at(-1)!;
   if (e.kind === "verdict") return yours("You", VERDICT[e.payload.action], whenText(e, now));
-  const title = `${e.routine ?? "Bean"}${s.entries.length > 1 ? ` ×${s.entries.length}` : ""}`;
+  if (e.kind === "plan") {
+    const word = planWord(e);
+    return view("Plan", word[0]!.toUpperCase() + word.slice(1), whenText(e, now), e.payload.steps.map((x) => x.who));
+  }
+  const agent = e.kind === "leg" ? e.payload.agent : undefined;
+  const title = `${e.routine ?? (agent ? agentMark(agent, bean).label : "Bean")}${s.entries.length > 1 ? ` ×${s.entries.length}` : ""}`;
   if (e.kind === "question") return view(title, !e.payload.settled ? "Asked" : e.payload.settled.by === "replaced" ? "Asked again later" : "Answered", whenText(e, now), planned(e.routine));
   const ran = e.payload.outline?.map((o) => o.who) ?? [];
-  return view(title, LEG[e.status], whenText(e, now), ran.length > 0 ? ran : planned(e.routine));
+  return view(title, LEG[e.status], whenText(e, now), ran.length > 0 ? ran : agent ? [agent] : planned(e.routine));
 }

@@ -583,6 +583,8 @@ export interface ChatThreadAck {
   id: string; title: string; updatedAt: string; home?: true; unbound?: true;
   /** The Discord thread this chat is linked to now (#1580), as the listing's `linkedTo`; absent = none. */
   linkedTo?: string;
+  /** The listing's `work`: it has a work in the Dashboard (#1792). */
+  work?: true;
 }
 
 /** Where a chat's Discord thread delivery stands (#1576): `owner-changed` = the configured owner no
@@ -634,8 +636,11 @@ export type ReconnectReply = { linked: BoundView; session?: { agent: LiveCli; se
  * running; `text` = the finish line + the run's brief, fenced as data (dispatchContext) — the
  * result turn the chat loops back. Pushed (`sprout` mount push, with `mountId`) when the run's
  * dispatch is delivered, and listed with a restored thread (`sprouts`) for the cards it holds. */
-export interface SproutOutcome { jobId: string; status?: DispatchStatus; text?: string }
-export type SproutEvent = Required<SproutOutcome> & { mountId: string };
+export interface SproutOutcome extends SproutWork { jobId: string; status?: DispatchStatus; text?: string }
+/** `open` = the work the run did, or the run when that is several; `asks` = one waits on something the run asked (#1795).
+ * Absent = no run to open, or the core is older. */
+export interface SproutWork { open?: { work: string } | { run: { runId: string } }; asks?: true }
+export type SproutEvent = SproutWork & Required<Pick<SproutOutcome, "jobId" | "status" | "text">> & { mountId: string };
 /** A run's admission, pushed the same way before its end (no `status`): a remote shell whose start
  * reply a dropped link lost learns the run's job id from it (#922). The chat ignores it. */
 export interface SproutStarted { mountId: string; jobId: string; name: string }
@@ -644,7 +649,8 @@ export type SproutPush = SproutEvent | SproutStarted;
 export interface ChatThreadHandlerDeps {
   saveDesktopChat: (file: string, chat: DesktopChatInput, now?: Date, touch?: boolean) => { title: string; updatedAt: string };
   getDesktopChat: (file: string, id: string) => DesktopChat | undefined;
-  deleteDesktopChat: (file: string, id: string) => void;
+  /** `forget` = the chat went off the record: its work goes too (#1792). */
+  deleteDesktopChat: (file: string, id: string, forget?: boolean) => void;
   starDesktopChat: (file: string, id: string, starred: boolean) => string | undefined;
   renameDesktopChat: (file: string, id: string, title: string) => string | undefined;
   groupDesktopChats: (file: string, ids: string[], name: string | null) => string[];
@@ -659,6 +665,10 @@ export interface ChatThreadHandlerDeps {
   mainLog?: () => ConversationStore | undefined;
   /** A save drained Home posts (#961): the host recounts its bubble. */
   onDrained?: () => void;
+  /** This chat (mount) was saved. */
+  onSaved?: (key: string) => void;
+  /** Whether this thread has a work in the Dashboard (#1792). */
+  hasWork?: (id: string) => boolean;
   /** Mirrors a saved card outcome / live final newly on the main log into the owner DMs (#1187). */
   mirror?: HomeMirror;
   /** The persona's name: the main conversation's title (#1001) and the cutover's status line (#1000). */
@@ -978,8 +988,9 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (boundOk && typeof o.bindingCursor === "number") setCursor(deps.dbFile, o.id, bound.binding.generation, o.bindingCursor);
       pin(key, o.id);
       if (drained.length > 0) deps.onDrained?.();
+      deps.onSaved?.(key);
       return { id: o.id, title, updatedAt, ...(isHome(o.id) ? { home: true as const } : {}), ...(unbound ? { unbound: true as const } : {}),
-        ...(bound ? { linkedTo: bound.title } : {}) };
+        ...(bound ? { linkedTo: bound.title } : {}), ...(deps.hasWork?.(o.id) ? { work: true as const } : {}) };
     },
     /** 🕶 on: latch first, then delete the chat's saved row. Off: nothing — the latch is sticky. */
     setIncognito: (key: string, on: boolean): void => {
@@ -989,7 +1000,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (pinned !== undefined && isHome(pinned)) return;
       unsavable.add(key);
       const id = threads.get(key);
-      if (id !== undefined) deps.deleteDesktopChat(deps.dbFile, id);
+      if (id !== undefined) deps.deleteDesktopChat(deps.dbFile, id, true);
     },
     /** The open chat (mount key) that holds this thread, if any. */
     holderOf: holder,

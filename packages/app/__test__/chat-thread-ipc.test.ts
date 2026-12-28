@@ -353,20 +353,20 @@ describe("chat thread IPC", () => {
     await vi.waitFor(() => expect(openPath.mock.calls).toEqual([[join(proj, "r.html")]]));
   });
 
-  it("dashboardOpenPath: only the Dashboard window, validated in main like a chat path, with no project for relative ones", async () => {
+  it("reportOpenPath: only the Sprouts window, validated in main like a chat path, with no project for relative ones", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bean-dash-open-")));
     const report = join(dir, "report.html");
     const { writeFileSync } = await import("node:fs");
     writeFileSync(report, "");
-    const { chat, other, emit } = ipcHarness({ getEditorApp: () => "", getTerminalApp: () => "", isDashboardClient: (id) => id === 2 });
+    const { chat, other, emit } = ipcHarness({ getEditorApp: () => "", getTerminalApp: () => "", isSproutsClient: (id) => id === 2 });
     const { reveal, openPath } = shell;
     reveal.mockClear();
     openPath.mockClear();
-    for (const bad of [`vscode://file${report}`, `file://evil.example${report}`, "package.json", "./package.json", 42]) emit(IPC.dashboardOpenPath, other, bad);
-    emit(IPC.dashboardOpenPath, chat, `file://${report}`); // another window
+    for (const bad of [`vscode://file${report}`, `file://evil.example${report}`, "package.json", "./package.json", 42]) emit(IPC.reportOpenPath, other, bad);
+    emit(IPC.reportOpenPath, chat, `file://${report}`); // another window
     await new Promise((r) => setTimeout(r, 20));
     expect([openPath.mock.calls.length, reveal.mock.calls.length]).toEqual([0, 0]);
-    emit(IPC.dashboardOpenPath, other, `file://${report}`);
+    emit(IPC.reportOpenPath, other, `file://${report}`);
     await vi.waitFor(() => expect(openPath.mock.calls).toEqual([[report]]));
     await new Promise((r) => setTimeout(r, 20));
     expect([openPath.mock.calls.length, reveal.mock.calls.length]).toEqual([1, 0]);

@@ -29,10 +29,11 @@ export function headingOf(waiting: WorkPage["waiting"], project: string | undefi
   return { text, elsewhere: total - here };
 }
 
-/** `ticket` opens its link, `open`, `answer`, `review` and `read` its page; the rest act on the core. */
-export type DeskAction = "ticket" | "answer" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway";
+/** `ticket` opens its link, `openChat` its chat, `signal` what it waits on in Sprouts, `open`, `answer`, `review` and `read` its page; the rest act on the core. */
+export type DeskAction = "ticket" | "answer" | "open" | "review" | "read" | "retry" | "dismiss" | "stop" | "runAnyway" | "signal" | "openChat" | "done";
 export const ACTION_LABELS: Record<DeskAction, string> = {
-  ticket: "Open the ticket", answer: "Answer", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway",
+  ticket: "Open the ticket", answer: "Answer", open: "Open", review: "Review", read: "Read", retry: "Retry", dismiss: "Close without finishing", stop: "Stop", runAnyway: "Run anyway", signal: "See the signal",
+  openChat: "Open chat", done: "Done",
 };
 
 /** A ref's short form: "owner/repo#12" → "#12". */
@@ -54,8 +55,12 @@ const STUCK: Record<NonNullable<WorkRow["stuck"]>, { word: string; actions: Desk
   reopened: { word: "Reopened", actions: ["open"] },
 };
 
+/** What a chat's work offers (#1792): it is closed only while no agent works in it. */
+export const chatActions = (chat: NonNullable<WorkRow["chat"]>): DeskAction[] => [...(chat.threadId ? ["openChat" as const] : []), ...(chat.running ? [] : ["done" as const])];
+
 /** A row of "Waiting for you". */
 export function waitingView(w: WorkRow, now: Date): RowView {
+  if (w.chat) return { word: w.ask === "read" ? "Ready to read" : w.ask === "decide" ? "Waiting for you" : STUCK[w.stuck ?? "failed"].word, line: w.reason ?? "", actions: chatActions(w.chat) };
   // A retry under way, or waiting its turn: said beside why it's stuck, and not offered twice.
   const again = w.running ? `Running again. ${stepText(w, now)}` : w.queued ? "Queued to run again." : undefined;
   if (w.ask === "decide") return { word: "Needs your answer", line: w.reason ?? "", actions: [w.answerable ? "answer" : ticketUrl(w) ? "ticket" : "open"] };
@@ -81,8 +86,9 @@ const stepText = ({ running: r }: WorkRow, now: Date, who?: string): string =>
 
 /** A row of "In progress". `who` = who runs its step, as the Sprouts editor names them. */
 export function movingView(w: WorkRow, now: Date, who?: string): { line: string; actions: DeskAction[] } {
+  if (w.chat) return { line: [w.reason, w.chat.running ? elapsed(w.chat.startedAt, now) : ""].filter(Boolean).join(" · "), actions: chatActions(w.chat) };
   if (w.running) return { line: stepText(w, now, who), actions: ["stop"] };
-  if (w.hold) return { line: w.hold.off ? w.hold.text : `On hold: ${w.hold.text}`, actions: w.hold.canForce ? ["runAnyway"] : [] };
+  if (w.hold) return { line: w.hold.off ? w.hold.text : `On hold: ${w.hold.text}`, actions: [...(w.hold.canForce ? ["runAnyway" as const] : []), ...(w.hold.signal !== undefined ? ["signal" as const] : [])] };
   if (w.leg?.finishedAt) return { line: `${w.leg.routine} finished ${atText(w.leg.finishedAt, now)}. Waiting for the next sprout.`, actions: [] };
   return { line: w.reason ?? "Waiting for the next sprout.", actions: [] };
 }
@@ -92,14 +98,17 @@ const CLOSED_BY: Record<Exclude<WorkCloseReason, "replaced">, string> = {
 };
 /** How a closed work ended. A replaced report closes as the newer one comes in, so its closing day is that one's. */
 export const closedBy = (w: WorkRow): string =>
-  !w.closeReason ? "Closed" : w.closeReason !== "replaced" ? CLOSED_BY[w.closeReason]
+  !w.closeReason ? "Closed" : w.chat && w.closeReason === "accepted" ? "Done" : w.closeReason !== "replaced" ? CLOSED_BY[w.closeReason]
     : w.closedAt ? `Replaced by ${dayText(w.closedAt)}'s · not read` : "Replaced by a newer report · not read";
 
 /** Where a work stands, in a few words. */
 export const stateWord = (w: WorkRow, now: Date): string =>
   w.state === "waiting" ? waitingView(w, now).word : w.state === "closed" ? closedBy(w) : "In progress";
 
-/** The run a leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
+/** Opens the signal a work on hold waits on. */
+export const openSignal = (w: WorkRow): void => { if (w.hold?.signal !== undefined) void window.bean.openComponent("routines", { view: "signals", signal: w.hold.signal }); };
+
+/** The run a leg belongs to. Its record's own start, when the history still has it: Sprouts finds a run by that. */
 export function runOf(leg: { routine?: string; runId?: string; startedAt: string }, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {
   if (!leg.routine) return undefined;
   const record = leg.runId ? states[leg.routine]?.history.find((r) => r.id === leg.runId) : undefined;
@@ -108,15 +117,21 @@ export function runOf(leg: { routine?: string; runId?: string; startedAt: string
 
 /** More unread reports than this fold into one line. */
 const READS_SHOWN = 3;
+/** A chat that is the owner's turn and nothing happened in for a day: it folds too. */
+const idleChat = (w: WorkRow, now: Date): boolean =>
+  w.state === "moving" && w.chat !== undefined && !w.chat.running && now.getTime() - Date.parse(w.updatedAt) >= DAY_MS;
+export const idleText = (n: number): string => `${n} idle chat${n === 1 ? "" : "s"}`;
+
 /** `gone` = it left the list while its section was held. */
 export interface ShownRow { row: WorkRow; gone?: true; folded?: true }
 
 /** The rows to draw. Held (the pointer or focus is in this section or one below it): every row keeps its
  * place, with its newest text; one that left stays as `gone`, unless the owner's own action took it, and
  * new ones wait. `more` = the owner asked for the next page: new ones go below. */
-export function showRows(shown: readonly ShownRow[], next: readonly WorkRow[], held: boolean, acted: ReadonlySet<string>, more = false): ShownRow[] {
-  const fold = next.filter((w) => w.ask === "read").length > READS_SHOWN;
-  const fresh = (row: WorkRow): ShownRow => ({ row, ...(fold && row.ask === "read" ? { folded: true as const } : {}) });
+export function showRows(shown: readonly ShownRow[], next: readonly WorkRow[], held: boolean, acted: ReadonlySet<string>, more = false, at = new Date()): ShownRow[] {
+  const report = (w: WorkRow): boolean => w.ask === "read" && !w.chat;
+  const fold = next.filter(report).length > READS_SHOWN;
+  const fresh = (row: WorkRow): ShownRow => ({ row, ...((fold && report(row)) || idleChat(row, at) ? { folded: true as const } : {}) });
   if (!held) return next.map(fresh);
   const now = new Map(next.map((w) => [w.id, w]));
   const kept = shown.flatMap((s): ShownRow[] => {
@@ -159,7 +174,7 @@ export function checksOf(routines: readonly Routine[], states: Record<string, Ro
 /** What the first open says, with the day the first work was made. */
 export function trackedText(since: string | undefined, now: Date): string {
   const from = since ? new Date(since) : now;
-  return `Work is tracked from ${sameDay(from, now) ? "today, " : ""}${day(from)}. Earlier runs are under Runs.`;
+  return `Work is tracked from ${sameDay(from, now) ? "today, " : ""}${day(from)}. Earlier runs are in each sprout's History.`;
 }
 
 /** `since` for "Recently finished": the last visit, at least the last 24 hours. */

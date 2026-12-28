@@ -76,4 +76,32 @@ copy of `deriveState(entries)`; never write them by hand, add or settle an entry
   (`routineRunId`) is the same for the sprout's next run.
 - A plain sprout's retry passes `works` to `openRunLegs`; without it a run a handoff had started would open a new work and leave this one Stuck.
 
+## Combined works (#1794)
+
+- `combineWorks` moves entries, files, refs and children, and stamps every entry of **both** works with its `side` (`work_entries.side`). An entry added later has none.
+  `deriveState` derives each side with what was added since (`pathsOf`) and takes the strongest: a verdict or a newer run of one side never answers the other's,
+  so combining closes nothing by itself. A send-back still open on one side makes later runs ask to accept. Code that looks back over a work's entries for a verdict or an
+  earlier run of a sprout must go by side too (`sameSide`, `pathsOf`).
+- A combined work has several tickets. `payload.ref` says which one an entry is about (null = it came from work without one, absent = the work's own, the first);
+  a task made from an entry, its leg, and the poll or newer question that settles a question all go by it. New code that opens a leg because of another entry passes `ref` on.
+- `combined_into` always names the work that is open now, also after a second combine. Only `workGet` follows it; an action on the old id is refused, so a stale Close
+  can't close the other work. The page goes by `detail.work.id`, not the id it was opened with.
+- `WorkRow.combinable` offers it (an older core would answer `ok` to an action it doesn't know).
+
+## A chat's agents (#1792)
+
+- One work per saved chat (`origin: "chat"`, unique `thread_id`), one leg per **turn** of a live session or per delegate run, never one per session:
+  so a restart interrupts only what was running. `deriveChat` gives its state: a turn that started after another ended supersedes it, the 48 h stall
+  never applies, and seeing a failure doesn't clear it. The row carries `chat` and **no** `leg`; everything that acts on a run refuses it.
+- Host `chat-work.ts` writes the legs. A turn can begin before its chat's first save: it waits in memory until `onSaved`, and an off-the-record chat never
+  saves, so nothing of it is written. Home has no work. A detached linked session (`mountId` `""`) finds its chat through `bound.desktopId`.
+- In `live-tasks` every sign of a turn goes through `beginTurn`, and the turn ends on record **before** its event is pushed: the window reads the work on
+  hearing it. `forceKillAll` forgets the open turn on purpose, so a quit leaves it `running` for the next boot to call interrupted.
+- `recoverInterruptedTodos` must be given `liveChatRuns` too: the lease can be won while chat agents run.
+- The chat's row and its work change together: delete and prune unlink it (a delete also closes it), off the record removes it, a rename renames it.
+  The prune passes over a chat with open work, in `searchableDesktopChats` too.
+- A plan (#1793) is one `plan` entry (`run_id` = its plan id), updated in place. While it is on it alone gives the chat's state, and once over it speaks for
+  the turns that ran inside it; one cut off speaks also for a turn that ended later (a quit ends the plan, the next start's recovery its turn). `chatWork.plan` adds it only as the plan begins, so a chat that went off the record gets nothing back. `interruptLegs`
+  ends plans **after** legs, so the plan is what asks. See [[project-interactive-plans]].
+
 What a command step reports about its work: [[convention-work-out]].

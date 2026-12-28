@@ -221,7 +221,7 @@ app.whenReady().then(async () => {
   let remoteTray: RemoteTray | undefined;
   const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
   const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
-  const isDashboardClient = (clientId: number): boolean => componentWindows.get("dashboard")?.webContents.id === clientId;
+  const isSproutsClient = (clientId: number): boolean => componentWindows.get("routines")?.webContents.id === clientId;
   const push = createPush({
     clientOfMount: (mountId) => host?.handlers.chat.clientOf(mountId) ?? remoteMounts.get(mountId),
     client: (id) => webContents.fromId(id),
@@ -666,12 +666,13 @@ app.whenReady().then(async () => {
   };
   // e2e hook, as beanBringBack: neither a system-wide key nor the menu bar is reachable from Playwright.
   (globalThis as { beanOpenChat?: () => void }).beanOpenChat = openChat;
-  // A bot live session bubble's click: the chat window on that synced chat. The target is stored and
+  // A bot live session bubble's click: the chat window on that synced chat; `desktop` = a saved chat by its id (a work's
+  // Open chat, #1792), which needs no live mount. The target is stored and
   // the push only says "claim it" — a window whose mount effect hasn't subscribed yet claims it on
   // mount instead, so the click is never lost in between (.memory/project-e2e-ipc-ready-race.md).
-  let pendingSynced: { surface: "discord" | "teams"; conversationId: string } | undefined;
+  let pendingSynced: { surface: "discord" | "teams" | "desktop"; conversationId: string } | undefined;
   ipcMain.on(IPC.openChatSynced, (_e, surface: unknown, conversationId: unknown) => {
-    if ((surface !== "discord" && surface !== "teams") || typeof conversationId !== "string") return;
+    if ((surface !== "discord" && surface !== "teams" && surface !== "desktop") || typeof conversationId !== "string") return;
     openComponent("chat");
     const chat = componentWindows.get("chat");
     if (!chat || chat.isDestroyed()) return; // no core: Add a core opened instead
@@ -845,7 +846,7 @@ app.whenReady().then(async () => {
         shell: shellOps,
         terminalTasks: terminals,
         isChatClient,
-        isDashboardClient,
+        isSproutsClient,
         onLaunchError: (req, err) => {
           const label = req.mode === "open" ? "open the project in your editor" : `launch (${req.mode})`;
           dialog.showErrorBox("Bean", `Couldn't ${label}: ${err.message}`);

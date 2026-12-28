@@ -1,13 +1,14 @@
 # Sprout page = header + tabs + save bar (each tab its own file)
 
 The Sprouts editor (`RoutinesPanel.tsx`) owns all state and handlers; each tab body is its own
-file that only renders props: `RecipeTab.tsx` (When · Steps · Report), `QueueTab.tsx`,
+file that only renders props (`HistoryTab.tsx` also holds what is open and read there): `RecipeTab.tsx` (When · Steps · Report), `QueueTab.tsx`,
 `HistoryTab.tsx`, `SettingsTab.tsx` (Listed under, Type, Parallel, Signals it can set, Ends, Delete). The cadence
 sentence model is `cadence.ts`. Things that aren't obvious from the code:
 
 - **Tabs:** Queue only for a *saved* todo-driven sprout, History only once saved; a new sprout has
   Recipe + Settings. The tab resets to Recipe per sprout, except rail **Pick projects…** and
-  **Restore**, which land on Settings (Listed under / Ends live there).
+  **Restore**, which land on Settings (Listed under / Ends live there), and a link that names a tab or a run
+  ([[convention-sprout-run-history]]).
 - **Save bar:** shown only while `JSON.stringify(draft) !== savedJson` (or the sprout is new), then
   "Saved ✓" (still the Save button's label) for ~2 s. A clean draft has **no Save button** — an e2e
   or unit test that saves must make an edit first. The header switch and Type still save at once.

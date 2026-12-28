@@ -144,6 +144,10 @@ describe("normalizeForSave", () => {
       text: `[sprout result for "digest"]: digest needs attention ⚠\n\n${sproutFailureAsk("digest")}`,
       display: '🌱 Sprout "digest" — needs attention', source: "loopback",
     });
+    // What it did stays on the card, and its history record still reads as finished (#1795).
+    const [asked] = applySproutEnd(items, { ...end, status: "ok", open: { work: "w1" }, asks: true }).items;
+    expect(restoreItems(normalizeForSave([asked!]))[0]).toMatchObject({ result: "Finished, waiting on your Desk", open: { work: "w1" } });
+    expect(cardItemRecord(asked!)).toBe('[card: sprout "digest" — finished]');
     expect(applySproutEnd(first.items, end).loopback).toBeUndefined(); // a repeat is a no-op
     expect(applySproutEnd(items, { ...end, jobId: "other" }).loopback).toBeUndefined();
   });
@@ -466,7 +470,7 @@ describe("PDF attachments in saved threads (#731)", () => {
 
   it("a reopened sprout report points back to its run, once; other files are dropped again (#1715)", () => {
     const name = "weekly report 2026-12-24 08-00.md";
-    expect(pdfAskAgain(name)).toBe(`📄 ${name} isn't attached anymore — open that run in the Dashboard and press Discuss again to keep asking about it.`);
+    expect(pdfAskAgain(name)).toBe(`📄 ${name} isn't attached anymore — open that run in its sprout's History and press Discuss again to keep asking about it.`);
     for (const other of ["report.pdf", "notes.md", "report 2026-12-24.md"]) expect(pdfAskAgain(other)).toContain("drop it again");
     const restored = restoreItems(normalizeForSave([{ kind: "user", id: "u1", text: "sum", pdf: { name, size: 9 }, source: "typed" }]));
     expect(restoredPdf(restored)).toBe(name);

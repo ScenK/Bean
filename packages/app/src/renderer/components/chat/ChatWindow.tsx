@@ -335,7 +335,10 @@ export function ChatWindow() {
     // A bot live session's bubble: show that Discord/Teams conversation.
     // Mount and push both claim the one stored target, so it opens exactly once whichever runs first.
     const claimSynced = (): void => {
-      window.bean.getPendingChatSynced().then((t) => { if (t) openSyncedRef.current(t.conversationId, t.surface, true); }, () => {});
+      window.bean.getPendingChatSynced().then((t) => {
+        if (t?.surface === "desktop") openThreadRef.current(t.conversationId);
+        else if (t) openSyncedRef.current(t.conversationId, t.surface, true);
+      }, () => {});
     };
     claimSynced();
     window.bean.onChatShowSynced(claimSynced);

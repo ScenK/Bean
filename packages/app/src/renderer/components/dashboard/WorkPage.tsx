@@ -10,7 +10,8 @@ import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js
 import { scheduleZone } from "../routines/core-zone.js";
 import { AnswerForm, unsentDraft } from "./AnswerForm.js";
 import { deadlineText } from "./answers.js";
-import { closedBy, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
+import { CombineBox } from "./CombineBox.js";
+import { ACTION_LABELS, closedBy, movingView, openSignal, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
@@ -33,6 +34,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const { detail: got, error, away, refresh } = useWork(id);
   const detail = got && !("gone" in got) ? got : undefined;
   const w = detail?.work;
+  const workId = w?.id ?? id; // another one, once this was combined with it
   const now = new Date();
   const zone = scheduleZone(useCapabilities());
   const routines = desk.data?.routines ?? [];
@@ -42,6 +44,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const [text, setText] = useState(drafts.get(id) ?? "");
   const [title, setTitle] = useState<string | undefined>(undefined);
   const [removing, setRemoving] = useState<WorkFile | undefined>(undefined);
+  const [combining, setCombining] = useState(false);
   const [busy, setBusy] = useState(false);
   const acting = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -76,8 +79,8 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     setBusy(true);
     setMessage(undefined);
     try {
-      const r = await window.bean.workAct(id, action);
-      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "answer" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== id ? { newer: r.work.id } : {}) });
+      const r = await window.bean.workAct(workId, action);
+      setMessage("ok" in r ? { ...done(r), ...(action.kind === "sendBack" || action.kind === "answer" || action.kind === "retry" ? { answered: action.entryId } : {}) } : { text: refusedText(r.refused), ...(r.work && r.work.id !== workId ? { newer: r.work.id } : {}) });
     } catch (err) {
       setMessage({ text: isConnectionLost(err) ? `${stripIpcPrefix(err)} It may have gone through.` : stripIpcPrefix(err) });
     }
@@ -103,7 +106,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
   const rename = async (): Promise<void> => {
     if (title?.trim()) await act({ kind: "rename", text: title }, () => { setTitle(undefined); return { text: "Renamed." }; });
   };
-  const closeInline = (): void => { setTitle(undefined); setRemoving(undefined); heading.current?.focus(); };
+  const closeInline = (): void => { setTitle(undefined); setRemoving(undefined); setCombining(false); heading.current?.focus(); };
   const openForm = (kind: FormKind): void => { opener.current = document.activeElement as HTMLElement | null; setForm(kind); };
   const remove = async (file: WorkFile): Promise<void> => {
     setRemoving(undefined);
@@ -134,8 +137,23 @@ export function WorkPage({ id, desk, back, open, openRun }: {
     </form>
   );
 
+  /** A chat's work (#1792): it goes on in its chat, and closes here or there. */
+  const chatPanel = (r: WorkRow, chat: NonNullable<WorkRow["chat"]>, said: ComponentChildren) => (
+    <>
+      <h2>{stateWord(r, now)}</h2>
+      {r.state === "closed" ? null : <p>{(r.state === "waiting" ? waitingView(r, now) : movingView(r, now)).line}</p>}
+      {said}
+      <div class="bean-work-acts">
+        {chat.threadId ? button(ACTION_LABELS.openChat, () => window.bean.openChatSynced("desktop", chat.threadId!), false, Boolean(away)) : null}
+        {r.state === "closed" ? (chat.threadId ? button("Reopen", reopen) : null)
+          : chat.running ? null : button(ACTION_LABELS.done, () => void act({ kind: "done", ...(seen.current ? { entryId: seen.current } : {}) }, () => ({ text: "Done. It's in the Library.", undo: true })))}
+      </div>
+    </>
+  );
+
   /** `said` = the summary, when the result itself is something else. */
   const asks = (r: WorkRow, said: ComponentChildren, question: WorkQuestion | undefined) => {
+    if (r.chat) return chatPanel(r, r.chat, said);
     const view = r.state === "waiting" ? waitingView(r, now) : undefined;
     const canSend = r.sendTo !== undefined && !r.sendTo.problem;
     if (r.ask === "accept") {
@@ -184,16 +202,16 @@ export function WorkPage({ id, desk, back, open, openRun }: {
         </>
       );
     }
-    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{said}</>;
+    return r.state === "closed" ? <><h2>{closedBy(r)}</h2>{said}<div class="bean-work-acts">{button("Reopen", reopen)}</div></> : <><h2>In progress</h2><p>{movingView(r, now).line}</p>{r.hold?.signal !== undefined ? <div class="bean-work-acts">{button(ACTION_LABELS.signal, () => openSignal(r), true, false)}</div> : null}{said}</>;
   };
 
   const page = () => {
     if (!detail || !w) return null;
     const { media, reports, listed, earlier } = filesFor(detail);
     const notes = notesOf(detail, routines, now);
-    const files = (list: readonly WorkFile[]) => list.map((f) => <FileView key={f.id} workId={id} file={f} />);
-    const report = (list: readonly WorkFile[]) => list.map((f) => <section key={f.id} class="bean-desk-section"><h2 class="bean-desk-label">{f.name}</h2><FileView workId={id} file={f} /></section>);
-    const list = (of: readonly WorkFile[]) => (of.length > 0 ? <ul class="bean-work-list">{of.map((f) => <ListedFile key={f.id} workId={id} file={f} />)}</ul> : null);
+    const files = (list: readonly WorkFile[]) => list.map((f) => <FileView key={f.id} workId={w.id} file={f} />);
+    const report = (list: readonly WorkFile[]) => list.map((f) => <section key={f.id} class="bean-desk-section"><h2 class="bean-desk-label">{f.name}</h2><FileView workId={w.id} file={f} /></section>);
+    const list = (of: readonly WorkFile[]) => (of.length > 0 ? <ul class="bean-work-list">{of.map((f) => <ListedFile key={f.id} workId={w.id} file={f} />)}</ul> : null);
     const questions = detail.entries.filter((e) => e.kind === "question");
     const question = w.ask === "decide" ? questions.find((q) => q.id === w.entryId) : undefined;
     // One that was settled while an answer was being typed stays, locked.
@@ -215,7 +233,7 @@ export function WorkPage({ id, desk, back, open, openRun }: {
               </ol>
             ) : null}
             {media.length > 0 ? files(media) : reports.length > 0 ? files(reports)
-              : w.summary ? <div class="bean-work-prose"><Markdown text={w.summary} /></div> : question || forms.length > 0 ? null : <p class="bean-desk-dim">No files and no summary were handed in.</p>}
+              : w.summary ? <div class="bean-work-prose"><Markdown text={w.summary} /></div> : question || forms.length > 0 || w.chat ? null : <p class="bean-desk-dim">No files and no summary were handed in.</p>}
             {list(listed)}
           </div>
           <aside class="bean-work-panel" aria-label="Decide">
@@ -254,11 +272,13 @@ export function WorkPage({ id, desk, back, open, openRun }: {
             ) : null}
             {away || error ? <p class="bean-desk-dim">{away ?? <>{w ? "Couldn't refresh." : error} <button type="button" class="bean-desk-link" onClick={() => void refresh()}>Retry</button></>}</p> : null}
           </div>
-          {w ? (
+          {w && (!w.chat?.threadId || detail!.files.length > 0) ? (
             <ChipMenu chipLabel="More" ariaLabel="More actions" chipClass="bean-btn bean-btn--ghost bean-work-more" disabled={off} menuWidth={260}>
               {(close) => (
                 <div class="bean-chip-menu-list" role="group" aria-label="More actions">
-                  <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setTitle(w.title); }}>Rename</button>
+                  {/* A chat's work goes by the chat's name. */}
+                  {w.chat?.threadId ? null : <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setTitle(w.title); }}>Rename</button>}
+                  {w.combinable ? <button type="button" class="bean-chip-menu-row" onClick={() => { close(); setCombining(true); }}>Combine with…</button> : null}
                   {detail!.files.map((f) => <button key={f.id} type="button" class="bean-chip-menu-row" onClick={() => { close(); setRemoving(f); }}>Remove file: {f.name}</button>)}
                 </div>
               )}
@@ -278,6 +298,9 @@ export function WorkPage({ id, desk, back, open, openRun }: {
             {button("Keep it", closeInline)}
             {button("Remove file", () => void remove(removing), false)}
           </div>
+        ) : null}
+        {combining && w ? (
+          <CombineBox key={w.id} work={w} off={off} cancel={closeInline} combine={(into) => void act({ kind: "combine", into: into.id }, () => { setCombining(false); return { text: `Combined with "${into.title}".` }; })} />
         ) : null}
         {page()}
       </div>

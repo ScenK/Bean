@@ -713,7 +713,7 @@ async function runSteps(
     // A gate's verdict is the strict last-line PASS/FAIL that drives the walk.
     // A command's verdict is its exit code, never its output text.
     // A route's verdict is the label it chose; NO MATCH when none matched and there's no
-    // `otherwise` (the walk stops there — the Dashboard names it as the stopping step).
+    // `otherwise` (the walk stops there — the History tab names it as the stopping step).
     // A command's attempt keeps its stdout untrimmed (only the exit line added), so a retry can hand
     // it to the next command byte for byte; `output` is the trimmed display form.
     const kept = exitCode !== undefined && said !== undefined ? rawCommandOutput(said, exitCode) : raw;

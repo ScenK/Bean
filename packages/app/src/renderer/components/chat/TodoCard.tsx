@@ -1,7 +1,8 @@
 import type { ProposedTodo } from "@bean/core";
 import type { CardRecordState } from "@bean/core/card-record";
 import { runAnywayLabel } from "@bean/core/sprout-trigger";
-import { cardHead, cardStatus, outcomeStatus } from "./CardBubble.js";
+import type { DashboardTarget } from "../../../channels.js";
+import { cardHead, cardStatus, openRow, outcomeStatus } from "./CardBubble.js";
 
 /** Draft-todo confirm card: unlike Note/SkillCard there's only one field to show (the todo
  * text), so it's a read-only card rather than an editable draft. Run now runs only this task;
@@ -12,6 +13,7 @@ export function TodoCard({
   state,
   result,
   outcome,
+  open,
   canForce,
   onRun,
   onQueue,
@@ -22,6 +24,8 @@ export function TodoCard({
   result?: string;
   /** How a `done` card ended (`sproutOutcome`). */
   outcome?: CardRecordState;
+  /** With `done`: what it did, in the Dashboard. */
+  open?: DashboardTarget;
   /** This core takes a run past a hold (`chatBoardConfirm` supported). */
   canForce: boolean;
   onRun: () => void;
@@ -56,7 +60,7 @@ export function TodoCard({
         </div>
       ) : state === "queued" && anyway ? (
         <div class="bean-card-actions"><button type="button" class="bean-btn" onClick={onRun}>{runLabel}</button></div>
-      ) : null}
+      ) : ended ? openRow(open) : null}
     </div>
   );
 }

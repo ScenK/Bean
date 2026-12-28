@@ -7,6 +7,8 @@ import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactio
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
+import { useOnAttached } from "../../shared/core-read.js";
+import { focusComposer } from "./focus-composer.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
@@ -25,7 +27,7 @@ import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conve
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
-import { PlanBar, PlanCard, planEnded, planOffered } from "./PlanCard.js";
+import { planAgain, PlanBar, PlanCard, planEnded, planOffered, withProgress } from "./PlanCard.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
@@ -36,7 +38,7 @@ import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/c
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
 import type {
-  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource,
+  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
@@ -561,6 +563,10 @@ export function ChatSession({
   const incognitoRef = useRef(false);
   incognitoRef.current = incognito;
   const removedNoticeRef = useRef<string | undefined>(undefined);
+  const readWorkRef = useRef<() => void>(() => {});
+  /** How far the chat's last plan got, from its work (#1793). */
+  const [planProgress, setPlanProgress] = useState<PlanProgress | undefined>(undefined);
+  const workRef = useRef<WorkRow | undefined>(undefined);
   // Sent from the toggle itself, not an effect: a close right after the click must not beat it.
   const toggleIncognito = (): void => {
     // Home never goes off the record: its control opens a separate, off-the-record chat.
@@ -1031,6 +1037,7 @@ export function ChatSession({
         if (ack?.unbound) unbind();
         else if (ack && turns) ackKeys(turns.map((x) => x.key));
         if (ack) setThreads((prev) => withSaveAck(prev, ack, items));
+        if (ack?.work && !workRef.current) readWorkRef.current(); // its first turn began before the chat was saved
         if (ack && spinOff && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(ack.id, ack.title); }
         return true;
       }, (err: unknown) => {
@@ -2563,6 +2570,7 @@ export function ChatSession({
   };
 
   const onLiveEvent = (e: LiveEvent): void => {
+    if (e.type !== "output" && e.type !== "text") readWorkRef.current();
     const agent = e.agent;
     const l = livesRef.current[agent];
     // A fresh start claims only its own `started` (requestId = its key), never an older same-agent one
@@ -2715,6 +2723,7 @@ export function ChatSession({
     planAgentRef.current = e.state === "running" && e.active?.kind === "delegate" ? e.active.agent : undefined;
     patchPlan(card.id, (it) => ({ ...it, run }));
     if (rows.length) setItems((prev) => [...prev, ...rows]);
+    readWorkRef.current();
     flushRef.current = true;
     if (hiddenRef.current && e.state !== "running") onUnread();
   }
@@ -2734,6 +2743,17 @@ export function ChatSession({
     }
     patchItems((xs) => adoptPlan(xs, id, r.planId));
   };
+  /** An interrupted plan goes on as a new card (#1793), confirmed like any plan. */
+  const continuePlan = (id: string): void => {
+    const card = planCard((it) => it.id === id);
+    const again = card && planAgain(card, itemsRef.current, planProgress);
+    if (!again || readOnly()) return;
+    patchItems((xs) => [
+      ...xs.map((it) => (it.kind === "plan" && it.state === "pending" ? { ...it, state: "expired" as const } : it)),
+      { kind: "plan", id: newId(), plan: again.plan, state: "pending", ...(again.note ? { note: again.note } : {}) },
+    ]);
+    flushRef.current = true;
+  };
   const cancelPlan = (id: string): void => patchPlan(id, (it) => (it.state === "pending" ? { ...it, state: "cancelled" } : it));
   const controlPlan = async (id: string, action: PlanControl): Promise<void> => {
     const card = planCard((it) => it.id === id);
@@ -2746,9 +2766,13 @@ export function ChatSession({
     // The core holds no grant for it (restarted, or the chat was released there): the card is over.
     if ("gone" in r && r.gone) {
       // An ended plan keeps its outcome (only its controls go); one still on reads interrupted.
-      patchPlan(id, ({ planId: _p, ...it }) => (planEnded(it) ? it : {
-        ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
-      }));
+      patchPlan(id, ({ planId, ...rest }) => {
+        const it = { ...rest, ...(planId !== undefined ? { ranAs: planId } : {}) };
+        return planEnded(it) ? it : {
+          ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
+        };
+      });
+      readWorkRef.current();
       if (planEnded(card) && action !== "status") addStatus(r.error, "error");
       return;
     }
@@ -3272,6 +3296,7 @@ export function ChatSession({
   };
 
   const applyDelegateEvent = (e: DelegateEvent): void => {
+    if (e.type !== "output") readWorkRef.current();
     const adopted = adoptContinued(itemsRef.current, e, newId());
     if (adopted) {
       const buffered = pendingDelegateEventsRef.current.get(e.taskId) ?? [];
@@ -3357,6 +3382,47 @@ export function ChatSession({
   const caps = useCapabilities();
   const canOpenNote = caps.support("listNotes") === "yes";
   const canGraduate = caps.support("planGraduate") === "yes";
+  // This chat's work in the Dashboard (#1792), read while the chat is on screen: looking at it is what marks
+  // an agent's finished turn as seen, and the header's Done closes it.
+  const [work, setWork] = useState<WorkRow | undefined>(undefined);
+  workRef.current = work;
+  const workSeq = useRef(0);
+  const canWork = caps.support("workGet") === "yes";
+  const readWork = (): void => {
+    const id = threadRef.current?.id;
+    const mine = ++workSeq.current;
+    if (unsavableRef.current) { setWork(undefined); setPlanProgress(undefined); return; } // off the record: its work is gone
+    if (hiddenRef.current || document.visibilityState !== "visible" || id === undefined || homeRef.current || !canWork) return;
+    const take = (w: WorkRow | undefined): void => {
+      if (goneRef.current || mine !== workSeq.current) return;
+      setWork(w);
+      if (w?.ask !== "read" || !w.entryId || hiddenRef.current || document.visibilityState !== "visible") return;
+      window.bean.workAct(w.id, { kind: "seen", entryId: w.entryId }).then((r) => { if ("ok" in r && r.work && mine === workSeq.current && !goneRef.current) setWork(r.work); }, () => {});
+    };
+    window.bean.workGet(id).then((got) => {
+      const detail = got && !("gone" in got) ? got : undefined;
+      take(detail?.work);
+      if (goneRef.current || mine !== workSeq.current) return;
+      setPlanProgress(detail?.entries.findLast((e) => e.kind === "plan")?.payload);
+    }, () => {});
+  };
+  readWorkRef.current = readWork;
+  useEffect(readWork, [hidden, threadRef.current?.id, incognito, canWork]);
+  useOnAttached(readWork);
+  useEffect(() => {
+    const again = (): void => readWorkRef.current();
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("focus", again);
+    return () => { document.removeEventListener("visibilitychange", again); window.removeEventListener("focus", again); };
+  }, []);
+  const finishWork = (w: WorkRow): void => {
+    window.bean.workAct(w.id, { kind: "done" }).then((r) => {
+      if (goneRef.current) return;
+      if ("refused" in r) addStatus(r.refused, "error");
+      else focusComposer();
+      readWorkRef.current();
+    }, (err: unknown) => { if (!goneRef.current) addStatus(stripIpcPrefix(err), "error"); });
+  };
   const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items) || plan?.run?.state === "running";
   useEffect(() => onWorking(working ? threadRef.current?.id : undefined), [working]);
   const isLive = openNow.length > 0;
@@ -3908,7 +3974,9 @@ export function ChatSession({
         rail={rail}
         renderPlan={(it) => (
           <PlanCard
-            item={it}
+            item={withProgress(it, planProgress)}
+            again={planAgain(it, items, planProgress)}
+            onAgain={() => continuePlan(it.id)}
             projectName={projects.find((x) => x.path === it.plan.projectPath)?.name ?? it.plan.projectPath}
             canOpenNote={canOpenNote}
             canGraduate={canGraduate}
@@ -3940,6 +4008,7 @@ export function ChatSession({
         onUnlink={canOpenNote ? () => { unresolvedNoteSlugRef.current = undefined; setLinkedNote(undefined); } : undefined}
         incognito={incognito}
         onToggleIncognito={toggleIncognito}
+        onWorkDone={work && work.state !== "closed" && !work.chat?.running ? () => finishWork(work) : undefined}
         home={home}
         continueButton={(
           <ContinueDiscord

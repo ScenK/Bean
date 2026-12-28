@@ -16,9 +16,10 @@ export interface DelegateReceipt { label: string; command: string; sessionId?: s
 // that chat is hidden.
 export type DelegateEvent = { mountId?: string } & (
   // projectPath/instruction label the avatar's status bubble (task-status.ts); chat ignores them.
+  // `cli` = the agent it runs, for the chat's work (#1792); an older core omits it.
   // `continued` = a cardless continuation's card (#1113): this push is replayed after a remote
   // reconnect, so the chat gets the card (Stop, outcome) even when the chat reply carrying it was lost.
-  | { taskId: string; type: "started"; projectPath: string; instruction: string; continued?: ProposedDelegate }
+  | { taskId: string; type: "started"; cli?: CliName; projectPath: string; instruction: string; continued?: ProposedDelegate }
   | { taskId: string; type: "output"; line: string }
   // `granted` = the chat's live task grant (chat-sessions) anchors this run's session: its card may
   // say follow-ups continue it. `resumeRefused` = a cardless continuation couldn't resume — nothing ran.
@@ -275,7 +276,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       ...(opts.resume ? { sessionId: opts.resume } : {}),
       ...(opts.onEnd ? { onEnd: opts.onEnd } : {}),
     });
-    emit({ taskId, type: "started", projectPath: req.projectPath, instruction: req.instruction, ...(opts.continued ? { continued: opts.continued } : {}) });
+    emit({ taskId, type: "started", cli: choice.cli, projectPath: req.projectPath, instruction: req.instruction, ...(opts.continued ? { continued: opts.continued } : {}) });
     return taskId;
   };
 
