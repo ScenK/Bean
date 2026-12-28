@@ -15,9 +15,15 @@ const AGENT: Record<CliName, { label: string; group: number }> = {
   claude: { label: "Claude", group: 1 }, agy: { label: "Antigravity", group: 3 }, codex: { label: "Codex", group: 5 }, opencode: { label: "OpenCode", group: 6 },
 };
 
-/** Who runs the step: its label and group colour (Agent = a delegate with no pinned harness). */
-export const stepAgent = (step: RoutineStep, beanName: string): { label: string; color: string } =>
-  step.kind === "chat" ? { label: beanName, color: "var(--bean-group-2)" }
-    : step.kind === "command" ? { label: "Check", color: "var(--bean-group-4)" }
-    : step.cli ? { label: AGENT[step.cli].label, color: `var(--bean-group-${AGENT[step.cli].group})` }
-    : { label: "Agent", color: "var(--bean-text-dim)" };
+export interface AgentMark { label: string; color: string }
+/** `who` = a CLI's name or a step's kind, as a work's outline keeps it (Agent = a delegate with no pinned harness). */
+export function agentMark(who: string, beanName: string): AgentMark {
+  if (who === "chat") return { label: beanName, color: "var(--bean-group-2)" };
+  if (who === "command") return { label: "Check", color: "var(--bean-group-4)" };
+  const cli = (AGENT as Partial<Record<string, { label: string; group: number }>>)[who];
+  return cli ? { label: cli.label, color: `var(--bean-group-${cli.group})` } : { label: "Agent", color: "var(--bean-text-dim)" };
+}
+
+/** What `agentMark` takes, for a step of a sprout. */
+export const stepWho = (step: RoutineStep): string => (step.kind === "delegate" ? step.cli ?? step.kind : step.kind);
+export const stepAgent = (step: RoutineStep, beanName: string): AgentMark => agentMark(stepWho(step), beanName);

@@ -6,11 +6,12 @@ import { ChipMenu } from "../../shared/ChipMenu.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { spineAt } from "../../shared/marks.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
-import { CLOSED_BY, movingView, runOf, shortRef, ticketUrl, waitingView } from "./desk.js";
+import { CLOSED_BY, movingView, shortRef, stateWord, ticketUrl, waitingView } from "./desk.js";
 import type { Desk } from "./use-desk.js";
 import { useWork } from "./use-work.js";
 import { FileView, ListedFile } from "./WorkFiles.js";
-import { canRetry, entryView, filesFor, notesOf, refusedText, sentText } from "./work-page.js";
+import { WorkPath } from "./WorkPath.js";
+import { canRetry, filesFor, notesOf, refusedText, sentText } from "./work-page.js";
 
 type FormKind = "sendBack" | "acceptAndTicket";
 const FORM: Record<FormKind, { hint: string; send: string; empty: string }> = {
@@ -209,32 +210,14 @@ export function WorkPage({ id, desk, back, open, openRun }: {
             {notes.map((n) => <p key={n} class="bean-work-note">{n}</p>)}
           </aside>
         </div>
-        <section class="bean-desk-section">
-          <h2 class="bean-desk-label">How it got here</h2>
-          {detail.older > 0 ? <p class="bean-desk-dim">{detail.older} earlier {detail.older === 1 ? "step isn't" : "steps aren't"} shown.</p> : null}
-          <ol class="bean-work-path">
-            {detail.entries.map((e) => {
-              const v = entryView(e, now);
-              const run = e.kind === "leg" && e.runId ? runOf(e, desk.data?.states ?? {}) : undefined;
-              return (
-                <li key={e.id}>
-                  <span class="bean-desk-num">{v.when}</span>
-                  <div class="bean-desk-main">
-                    <p><b>{v.who}</b> {v.result}{run ? <> · <button type="button" class="bean-desk-link" aria-label={`Open the run: ${v.who}, ${v.when}`} onClick={() => openRun(run)}>Open the run</button></> : null}</p>
-                    {v.text ? <p class="bean-work-said">{v.text}</p> : null}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
+        <WorkPath detail={detail} routines={routines} states={desk.data?.states ?? {}} open={open} openRun={openRun} />
         {media.length > 0 ? report(reports) : null}
         {earlier.length > 0 ? <Earlier count={earlier.length}>{() => <>{files(old.media)}{report(old.reports)}{list(old.listed)}</>}</Earlier> : null}
       </>
     );
   };
 
-  const word = !w ? "" : w.state === "waiting" ? waitingView(w, now).word : w.state === "closed" ? (w.closeReason ? CLOSED_BY[w.closeReason] : "Closed") : "In progress";
+  const word = w ? stateWord(w, now) : "";
   return (
     <main class="bean-desk bean-work">
       <div class="bean-desk-wrap">

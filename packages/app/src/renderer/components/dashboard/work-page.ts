@@ -1,6 +1,6 @@
 // Pure logic of the work page (#1787): what it says beside a result, and which files it shows where.
 import type { Routine, WorkActResult, WorkDetail, WorkEntry, WorkFile, WorkRow } from "@bean/core";
-import { atText, shortRef } from "./desk.js";
+import { atText, elapsed, shortRef } from "./desk.js";
 
 export type Detail = Exclude<WorkDetail, { gone: true }>;
 
@@ -52,9 +52,16 @@ const LEG = {
 } as const;
 const VERDICT = { accepted: "accepted it", read: "read it", dismissed: "closed it without finishing", "sent-back": "sent it back", reopened: "reopened it" } as const;
 
-/** One line of "How it got here". */
+/** When it started, and how long a run took. */
+export function whenText(e: WorkEntry, now: Date): string {
+  const end = e.kind !== "leg" ? undefined : e.finishedAt ? new Date(e.finishedAt) : e.status === "running" ? now : undefined;
+  const took = end ? elapsed(e.startedAt, end) : "0 min";
+  return `${atText(e.startedAt, now).replace(/^at /, "")}${took === "0 min" ? "" : `, ${took}`}`;
+}
+
+/** One run, question or verdict of "How it got here", in full. */
 export function entryView(e: WorkEntry, now: Date): { who: string; when: string; result: string; text?: string } {
-  const when = atText(e.finishedAt ?? e.startedAt, now).replace(/^at /, "");
+  const when = whenText(e, now);
   if (e.kind === "verdict") {
     const { action, to, text } = e.payload;
     return { who: "You", when, result: `${VERDICT[action]}${to ? (action === "accepted" ? ` and asked ${to} for a ticket` : ` to ${to}`) : ""}`, ...(text ? { text } : {}) };
@@ -62,7 +69,7 @@ export function entryView(e: WorkEntry, now: Date): { who: string; when: string;
   const who = e.routine ?? "Bean";
   if (e.kind === "question") {
     const n = e.payload.questions.length;
-    return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${e.payload.settled ? ", answered" : ""}`, text: e.payload.title };
+    return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${e.payload.settled ? ", answered" : ""}`, text: [e.payload.title, ...e.payload.questions.map((q, i) => { const got = e.payload.settled?.choices?.[i]; return got === undefined ? q.text : `${q.text} ${q.options[got] ?? ""}`; }), e.payload.settled?.note].filter(Boolean).join("\n") };
   }
   const text = [e.payload.summary, e.payload.problem].filter(Boolean).join("\n");
   return { who, when, result: LEG[e.status], ...(text ? { text } : {}) };

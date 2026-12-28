@@ -5011,7 +5011,7 @@ video.bean-work-media { background: #000; max-height: 80vh; }
 .bean-work-file-state { color: var(--bean-text-dim); overflow-wrap: anywhere; }
 .bean-work-file-state--media { display: grid; place-items: center; aspect-ratio: 1280 / 872; border-radius: 10px; border: 1px solid var(--bean-border); background: var(--bean-surface-2); }
 .bean-work-prose { max-width: 70ch; font-size: 15px; line-height: 1.65; }
-.bean-work-list, .bean-work-path { list-style: none; margin: 0; padding: 0; }
+.bean-work-list, .bean-work-path, .bean-work-legs, .bean-work-steps { list-style: none; margin: 0; padding: 0; }
 .bean-work-listed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 0; border-top: 1px solid var(--bean-border); }
 .bean-work-listed-name { font-weight: 600; overflow-wrap: anywhere; }
 .bean-work-panel { min-width: 0; padding: 18px; border: 1px solid var(--bean-border); border-radius: 12px; background: var(--bean-surface-2); overflow-wrap: anywhere; }
@@ -5028,14 +5028,42 @@ video.bean-work-media { background: #000; max-height: 80vh; }
 .bean-work-status { margin-top: 10px; font-weight: 600; }
 .bean-work-status:focus { outline: none; }
 .bean-work-panel > .bean-work-note { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bean-border); font-size: 12.5px; color: var(--bean-text-dim); }
-.bean-work-path li { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; padding: 8px 0; border-top: 1px solid var(--bean-border); align-items: baseline; }
-.bean-work-path li:first-child { border-top: 0; }
+/* How it got here (#1788). Every row is as high as the highest, so the lines behind the nodes need no measuring:
+   WorkPath draws them in half rows, and its COL and GAP are these column sizes. */
+.bean-work-path-fold > summary { width: fit-content; }
+.bean-work-path-fold > summary h2 { display: inline; }
+.bean-work-path-box { overflow-x: auto; padding: 0 3px 10px; scroll-padding: 0 28px; }
+.bean-work-path-grid { position: relative; width: max-content; }
+.bean-work-path-grid svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.bean-work-path-grid path { fill: none; stroke: var(--bean-control-border); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.bean-work-path { display: grid; grid-auto-columns: 116px; column-gap: 28px; align-items: center; }
+.bean-work-node {
+  position: relative; box-sizing: border-box; display: block; width: 100%; min-height: 50px; margin: 7px 0; padding: 7px 9px; text-align: left; cursor: pointer;
+  border: 1px solid var(--bean-border); border-radius: 9px; background: var(--bean-surface); color: var(--bean-text); font: 12.5px/1.35 system-ui, sans-serif; overflow-wrap: anywhere;
+}
+.bean-work-node:hover { border-color: var(--bean-control-border); }
+.bean-work-node b { display: flex; align-items: baseline; gap: 6px; }
+.bean-work-node b span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.bean-work-node small { display: block; font-size: 11.5px; color: var(--bean-text-dim); }
+.bean-work-node--you { background: color-mix(in oklch, var(--bean-accent) 14%, var(--bean-surface)); border-color: var(--bean-accent); }
+.bean-work-node--you small { color: var(--bean-text); } /* dim text is too faint on this fill */
+.bean-work-node--now { border-style: dashed; border-color: var(--bean-accent-text); }
+.bean-work-node[aria-pressed="true"] { border-color: var(--bean-accent-text); box-shadow: inset 0 0 0 1px var(--bean-accent-text); }
+.bean-work-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--bean-text-dim); }
+.bean-work-key span { display: inline-flex; align-items: center; gap: 6px; }
+.bean-work-leg { margin-top: 8px; padding: 12px 14px; border-radius: 9px; background: var(--bean-surface-2); font-size: 13.5px; }
+.bean-work-legs > li { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; padding: 8px 0; border-top: 1px solid var(--bean-border); align-items: baseline; }
+.bean-work-legs > li:first-child { border-top: 0; padding-top: 0; }
+.bean-work-legs > li:last-child { padding-bottom: 0; }
+.bean-work-steps { margin-top: 6px; font-size: 12.5px; }
+.bean-work-steps li { overflow-wrap: anywhere; }
+.bean-work-steps .bean-desk-dot { margin-right: 6px; vertical-align: 1px; }
 .bean-work-said { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--bean-text-dim); max-width: 78ch; }
 .bean-work summary { cursor: pointer; font-weight: 600; }
 .bean-work details .bean-work-result { margin-top: 12px; }
 @media (max-width: 900px) {
   .bean-work-hero { grid-template-columns: minmax(0, 1fr); }
-  .bean-work-path li { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .bean-work-legs > li { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .bean-desk-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .bean-desk-rail { padding: 36px 8px 8px; border-right: 0; border-bottom: 1px solid var(--bean-border); }
   .bean-desk-views, .bean-desk-projects { flex-direction: row; overflow-x: auto; }

@@ -55,7 +55,7 @@ export interface WorkRow {
   hold?: { text: string; canForce: boolean; off?: true };
   /** Its newest image. */
   thumb?: { fileId: string; bytes: number };
-  updatedAt: string; closedAt?: string; closeReason?: WorkCloseReason;
+  createdAt: string; updatedAt: string; closedAt?: string; closeReason?: WorkCloseReason;
 }
 export interface WorkPage {
   items: WorkRow[];
@@ -192,7 +192,7 @@ function toRow(db: DatabaseSync, w: WorkView, f: WorkFacts, now: Date): WorkRow 
   const thumb = filesOf(db, w.id).findLast((x) => IMAGE_KINDS.includes(x.kind));
   const children = db.prepare("SELECT id, title FROM works WHERE parent_id = ? AND state <> 'closed' ORDER BY rowid").all(w.id) as { id: string; title: string }[];
   return {
-    id: w.id, title: w.title, state: w.state, updatedAt: w.updatedAt,
+    id: w.id, title: w.title, state: w.state, createdAt: w.createdAt, updatedAt: w.updatedAt,
     openChildren: children.map(({ id, title }) => { const r = refs(id); return { id, title, ...(r ? { ref: r.ref } : {}) }; }),
     ...(w.project !== undefined ? { project: w.project } : {}),
     ...(ref ? { ref: ref.ref, ...(ref.url !== null ? { url: ref.url } : {}) } : {}),

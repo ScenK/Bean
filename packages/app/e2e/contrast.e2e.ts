@@ -303,10 +303,11 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
             expect(await win.evaluate(SCAN), `dashboard desk, ${filter} / ${theme}`).toEqual([]);
           }
         }
-        // #1787: a work's page, with its comment form open.
+        // #1787: a work's page, with its comment form and a step of its path (#1788) open.
         await win.getByRole("button", { name: "Review: Accept me" }).click();
         await expect(win.locator("video.bean-work-media")).toBeVisible();
         await win.getByRole("button", { name: "Send back" }).click();
+        await win.locator(".bean-work-path button").first().click();
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `dashboard work page / ${theme}`).toEqual([]);

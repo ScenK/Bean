@@ -98,6 +98,9 @@ Mapping decisions worth keeping:
   Desk, and a run or Signals link still lands on Runs. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
   The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.
   Files load as blobs by file id, so a poll never restarts a video. HTML is only listed: `workFileReveal` (host-bound) takes ids, main finds the path and answers a boolean.
+- **How it got here (#1788)** (`WorkPath.tsx`, pure `work-path.ts`): nodes go by start time (`WorkRow.createdAt` for a child), so children made with
+  nothing between them share a column. The lines need no measuring: all grid rows are equal and the SVG's viewBox counts half rows; `COL`/`GAP` repeat the CSS
+  column sizes. A node names its agents from the run's outline, else from the sprout's steps.
 - Open the run opens the leg's own run (`landed`): one the history dropped is said, never swapped for the day's newest. Links fall back to that.
 - The Desk is gated on the handshake's `workRows`, not on `workList` alone: older cores run it without `leg`/`stuck`.
 - The Desk's last visit is `localStorage` `bean.dashboard.deskVisit`, read once per window. Spine and agent colours: `shared/marks.ts`.

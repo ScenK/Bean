@@ -13,7 +13,7 @@ const file = (name: string, entryId = "e1", bytes = 2_500_000): WorkFile => ({ i
 const leg = (id: string, extra: Partial<WorkLeg> = {}): WorkLeg => ({ id, workId: "w", kind: "leg", status: "ok", routine: "Check", startedAt: at(9), finishedAt: at(10), payload: {}, ...extra });
 const row = (extra: Partial<WorkRow> = {}): WorkRow => ({
   id: "w", title: "Run once", state: "waiting", ask: "accept", entryId: "e1", ref: "o/r#1737", url: "https://x.test/1737", summary: "It holds up.",
-  sendTo: { name: "Dev" }, openChildren: [], updatedAt: at(10), leg: { id: "e1", routine: "Check", startedAt: at(9), finishedAt: at(10) }, ...extra,
+  sendTo: { name: "Dev" }, openChildren: [], createdAt: at(8), updatedAt: at(10), leg: { id: "e1", routine: "Check", startedAt: at(9), finishedAt: at(10) }, ...extra,
 });
 const detail = (extra: Partial<Detail> = {}): Detail => ({ work: row(), entries: [leg("e1")], older: 0, children: [], files: [], deliverable: "e1", ...extra });
 const sprout = (name: string, extra: Partial<Routine> = {}): Routine => ({ name, enabled: true, sinks: {}, steps: [], ...extra });
@@ -53,9 +53,9 @@ describe("work page text (#1787)", () => {
   it("lists who did what, when, with the result", () => {
     const base = { workId: "w", startedAt: at(11), finishedAt: at(11) };
     const said = (e: WorkEntry): string => { const v = entryView(e, now); return [v.when, v.who, v.result, v.text].filter(Boolean).join(" | "); };
-    expect(said(leg("e", { status: "failed", payload: { summary: "No disk" } }))).toBe("10:00 | Check | failed | No disk");
+    expect(said(leg("e", { status: "failed", payload: { summary: "No disk" } }))).toBe("09:00, 1 h 0 min | Check | failed | No disk");
     expect(said({ ...base, id: "v", kind: "verdict", payload: { action: "sent-back", to: "Dev", text: "Bigger" } })).toBe("11:00 | You | sent it back to Dev | Bigger");
-    expect(said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "?", options: ["a", "b"] }] } })).toBe("11:00 | Triage | asked 1 question | Size?");
+    expect(said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "?", options: ["a", "b"] }] } })).toBe("11:00 | Triage | asked 1 question | Size?\n?");
   });
 });
 
@@ -165,6 +165,27 @@ describe("WorkPage", () => {
     got = detail({ work: row({ sendTo: { name: "Dev", problem: "was deleted" } }) });
     await poll();
     expect(panel()).toContain('Changes go to "Dev", which was deleted. Choose another');
+  });
+
+  it("walks how it got here by keyboard from one Tab stop; a child opens its own page (#1788)", async () => {
+    const child = (id: string): WorkRow => row({ id, ref: `o/r#${id}`, title: "Part", state: "moving", ask: undefined, createdAt: at(11) });
+    const outline = [{ who: "claude", label: "implement", ok: true, step: 1 }, { who: "codex", label: "review", ok: false, step: 2, verdict: "FAIL", round: 2 }];
+    await mount(detail({ entries: [leg("e0", { payload: { summary: "Split it", outline } }), leg("e2", { routine: "Merge", startedAt: at(12), finishedAt: at(12) })], older: 5, children: ["1", "2", "3"].map(child) }));
+    const nodes = (): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>(".bean-work-path button")];
+    const key = (k: string): number => { act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); }); return nodes().indexOf(document.activeElement as HTMLButtonElement); };
+    expect(root.textContent).toContain("5 earlier steps aren't shown.");
+    expect(nodes().map((n) => n.tabIndex)).toEqual([-1, -1, -1, -1, -1, 0]);
+    act(() => nodes()[5]!.focus());
+    // Left and right go by column, up and down through every node.
+    expect(["ArrowRight", "ArrowLeft", "ArrowLeft", "ArrowDown", "ArrowDown", "ArrowRight", "ArrowUp", "Home", "End", "Home"].map(key)).toEqual([5, 4, 1, 2, 3, 4, 3, 0, 5, 0]);
+    expect(nodes().filter((n) => n.tabIndex === 0)).toEqual([nodes()[0]]);
+    act(() => nodes()[0]!.click());
+    const shown = root.querySelector(".bean-work-leg")!.textContent!;
+    for (const part of ["Check finished · Claude and Codex", "Split it", "implement Claude · finished", "review Codex · FAIL · round 2"]) expect(shown).toContain(part);
+    await poll();
+    expect(root.querySelector(".bean-work-leg")!.textContent).toBe(shown);
+    act(() => nodes()[2]!.click());
+    expect(opened).toEqual(["2"]);
   });
 
   it("each other ask has its actions", async () => {

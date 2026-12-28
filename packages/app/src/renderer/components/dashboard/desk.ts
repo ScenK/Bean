@@ -90,6 +90,10 @@ export const CLOSED_BY: Record<WorkCloseReason, string> = {
   accepted: "You accepted it", read: "You read it", auto: "Closed on its own", dismissed: "Closed without finishing", replaced: "A newer report took its place", combined: "Combined with other work",
 };
 
+/** Where a work stands, in a few words. */
+export const stateWord = (w: WorkRow, now: Date): string =>
+  w.state === "waiting" ? waitingView(w, now).word : w.state === "closed" ? (w.closeReason ? CLOSED_BY[w.closeReason] : "Closed") : "In progress";
+
 /** The run a leg belongs to. Its record's own start, when the history still has it: the Runs view finds a run by that. */
 export function runOf(leg: { routine?: string; runId?: string; startedAt: string }, states: Record<string, RoutineStateView>): DashboardRunTarget | undefined {
   if (!leg.routine) return undefined;

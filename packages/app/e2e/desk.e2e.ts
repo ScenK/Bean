@@ -122,7 +122,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     const fetched: string[] = [];
     win.on("request", (r) => { if (/^https?:/.test(r.url())) fetched.push(r.url()); });
     await win.getByRole("button", { name: "Review: Accept me" }).click();
-    await expect(win.getByRole("heading", { level: 1 })).toHaveText("Accept me");
+    await expect(win.locator(".bean-desk-heading")).toHaveText("Accept me");
     await playsAndSeeks(win);
     await expect(win.locator(".bean-work-prose h1")).toHaveText("Validation report");
     expect([await win.title(), await win.locator(".bean-work-prose :is(img, script)").count(), fetched]).toEqual([expect.not.stringContaining("hacked"), 0, []]);
@@ -146,7 +146,25 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
     await expect(win.getByLabel("What should change?")).toHaveValue("Make it bigger");
     await panel.getByRole("button", { name: "Send back" }).last().click();
     await expect(win.getByRole("status")).toHaveText("Sent to held, 2 tasks ahead of it.");
-    await expect(win.locator(".bean-work-path")).toContainText("You sent it back to held");
+    // #1788: the path, walked by keyboard. At 320 px it scrolls in its own box, from the newest node.
+    const steps = win.locator(".bean-work-path button");
+    await expect(steps).toHaveText([/^weeklyFinished/, /^#11 Its child/, /^YouSent back/, /^heldQueued/]);
+    await steps.last().focus();
+    await win.keyboard.press("ArrowLeft");
+    await win.keyboard.press("Enter");
+    await expect(win.locator(".bean-work-leg")).toContainText("You sent it back to held");
+    await win.keyboard.press("ArrowLeft");
+    await win.keyboard.press("Enter");
+    await expect(win.locator(".bean-desk-heading")).toHaveText("Its child");
+    const setSize = (width: number): Promise<void> => app.evaluate(({ BrowserWindow }, w) => { BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith("/dashboard.html"))!.setSize(w, 780); }, width);
+    await setSize(320);
+    await win.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(steps).toHaveCount(4);
+    await expect.poll(() => win.evaluate(() => {
+      const [box, desk] = [document.querySelector(".bean-work-path-box")!, document.querySelector(".bean-desk")!];
+      return [box.scrollWidth > box.clientWidth, box.scrollLeft + box.clientWidth >= box.scrollWidth - 1, desk.scrollWidth <= desk.clientWidth];
+    })).toEqual([true, true, true]);
+    await setSize(1200);
     await win.getByRole("button", { name: "Back", exact: true }).click();
 
     // Reopen, accept, undo, and accept with a ticket.
@@ -164,6 +182,7 @@ test("dashboard: the Desk shows work in every state, acts on it, stacks at 320 p
 
     // Open the run lands on the leg's own in Runs.
     await win.getByRole("button", { name: "Open: Checked" }).click();
+    await steps.first().click();
     await win.getByRole("button", { name: /^Open the run: nightly/ }).click();
     await expect(win.locator(".bean-desk")).toHaveCount(0);
     await expect(win.getByRole("button", { name: "Runs", exact: true })).toHaveAttribute("aria-current", "page");
