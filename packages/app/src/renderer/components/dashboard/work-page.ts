@@ -77,8 +77,8 @@ export function whenText(e: WorkEntry, now: Date): string {
   return `${atText(e.startedAt, now).replace(/^at /, "")}${took === "0 min" ? "" : `, ${took}`}`;
 }
 
-/** One run, question or verdict of "How it got here", in full. */
-export function entryView(e: WorkEntry, now: Date): { who: string; when: string; result: string; text?: string } {
+/** One run, question or verdict of "How it got here", in full. `summary` is Markdown, `text` is plain. */
+export function entryView(e: WorkEntry, now: Date): { who: string; when: string; result: string; summary?: string; text?: string } {
   const when = whenText(e, now);
   if (e.kind === "verdict") {
     const { action, to, text } = e.payload;
@@ -90,6 +90,6 @@ export function entryView(e: WorkEntry, now: Date): { who: string; when: string;
     const n = e.payload.questions.length;
     return { who, when, result: `asked ${n} question${n === 1 ? "" : "s"}${!e.payload.settled ? "" : e.payload.settled.by === "replaced" ? ", asked again later" : ", answered"}`, text: [e.payload.title, ...e.payload.questions.map((q, i) => { const got = e.payload.settled?.choices?.[i]; return got === undefined ? q.text : `${q.text} ${got === null ? "Something else" : q.options[got] ?? ""}`; }), e.payload.settled?.note].filter(Boolean).join("\n") };
   }
-  const text = [e.payload.summary, e.payload.problem].filter(Boolean).join("\n");
-  return { who, when, result: LEG[e.status], ...(text ? { text } : {}) };
+  const { summary, problem } = e.payload;
+  return { who, when, result: LEG[e.status], ...(summary ? { summary } : {}), ...(problem ? { text: problem } : {}) };
 }

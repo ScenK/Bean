@@ -10,8 +10,8 @@ to `terminalOpenLink`, paths to `chatOpenPath`. The printed text is untrusted mo
   The renderer never supplies a working directory — a relative path resolves only against
   the host's `liveProjectOf(mount)` (`host/src/live-tasks.ts` `projectOf`) (kept past the session, cleared on release;
   the chat's sessions share one pinned project, so it's the last one used, #1451).
-- **Sprout reports (#1771):** a click on a local `file:///` link in a digest goes to `reportOpenPath`: the same
-  validation and dispatch, only from the Sprouts window (`isSproutsClient`), no project (relative = refused). Bound to `pathOpen`, never in `REMOTE_OPS`; on a
+- **Sprout reports (#1771):** a click on a local `file:///` link in a digest or on a work's page goes to `reportOpenPath`: the same
+  validation and dispatch, only from the Sprouts and Dashboard windows (`isReportClient`), no project (relative = refused). Bound to `pathOpen`, never in `REMOTE_OPS`; on a
   remote core the panel says the file is on the other machine and sends nothing.
 - **In-chat preview (`chatPreviewFile`, core channel + `REMOTE_OPS`):** plain click on a local `file:///` `<a href>`
   opens `FilePreview` (native `<dialog>`); Cmd+click still routes to `chatOpenPath`. The host refuses Bean's secret

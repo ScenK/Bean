@@ -385,8 +385,8 @@ export interface RegisterDeps extends ChatopsHandlerDeps {
   terminalTasks: Pick<TerminalTasks, "start" | "write" | "resize" | "ack" | "stop" | "stopMount" | "runningCommand">;
   /** Whether a client is the chat window. */
   isChatClient: (clientId: number) => boolean;
-  /** The Sprouts window: the only sender that may open a report's local link. */
-  isSproutsClient: (clientId: number) => boolean;
+  /** The Sprouts or the Dashboard window: the only senders that may open a report's local link. */
+  isReportClient: (clientId: number) => boolean;
 }
 
 /** The Electron IPC adapter for a local core: every core and host-bound channel (channels.ts) to its host
@@ -498,7 +498,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   });
   // A report has no project, so a relative path is refused.
   ipcMain.on(IPC.reportOpenPath, (e, raw: unknown) => {
-    if (deps.isSproutsClient(e.sender.id)) openLocal(raw, undefined);
+    if (deps.isReportClient(e.sender.id)) openLocal(raw, undefined);
   });
   ipcMain.handle(IPC.chatPreviewFile, (e, raw: unknown, mountId: unknown) => host.chat.previewFile(e.sender.id, mountId, raw));
   ipcMain.handle(IPC.availableClis, () => host.availableClis());

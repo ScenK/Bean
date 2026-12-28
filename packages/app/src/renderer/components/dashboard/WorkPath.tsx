@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Routine, WorkEntry } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import type { DashboardRunTarget } from "../../../channels.js";
+import { Markdown } from "../../shared/Markdown.js";
 import { agentMark } from "../../shared/marks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { runOf } from "./desk.js";
@@ -59,6 +60,7 @@ export function WorkPath({ detail, routines, states, open, openRun }: {
         <span class="bean-desk-num">{v.when}</span>
         <div class="bean-desk-main">
           <p><b>{v.who}</b> {v.result}{who ? ` · ${who}` : ""}{run ? <> · <button type="button" class="bean-desk-link" aria-label={`Open the run: ${v.who}, ${v.when}`} onClick={() => openRun(run)}>Open the run</button></> : null}</p>
+          {v.summary ? <div class="bean-work-said"><Markdown text={v.summary} /></div> : null}
           {v.text ? <p class="bean-work-said">{v.text}</p> : null}
           {outline.length > 0 ? (
             <ol class="bean-work-steps" aria-label="Its steps">

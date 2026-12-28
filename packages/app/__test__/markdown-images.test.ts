@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { h, render } from "preact";
 import { expect, test } from "vitest";
-import { Markdown, renderMarkdown } from "../src/renderer/shared/Markdown.js";
+import { Markdown, plainText, renderMarkdown } from "../src/renderer/shared/Markdown.js";
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -84,4 +84,9 @@ test("bare GFM autolinks stop before adjacent CJK text or fullwidth punctuation"
 
   // Explicit Markdown links with Unicode paths are unaffected.
   expect(renderMarkdown("[维基](https://zh.wikipedia.org/wiki/北京)")).toContain('href="https://zh.wikipedia.org/wiki/');
+});
+
+test("a preview keeps the words of a Markdown text and none of its marks", () => {
+  expect(plainText("## Done\n**Your move:** reply on [#1840](https://example.com)\nwith `1A`\n\n- one\n  - two\n- [ ] a < b"))
+    .toBe("Done Your move: reply on #1840 with 1A one two a < b");
 });

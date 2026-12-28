@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Routine, RunRecord } from "@bean/core";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
-import { Markdown } from "../../shared/Markdown.js";
+import { localLinkOf, Markdown } from "../../shared/Markdown.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
@@ -26,7 +26,6 @@ export function statusText(state: RoutineStateView | undefined): string {
 }
 
 const STATUS_WORD: Record<RunRecord["status"], string> = { ok: "done", "needs-attention": "needs attention", failed: "failed" };
-const LOCAL_FILE_HREF = /^file:\/\/(?:localhost)?\//i;
 const STARTED = "Started — running in background";
 const QUEUED = "Queued again — it runs on the sprout's next pass.";
 
@@ -241,8 +240,8 @@ export function HistoryTab({ routine, state, orphan, zone, beanName, landed, ref
 
   // Main validates and opens the link; Markdown already stopped it from navigating the window.
   const openReportLink = (e: MouseEvent, run: RunRecord): void => {
-    const href = (e.target as Element | null)?.closest?.("a[href]")?.getAttribute("href") ?? "";
-    if (!LOCAL_FILE_HREF.test(href)) return;
+    const href = localLinkOf(e);
+    if (!href) return;
     if (caps.has("pathOpen")) window.bean.reportOpenPath(href);
     else setElsewhere(runKey(run));
   };

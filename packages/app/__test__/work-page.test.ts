@@ -60,8 +60,8 @@ describe("work page text (#1787)", () => {
 
   it("lists who did what, when, with the result", () => {
     const base = { workId: "w", startedAt: at(11), finishedAt: at(11) };
-    const said = (e: WorkEntry): string => { const v = entryView(e, now); return [v.when, v.who, v.result, v.text].filter(Boolean).join(" | "); };
-    expect(said(leg("e", { status: "failed", payload: { summary: "No disk" } }))).toBe("09:00, 1 h 0 min | Check | failed | No disk");
+    const said = (e: WorkEntry): string => { const v = entryView(e, now); return [v.when, v.who, v.result, v.summary, v.text].filter(Boolean).join(" | "); };
+    expect(said(leg("e", { status: "failed", payload: { summary: "No disk", problem: "Not handed on" } }))).toBe("09:00, 1 h 0 min | Check | failed | No disk | Not handed on");
     expect(said({ ...base, id: "v", kind: "verdict", payload: { action: "sent-back", to: "Dev", text: "Bigger" } })).toBe("11:00 | You | sent it back to Dev | Bigger");
     expect(said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "?", options: ["a", "b"] }] } })).toBe("11:00 | Triage | asked 1 question | Size?\n?");
     const settled = (by: "ticket" | "replaced"): string => said({ ...base, id: "q", kind: "question", routine: "Triage", payload: { title: "Size?", questions: [{ text: "Which?", options: ["a", "b"] }], settled: { by, at: at(12), ...(by === "ticket" ? { choices: [1] } : {}) } } });
@@ -86,6 +86,7 @@ describe("WorkPage", () => {
   let files: Record<string, () => Promise<unknown>>;
   let there = true;
   let coreStatus: object;
+  let capabilities: string[];
   let root: HTMLElement;
   let onStatus: (s: unknown) => void = () => {};
   const opened: string[] = [];
@@ -100,7 +101,7 @@ describe("WorkPage", () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    hits.length = 0; opened.length = 0; answer = { ok: true, work: row() }; files = {}; there = true; coreStatus = { kind: "local" };
+    hits.length = 0; opened.length = 0; answer = { ok: true, work: row() }; files = {}; there = true; capabilities = ["pathOpen"]; coreStatus = { kind: "local" };
     URL.createObjectURL = vi.fn((b: Blob | MediaSource) => `blob:${(b as Blob).type}`);
     URL.revokeObjectURL = vi.fn();
     (window as unknown as { bean: unknown }).bean = new Proxy({}, {
@@ -110,7 +111,8 @@ describe("WorkPage", () => {
         if (key === "workFile") return async (_w: string, id: string) => files[id]!();
         if (key === "workAct" || key === "openComponent") return async (...a: unknown[]) => { hits.push([key, ...a]); return answer; };
         if (key === "workFileReveal") return async (...a: unknown[]) => { hits.push([key, ...a]); return there; };
-        if (key === "handshake") return async () => ({ capabilities: ["pathOpen"], ops: [] });
+        if (key === "handshake") return async () => ({ capabilities, ops: [] });
+        if (key === "reportOpenPath") return (...a: unknown[]) => { hits.push([key, ...a]); };
         if (key === "coreStatus") return async () => coreStatus;
         if (key === "onCoreStatus") return (fn: (s: unknown) => void) => { onStatus = fn; };
         if (key.startsWith("on")) return () => () => {};
@@ -213,6 +215,24 @@ describe("WorkPage", () => {
     expect(said()).toBe("");
   });
 
+  it("opens a local link in a report, and says where the file is on a remote core", async () => {
+    const LINK = "file:///Users/me/run%201/report.html";
+    const press = async (): Promise<void> => {
+      const e = new MouseEvent("click", { bubbles: true, cancelable: true });
+      await act(async () => { root.querySelector(".bean-work-prose a")!.dispatchEvent(e); });
+      expect(e.defaultPrevented).toBe(true);
+    };
+    await mount(detail({ work: row({ summary: `[Full report](${LINK})` }) }));
+    await press();
+    expect(hits).toEqual([["reportOpenPath", LINK]]);
+    capabilities = [];
+    await act(async () => onStatus({ kind: "remote", host: "me@box", state: "attached" }));
+    await flush();
+    await press();
+    expect(hits).toHaveLength(1);
+    expect(said()).toBe("That file is on me@box. It can't be opened here.");
+  });
+
   it("says when no sprout can take changes, and which work is still open", async () => {
     await mount(detail({ work: row({ sendTo: undefined, openChildren: [{ id: "c", ref: "o/r#1766", title: "Refuse it" }] }) }));
     expect(find("Send back")).toBeUndefined();
@@ -229,7 +249,7 @@ describe("WorkPage", () => {
   it("walks how it got here by keyboard from one Tab stop; a child opens its own page (#1788)", async () => {
     const child = (id: string): WorkRow => row({ id, ref: `o/r#${id}`, title: "Part", state: "moving", ask: undefined, createdAt: at(11) });
     const outline = [{ who: "claude", label: "implement", ok: true, step: 1 }, { who: "codex", label: "review", ok: false, step: 2, verdict: "FAIL", round: 2 }];
-    await mount(detail({ entries: [leg("e0", { payload: { summary: "Split it", outline } }), leg("e2", { routine: "Merge", startedAt: at(12), finishedAt: at(12) })], older: 5, children: ["1", "2", "3"].map(child) }));
+    await mount(detail({ entries: [leg("e0", { payload: { summary: "**Split** it", outline } }), leg("e2", { routine: "Merge", startedAt: at(12), finishedAt: at(12) })], older: 5, children: ["1", "2", "3"].map(child) }));
     const nodes = (): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>(".bean-work-path button")];
     const key = (k: string): number => { act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); }); return nodes().indexOf(document.activeElement as HTMLButtonElement); };
     expect(root.textContent).toContain("5 earlier steps aren't shown.");
@@ -241,6 +261,7 @@ describe("WorkPage", () => {
     act(() => nodes()[0]!.click());
     const shown = root.querySelector(".bean-work-leg")!.textContent!;
     for (const part of ["Check finished · Claude and Codex", "Split it", "implement Claude · finished", "review Codex · FAIL · round 2"]) expect(shown).toContain(part);
+    expect(root.querySelector(".bean-work-said strong")!.textContent).toBe("Split");
     await poll();
     expect(root.querySelector(".bean-work-leg")!.textContent).toBe(shown);
     act(() => nodes()[2]!.click());

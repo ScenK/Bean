@@ -33,6 +33,7 @@ A run is read in its sprout's History, in the Sprouts window (#1797): [[conventi
 - **Work page (#1787)** (`WorkPage.tsx`, `WorkFiles.tsx`, pure `work-page.ts`, `use-work.ts`) takes the Desk's place. Core's `workGet` picks the `deliverable` (the newest leg with files, kept or not) and what `changed` since.
   The page answers the `entryId` that was on screen (`seen`), not the polled one, so a verdict for an older result is refused, never given to a newer one.
   Files load as blobs by file id, so a poll never restarts a video. HTML is only listed: `workFileReveal` (host-bound) takes ids, main finds the path and answers a boolean.
+- **A work's `summary` is Markdown**: show it with `<Markdown>`, or `<PlainText>` in a one-line preview, never raw. A leg's `problem`, questions and what the owner typed are plain text.
 - **Answers (#1791)** (`AnswerForm.tsx`, pure `answers.ts`): drafts live by question id while the window is open. A question settled some other way stays
   on the page, locked, while it has a draft that isn't the answer that settled it (`wasSent`: a send whose reply was lost did go through).
 - **Chats (#1792)**: the chat window sends `seen`, from `ChatSession` `readWork`, only while that chat is shown and the window visible. `workGet` takes a chat's id too.
