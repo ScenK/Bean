@@ -63,7 +63,7 @@ describe("queueing", () => {
     expect(enqueueHandoffTodo(file, "me", dueHandoffs(file)[0]!, now, "Bean")).toBe("queued");
     put("r2");
     expect(enqueueHandoffTodo(file, "me", dueHandoffs(file)[0]!, now, "Bean")).toBe("deduped");
-    const { items } = listWorks(db);
+    const items = listWorks(db);
     expect(items).toMatchObject([{ title: "Fix it", project: "Bean", routine: "dev" }]);
     expect(getWork(db, items[0]!.id)!.entries).toMatchObject([{ status: "queued", routine: "dev" }]);
   });
@@ -137,7 +137,7 @@ describe("claiming and settling", () => {
     const final = ids.map((_, i) => (i === 3 ? "failed" : "ok"));
     expect(seen).toEqual(ids.map((_, turn) => ids.map((__, i) => (i < turn ? final[i] : i === turn ? "running" : "queued"))));
     expect(ids.map((id) => legs(id))).toEqual(final.map((s) => [s]));
-    expect(listWorks(db, { state: "waiting" }).items.map((w) => w.title)).toEqual(["task 4"]);
+    expect(listWorks(db).filter((w) => w.state === "waiting").map((w) => w.title)).toEqual(["task 4"]);
   });
 
   it("a restart interrupts running legs, also of a todo deleted mid-run, and leaves the rest", async () => {
@@ -219,7 +219,7 @@ describe("repair before listing", () => {
     db.prepare("DELETE FROM todos WHERE id = ?").run(gone.id);
     db.prepare("UPDATE todos SET status = 'done', finished_at = ? WHERE id = ?").run(at, done.id);
     db.prepare("UPDATE todos SET status = 'failed', finished_at = ?, result_summary = 'interrupted' WHERE id = ?").run(at, failed.id);
-    expect(listWorks(db, { state: "waiting" }).items.map((w) => w.title).sort()).toEqual(["1", "3"]);
+    expect(listWorks(db).filter((w) => w.state === "waiting").map((w) => w.title).sort()).toEqual(["1", "3"]);
     expect([gone, done, failed, waiting].map((t) => legs(t.id)[0])).toEqual(["cancelled", "ok", "interrupted", "queued"]);
     expect(lastLeg(done.id).finishedAt).toBe(at);
   });

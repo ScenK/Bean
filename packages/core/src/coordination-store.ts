@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { groupProblem, SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type CoordinationProblem, type GroupHold, type HandoffEvent, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
 import { openDb, transaction } from "./db.js";
-import { queueTodoLeg } from "./work-store.js";
-import { HANDOFF_HOLD_MS, HANDOFF_MAX_PER_HOUR, HOP_CAP_REASON, RATE_CAP_REASON, type HandoffRow, type NewHandoff } from "./handoffs.js";
+import { endHandoff, handTodoOn, sendLegs } from "./work-store.js";
+import { HANDOFF_HOLD_MS, HANDOFF_MAX_PER_HOUR, HOP_CAP_REASON, notHanded, NOTHING_QUEUED_REASON, RATE_CAP_REASON, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { SIGNAL_NOTE_MAX, type RunSignals, type SignalMutation } from "./signal-writes.js";
 import { groupKey, settledHold, signalValue } from "./standing.js";
 
@@ -166,13 +166,18 @@ export function commitRunOutcome(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, edge_id) DO NOTHING`,
       );
       for (const h of outcome.handoffs) {
-        put.run(randomUUID(), outcome.routine, outcome.runId, h.edgeId, h.target, h.action, h.task ?? null, h.dedupeKey ?? null, h.createdBy ?? null,
+        const id = randomUUID();
+        const added = put.run(id, outcome.routine, outcome.runId, h.edgeId, h.target, h.action, h.task ?? null, h.dedupeKey ?? null, h.createdBy ?? null,
           h.sourceTodoId ?? null, h.correlationId, h.hopCount, h.definitionHash,
           h.refused === undefined ? "pending" : "refused", h.refused ?? null, now.toISOString(), h.refused === undefined ? null : now.toISOString());
+        if (added.changes === 0) continue;
+        sendLegs(db, id, outcome.runId, h.todoIds, () => now);
+        tellLegs(db, id, now);
       }
     }
     // Only settled rows have settled_at.
     db.prepare("DELETE FROM handoff_events WHERE settled_at < ?").run(new Date(now.getTime() - HANDOFF_RETENTION_MS).toISOString());
+    db.exec("DELETE FROM handoff_legs WHERE event_id NOT IN (SELECT id FROM handoff_events)");
     prune(db, now);
     return true;
   });
@@ -362,17 +367,32 @@ export function dueHandoffs(file: string): HandoffRow[] {
     .all() as unknown as HandoffDbRow[]).map(fromHandoffRow);
 }
 
+/** Tells the legs a handoff carries how it ended, once it has. A start that was delivered is still on its
+ * way: the run it started opens the legs (`openRunLegs`), or there are none to open (`endHandoffs`). */
+function tellLegs(db: DatabaseSync, id: string, now: Date): void {
+  const e = db.prepare("SELECT target, action, status, reason FROM handoff_events WHERE id = ?").get(id) as Pick<HandoffDbRow, "target" | "action" | "status" | "reason"> | undefined;
+  if (!e) return;
+  if (e.status === "refused" || e.status === "failed") endHandoff(db, id, () => now, e.reason === NOTHING_QUEUED_REASON ? undefined : notHanded(e.target, e.reason ?? "it failed"));
+  else if ((e.status === "delivered" || e.status === "deduped") && e.action !== "start") endHandoff(db, id, () => now);
+}
+
+/** These starts only woke a sprout that takes tasks: no leg comes of them. */
+export function endHandoffs(file: string, ids: readonly string[], now: Date): void {
+  transact(file, (db) => { for (const id of ids) endHandoff(db, id, () => now); });
+}
+
 /** Before each delivery pass: a start or check left in the middle (a crash, a lost lease) may have
  * happened, so it is never repeated. `excludeIds` = those still being delivered. False = `leaseHolder` doesn't hold the lease; nothing changed. */
 export function recoverHandoffs(file: string, leaseHolder: string, now: Date, excludeIds: readonly string[] = []): boolean {
   return transact(file, (db) => {
     if (!holdsLease(db, leaseHolder, now)) return false;
-    db.prepare(
+    const failed = db.prepare(
       `UPDATE handoff_events SET status = 'failed', settled_at = ?, reason = CASE action
          WHEN 'check' THEN 'interrupted while checking · its next timed check still runs'
          ELSE 'interrupted while starting — not re-run automatically' END
-       WHERE status = 'starting' AND id NOT IN (SELECT value FROM json_each(?))`,
-    ).run(now.toISOString(), JSON.stringify(excludeIds));
+       WHERE status = 'starting' AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id`,
+    ).all(now.toISOString(), JSON.stringify(excludeIds)) as { id: string }[];
+    for (const { id } of failed) tellLegs(db, id, now);
     return true;
   });
 }
@@ -420,6 +440,7 @@ export function settleCheckSuccess(
     const settle = db.prepare("UPDATE handoff_events SET status = ?, reason = ?, settled_at = ? WHERE id = ? AND status = 'starting'");
     settle.run("delivered", leadReason ?? null, now.toISOString(), leadId);
     for (const id of followerIds) settle.run("deduped", "another handoff checked it at the same time", now.toISOString(), id);
+    for (const id of [leadId, ...followerIds]) tellLegs(db, id, now);
   });
 }
 
@@ -429,10 +450,11 @@ function overHourlyCap(db: DatabaseSync, id: string, source: string, edgeId: str
     .get(source, edgeId, new Date(now.getTime() - 60 * 60_000).toISOString()) as { n: number };
   if (n < HANDOFF_MAX_PER_HOUR) return false;
   db.prepare("UPDATE handoff_events SET status = 'refused', reason = ?, settled_at = ? WHERE id = ?").run(RATE_CAP_REASON, now.toISOString(), id);
+  tellLegs(db, id, now);
   return true;
 }
 
-/** Queues a `then: queue` handoff's task on its target, with its work's leg, and settles the handoff, in one transaction.
+/** Queues a `then: queue` handoff's task on its target, with a leg on each work it carries, and settles the handoff, in one transaction.
  * "deduped" = the same author's todo with that key is still pending; it stands for both, on the longer
  * chain. "capped" and "gone" as in `claimHandoff`. */
 export function enqueueHandoffTodo(file: string, leaseHolder: string, e: HandoffRow, now: Date, project?: string): "queued" | "deduped" | "capped" | "gone" {
@@ -449,6 +471,7 @@ export function enqueueHandoffTodo(file: string, leaseHolder: string, e: Handoff
       .get(e.target, key, by) as { id: string } | undefined;
     if (twin) {
       db.prepare("UPDATE todos SET correlation_id = ?1, hops = ?2 WHERE id = ?3 AND hops < ?2").run(e.correlationId, e.hopCount, twin.id);
+      handTodoOn(db, e.id, { id: twin.id, routine: e.target, text: e.task }, true, project, () => now);
       settle("deduped", "the same task was already waiting", twin.id);
       return "deduped";
     }
@@ -458,7 +481,7 @@ export function enqueueHandoffTodo(file: string, leaseHolder: string, e: Handoff
       `INSERT INTO todos (id, routine, text, status, created_at, ord, created_by, dedupe_key, source, correlation_id, hops)
        SELECT ?1, ?2, ?3, 'pending', ?4, COALESCE(MAX(ord), 0) + 1, ?5, ?6, ?7, ?8, ?9 FROM todos WHERE routine = ?2`,
     ).run(todoId, e.target, e.task, at, by, key, e.source, e.correlationId, e.hopCount);
-    queueTodoLeg(db, { id: todoId, routine: e.target, text: e.task }, project, () => now);
+    handTodoOn(db, e.id, { id: todoId, routine: e.target, text: e.task }, false, project, () => now);
     settle("delivered", null, todoId);
     return "queued";
   });
@@ -477,6 +500,7 @@ export function settleHandoffs(
         status, reason ?? null, status === "held" ? new Date(Date.parse(e.created_at) + HANDOFF_HOLD_MS).toISOString() : null,
         status === "held" ? null : now.toISOString(), id,
       );
+      tellLegs(db, id, now);
     }
   });
 }
@@ -493,8 +517,9 @@ export function handoffProblems(file: string, now: Date): CoordinationProblem[] 
  * it set stay until they expire. */
 export function forgetSproutCoordination(file: string, routine: string, now: Date): void {
   transact(file, (db) => {
-    db.prepare("UPDATE handoff_events SET status = 'refused', reason = ?1 || ' was deleted', settled_at = ?2 WHERE status IN ('pending', 'held') AND (source = ?1 OR target = ?1)")
-      .run(routine, now.toISOString());
+    const refused = db.prepare("UPDATE handoff_events SET status = 'refused', reason = ?1 || ' was deleted', settled_at = ?2 WHERE status IN ('pending', 'held') AND (source = ?1 OR target = ?1) RETURNING id")
+      .all(routine, now.toISOString()) as { id: string }[];
+    for (const { id } of refused) tellLegs(db, id, now);
     db.prepare("DELETE FROM held_cron_slots WHERE routine = ?").run(routine);
     db.prepare("DELETE FROM signal_rejections WHERE routine = ?").run(routine);
   });

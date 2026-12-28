@@ -677,6 +677,13 @@ CREATE TABLE IF NOT EXISTS work_files (
   bytes    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS work_files_work ON work_files(work_id);
+-- The legs whose work a handoff still has to carry along (#1780): gone once it arrived or was given up.
+CREATE TABLE IF NOT EXISTS handoff_legs (
+  event_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  PRIMARY KEY (event_id, entry_id)
+);
+CREATE INDEX IF NOT EXISTS handoff_legs_entry ON handoff_legs(entry_id);
 `;
 
 const cache = new Map<string, DatabaseSync>();

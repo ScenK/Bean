@@ -2,9 +2,9 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
-  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
+  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
-  TaskAnchor, TaskContext,
+  TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
@@ -186,13 +186,18 @@ contextBridge.exposeInMainWorld("bean", {
   skillProposalsReject: (id: string): Promise<ProposalOutcome> => ipcRenderer.invoke(IPC.skillProposalsReject, id),
   skillProposalsUndo: (id: string): Promise<ProposalOutcome> => ipcRenderer.invoke(IPC.skillProposalsUndo, id),
   routinesList: (): Promise<Routine[]> => ipcRenderer.invoke(IPC.routinesList),
-  routinesSave: (routine: Routine): Promise<void> => ipcRenderer.invoke(IPC.routinesSave, routine),
+  routinesSave: (routine: RoutineSave): Promise<void> => ipcRenderer.invoke(IPC.routinesSave, routine),
   routinesDelete: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routinesDelete, name),
   routinesState: (): Promise<Record<string, RoutineStateView>> => ipcRenderer.invoke(IPC.routinesState),
   routinesAttempts: (runId: string): Promise<StepAttemptView[]> => ipcRenderer.invoke(IPC.routinesAttempts, runId),
   boardList: (query: BoardQuery): Promise<BoardPage> => ipcRenderer.invoke(IPC.boardList, query),
   boardSet: (change: OwnerSignalMutation): Promise<BoardSetResult> => ipcRenderer.invoke(IPC.boardSet, change),
   groupHold: (change: GroupHoldMutation): Promise<GroupHoldAnswer> => ipcRenderer.invoke(IPC.groupHold, change),
+  workList: (filter: WorkListFilter, cursor?: string): Promise<WorkPage> => ipcRenderer.invoke(IPC.workList, filter, cursor),
+  workGet: (id: string): Promise<WorkDetail> => ipcRenderer.invoke(IPC.workGet, id),
+  workAct: (id: string, action: WorkAction): Promise<WorkActResult> => ipcRenderer.invoke(IPC.workAct, id, action),
+  workFile: (id: string, fileId: string): Promise<WorkFileData> => ipcRenderer.invoke(IPC.workFile, id, fileId),
+  workFileReveal: (id: string, fileId: string): Promise<boolean> => ipcRenderer.invoke(IPC.workFileReveal, id, fileId),
   routinesDropHeld: (name: string, slotAt: string): Promise<boolean> => ipcRenderer.invoke(IPC.routinesDropHeld, name, slotAt),
   // `force` rides only when exactly true: an older core refuses the extra argument.
   routinesRunNow: (name: string, force?: boolean): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRunNow, name, ...(force === true ? [true] : [])),

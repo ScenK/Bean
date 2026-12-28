@@ -1,10 +1,11 @@
 import { describe, expect, it, test, vi } from "vitest";
 import {
   buildThemeHandlers, buildChatopsHandlers, buildLaunchHandler, buildDroppedUrlStore, buildChatPromptStore,
-  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, buildTargetDelivery, openComponentPayload, notificationOpens,
+  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, buildTargetDelivery, openComponentPayload, notificationOpens, registerIpc, type RegisterDeps,
 } from "../src/ipc.js";
 import { IPC } from "../src/channels.js";
 import type { LaunchSpawnFn } from "@bean/core";
+import { buildHandshake } from "@bean/host";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -57,6 +58,21 @@ test("launch handler forwards getTerminalApp() into launchInTerminal's terminalA
 
   // "open" is called with the -a flag naming the configured app.
   expect(spawnLaunch).toHaveBeenCalledWith("open", expect.arrayContaining(["-a", "/Applications/Warp.app"]));
+});
+
+test("Show in Finder: main finds the path from the ids, and the renderer only hears whether the file is there (#1787)", () => {
+  const handles = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
+  const reveal = vi.fn();
+  const locate = vi.fn((_work: string, file: string) => (file === "f" ? "/home/.bean/work/f.html" : undefined));
+  const any = (given: object): unknown => new Proxy(given, { get: (t, k) => (k in t ? t[k as keyof typeof t] : any({})) });
+  registerIpc({ handle: (c: string, f: never) => { handles.set(c, f); }, on: () => {} } as never,
+    any({ host: any({ work: { locate } }), shell: { reveal }, handshake: buildHandshake("t", "darwin", ["pathOpen"]) }) as RegisterDeps);
+  const call = (...a: unknown[]): unknown => handles.get(IPC.workFileReveal)!({ sender: { id: 1 } }, ...a);
+  expect(call("w", "f")).toBe(true);
+  expect(reveal.mock.calls).toEqual([["/home/.bean/work/f.html"]]);
+  expect(call("w", "gone")).toBe(false);
+  expect(() => call("/etc/passwd")).toThrow(/malformed payload/);
+  expect(reveal).toHaveBeenCalledTimes(1);
 });
 
 test("dropped-url store lets a late subscriber pull the pending drop (drop race fix)", () => {

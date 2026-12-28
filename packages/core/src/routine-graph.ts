@@ -8,6 +8,12 @@ import type { RoutineStep } from "./routine-store.js";
 export const namedStepId = (step: { id?: string }): string | undefined =>
   step.id && !/-\d+$/.test(step.id) ? step.id : undefined;
 
+/** What a step is called where its run is shown: its named id, its skill, or the start of its text. */
+export const stepName = (st: RoutineStep): string => {
+  const text = st.kind === "command" ? st.command : st.instruction;
+  return namedStepId(st) ?? (st.skill || (text.length > 60 ? `${text.slice(0, 59)}…` : text));
+};
+
 export const DEFAULT_GATE_ROUNDS = 3;
 export const MAX_GATE_ROUNDS = 5;
 
