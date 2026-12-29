@@ -14,7 +14,8 @@ import { validAgentImages, withImageLinks, withoutImageLinks } from "./agent-ima
 // back "expired", running work "interrupted", memory and forget receipts without Undo. See
 // .memory/project-desktop-chat-history.md.
 
-export { HOME_THREAD_ID, IMAGE_PLACEHOLDER, SPROUT_UNKNOWN, THREAD_ITEMS_MAX, THREAD_MAX_BYTES, THREAD_TEXT_MAX };
+export type { SproutEnd };
+export { HOME_THREAD_ID, IMAGE_PLACEHOLDER, MAX_TARGETS, SPROUT_UNKNOWN, THREAD_ITEMS_MAX, THREAD_MAX_BYTES, THREAD_TEXT_MAX };
 const DOC_PLACEHOLDER_RE = /(?:^|\n)\[(?:PDF|File) attached: (.+)\]$/; // documentMarker, on its own last line
 const TITLE_MAX = 60;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
