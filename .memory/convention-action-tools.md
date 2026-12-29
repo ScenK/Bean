@@ -82,7 +82,7 @@ config at startup — restart to apply) and by the per-routine `webSearch` flag 
 chat steps (never the digest call).
 
 **Stopping a turn (#739):** `ConverseInput.signal` aborts a turn — `converse()` races every
-`deps.chat` and action `run` against it (`untilAbort`) and returns `{ reply: "", stopped: true }`,
+`deps.chat` and action `run` against it (`untilAbort`) and returns `{ reply: "", stopped: true, actionsRan }`,
 never an error or a tool result. Actions get it as `run(args, { signal })`: forward it to IO
 (`safeFetch` `signal`, adapter request options) and re-check `signal.aborted` before any write —
 a tool that ignores it still stops the turn, but its side effect may land.

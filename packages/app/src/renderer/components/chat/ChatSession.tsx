@@ -273,8 +273,17 @@ export function failedTurnRow(id: string, turn: string, f: { reply: string; acti
   return { kind: "status", id, tone: "error", text, retry: { turn, ...(edit ? { edit: true as const } : {}), ...(doc ? { doc } : {}) } };
 }
 
-/** The error row offering Try again / Edit & resend (#1422), with its failed user turn: only the latest
- * failed Bean turn's, while that turn is still the chat's last — an older failure is never replayed.
+/** A stopped Bean turn's row (#1866). `edit` = words the user typed to Bean alone: it offers Edit & resend,
+ * with a warning unless the core said no action started (an older remote core can't say). */
+export function stoppedTurnRow(id: string, turn: string, edit: boolean, actionsRan?: boolean, unpinned?: string): ChatItem {
+  const text = `Stopped by you.${unpinned ? ` 📄 ${unpinned} unpinned — drop it again to retry.` : ""}`;
+  if (!edit) return { kind: "status", id, tone: "info", text };
+  const warning = actionsRan === false ? "" : " An action may already have run, so check before you resend.";
+  return { kind: "status", id, tone: "info", text: `${text}${warning}`, retry: { turn, edit: true } };
+}
+
+/** The status row offering Try again / Edit & resend (#1422, #1866), with its user turn: only the latest
+ * failed or stopped Bean turn's, while that turn is still the chat's last — an older failure is never replayed.
  * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
 export function retryRow(items: readonly ChatItem[]):
   { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true; doc?: string } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
@@ -1570,12 +1579,7 @@ export function ChatSession({
         }
         for (const m of res.remembered ?? []) next.push({ kind: "status", id: newId(), text: `🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, tone: "done" });
         for (const m of res.forgotten ?? []) next.push({ kind: "forgot", id: newId(), text: m.text, row: m, state: "saved" });
-        if (res.stopped) {
-          next.push({
-            kind: "status", id: newId(), tone: "info",
-            text: attach ? `Stopped by you. 📄 ${attach.filename} unpinned — drop it again to retry.` : "Stopped by you.",
-          });
-        }
+        if (res.stopped) next.push(stoppedTurnRow(newId(), turnId, source === "typed" && !sharedRow, res.actionsRan, attach?.filename));
         return next;
       });
       for (const l of continued?.loopbacks ?? []) void sendRef.current(l.text, l.display, true, undefined, l.source, l.settledTask);
@@ -2884,7 +2888,7 @@ export function ChatSession({
     setAutoFocusDelegateId(newCardId);
   };
 
-  // A failed turn's error row (#1422): Try again drops the failed turn and its row and resends the same
+  // A failed or stopped turn's row (#1422, #1866): Try again drops the failed turn and its row and resends the same
   // words, images and quote as a fresh turn; Edit & resend only puts them back in the composer.
   const retryFailedTurn = (rowId: string): void => {
     const hit = retryRow(itemsRef.current);

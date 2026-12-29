@@ -59,6 +59,12 @@ test("Bean's turn: the row's Stop and Esc Esc end it, the next send answers; a s
     await expect(working).toHaveCount(0);
     expect(await chat.evaluate(() => (window as unknown as { sawStopping: boolean }).sawStopping)).toBe(true);
     await expect.poll(stub.aborted).toBe(1);
+    // #1866: the stopped words come back to the composer, unsent.
+    const sent = stub.requests.length;
+    await stopped.getByRole("button", { name: "Edit & resend" }).click();
+    await expect(composer).toHaveValue("first");
+    await expect(stopped).toHaveText("Stopped by you. · Edit & resend");
+    expect(stub.requests.length).toBe(sent);
     await answers("Back to normal.");
 
     // Turn 2 — Esc Esc in the composer.
