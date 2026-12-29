@@ -60,7 +60,8 @@ PermitTTY no
 ForceCommand "$dev/attach"
 S
 /usr/sbin/sshd -D -e -f "$dev/sshd_config" &
-[ -z "$key" ] || "$node" "$root/ios/stub-model.mjs" 2223 &
+# An `if`, not `||`: that would background a subshell, and the trap would leave node behind.
+if [ -n "$key" ]; then "$node" "$root/ios/stub-model.mjs" 2223 & fi
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 echo "Bean for the iOS app: $(id -un)@$listen port $port"
 TZ="${TZ:-UTC}" HOME="$home" "$node" "$core"
