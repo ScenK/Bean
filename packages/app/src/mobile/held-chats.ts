@@ -1,6 +1,6 @@
 /** The chats this page holds on `mac`'s core, remembered past its death. iOS kills an app without telling the
- * page, and the core keeps a vanished shell's chats for 30 minutes: without this, Home is "already open".
- * shortcut: releasing a chat cancels the agent runs it started; needs the core to own chats (#1860). */
+ * page, and a core without `chatThreadTake` keeps a vanished shell's chats for 30 minutes: Home would be "already
+ * open". Releasing them stops the agents they started; a newer core hands them over instead. */
 export function heldChats(store: Pick<Storage, "getItem" | "setItem">, mac: string) {
   const key = `bean.mounts:${mac}`;
   let stale: string[] = [];

@@ -80,6 +80,7 @@ struct ChatView: Codable, Hashable {
     struct Document: Codable, Hashable { var name: String; var sent: Bool }
     struct ReadOnly: Codable, Hashable { var text: String; var actions: [Action] }
     var mountId: String
+    var draftKey: String
     var home: Bool
     var beanName: String
     var incognito: Bool

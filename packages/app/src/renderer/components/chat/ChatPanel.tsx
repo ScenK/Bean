@@ -270,6 +270,8 @@ export function ChatPanel({
   onHomePosts?: () => void;
   /** This chat's mount: its terminal pane's shell is keyed by it. */
   mountId: string;
+  /** Its saved thread, once it has one (the iOS page keys drafts by it). */
+  threadId?: string;
   /** The composer, owned by ChatSession: an unsent draft keeps the chat mounted on a switch. */
   inputRef: RefObject<HTMLTextAreaElement | null>;
   /** Written each render: images staged or still reading, which an unsent draft includes (#1197). */

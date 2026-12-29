@@ -4216,6 +4216,7 @@ export function ChatSession({
         leave={leaveFlow ? { title: leaveFlow.title, stop: leaveFlow.stop, onKeep: () => setLeaveFlow(null), onLeave: () => void stopAndDiscard() } : undefined}
         onHomePosts={pullPosts}
         mountId={mountId}
+        threadId={threadRef.current?.id}
         inputRef={composerRef}
         stagedRef={stagedRef}
         stagedImagesRef={stagedImagesRef}
