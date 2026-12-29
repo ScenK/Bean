@@ -34,11 +34,12 @@ struct MacPill: View {
                 .lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(Color.dim)
             }
-            .padding(.leading, 10).padding(.trailing, 14).frame(minHeight: 44)
-            // By hand: a toolbar takes the glass button style away from its title.
-            .glassEffect(.regular, in: .capsule).contentShape(.capsule)
+            .padding(.leading, 10).padding(.trailing, 14).frame(minHeight: 44).contentShape(.capsule)
         }
         .tint(.ink).buttonStyle(.plain)
+        // By hand: a toolbar takes the glass button style away from its title. Around the menu, not in its label: the
+        // menu's open and close animation cuts the label to the bar's 36 points, and the capsule's edges with it.
+        .frame(minHeight: 44).glassEffect(.regular, in: .capsule)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1) // the bar's height is the system's
         .animation(.default, value: line)
         .accessibilityLabel("\(shell.chat?.beanName ?? "Bean") on \(shell.mac?.name ?? "")\(line.map { ", \($0)" } ?? "")").accessibilityHint("Switches Macs").accessibilityIdentifier("macs")
