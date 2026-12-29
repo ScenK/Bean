@@ -959,6 +959,19 @@ button, input, textarea, select, a {
   cursor: pointer;
 }
 .bean-agent-roster-end:hover, .bean-agent-roster-end:focus-visible { color: var(--bean-text); }
+/* "Let them talk": agents answer each other without the user passing replies on. */
+.bean-agent-relay {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--bean-text-dim);
+  cursor: pointer;
+}
+.bean-agent-relay[aria-checked="true"] { color: var(--bean-text); }
 /* Who a user message went to (#1453): the bubble's own ink, set small above the text. */
 .bean-bubble-to { display: block; font-size: 11px; font-weight: 600; margin-bottom: 2px; }
 /* Overlays the transcript just above the composer instead of pushing it up. */
@@ -2624,8 +2637,8 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
   box-shadow: 0 1px 2px oklch(0.3 0.02 60 / 0.25);
   transition: transform 0.15s;
 }
-.bean-chat-incognito--on .bean-switch { background: var(--bean-accent); }
-.bean-chat-incognito--on .bean-switch::after { transform: translateX(10px); }
+.bean-chat-incognito--on .bean-switch, .bean-agent-relay[aria-checked="true"] .bean-switch { background: var(--bean-accent); }
+.bean-chat-incognito--on .bean-switch::after, .bean-agent-relay[aria-checked="true"] .bean-switch::after { transform: translateX(10px); }
 .bean-chat-notechip { display: inline-flex; align-items: center; gap: 4px; max-width: 220px; white-space: nowrap; font-size: 12px; color: var(--bean-text); }
 .bean-chat-notechip-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .bean-save-notes {
