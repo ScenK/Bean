@@ -3370,7 +3370,7 @@ describe("ChatWindow agent mode", () => {
         await key("Escape");
         expect(root.textContent).toContain("Esc again to stop Codex");
         expect(root.textContent).not.toContain("Several agents working");
-        expect([...root.querySelectorAll(".bean-agent-roster button")].map((b) => b.textContent).filter((t) => t !== "×")).toEqual(["Stopping…", "Stop", "End all"]);
+        expect([...root.querySelectorAll(".bean-agent-roster button")].map((b) => b.textContent).filter((t) => t !== "×")).toEqual(["Stopping…", "Stop", "Let them talk", "End all"]);
         await click("End all");
         expect(bean.liveStop!.mock.calls.map((c) => c[0]).sort()).toEqual(["s1", "s2"]);
         expect(root.querySelector(".bean-agent-banner")).toBeNull();
