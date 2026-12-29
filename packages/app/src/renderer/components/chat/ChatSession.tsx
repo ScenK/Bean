@@ -20,6 +20,7 @@ import {
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import { beanOnlyDraft, routeOf } from "./mentions.js";
 import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, refusalText, settleLeg, stampLive, withTargets, type DeliveryPhase, type DeliveryState } from "./fan-out.js";
+import { RELAY_MAX, relayAgents, relayAsk, relayNext, relayWaits } from "./relay.js";
 import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
@@ -864,7 +865,7 @@ export function ChatSession({
   const livesRef = useRef<LivePool>({});
   const setLive = (agent: LiveCli, l: LiveState | undefined): void => {
     const { [agent]: _, ...rest } = livesRef.current;
-    livesRef.current = l ? { ...rest, [agent]: l } : rest;
+    livesRef.current = l ? { ...livesRef.current, [agent]: l } : rest; // an update keeps its place in the roster
     setLivesState(livesRef.current);
   };
   const openLives = (): LiveState[] => Object.values(livesRef.current);
@@ -881,6 +882,10 @@ export function ChatSession({
     return list;
   };
   const inFlight = (agent: LiveCli): Set<string> => new Set(batches(agent).flatMap((b) => b.ids));
+  // "Let them talk" (relay.ts): `due` = a completed reply waits to be passed on; `passed` = how many were
+  // since the user last spoke. Off for every new or reopened chat.
+  const [relay, setRelay] = useState(false);
+  const relayRef = useRef({ due: false, passed: 0 });
   // A session's own CLI session (receipt): what its cursor belongs to.
   const cliSession = (l: LiveState): string | undefined => l.receipt?.sessionId ?? l.resumedFrom;
   // Ended sessions the host refused to reopen: the next `@agent` starts that CLI fresh.
@@ -1795,7 +1800,8 @@ export function ChatSession({
   // reply already opened it (and its turn may have ended since), so a late reply mustn't reopen one.
   // The send carries what the agent missed (#1452): the host frames it ahead of the text when the turn
   // dispatches. Its ids are in flight until a turn completes; a refused send takes them back.
-  const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string): Promise<void> => {
+  // `relayed` = a reply passed on by "Let them talk": no user row, so its catch-up row says who speaks to whom.
+  const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string, relayed?: string): Promise<void> => {
     const l0 = livesRef.current[agent];
     const session = l0 && cliSession(l0);
     const cursor = cursorOf(itemsRef.current, agent, session);
@@ -1843,13 +1849,13 @@ export function ChatSession({
     const framed = res.caughtUp > 0 ? buildDelta(d.items, text) : undefined;
     const caught: ChatItem | undefined = framed && {
       kind: "status", id: newId(), tone: "info",
-      text: recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
-        : `Caught up on ${res.caughtUp} message${res.caughtUp === 1 ? "" : "s"} → ${name}${res.truncated ? " (trimmed to fit)" : ""}`,
+      text: relayed ?? (recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
+        : `Caught up on ${res.caughtUp} message${res.caughtUp === 1 ? "" : "s"} → ${name}${res.truncated ? " (trimmed to fit)" : ""}`),
       details: "lines" in framed ? framed.lines : [],
     };
     setItems((prev) => {
       const next = caught ? [...prev, caught] : prev;
-      return prev.some((it) => it.id === rowId && it.kind === "user" && it.pending?.[agent] !== undefined) ? ensureStreaming(next, sessionId, agent, newId()) : next;
+      return relayed || prev.some((it) => it.id === rowId && it.kind === "user" && it.pending?.[agent] !== undefined) ? ensureStreaming(next, sessionId, agent, newId()) : next;
     });
     const l = livesRef.current[agent];
     if (l?.sessionId === sessionId) setLive(agent, { ...l, busy: true });
@@ -2287,6 +2293,7 @@ export function ChatSession({
     }
   };
   const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict | Promise<SendVerdict> => {
+    relayRef.current.passed = 0;
     if (readOnly()) return { kind: "held", reason: "blocked" }; // read-only: it lives in Discord now
     if (evictingRef.current) return { kind: "held", reason: "blocked" }; // its final save is running (a live-only send gets past ChatPanel's busy)
     // The project gate (#1511): a send that would launch an agent waits for a seen destination. Same
@@ -2528,6 +2535,7 @@ export function ChatSession({
   const interruptTurn = async (agent: LiveCli): Promise<void> => {
     const l = livesRef.current[agent];
     if (!l?.sessionId || !l.busy || l.stopping) return;
+    relayRef.current.due = false;
     setLive(l.agent, { ...l, stopping: true });
     const ok = await window.bean.liveInterrupt(l.sessionId, mountId, l.turns).catch(() => false);
     const cur = livesRef.current[l.agent];
@@ -2634,6 +2642,8 @@ export function ChatSession({
     if (cur && e.type === "ended") inflightRef.current.delete(agent);
     const ok = e.type === "turn" && !e.failed && !e.interrupted && cur !== undefined;
     const cli = cur && cliSession(cur);
+    // Only a completed reply is passed on: a stopped, failed or empty turn leaves the talk waiting for the user.
+    if (cur && (e.type === "turn" || e.type === "ended")) relayRef.current.due = ok && !cur.stopping && e.type === "turn" && e.result.trim() !== "";
     setItems((prev) => {
       const next = applyLiveEvent(prev, e, newId);
       return ok ? commitTurn(next, e.sessionId, agent, handed, cli) : next;
@@ -3457,6 +3467,31 @@ export function ChatSession({
     else if (stopTarget?.agent) void interruptTurn(stopTarget.agent);
     else if (stopTarget?.kind === "bean") stopBeanTurn();
   };
+  // "Let them talk": once every agent is quiet, the newest reply goes to the next one (relay.ts).
+  const talkers = relayAgents(items, openNow.map((l) => l.agent));
+  const toggleRelay = (): void => {
+    relayRef.current = { due: !relay, passed: 0 };
+    setRelay(!relay);
+  };
+  useEffect(() => { if (talkers.length < 2) setRelay(false); }, [talkers.length]);
+  useEffect(() => {
+    if (!relay || !relayRef.current.due) return;
+    // An agent message pauses a running plan, so the talk waits for the user instead.
+    if (readOnly() || evictingRef.current || activePlan(items)) { relayRef.current.due = false; return; }
+    if (relayWaits(items) || openLives().some((l) => l.busy || l.stopping || !l.sessionId)) return;
+    relayRef.current.due = false;
+    const next = relayNext(items, talkers, relayRef.current.passed);
+    const names = talkers.map((a) => AGENT_NAMES[a]).join(" and ");
+    if (!next) return;
+    if (next === "done") { addStatus(`${names} are done — over to you.`, "info"); return; }
+    if (relayRef.current.passed >= RELAY_MAX) {
+      setRelay(false);
+      addStatus(`${names} paused after ${RELAY_MAX} replies — turn Let them talk back on to continue.`, "info");
+      return;
+    }
+    relayRef.current.passed++;
+    void deliver(livesRef.current[next.to]!.sessionId!, next.to, relayAsk(next.from), newId(), `${AGENT_NAMES[next.from]} → ${AGENT_NAMES[next.to]}`);
+  }, [relay, items, lives]);
   // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
   const endAgent = (agent: LiveCli): void => {
     const focused = modeRef.current === agent;
@@ -3969,6 +4004,8 @@ export function ChatSession({
         stopTarget={stopTarget}
         onStopTurn={onStopTurn}
         onStopAgent={(agent) => void interruptTurn(agent)}
+        relay={relay}
+        onToggleRelay={talkers.length > 1 ? toggleRelay : undefined}
         onConfirm={confirmProposal}
         onCancel={cancelProposal}
         onNoteSave={(id, edited, asNew, images) => void saveNote(id, edited, asNew, images)}

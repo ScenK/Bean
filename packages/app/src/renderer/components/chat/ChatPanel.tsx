@@ -254,6 +254,8 @@ export function ChatPanel({
   stopTarget,
   onStopTurn,
   onStopAgent,
+  relay = false,
+  onToggleRelay,
 }: {
   /** A chat kept mounted in the background while another one is shown. */
   hidden?: boolean;
@@ -450,6 +452,9 @@ export function ChatPanel({
   onSteerFromDiscord?: (agent: LiveCli) => void;
   /** Stop one agent's running turn (banner / roster chip); its session stays. */
   onStopAgent: (agent: LiveCli) => void;
+  /** "Let them talk" (relay.ts): the roster's switch, there once two agents the user messaged are open. */
+  relay?: boolean;
+  onToggleRelay?: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const caps = useCapabilities();
@@ -1788,11 +1793,18 @@ export function ChatPanel({
             <span class="bean-agent-banner-hint">{placeName(roster[0]!.projectPath)}</span>
             {stopTarget?.agent ? agentEscHint(stopTarget.agent) : null}
             {multiBusyHint ? <span class="bean-agent-banner-hint" role="status">Several agents working — stop each in the roster</span> : null}
+            {onToggleRelay ? (
+              <button type="button" role="switch" class="bean-agent-relay" aria-checked={relay} onClick={onToggleRelay}
+                title="Each finished reply goes to the next agent, until they have nothing to add. Stop pauses it.">
+                <span class="bean-switch" aria-hidden="true" />
+                Let them talk
+              </button>
+            ) : null}
             <button type="button" class="bean-status-action" onClick={onEndAll}>End all</button>
           </div>
         ) : null}
         {planBar}
-        {alsoWorking(mode, roster) ? <div class="bean-status bean-status--info">{alsoWorking(mode, roster)}</div> : null}
+        {!relay && alsoWorking(mode, roster) ? <div class="bean-status bean-status--info">{alsoWorking(mode, roster)}</div> : null}
         {agentMode && incognito ? (
           <div class="bean-status bean-status--info">Off the record covers {beanName} only — {agentName} keeps its own transcript.</div>
         ) : null}

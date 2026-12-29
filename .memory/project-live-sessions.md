@@ -437,6 +437,12 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   restore takes it from the newest stamped row. Sibling starts take
   the open session's project, never the chip's later value; a delegate confirmed meanwhile doesn't move
   the chip; an offer's Start resolves its project (pinned if any session is open) before ending anything.
+- **"Let them talk" (`relay.ts`)**: the roster's switch, per chat and never saved; only open sessions whose agent
+  the user messaged here (a plan's adopted session isn't one). Once every agent is quiet, the newest completed
+  reply goes to the agent quiet the longest through `deliver(…, relayed)`: **no user row** (it would read as the
+  user's words in history, memory and the others' catch-up), only an "A → B" status row holding the catch-up.
+  `relayRef.due` is one-shot, so a refused send can't loop; a stopped, failed, empty or ended turn clears it. Ends on a
+  last line of just 🤝 from everyone else, or after `RELAY_MAX` in a row (the sessions bypass permissions).
 - **Catch-up cursors (#1452)**: per CLI session, a cursor `{session, anchor, seen}` (session = the CLI
   receipt id; anchor/seen = item ids) lives on that agent's newest completed reply of that session
   (`cursorOf(items, agent, session)` — another receipt of the same CLI never reads it) — saved with the
