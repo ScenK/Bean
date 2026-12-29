@@ -14,6 +14,8 @@ nothing nests inside the bubble. The composer strip sits outside the input box, 
 the exchange with a ↩️ block (#1306, see convention-mirror-quote-block). DM-native replies don't show
 as quotes on the desktop yet.
 
+- **Reply with text selected (#1865)** quotes only that text, as displayed (`selectedIn`), capped after selecting;
+  a selection that shows any text outside the bubble's own (`.bean-md` / `.bean-bubble-text`) quotes the whole message.
 - **Context, never the typed text.** `message` stays the user's own words (the host's typed-intent
   checks read it). The current turn sends `quoteBlock()` as its own user-role turn right before it
   (Home: a `<turnId>:quote` delta key); once history, `chatTurns` folds the block into that turn.

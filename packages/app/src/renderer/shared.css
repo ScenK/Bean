@@ -2818,6 +2818,8 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
 .bean-md pre code { background: transparent; padding: 0; }
 /* A chat code block's Copy (#1847): on the box, so it stays put while the <pre> scrolls. */
 .bean-code { position: relative; margin: 6px 0; }
+/* The Copy button's "Copied" is never part of selected text (#1865). */
+.bean-code > span { user-select: none; }
 .bean-md .bean-code > pre { margin: 0; }
 .bean-code-copy {
   position: absolute; top: 4px; right: 4px; display: inline-grid; place-items: center; min-width: 26px; height: 24px; padding: 0 5px;
