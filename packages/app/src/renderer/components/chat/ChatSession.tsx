@@ -24,16 +24,15 @@ import { newRound, newTalk, RELAY_MAX, relayAgents, relayAsk, relayNext, relayWa
 import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
-import { applySproutEnd, continuedTo, conversationKeys, normalizeForSave, pdfAskAgain, restoreItems, resumesAfterGap, settleRestoredSprouts, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, threadTitle, type BindingEndView } from "./chat-thread.js";
+import { continuedTo, conversationKeys, normalizeForSave, pdfAskAgain, restoreItems, resumesAfterGap, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, threadTitle, type BindingEndView } from "./chat-thread.js";
 import { reduceTranscript, type CardOutcome, type QueuedMessage, type StatusRow, type TranscriptAction, type TranscriptEffect } from "@bean/core/chat-transcript";
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
 import { planAgain, PlanBar, PlanCard, withProgress } from "./PlanCard.js";
 import {
-  activePlan, addDelegateProposal, adoptContinued, adoptPlan, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems,
-  continueRefusal, grantCardAfter, hasActiveDelegates, hasPendingCard, hasRunningSprouts, markDelegateStarting,
-  offeredPlan, placeContinued, planCardFor, planEnded, planRows, queuedRow, railPlan, retryRow, runAgainCardId, runAgainItems, withReassigned,
+  activePlan, adoptPlan, continueRefusal, grantCardAfter, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  offeredPlan, planCardFor, planEnded, planRows, queuedRow, railPlan, retryRow, runAgainCardId, withReassigned,
   type PlanItem, type QueuedSend,
 } from "./chat-cards.js";
 export * from "./chat-cards.js";
@@ -475,9 +474,9 @@ export function ChatSession({
   const typedQueueRef = useRef<readonly QueuedMessage[]>([]);
   const [typedQueue, setTypedQueue] = useState<readonly QueuedMessage[]>([]);
   const queuedPdfsRef = useRef(new Map<string, PinnedPdf>());
-  /** The transcript's one way to change (#1870; the setItems calls left move here in #1881-#1882). The ref moves at
-   * once, so a close or the next line reads it; effects run once, here. False = the action changed nothing. */
-  const dispatch = (action: TranscriptAction): boolean => {
+  /** The transcript's one way to change (#1870; the setItems calls left move here in #1882). The ref moves at
+   * once, so a close or the next line reads it; effects run once, here (`run`: a caller that has to hold them). False = the action changed nothing. */
+  const dispatch = (action: TranscriptAction, run: (e: TranscriptEffect) => void = runEffect): boolean => {
     const queue = typedQueueRef.current;
     const { state, effects } = reduceTranscript({ items: itemsRef.current, queue }, action);
     if (state.items === itemsRef.current && state.queue === queue) return false;
@@ -486,13 +485,14 @@ export function ChatSession({
     setTypedQueue(state.queue);
     // Reduced again on Preact's own latest state: a setItems not rendered yet isn't in the ref and must not be lost.
     setItems((prev) => reduceTranscript({ items: prev, queue }, action).state.items as ChatItem[]);
-    effects?.forEach(runEffect);
+    effects?.forEach((e) => run(e));
     return true;
   };
   const runEffect = (e: TranscriptEffect): void => {
     if (e.type === "save") flushRef.current = true;
     else if (e.type === "deleteMemories") void deleteMemories(e.id, e.saved);
-    else void restoreMemory(e.id, e.row);
+    else if (e.type === "restoreMemory") void restoreMemory(e.id, e.row);
+    else void sendRef.current(e.send.text, e.send.display, true, undefined, e.send.source, e.send.settledTask);
   };
   const composerRef = useRef<HTMLTextAreaElement>(null);
   // Agent mode: who answers typed composer text. A pick only switches; the agent spawns on the
@@ -989,10 +989,11 @@ export function ChatSession({
         if (t.home?.log) saved = saved.filter((it) => it.kind !== "continued");
       }
       // Running sprout cards settle from main's record of their runs (their results loop back below).
-      const sprouts = settleRestoredSprouts(saved, t.sprouts);
+      const held: TranscriptEffect[] = [];
       // PDF bytes are never saved: this also asks for the file again. Part of the baseline, so viewing still
       // never writes; the ask is skipped once a later save has kept it.
-      dispatch({ type: "restore", id: newId(), items: sprouts.items });
+      dispatch({ type: "restore", id: newId(), items: saved });
+      dispatch({ type: "sprout", step: "reconcileRestored", ids: new Set(saved.map((it) => it.id)), outcomes: t.sprouts }, (e) => held.push(e));
       savedRef.current = landedRef.current = snapshot();
       savedKeysRef.current = conversationKeys(normalizeForSave(itemsRef.current));
       rowRef.current = true;
@@ -1002,11 +1003,10 @@ export function ChatSession({
         dispatch({ type: "memory", step: "saved", id: newId(), saved });
         flushRef.current = true;
       }
-      if (sprouts.changed) flushRef.current = true;
       // Its link ended while it was closed (#1580): the thread's context and the row, kept now.
       if (t.unbound) dispatch({ type: "bindingEnded", id: newId(), end: t.unbound, fallbackTitle: t.title });
       if (!hiddenRef.current) appendPosts();
-      for (const lb of sprouts.loopbacks) void sendRef.current(lb.text, lb.display, true, undefined, lb.source);
+      held.forEach(runEffect);
       pullMain();
       // An end pushed while the thread loaded found no card and waited: its card is here now.
       for (const [jobId, e] of pendingSproutEndsRef.current) {
@@ -1223,16 +1223,6 @@ export function ChatSession({
       }
       // Forgotten facts go to close catch-up as already handled, so closing doesn't re-save them.
       rejectedMemoriesRef.current.push(...(res.forgotten ?? []).map((m) => m.text));
-      // A follow-up the host already resumed: its running card, with any early events replayed.
-      let continued: { items: ChatItem[]; loopbacks: QueuedSend[] } | undefined;
-      const contTask = res.continuedDelegate?.taskId;
-      if (res.continuedDelegate && !itemsRef.current.some((it) => it.kind === "delegate" && it.taskId === contTask)) {
-        const { taskId } = res.continuedDelegate;
-        const buffered = pendingDelegateEventsRef.current.get(taskId) ?? [];
-        pendingDelegateEventsRef.current.delete(taskId);
-        continued = continuedDelegateItems(res.continuedDelegate, newId(), buffered);
-        for (const e of buffered) noteGrant(continued.items, e);
-      }
       // A notice that the grant itself is gone takes its line off the first card.
       const gone = [GRANT_MISMATCH_TEXT.none, GRANT_MISMATCH_TEXT.revoked, GRANT_MISMATCH_TEXT.expired, GRANT_MISMATCH_TEXT.stale];
       if (res.delegateNotice && gone.includes(res.delegateNotice)) setGrant(undefined);
@@ -1255,16 +1245,24 @@ export function ChatSession({
         ...(res.proposedNote ? [{ ...card, kind: "note" as const, note: res.proposedNote }] : []),
         ...(res.proposedSkill ? [{ ...card, kind: "skill" as const, skill: res.proposedSkill }] : []),
         ...(res.proposedTodo ? [{ ...card, kind: "todo" as const, todo: res.proposedTodo }] : []),
-        ...(res.sproutRun ? [{ ...card, kind: "sprout" as const, plan: res.sproutRun }] : []),
+      ]);
+      if (res.sproutRun) dispatch({ type: "sprout", step: "propose", id: newId(), plan: res.sproutRun });
+      propose([
         ...(res.sendCard ? [{ ...card, kind: "send" as const, card: res.sendCard }] : []),
         ...(res.coordinationCard ? [{ ...card, kind: "coordination" as const, card: res.coordinationCard }] : []),
         ...(res.routineDraft ? [{ ...card, kind: "routine" as const, card: res.routineDraft }] : []),
       ]);
-      if (contTask !== undefined) setItems((prev) => placeContinued(prev, contTask, continued?.items ?? []));
+      // A follow-up the host already resumed: its running card, with any early events replayed.
+      if (res.continuedDelegate) {
+        const { taskId, proposal } = res.continuedDelegate;
+        const buffered = takeDelegateEvents(taskId);
+        dispatch({ type: "delegate", step: "continued", id: newId(), taskId, proposal, buffered });
+        for (const e of buffered) noteGrant(itemsRef.current, e);
+      }
+      // Above a delegate card: why it isn't a follow-up. Alone: a follow-up the host refused (#1132), a needs-you line.
+      if (res.delegateNotice) addStatus(res.delegateNotice, "info");
+      if (res.proposedDelegate) dispatch({ type: "delegate", step: "propose", id: newId(), proposal: res.proposedDelegate });
       propose([
-        // Above a delegate card: why it isn't a follow-up. Alone: a follow-up the host refused (#1132), a needs-you line.
-        ...(res.delegateNotice ? [{ kind: "status" as const, id: "", text: res.delegateNotice, tone: "info" as const }] : []),
-        ...(res.proposedDelegate ? addDelegateProposal([], res.proposedDelegate, "") : []),
         ...(res.proposedLiveSession ? [{ ...card, kind: "offer" as const, offer: res.proposedLiveSession }] : []),
         ...(res.proposedPlan ? [{ ...card, kind: "plan" as const, plan: res.proposedPlan.plan }] : []),
       ]);
@@ -1281,7 +1279,6 @@ export function ChatSession({
       for (const m of res.remembered ?? []) addStatus(`🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, "done");
       for (const m of res.forgotten ?? []) dispatch({ type: "forgot", step: "saved", id: newId(), row: m });
       if (res.stopped) dispatch({ type: "bean", step: "stop", id: newId(), turn: turnId, edit: source === "typed" && !sharedRow, actionsRan: res.actionsRan, unpinned: attach?.filename });
-      for (const l of continued?.loopbacks ?? []) void sendRef.current(l.text, l.display, true, undefined, l.source, l.settledTask);
       flushRef.current = true;
       setStatus("idle");
       if (hiddenRef.current) onUnread();
@@ -2521,38 +2518,12 @@ export function ChatSession({
     return undefined;
   };
 
-  const startDelegate = async (id: string, projectPath: string, prompt: string, instruction: string, model?: string, skillName?: string, cli?: CliName, effort?: string): Promise<void> => {
-    if (pendingDelegateStartsRef.current.has(id)) return;
-    const start = window.bean.delegateStart({ projectPath, prompt, instruction, model, ...(effort ? { effort } : {}), skillName, cli }, mountId);
-    // A delegate never moves the chat's live destination: at most it suggests its project to an unset chat
-    // (core's absolute scratch path is "" in chat terms).
-    if (openLives().length === 0) suggestProject(chatProject(projectPath));
-    pendingDelegateStartsRef.current.set(id, start);
-    setItems((prev) => markDelegateStarting(prev, id));
-    try {
-      const taskId = await start;
-      delegateTaskIdsRef.current.set(id, taskId);
-      const buffered = pendingDelegateEventsRef.current.get(taskId) ?? [];
-      pendingDelegateEventsRef.current.delete(taskId);
-      const result = attachDelegateTaskId(itemsRef.current, id, taskId, prompt, buffered);
-      for (const e of buffered) noteGrant(result.items, e);
-      setItems(result.items);
-      for (const loopback of result.loopbacks) void sendRef.current(loopback.text, loopback.display, true, undefined, loopback.source, loopback.settledTask);
-    } catch (err) {
-      // Refused, or (remote core) the connection dropped before the core confirmed it: the card says so
-      // instead of sitting on "Starting…".
-      const error = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err);
-      setItems((prev) => prev.map((it) => (it.kind === "delegate" && it.id === id && it.state === "starting" ? { ...it, state: "failed" as const, error } : it)));
-    } finally {
-      pendingDelegateStartsRef.current.delete(id);
-    }
-  };
-
   const confirmDelegate = async (id: string, editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }): Promise<void> => {
     const item = itemsRef.current.find(
       (it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.id === id,
     );
-    if (!item || (item.state !== "pending" && item.state !== "starting")) return;
+    // The card shows (and a restore keeps) what the run committed to.
+    if (!item || !dispatch({ type: "delegate", step: "starting", id, prompt: editedPrompt, choice })) return;
     const { projectPath, model, effort, cli } = choice;
     const { skillName } = item.proposal;
     if (skillName && model) {
@@ -2563,22 +2534,33 @@ export function ChatSession({
       window.bean.setModelMemory(`effort:${skillName}`, effort).catch((err: unknown) => console.error("couldn't remember the effort:", err));
       setLastUsedEfforts((prev) => ({ ...prev, [skillName]: effort }));
     }
-    // The card shows (and a restore keeps) what the run committed to. itemsRef too: the
-    // start's task-id attach reads it after its await, possibly before the next render.
-    const commit = (items: ChatItem[]): ChatItem[] => commitDelegateStart(items, id, editedPrompt, choice);
-    itemsRef.current = commit(itemsRef.current);
-    setItems(commit);
-    return startDelegate(id, projectPath, editedPrompt, item.proposal.instruction, model, skillName, cli, effort);
+    const start = window.bean.delegateStart({ projectPath, prompt: editedPrompt, instruction: item.proposal.instruction, model, ...(effort ? { effort } : {}), skillName, cli }, mountId);
+    // A delegate never moves the chat's live destination: at most it suggests its project to an unset chat
+    // (core's absolute scratch path is "" in chat terms).
+    if (openLives().length === 0) suggestProject(chatProject(projectPath));
+    pendingDelegateStartsRef.current.set(id, start);
+    try {
+      const taskId = await start;
+      delegateTaskIdsRef.current.set(id, taskId);
+      const buffered = takeDelegateEvents(taskId);
+      dispatch({ type: "delegate", step: "attachTaskId", id, taskId, instruction: editedPrompt, buffered });
+      for (const e of buffered) noteGrant(itemsRef.current, e);
+    } catch (err) {
+      // Refused, or (remote core) the connection dropped before the core confirmed it: the card says so
+      // instead of sitting on "Starting…".
+      dispatch({ type: "delegate", step: "startFailed", id, error: ipcError(err) });
+    } finally {
+      pendingDelegateStartsRef.current.delete(id);
+    }
   };
 
+  /** No converse() turn here, so the card gets the neutral lead-in a bare proposal gets (#978). */
+  const cardLead = () => ({ kind: "reply" as const, id: newId(), text: CARD_LEAD, at: new Date().toISOString() });
+
   const runDelegateAgain = (id: string): void => {
-    if (readOnly() || runAgainCardId(itemsRef.current, busyRef.current) !== id) return;
-    const newCardId = newId();
-    // No converse() turn here, so the card gets the neutral lead-in a bare proposal gets (#978).
-    const lead: ChatItem = { kind: "reply", id: newId(), text: CARD_LEAD, at: new Date().toISOString() };
-    itemsRef.current = runAgainItems(itemsRef.current, id, newCardId, lead);
-    setItems(itemsRef.current);
-    setAutoFocusDelegateId(newCardId);
+    if (readOnly() || busyRef.current) return;
+    const card = newId();
+    if (dispatch({ type: "delegate", step: "retry", id, card, lead: cardLead() })) setAutoFocusDelegateId(card);
   };
 
   // A failed or stopped turn's row (#1422, #1866): Try again drops the failed turn and its row and resends the same
@@ -2629,15 +2611,13 @@ export function ChatSession({
     const prompt = composePrompt(skill, rest);
     const instruction = `${skill.name}${rest ? ` — ${rest}` : ""}`;
     const proposal = { projectPath: dest.projectPath, instruction, skillName: skill.name, composedPrompt: prompt };
-    // No converse() turn here, so the card gets the neutral lead-in a bare proposal gets (#978).
-    const lead: ChatItem = { kind: "reply", id: newId(), text: CARD_LEAD, at: new Date().toISOString() };
-    setItems((prev) => addDelegateProposal([...prev, lead], proposal, id));
+    dispatch({ type: "delegate", step: "propose", id, proposal, lead: cardLead() });
     setAutoFocusDelegateId(id);
   };
 
   const dismissDelegate = (id: string): void => {
     endGrant(); // Dismiss closes the task: the next follow-up gets a card again
-    setItems((prev) => prev.map((it) => (it.id === id && it.kind === "delegate" ? { ...it, state: "dismissed" as const } : it)));
+    dispatch({ type: "delegate", step: "dismiss", id });
   };
 
   const cancelDelegateTask = (id: string): void => {
@@ -2792,37 +2772,29 @@ export function ChatSession({
     }
   };
 
-  const setSprout = (id: string, state: "sending" | "running"): void => {
-    const patch = (xs: ChatItem[]): ChatItem[] => xs.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state } : it));
-    itemsRef.current = patch(itemsRef.current); // at once: a second tap before the next render must already see the first
-    setItems(patch);
-  };
   // Triggers exactly the action frozen on the card. A run answers at admission (#921): the card keeps
   // its job id and settles when the run's end is pushed here, its result looped back as a turn.
   const triggerSprout = async (id: string): Promise<void> => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "sprout" }> => it.kind === "sprout" && it.id === id);
-    if (!item || item.state !== "pending") return;
-    const settle = (result: string, failed = false): void =>
-      setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "done" as const, result, ...(failed ? { failed } : {}) } : it)));
+    if (!item || !dispatch({ type: "sprout", step: "claim", id })) return;
+    const settle = (result: string, failed = false, state: "done" | "scheduled" = "done"): void =>
+      void dispatch({ type: "sprout", step: "settle", id, state, result, failed });
     const { plan } = item;
     if (plan.once) {
       const { at, replaces } = plan.once;
-      setSprout(id, "sending");
       try {
         const res = await window.bean.routinesRunOnce(plan.routine, { at, ...(replaces !== undefined ? { replaces } : {}) });
         const result = runOnceResultText(plan, res);
         if (res.status !== "scheduled") return settle(result, true);
-        setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "scheduled" as const, result } : it)));
+        settle(result, false, "scheduled");
       } catch (err) {
         settle(isConnectionLost(err) ? RUN_ONCE_UNKNOWN : `Not scheduled: ${err instanceof Error ? err.message : String(err)}`, true);
       }
       return;
     }
-    setSprout(id, "running");
     const force = plan.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
     // Held since the card was made: it goes back to waiting, now saying so and offering the one run past it.
-    const hold = (held: NonNullable<typeof plan.held>): void =>
-      setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "pending" as const, plan: { ...plan, held } } : it)));
+    const hold = (held: NonNullable<typeof plan.held>): void => void dispatch({ type: "sprout", step: "hold", id, held });
     try {
       if (plan.action === "check") {
         const checked = await window.bean.routinesCheckNow(plan.routine, force);
@@ -2839,17 +2811,10 @@ export function ChatSession({
         const jobId = res.jobId;
         if (res.blocked) { hold(res.blocked); return; }
         if (!jobId) { settle(res.reason ?? "Couldn't start"); return; }
+        dispatch({ type: "sprout", step: "admit", id, jobId });
         const early = pendingSproutEndsRef.current.get(jobId);
         pendingSproutEndsRef.current.delete(jobId);
-        flushRef.current = true;
-        setItems((prev) => {
-          const next = prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, jobId } : it));
-          return early ? applySproutEnd(next, early).items : next;
-        });
-        if (early) {
-          const lb = applySproutEnd([{ ...item, state: "running", jobId }], early).loopback;
-          if (lb) void sendRef.current(lb.text, lb.display, true, undefined, lb.source);
-        }
+        if (early) applySproutEvent(early);
       }
     } catch (err) {
       settle(err instanceof Error ? err.message : String(err), true);
@@ -2917,9 +2882,7 @@ export function ChatSession({
     }
   };
 
-  const dismissSprout = (id: string): void => {
-    setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" && it.state === "pending" ? { ...it, state: "dismissed" } : it)));
-  };
+  const dismissSprout = (id: string): void => void dispatch({ type: "sprout", step: "dismiss", id });
 
   // Composer's 📝 button: an explicit ask, so the model drafts the confirm card even when it
   // wouldn't have offered on its own.
@@ -2955,31 +2918,25 @@ export function ChatSession({
   // end for a job no card holds yet waits for its start's answer (triggerSprout).
   const applySproutEvent = (e: SproutPush): void => {
     if (!("status" in e)) return; // its admission: the start's answer already carries the job id
-    const { loopback } = applySproutEnd(itemsRef.current, e);
-    if (!loopback) {
-      if (!itemsRef.current.some((it) => it.kind === "sprout" && it.jobId === e.jobId)) pendingSproutEndsRef.current.set(e.jobId, e);
-      return;
+    if (!dispatch({ type: "sprout", step: "end", end: e }) && !itemsRef.current.some((it) => it.kind === "sprout" && it.jobId === e.jobId)) {
+      pendingSproutEndsRef.current.set(e.jobId, e);
     }
-    flushRef.current = true;
-    setItems((prev) => applySproutEnd(prev, e).items);
-    void sendRef.current(loopback.text, loopback.display, true, undefined, loopback.source);
   };
 
+  /** A task's events that came before its card, taken to be replayed onto it. */
+  const takeDelegateEvents = (taskId: string): DelegateEvent[] => {
+    const buffered = pendingDelegateEventsRef.current.get(taskId) ?? [];
+    pendingDelegateEventsRef.current.delete(taskId);
+    return buffered;
+  };
   const applyDelegateEvent = (e: DelegateEvent): void => {
     if (e.type !== "output") readWorkRef.current();
-    const adopted = adoptContinued(itemsRef.current, e, newId());
-    if (adopted) {
-      const buffered = pendingDelegateEventsRef.current.get(e.taskId) ?? [];
-      pendingDelegateEventsRef.current.delete(e.taskId);
-      itemsRef.current = adopted;
-      setItems((prev) => adoptContinued(prev, e, adopted.at(-1)!.id) ?? prev);
-      for (const b of buffered) applyDelegateEvent(b);
-      return;
-    }
-    const applied = applyDelegateEventToItems(itemsRef.current, e);
-    const { loopback } = applied;
-    if (!itemsRef.current.some((it) => it.kind === "delegate" && it.taskId === e.taskId)) {
-      pendingDelegateEventsRef.current.set(e.taskId, [...(pendingDelegateEventsRef.current.get(e.taskId) ?? []), e]);
+    const known = itemsRef.current.some((it) => it.kind === "delegate" && it.taskId === e.taskId);
+    const changed = dispatch({ type: "delegate", step: "event", id: newId(), event: e });
+    if (!known) {
+      const buffered = takeDelegateEvents(e.taskId);
+      if (changed) for (const b of buffered) applyDelegateEvent(b); // a continuation's card, just made
+      else pendingDelegateEventsRef.current.set(e.taskId, [...buffered, e]);
       return;
     }
     if (e.type === "done" || e.type === "failed" || e.type === "cancelled") {
@@ -2987,18 +2944,12 @@ export function ChatSession({
         if (taskId === e.taskId) delegateTaskIdsRef.current.delete(id);
       }
       pendingDelegateEventsRef.current.delete(e.taskId);
-      flushRef.current = true;
       noteGrant(itemsRef.current, e);
     }
-    setItems((prev) => applyDelegateEventToItems(prev, e).items);
-    // Thumbnails fill in as each loads, matched by the card's own paths array — a replayed `done`
-    // (the card already settled, so `applied` changed nothing) loads nothing.
-    const paths = applied.items !== itemsRef.current && (e.type === "done" || e.type === "failed") ? e.images : undefined;
-    if (paths?.length) {
-      void loadAgentImages(paths, mountId, (img) => setItems((prev) => prev.map((it) =>
-        it.kind === "delegate" && it.agentImages === paths ? { ...it, images: [...(it.images ?? []), img] } : it)));
+    // Thumbnails fill in as each loads; a replayed `done` (the card already settled) loads nothing.
+    if (changed && (e.type === "done" || e.type === "failed") && e.images?.length) {
+      void loadAgentImages(e.images, mountId, (image) => void dispatch({ type: "delegate", step: "image", taskId: e.taskId, image }));
     }
-    if (loopback) void sendRef.current(loopback.text, loopback.display, true, undefined, loopback.source, loopback.settledTask);
   };
 
   // Close-time memory for this chat, handed to main fire-and-forget — sent before the release (same
@@ -3338,10 +3289,7 @@ export function ChatSession({
     writable: () => !readOnly(),
     // Rendered as a `reply` (not `status`) so it enters conversation history: a later "retry" needs
     // the full instruction (notice.text) in context, not just the short bubble text (notice.display).
-    notices: (notices) => setItems((prev) => [
-      ...prev,
-      ...notices.map((n) => ({ kind: "reply" as const, id: newId(), text: n.text, display: n.display, at: new Date().toISOString() })),
-    ]),
+    notices: (notices) => void dispatch({ type: "delegate", step: "interrupted", id: newId(), at: new Date().toISOString(), notices }),
     open,
     switching: () => evictingRef.current || leavingRef.current,
     error: (text) => addLocalStatus(text, "error"),

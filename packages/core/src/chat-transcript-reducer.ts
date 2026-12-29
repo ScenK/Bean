@@ -2,12 +2,18 @@
 // deterministic: every id and time comes in with the action, and IO goes out as effects the shell runs once.
 // An action that changes nothing (a duplicate, a stale answer) returns the very same state, without effects.
 import {
-  applyMainPull, awayBatch, bindingEndedItems, boundLive, continuedRows, continuedTo, expirePending, failedTurnRow, newPostItems, pdfAskAgain, placeSummary,
-  restoredPdf, retryRow, stoppedTurnRow, withBootstrapSummary, withReaction,
+  addDelegateProposal, adoptContinued, applyDelegateEventToItems, applyMainPull, applySproutEnd, attachDelegateTaskId, awayBatch, bindingEndedItems, boundLive,
+  commitDelegateStart, continuedDelegateItems, continuedRows, continuedTo, expirePending, failedTurnRow, markDelegateStarting, newPostItems, pdfAskAgain,
+  placeContinued, placeSummary, restoredPdf, retryRow, runAgainCardId, runAgainItems, settleRestoredSprouts, stoppedTurnRow, withBootstrapSummary, withReaction,
 } from "./chat-transcript.js";
-import type { BindingEndView, ChatItem, FailedTurn, MainPullView, NextId, PostIn, QueuedMessage, ReactionName, UserItem } from "./chat-transcript.js";
+import type {
+  BindingEndView, ChatItem, DelegateUpdate, FailedTurn, MainPullView, NextId, PostIn, QueuedMessage, QueuedSend, ReactionName, SproutEnd, SproutOutcome, UserItem,
+} from "./chat-transcript.js";
+import type { ProposedDelegate } from "./converse.js";
 import type { CoordinationCard } from "./coordination-cards.js";
+import type { CliName } from "./launcher.js";
 import type { Memory } from "./memory/memory.js";
+import type { SproutRunPlan } from "./sprout-trigger.js";
 
 /** `queue` = messages typed while Bean answers, "Not read yet": never in `items`, so no save, model history or
  * handoff holds one before it is sent. */
@@ -15,10 +21,13 @@ export interface TranscriptState { items: readonly ChatItem[]; queue: readonly Q
 
 type MemoryItem = Extract<ChatItem, { kind: "memory" }>;
 type ForgotItem = Extract<ChatItem, { kind: "forgot" }>;
+type ReplyItem = Extract<ChatItem, { kind: "reply" }>;
+type DelegateItem = Extract<ChatItem, { kind: "delegate" }>;
+type SproutItem = Extract<ChatItem, { kind: "sprout" }>;
 /** A status row to append, its id included. */
 export type StatusRow = Omit<Extract<ChatItem, { kind: "status" }>, "kind">;
 
-/** The confirm cards `card` actions move (delegates, sprouts and plans have steps of their own). */
+/** The confirm cards `card` actions move (`delegate`, `sprout` and plans have steps of their own). */
 export type ConfirmCard = Extract<ChatItem, { kind: "proposal" | "note" | "skill" | "send" | "routine" | "coordination" | "todo" | "offer" }>;
 type TodoItem = Extract<ChatItem, { kind: "todo" }>;
 /** How a claimed card's action ended. "unknown" = the connection dropped after it went out: never offered again. */
@@ -72,7 +81,7 @@ export type TranscriptAction =
   | { type: "bean"; step: "progress"; text: string }
   /** The turn came back: `working` goes, `reply` lands (absent = no words, or it failed), `marker` = the gap line it
    * went out under, `summary` = a new rolling summary (row `id`) of the first `covers` turns, turn i from item `owners[i]`. */
-  | { type: "bean"; step: "reply"; id: string; working: string; turn: string; marker?: string; reply?: Extract<ChatItem, { kind: "reply" }>;
+  | { type: "bean"; step: "reply"; id: string; working: string; turn: string; marker?: string; reply?: ReplyItem;
       owners: readonly string[]; summary?: { text: string; covers: number } }
   /** A task chat's gathered context: its status row settles, `brief` becomes the opening summary (row `id`). */
   | { type: "bean"; step: "summary"; id: string; row: StatusRow; brief?: string }
@@ -90,7 +99,35 @@ export type TranscriptAction =
   | { type: "card"; step: "claim"; id: string }
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
   | { type: "card"; step: "retry"; id: string; changed?: { card: CoordinationCard; notice: string } }
-  | { type: "card"; step: "dismiss"; id: string };
+  | { type: "card"; step: "dismiss"; id: string }
+  // Delegate runs. `propose` adds a card (`lead` = the line above it when no Bean turn said one); `starting` = Start
+  // was pressed, with what the run commits to; then `attachTaskId` (`buffered` = its events that beat the id here) or `startFailed`.
+  | { type: "delegate"; step: "propose"; id: string; proposal: ProposedDelegate; lead?: ReplyItem }
+  | { type: "delegate"; step: "starting"; id: string; prompt: string; choice: { projectPath: string; model?: string; effort?: string; cli?: CliName } }
+  | { type: "delegate"; step: "attachTaskId"; id: string; taskId: string; instruction: string; buffered: readonly DelegateUpdate[] }
+  | { type: "delegate"; step: "startFailed"; id: string; error: string }
+  /** A run's push, for the card holding its task. `id` = the row it may add: a continuation's card, or what a refused resume leaves. */
+  | { type: "delegate"; step: "event"; id: string; event: DelegateUpdate }
+  /** A follow-up the host already resumed goes last: the card its push made, or a new one (`id`). */
+  | { type: "delegate"; step: "continued"; id: string; taskId: string; proposal: ProposedDelegate; buffered: readonly DelegateUpdate[] }
+  /** One of a settled run's generated images loaded. */
+  | { type: "delegate"; step: "image"; taskId: string; image: { path: string; dataUrl: string } }
+  /** Run again on card `id`: a new card `card` after `lead`. */
+  | { type: "delegate"; step: "retry"; id: string; card: string; lead: ReplyItem }
+  | { type: "delegate"; step: "dismiss"; id: string }
+  /** Runs a restart cut off, told as replies so a later "retry" has their instruction. */
+  | { type: "delegate"; step: "interrupted"; id: string; at: string; notices: ReadonlyArray<{ text: string; display: string }> }
+  // Sprout cards. `claim` holds one to a single tap; then `admit` (its run started, as `jobId`), `settle` (over without a
+  // run to wait for) or `hold` (held since: offered again). `end` = a run's end, for the sprout or todo card with its job.
+  | { type: "sprout"; step: "propose"; id: string; plan: SproutRunPlan }
+  | { type: "sprout"; step: "claim"; id: string }
+  | { type: "sprout"; step: "admit"; id: string; jobId: string }
+  | { type: "sprout"; step: "settle"; id: string; state: "done" | "scheduled"; result: string; failed?: boolean }
+  | { type: "sprout"; step: "hold"; id: string; held: NonNullable<SproutRunPlan["held"]> }
+  | { type: "sprout"; step: "end"; end: SproutEnd }
+  /** The restored items `ids`, against the host's record of their runs (none = it has no record of any). */
+  | { type: "sprout"; step: "reconcileRestored"; ids: ReadonlySet<string>; outcomes?: readonly SproutOutcome[] }
+  | { type: "sprout"; step: "dismiss"; id: string };
 
 /** What the shell does after a transition, once; `id` = the item (or the action's id) it is for. */
 export type TranscriptEffect =
@@ -99,7 +136,10 @@ export type TranscriptEffect =
   /** Delete these facts, then answer with `memory` `undone` / `undoFailed`. */
   | { type: "deleteMemories"; id: string; saved: MemoryItem["saved"] }
   /** Put this fact back, then answer with `forgot` `restored` / `undoFailed`. */
-  | { type: "restoreMemory"; id: string; row: Memory };
+  | { type: "restoreMemory"; id: string; row: Memory }
+  /** A run ended: `send` tells Bean how, as a turn of its own. Once per task or job. */
+  | { type: "delegateLoopback"; id: string; taskId: string; outcome: "done" | "failed" | "cancelled"; instruction: string; send: QueuedSend }
+  | { type: "sproutLoopback"; id: string; jobId: string; outcome: string; send: QueuedSend };
 
 export interface TranscriptResult { state: TranscriptState; effects?: readonly TranscriptEffect[] }
 
@@ -194,6 +234,10 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
       return beanStep(state, action);
     case "card":
       return cardStep(state, action);
+    case "delegate":
+      return delegateStep(state, action);
+    case "sprout":
+      return sproutStep(state, action);
     default: {
       const unknown: never = action;
       throw new Error(`Unknown transcript action: ${JSON.stringify(unknown)}`);
@@ -314,6 +358,128 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     default: {
       const unknown: never = action;
       throw new Error(`Unknown card step: ${JSON.stringify(unknown)}`);
+    }
+  }
+}
+
+function delegateStep(state: TranscriptState, action: Extract<TranscriptAction, { type: "delegate" }>): TranscriptResult {
+  const items = state.items as ChatItem[];
+  const same: TranscriptResult = { state };
+  const has = (id: string): boolean => items.some((it) => it.id === id);
+  const to = (next: readonly ChatItem[], effects: TranscriptEffect[] = []): TranscriptResult =>
+    ({ state: { ...state, items: next }, ...(effects.length ? { effects } : {}) });
+  const card = (id: string): DelegateItem | undefined => items.find((it): it is DelegateItem => it.kind === "delegate" && it.id === id);
+  const taskIn = (rows: readonly ChatItem[], taskId: string): DelegateItem | undefined =>
+    rows.find((it): it is DelegateItem => it.kind === "delegate" && it.taskId === taskId);
+  const put = (it: DelegateItem, patch: Partial<DelegateItem>): TranscriptResult => to(items.map((x) => (x === it ? { ...it, ...patch } : x)));
+  /** The run's outcome turn, from its card as it settled. */
+  const loopback = (rows: readonly ChatItem[], taskId: string, send: QueuedSend): TranscriptEffect[] => {
+    const it = taskIn(rows, taskId);
+    if (it?.state !== "done" && it?.state !== "failed" && it?.state !== "cancelled") return [];
+    return [{ type: "delegateLoopback", id: it.id, taskId, outcome: it.state, instruction: it.proposal.instruction, send }];
+  };
+
+  switch (action.step) {
+    case "propose":
+      return has(action.id) ? same : to(addDelegateProposal(action.lead ? [...items, action.lead] : items, action.proposal, action.id));
+    case "starting":
+      if (card(action.id)?.state !== "pending") return same;
+      return to(markDelegateStarting(commitDelegateStart(items, action.id, action.prompt, action.choice), action.id));
+    case "attachTaskId": {
+      const it = card(action.id);
+      if (!it || it.taskId !== undefined) return same;
+      const nextId = idsFrom(action.id);
+      nextId(); // the card's own
+      const r = attachDelegateTaskId(items, action.id, action.taskId, action.instruction, [...action.buffered], nextId);
+      return to(r.items, r.loopbacks.flatMap((send) => loopback(r.items, action.taskId, send)));
+    }
+    case "startFailed": {
+      const it = card(action.id);
+      return it?.state === "starting" ? put(it, { state: "failed", error: action.error }) : same;
+    }
+    case "event": {
+      const { event } = action;
+      const adopted = adoptContinued(items, event, action.id, idsFrom(action.id));
+      if (adopted) return to(adopted);
+      if (event.type === "started") return same;
+      const r = applyDelegateEventToItems(items, event, idsFrom(action.id));
+      if (r.items === items) return same;
+      return to(r.items, event.type === "output" ? [] : [
+        { type: "save", id: taskIn(items, event.taskId)!.id }, ...(r.loopback ? loopback(r.items, event.taskId, r.loopback) : []),
+      ]);
+    }
+    case "continued": {
+      if (taskIn(items, action.taskId)) return items.at(-1) === taskIn(items, action.taskId) ? same : to(placeContinued(items, action.taskId, []));
+      const r = continuedDelegateItems(action, action.id, [...action.buffered], idsFrom(`${action.id}.1`));
+      return to([...items, ...r.items], r.loopbacks.flatMap((send) => loopback(r.items, action.taskId, send)));
+    }
+    case "image": {
+      const it = taskIn(items, action.taskId);
+      const { image } = action;
+      if (!it?.agentImages?.includes(image.path) || it.images?.some((x) => x.path === image.path)) return same;
+      return put(it, { images: [...(it.images ?? []), image] });
+    }
+    case "retry":
+      return has(action.card) || runAgainCardId(items, false) !== action.id ? same : to(runAgainItems(items, action.id, action.card, action.lead));
+    case "dismiss": {
+      const it = card(action.id);
+      return it?.state === "pending" ? put(it, { state: "dismissed" }) : same;
+    }
+    case "interrupted": {
+      if (has(action.id) || !action.notices.length) return same;
+      const nextId = idsFrom(action.id);
+      return to([...items, ...action.notices.map((n) => ({ kind: "reply" as const, id: nextId(), text: n.text, display: n.display, at: action.at }))]);
+    }
+    default: {
+      const unknown: never = action;
+      throw new Error(`Unknown delegate step: ${JSON.stringify(unknown)}`);
+    }
+  }
+}
+
+function sproutStep(state: TranscriptState, action: Extract<TranscriptAction, { type: "sprout" }>): TranscriptResult {
+  const items = state.items as ChatItem[];
+  const same: TranscriptResult = { state };
+  const to = (next: readonly ChatItem[], ...effects: TranscriptEffect[]): TranscriptResult =>
+    ({ state: { ...state, items: next }, ...(effects.length ? { effects } : {}) });
+  const loopback = ({ jobId, status }: SproutEnd, send: QueuedSend): TranscriptEffect =>
+    ({ type: "sproutLoopback", id: items.find((it) => "jobId" in it && it.jobId === jobId)!.id, jobId, outcome: status, send });
+
+  if (action.step === "propose") {
+    return items.some((it) => it.id === action.id) ? same : to([...items, { kind: "sprout", id: action.id, plan: action.plan, state: "pending" }]);
+  }
+  if (action.step === "end") {
+    const r = applySproutEnd(items, action.end);
+    if (!r.loopback) return same;
+    const effect = loopback(action.end, r.loopback);
+    return to(r.items, { type: "save", id: effect.id }, effect);
+  }
+  if (action.step === "reconcileRestored") {
+    const r = settleRestoredSprouts(items, action.outcomes, action.ids);
+    if (!r.changed) return same;
+    const first = items.find((it, i) => it !== r.items[i])!;
+    return to(r.items, { type: "save", id: first.id }, ...r.ends.map((end, i) => loopback(end, r.loopbacks[i]!)));
+  }
+
+  const it = items.find((x): x is SproutItem => x.kind === "sprout" && x.id === action.id);
+  if (!it) return same;
+  const put = (patch: Partial<SproutItem>, ...effects: TranscriptEffect[]): TranscriptResult => to(items.map((x) => (x === it ? { ...it, ...patch } : x)), ...effects);
+  /** Tapped, and no answer yet. */
+  const claimed = (it.state === "sending" || it.state === "running") && it.jobId === undefined;
+  switch (action.step) {
+    case "claim":
+      return it.state === "pending" ? put({ state: it.plan.once ? "sending" : "running" }) : same;
+    case "admit":
+      return claimed ? put({ jobId: action.jobId }, { type: "save", id: it.id }) : same;
+    case "settle":
+      return claimed ? put({ state: action.state, result: action.result, ...(action.failed ? { failed: true } : {}) }) : same;
+    case "hold":
+      return claimed ? put({ state: "pending", plan: { ...it.plan, held: action.held } }) : same;
+    case "dismiss":
+      return it.state === "pending" ? put({ state: "dismissed" }) : same;
+    default: {
+      const unknown: never = action;
+      throw new Error(`Unknown sprout step: ${JSON.stringify(unknown)}`);
     }
   }
 }

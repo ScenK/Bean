@@ -695,15 +695,16 @@ export function applySproutEnd(items: ChatItem[], end: SproutEnd): { items: Chat
 
 /** A restored chat's running sprout cards against main's record of its runs: an ended run settles
  * (and loops back, oldest first), one still running stays, and one main has no record of (pruned,
- * or another core's) can't say how it went. */
+ * or another core's) can't say how it went. `ends[i]` = the end `loopbacks[i]` tells; `ids` = only these items were restored. */
 export function settleRestoredSprouts(
-  items: ChatItem[], outcomes: ReadonlyArray<Partial<SproutEnd> & { jobId: string }> | undefined,
-): { items: ChatItem[]; loopbacks: ReturnType<typeof sproutLoopback>[]; changed: boolean } {
+  items: ChatItem[], outcomes: ReadonlyArray<Partial<SproutEnd> & { jobId: string }> | undefined, ids?: ReadonlySet<string>,
+): { items: ChatItem[]; loopbacks: ReturnType<typeof sproutLoopback>[]; ends: SproutEnd[]; changed: boolean } {
   let next = items;
   const loopbacks: ReturnType<typeof sproutLoopback>[] = [];
+  const ends: SproutEnd[] = [];
   let changed = false;
   for (const it of items) {
-    if (!awaitsEnd(it)) continue;
+    if (!awaitsEnd(it) || ids?.has(it.id) === false) continue;
     const o = outcomes?.find((x) => x.jobId === it.jobId);
     if (o && o.status === undefined) continue;
     changed = true;
@@ -711,11 +712,12 @@ export function settleRestoredSprouts(
       next = next.map((x) => (x.id === it.id ? { ...it, state: "done" as const, result: SPROUT_UNKNOWN } : x));
       continue;
     }
-    const r = applySproutEnd(next, { ...o, status: o.status!, text: o.text ?? "" });
+    const end = { ...o, status: o.status!, text: o.text ?? "" };
+    const r = applySproutEnd(next, end);
     next = r.items;
-    if (r.loopback) loopbacks.push(r.loopback);
+    if (r.loopback) { loopbacks.push(r.loopback); ends.push(end); }
   }
-  return { items: next, loopbacks, changed };
+  return { items: next, loopbacks, ends, changed };
 }
 
 /** How long a quiet spell must be for the chat to mark where it resumed (#977). */

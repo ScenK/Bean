@@ -124,10 +124,13 @@ The barrel's `threadTitle` is chatops' async one; the transcript's is on the sub
 **One reducer (#1879):** `chat-transcript-reducer.ts`'s `reduceTranscript(state, action)` is pure: the caller mints ids and
 times (an action adding several rows derives `id.1`, `id.2`, …), a duplicate or stale action returns the same state, IO comes
 back as effects. `ChatSession`'s `dispatch` is its only caller: it moves `itemsRef` at once, runs the effects once, and
-publishes by reducing **again inside a functional `setItems`** — while direct `setItems` calls remain (#1881–#1882), the ref
+publishes by reducing **again inside a functional `setItems`** — while direct `setItems` calls remain (#1882), the ref
 lacks their unrendered updates, and publishing it as is would drop them. New transcript changes are actions, never a `setItems`.
 **The ref moves at once:** read what must not see a change (a Bean turn's history, its gap, Home's delta) *before* dispatching it —
 `sendMessage` dispatches `working` only after building the history, or the message would go out twice.
+**Run results loop back as effects (#1881):** `delegate` / `sprout` steps return `delegateLoopback` / `sproutLoopback` only on the
+move into a terminal state, so a replayed end sends nothing. The result turn's history therefore already shows its card settled.
+A restore holds them (`dispatch`'s second argument) until its baseline is taken and its late rows are in.
 
 **Guards while this moves to core (#1870, #1876).** Core's `__test__/chat-transcript.test.ts` golden freezes what the
 save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate
