@@ -51,6 +51,7 @@ describe("continuing an expired plan in the chat window", () => {
       availableClis: vi.fn(async () => ["claude"]),
       availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => []),
+      chatThreadTake: vi.fn(async () => ({ missing: true })),
       syncedChatList: vi.fn(async () => []),
       chatRelease: vi.fn(),
       chatThreadSave: vi.fn(async (t: { id: string; title: string }) => ({ id: t.id, title: t.title, updatedAt: new Date().toISOString() })),

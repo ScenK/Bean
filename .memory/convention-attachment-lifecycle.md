@@ -18,7 +18,8 @@ shell never attaches, so local behavior (window close releases at once) is uncha
 - **Same install reattaching** (its old socket lingered) is never `busy`: the old connection's `close`
   hook runs, its Bean turns abort (not with `handover`, below), and there is no `revoked` and no grace.
 - **Generations.** Every remote request goes through `run(gen, fn)` — checked before *and after* its
-  async work; a stale generation throws `StaleAttachmentError`.
+  async work; a stale generation throws `StaleAttachmentError`, which closes that socket (`remote.ts`): answered as a
+  plain refusal, a phone that slept past the heartbeat would read "Bean failed" and drop the answer pushed later.
 - **Disconnect ≠ release.** No `heartbeat` for `HEARTBEAT_TIMEOUT_MS` = disconnected: Bean's in-flight
   turn is aborted (a shell with `handover` gets its answer as a `reply` push instead), delegates/live sessions keep running for `DISCONNECT_GRACE_MS` (30 min, a separate
   constant from `LIVE_SESSION_IDLE_MS`). Expiry runs `expireClient`: a host-side close catch-up from the
@@ -42,11 +43,22 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   mount (its app was killed and restarted) is freed the same way. Shells without the `handover` feature keep
   "that chat is already open". The loser reopens with `lookOnly`, which never asks: any automatic take-back
   (focus, reattach) would ping-pong.
-- **Nothing is lost in a move.** The core numbers each push that changes a transcript (`n`) and keeps it until a
-  save says it holds it (`resume.upTo`); that save also brings what the saved items drop (open cards, running
+- **Nothing is lost in a move.** The core numbers each push that changes a transcript (`n`, counted from the
+  clock so a restarted core never re-uses a number) and keeps it until a save says it holds it (`resume.upTo`, less
+  `resume.except`: seen, but not placed yet); that save also brings what the saved items drop (open cards, running
   tasks, open agent sessions). The opener gets both (`resume`, `missed`) and replays `missed` through its normal
-  handlers. A new transcript push kind goes in `CHAT_CONTENT`. In memory only; none off the record.
-- **A lost `handover` shell's work runs on**, past the grace too, until its results are saved or taken.
+  handlers. A new transcript push kind goes in `CHAT_CONTENT`. In memory only. An off-the-record chat never
+  moves: its device has the only transcript (`threads.savable`).
+- **A page that was offline doesn't trust its copy.** From the drop until the core answers it saves and sends nothing
+  (`uncheckedRef`). `reattached` opens the chat again on the *same* mount, look-only: held by another device, a released mount
+  (`unknown chat session`), or a restarted core (no `missed`) with a transcript this page didn't write → `lost()`:
+  reopened, and what only this page had goes back to the composer. Any refusal that means "not yours" ends in `lost()`.
+- **One Bean turn per mount** (`STILL_ANSWERING`): a turn may still run from before the chat moved here.
+- **A lost `handover` shell's work runs on**, past the grace too, until its results are saved or taken — only for a
+  chat another device can open (saved, on the record); others go after the grace.
+- **Check a change here with the randomized test** `packages/app/__test__/handover-interleavings.test.ts` (two real chat
+  windows, the real sessions): `HANDOVER_SEEDS=400 HANDOVER_FIRST=<n> HANDOVER_STEPS=60 pnpm exec vitest run handover-interleavings`
+  from `packages/app`; the default 40 seeds only guard against the obvious.
 - **What the core holds for a chat moves with it** (`moveChat`: live sessions, plan, grant, card claims, staged
   images), before the old mount's release would stop it. New per-mount state needs a line there. A waiting card is
   answered once in total; the saved transcript still says `expired`, which is what a reload gets. A linked chat's

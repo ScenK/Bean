@@ -194,6 +194,7 @@ process.stdin.on("data", (d) => {
       // Once linked (a reconnect re-reads the bound chat), the thread answers with its binding.
       : ["chatThreadGet", "chatThreadTake"].includes(m.op) && readFileSync(${JSON.stringify(log)} + ".calls", "utf8").includes('"op":"deskContinueLink"')
         ? { id: m.args[0], title: "Week plan", items: [], noteSlug: null, binding: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
+      : ["chatThreadGet", "chatThreadTake"].includes(m.op) ? { missing: true }
       : m.op === "syncedChatList" && core().adopt ? [{ surface: "discord", conversationId: "th-9", kind: "thread", title: "Fix CI", updatedAt: "2026-12-01T00:00:00Z", live: false, liveCli: "claude", resumable: true, archived: false, adoptable: true }]
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
       : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
