@@ -306,15 +306,24 @@ export function conversationKeys(items: readonly ChatItem[]): Set<string> {
 
 const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "plan", "todo", "sprout", "send", "routine", "coordination", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
 
-/** What the save makes inert or cuts off, as it is: a device that takes the chat over goes on from these. Without
- * step lines (never saved); `images` = a waiting note card's too. */
-export const liveItems = (items: readonly ChatItem[], images = false): ChatItem[] => items.flatMap((it): ChatItem[] => {
-  if (it.kind === "reply") return it.streaming ? [{ ...it, tail: [] }] : [];
-  if (it.kind === "plan" && it.planId !== undefined) return [it];
-  if (!("state" in it) || (it.state !== "pending" && it.state !== "starting" && !(it.kind === "delegate" && it.state === "running"))) return [];
-  if (it.kind === "delegate") return [{ ...it, tail: [] }];
-  return [it.kind === "note" && !images ? { ...it, images: undefined } : it];
-});
+/** What one save carries of its note cards' images: well under a remote shell's 16 MiB frame, with the transcript. */
+const LIVE_IMAGE_MAX = 8 * 1024 * 1024;
+/** What the save makes inert or leaves out, as it is: a device that takes the chat over goes on from these. Without
+ * step lines (never saved); `images` = a waiting note card's too; `untaken` = messages no agent has taken yet. */
+export const liveItems = (items: readonly ChatItem[], images = false, untaken: ReadonlySet<string> = new Set()): ChatItem[] => {
+  let room = images ? LIVE_IMAGE_MAX : 0;
+  return items.flatMap((it): ChatItem[] => {
+    if (it.kind === "user") return untaken.has(it.id) ? normalizeForSave([it]) : [];
+    if (it.kind === "reply") return it.streaming ? [{ ...it, tail: [] }] : [];
+    if (it.kind === "plan" && it.planId !== undefined) return [it];
+    if (!("state" in it) || (it.state !== "pending" && it.state !== "starting" && !(it.kind === "delegate" && it.state === "running"))) return [];
+    if (it.kind === "delegate") return [{ ...it, tail: [] }];
+    const size = it.kind === "note" ? (it.images ?? []).reduce((n, u) => n + u.length, 0) : 0;
+    if (size > room) return [{ ...it, images: undefined } as ChatItem];
+    room -= size;
+    return [it];
+  });
+};
 
 /** The confirm cards `ids` name wait for an answer again: a chat that stays after all keeps them. */
 export const reopenCards = (items: ChatItem[], ids: readonly string[]): ChatItem[] =>
@@ -339,8 +348,17 @@ export function restoreItems(saved: unknown, live: readonly unknown[] = []): Cha
     return typeof o === "object" && o !== null && KINDS.has(o.kind as string) && typeof o.id === "string";
   };
   // `live` = the same items as another device just had them (liveItems).
-  const asIs = new Map(live.filter(isItem).map((it) => [it.id, it]));
-  const kept = normalizeForSave(saved.filter(isItem).map(ownReplyText)).map((it) => (asIs.get(it.id)?.kind === it.kind ? asIs.get(it.id)! : it));
+  const lively = live.filter(isItem);
+  const asIs = new Map(lively.map((it) => [it.id, it]));
+  const rows = saved.filter(isItem);
+  // A message no agent had taken is only there: back where it was sent.
+  for (const [i, it] of lively.entries()) {
+    if (it.kind !== "user" || rows.some((r) => r.id === it.id)) continue;
+    const later = new Set(lively.slice(i + 1).map((x) => x.id));
+    const at = rows.findIndex((r) => later.has(r.id));
+    rows.splice(at < 0 ? rows.length : at, 0, it);
+  }
+  const kept = normalizeForSave(rows.map(ownReplyText)).map((it) => (asIs.get(it.id)?.kind === it.kind ? asIs.get(it.id)! : it));
   const ids = new Map(kept.map((it) => [it.id, newId()]));
   return kept.map((it): ChatItem => {
     // normalizeForSave appended the links again; in memory they render from `agentImages`. A cursor

@@ -94,6 +94,8 @@ export interface ChatSessionsDeps {
   };
 }
 
+/** A Bean turn runs in this chat already (`chat` refuses a second). */
+export const STILL_ANSWERING = "Bean is still answering the last message in this chat.";
 /** Why a chat stays with the device that has it. `working` = until the turn ends; `card` = one with text edited
  * there; `terminal` = its shell runs there; `open` = nothing known. */
 export const KEEP_REASONS = ["working", "draft", "card", "terminal", "open"] as const;
@@ -262,7 +264,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   // its device sent with that save. Memory only; it goes with the chat to the device that takes it over.
   const kept = new Map<string, { n: number; pushes: Array<MissedPush & { n: number }>; resume?: ChatResume }>();
   const keptOf = (k: string): NonNullable<ReturnType<typeof kept.get>> => {
-    const c = kept.get(k) ?? { n: 0, pushes: [] };
+    // From the clock, so a restarted core's numbers are past any a page still has from the last one.
+    const c = kept.get(k) ?? { n: Date.now(), pushes: [] };
     kept.set(k, c);
     return c;
   };
@@ -333,10 +336,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   /** Gets a chat off the client that holds it, for mount `to`; undefined = it's free now, else why it stays. */
   const letGo = (k: string, from: ClientId, to: string): Promise<KeepReason | undefined> => {
     const h = deps.handover!;
+    // Off the record, that device has the only transcript.
+    if (!deps.threads.savable(k)) return Promise.resolve("open");
     // Nobody there to ask: taken once nothing runs in it.
     const reclaim = (): KeepReason | undefined => {
       if (h.working(k)) return "working";
-      if (mounts.holder(to) === undefined) return "open";
+      if (mounts.holder(to) === undefined || !deps.threads.savable(k)) return "open";
+      deps.push(k, "handover", k); // there after all: its answer tells it the chat is gone
       moveChat(k, to);
       expire(from, k);
       return undefined;
@@ -424,7 +430,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
      * released (delegates cancelled, live session stopped). One another device may still take stays while work
      * runs in it or it has results nobody saved; true = some did. */
     expireClient: (client: ClientId): boolean => {
-      const waits = (id: string): boolean => deps.handover?.link(client) === "gone"
+      const waits = (id: string): boolean => deps.handover?.link(client) === "gone" && deps.threads.pinnedOf(id) !== undefined && deps.threads.savable(id)
         && (deps.handover.working(id) || (kept.get(id)?.pushes.some((p) => !isOutputLine(p.payload)) ?? false));
       let left = false;
       for (const id of mounts.ofClient(client)) if (waits(id)) left = true; else expire(client, id);
@@ -446,6 +452,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = key(client, mountId);
       const refused = deps.refuseStart?.();
       if (refused) throw new Error(refused);
+      // Its page lost the running one's answer with the connection: that one comes as a push, and Stop still reaches it.
+      if (beanTurns.get(k)?.ctl.signal.aborted === false) throw new Error(STILL_ANSWERING);
       // Registered before any await, so a Stop that lands while the loaders run still aborts.
       const turn = { turnId: req?.turnId, ctl: new AbortController() };
       beanTurns.set(k, turn);
@@ -591,7 +599,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (ack && resume) {
         const c = keptOf(k);
         c.resume = resume;
-        c.pushes = c.pushes.filter((p) => p.n > resume.upTo);
+        c.pushes = c.pushes.filter((p) => p.n > resume.upTo || resume.except?.includes(p.n));
       }
       return ack;
     },
@@ -642,6 +650,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const h = deps.handover;
       const other = deps.threads.holderOfTarget(target);
       const from = other === undefined ? undefined : mounts.holder(other);
+      // Its own already: the first answer was lost with the connection.
+      if (other === k) return taken(k, threadGet(client, mountId, target));
+      if (other !== undefined && deps.threads.pinnedOf(k) !== undefined) throw new Error("this chat saves a different chat thread");
       // Its own chat, on a remote shell: that mount's app was killed and started again, so nobody answers for it.
       const restarted = from === client && h?.remote(client) === true;
       if (!h || other === undefined || from === undefined || (from === client && !restarted) || h.link(from) === undefined) return taken(k, threadGet(client, mountId, target));
@@ -662,7 +673,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!ask) return false;
       const why = answer !== undefined ? KEEP_REASONS.find((r) => r === answer) ?? "open"
         : deps.handover?.working(k) ? "working" // a card tapped just before
-          : mounts.holder(ask.to) === undefined ? "open" : undefined; // the opener left
+          : mounts.holder(ask.to) === undefined || !deps.threads.savable(k) ? "open" : undefined; // the opener left, or it went off the record
       if (why) { ask.answer(why); return false; }
       moveChat(k, ask.to);
       release(client, k);
@@ -720,8 +731,10 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** The chat is closing: its typed transcript goes to memory in the background. */
     rememberOnClose: (client: ClientId, transcript: unknown, opts: unknown): void => {
       const o = opts as { incognito?: unknown; rejected?: unknown; mountId?: unknown } | null;
-      const k = tryKey(client, o?.mountId);
-      if (k === undefined) return;
+      // A chat just let go to another device too: only then is it sure this close is one.
+      const id = o?.mountId;
+      if (typeof id !== "string" || mounts.clientOf(id) !== client) return;
+      const k = id;
       const incognito = o?.incognito === true;
       const rejected = Array.isArray(o?.rejected) ? o.rejected.filter((t): t is string => typeof t === "string") : [];
       unwatch(k);

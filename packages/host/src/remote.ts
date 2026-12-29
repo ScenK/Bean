@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
-import type { Attachments } from "./attachments.js";
+import { StaleAttachmentError, type Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
   argsOk, boardListGuard, boardSetGuard, briefGuard, buildHandshake, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, resumeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
@@ -615,7 +615,12 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
           closed = true;
           sock.end(() => deps.onUpdated?.());
         }
-      }, (err: unknown) => reply({ ok: false, error: message(err) }))
+      }, (err: unknown) => {
+        // Given up while its call ran (a shell that slept past the heartbeat): closed, so it reads as a lost connection
+        // and the answer comes as a push after the reattach. A refusal would read as the call's own failure.
+        if (err instanceof StaleAttachmentError) fail(message(err));
+        else reply({ ok: false, error: message(err) });
+      })
       .finally(() => { inFlight--; });
   };
   const lifecycle = (fn: () => void): void => {

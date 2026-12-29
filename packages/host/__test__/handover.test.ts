@@ -23,6 +23,7 @@ const CHAT = "c0000000-0000-4000-8000-000000000001";
 /** One chat, a Mac window and a phone: real sessions, attachments and threads over a real bean.db, wired as createHost does. */
 function setup(features: ShellFeature[] = ["handover"]) {
   const dbFile = join(mkdtempSync(join(tmpdir(), "bean-handover-")), "bean.db");
+  const n0 = Date.now(); // what a chat's pushes count from (the clock stands still)
   const running = new Set<string>(); // mounts with a delegate or a working agent
   const macAsks: string[] = [];
   const phone: { msgs: AttachmentMessage[]; asks: string[] } = { msgs: [], asks: [] };
@@ -82,7 +83,7 @@ function setup(features: ShellFeature[] = ["handover"]) {
     sessions.threadSave(c, m, { id, title: "Trip", items: [{ kind: "user", text }], turns: [], ...(resume ? { resume: { upTo: 0, items: [], mode: "bean", lives: [], ...resume } } : {}) } as never);
   return {
     sent, savedSprouts, sends, routineDrafts, coordination,
-    dbFile, live, running, macAsks, phone, memory, threads, delegateTasks, attachments, sessions, push, PHONE, connect, open, save,
+    n0, dbFile, live, running, macAsks, phone, memory, threads, delegateTasks, attachments, sessions, push, PHONE, connect, open, save,
     beat: (acks: Record<string, number> = {}) => attachments.heartbeat(generation, acks),
     drop: () => vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS),
     setTurn: (fn: typeof turn) => { turn = fn; },
@@ -182,7 +183,7 @@ describe("one chat, two devices", () => {
       t.running.delete(M1);
       say(t, M1, "done X");
       const third = t.sessions.threadTake(t.PHONE, P1, HOME_TARGET);
-      const resume = { upTo: 1, mode: "claude", lives: [{ agent: "claude", sessionId: "s1" }] };
+      const resume = { upTo: t.n0 + 1, mode: "claude", lives: [{ agent: "claude", sessionId: "s1" }] };
       t.save(MAC, M1, id, "done X", resume);
       expect(t.sessions.yield(MAC, M1)).toBe(true);
       const got = await third;
@@ -198,7 +199,7 @@ describe("one chat, two devices", () => {
       const { id } = await t.open(MAC, M1, HOME_TARGET) as { id: string };
       const phone = t.open(t.PHONE, P1, HOME_TARGET);
       say(t, M1, "one");
-      t.save(MAC, M1, id, "one", { upTo: 1 });
+      t.save(MAC, M1, id, "one", { upTo: t.n0 + 1 });
       say(t, M1, "two");
       t.sessions.yield(MAC, M1);
       expect(missed(await phone)).toEqual(["two"]);
@@ -206,7 +207,7 @@ describe("one chat, two devices", () => {
       const back = t.open(MAC, M2, HOME_TARGET);
       t.sessions.yield(t.PHONE, P1);
       expect(missed(await back)).toEqual(["two"]);
-      t.save(MAC, M2, id, "one, two", { upTo: 2 });
+      t.save(MAC, M2, id, "one, two", { upTo: t.n0 + 2 });
       const again = t.open(t.PHONE, P2, HOME_TARGET);
       t.sessions.yield(MAC, M2);
       expect(missed(await again)).toEqual([]);
@@ -217,7 +218,7 @@ describe("one chat, two devices", () => {
       const { id } = await t.open(t.PHONE, P1, HOME_TARGET) as { id: string };
       t.running.add(P1);
       t.push(P1, "delegate", { taskId: "t1", type: "output", line: "reading" });
-      t.save(t.PHONE, P1, id, "audit this", { upTo: 1, items: [{ kind: "delegate", id: "d1", state: "running" }] });
+      t.save(t.PHONE, P1, id, "audit this", { upTo: t.n0 + 1, items: [{ kind: "delegate", id: "d1", state: "running" }] });
       t.drop();
       t.push(P1, "delegate", { taskId: "t1", type: "output", line: "writing" });
       expect(await t.open(MAC, M1, HOME_TARGET)).toMatchObject({ ...heldAs("phone", "working"), thread: { items: [{ text: "audit this" }] } });
@@ -243,7 +244,7 @@ describe("one chat, two devices", () => {
       done({ reply: "42", generatedImages: [{ path: "/i.png", dataUrl: "data:x" }] } as never);
       await turn;
       const got = await t.sessions.threadTake(MAC, M1, HOME_TARGET) as { missed: MissedPush[] };
-      expect(got.missed).toEqual([{ kind: "reply", payload: { mountId: P1, turnId: "u1", n: 1, result: expect.objectContaining({ reply: "42", generatedImages: [{ path: "/i.png" }] }) } }]);
+      expect(got.missed).toEqual([{ kind: "reply", payload: { mountId: P1, turnId: "u1", n: expect.any(Number), result: expect.objectContaining({ reply: "42", generatedImages: [{ path: "/i.png" }] }) } }]);
     });
 
     it("the time a lost phone gets doesn't end work, nor drop a result nobody has seen; an idle chat goes", async () => {
@@ -273,7 +274,7 @@ describe("one chat, two devices", () => {
       t.running.clear();
       t.phone.msgs.length = 0;
       t.connect();
-      expect(t.phone.msgs).toContainEqual(expect.objectContaining({ type: "push", mountId: P1, payload: expect.objectContaining({ result: "done", n: 1 }) }));
+      expect(t.phone.msgs).toContainEqual(expect.objectContaining({ type: "push", mountId: P1, payload: expect.objectContaining({ result: "done", n: expect.any(Number) }) }));
       expect(t.sessions.holder(P1)).toBe(t.PHONE);
     });
 
@@ -298,6 +299,121 @@ describe("one chat, two devices", () => {
       await expect(t.open(MAC, M2, HOME_TARGET)).rejects.toThrow("already open"); // a window answers for its own
     });
 
+    it("asked again by the mount that has it (the first answer got lost): the same thread, with all it brought, and nothing let go", async () => {
+      const t = setup();
+      const { id } = await t.open(MAC, M1, HOME_TARGET) as { id: string };
+      const card = [{ kind: "note", id: "n1", state: "pending" }];
+      t.save(MAC, M1, id, "one", { upTo: 0, items: card });
+      say(t, M1, "two");
+      const first = t.open(t.PHONE, P1, HOME_TARGET);
+      t.sessions.yield(MAC, M1);
+      const lost = await first;
+      t.live.stopMount.mockClear();
+      expect(await t.sessions.threadTake(t.PHONE, P1, HOME_TARGET)).toEqual(lost);
+      expect(missed(lost)).toEqual(["two"]);
+      expect(t.phone.asks).toEqual([]);
+      expect(t.live.stopMount).not.toHaveBeenCalled();
+    });
+
+    it("a chat gone off the record stays where it is: its device has the only transcript", async () => {
+      for (const drop of [false, true]) {
+        const t = setup();
+        const id = CHAT_OF(t);
+        await t.open(t.PHONE, P1, id);
+        t.sessions.incognito(t.PHONE, P1, true);
+        if (drop) t.drop();
+        const mac = t.open(MAC, M1, id);
+        expect(t.sessions.yield(t.PHONE, P1)).toBe(false);
+        if (!drop) await vi.advanceTimersByTimeAsync(HANDOVER_MS);
+        expect(await mac).toMatchObject(heldAs("phone", "open"));
+        expect(t.sessions.holder(P1)).toBe(t.PHONE);
+      }
+      // Turned off the record while the other device waits.
+      const t = setup();
+      const id = CHAT_OF(t);
+      await t.open(MAC, M1, id);
+      const phone = t.open(t.PHONE, P1, id);
+      t.sessions.incognito(MAC, M1, true);
+      expect(t.sessions.yield(MAC, M1)).toBe(false);
+      expect(await phone).toMatchObject(heldAs("mac", "open"));
+    });
+
+    it("one Bean turn at a time: a second is refused while the first runs on, which Stop still reaches", async () => {
+      const t = setup();
+      await t.open(t.PHONE, P1, HOME_TARGET);
+      const signals: AbortSignal[] = [];
+      t.setTurn((s) => { signals.push(s); return new Promise((r) => { s.addEventListener("abort", () => r({ reply: "", stopped: true } as never)); }); });
+      const ask = (turnId: string) => t.sessions.chat(t.PHONE, P1, { history: [], message: "x", source: "typed", turnId });
+      const first = ask("u1");
+      await expect(ask("u2")).rejects.toThrow("still answering");
+      expect(signals).toHaveLength(1);
+      t.sessions.stop(t.PHONE, P1, "u1");
+      expect(signals[0]!.aborted).toBe(true);
+      void ask("u3"); // a stopped one is over
+      expect(signals).toHaveLength(2);
+      await first;
+      expect(t.sessions.hasBeanTurn(P1)).toBe(true);
+    });
+
+    it("a lost phone's chat no other device can open gets the grace, not longer", async () => {
+      for (const off of [true, false]) {
+        const t = setup();
+        if (off) { await t.open(t.PHONE, P1, CHAT_OF(t)); t.sessions.incognito(t.PHONE, P1, true); } else t.sessions.attach(t.PHONE, P1); // never saved
+        t.running.add(P1);
+        t.drop();
+        vi.advanceTimersByTime(DISCONNECT_GRACE_MS);
+        expect(t.sessions.holder(P1)).toBeUndefined();
+      }
+    });
+
+    it("a mount that has a chat can't take another one: nobody is asked to let go", async () => {
+      const t = setup();
+      const id = CHAT_OF(t);
+      await t.open(MAC, M1, id);
+      await t.open(t.PHONE, P1, HOME_TARGET);
+      await expect(t.sessions.threadTake(t.PHONE, P1, id)).rejects.toThrow("different chat thread");
+      expect(t.macAsks).toEqual([]);
+      expect(t.sessions.holder(M1)).toBe(MAC);
+    });
+
+    it("a restarted core numbers on from the last one: a save made against that one drops nothing new", async () => {
+      const old = setup();
+      await old.open(MAC, M1, HOME_TARGET);
+      say(old, M1, "before");
+      const { n } = old.sessions.keep(M1, "live", { type: "turn", result: "last" }) as { n: number };
+      vi.advanceTimersByTime(1000);
+      const t = setup();
+      const { id } = await t.open(MAC, M1, HOME_TARGET) as { id: string };
+      say(t, M1, "after");
+      t.save(MAC, M1, id, "before, last", { upTo: n });
+      const phone = t.open(t.PHONE, P1, HOME_TARGET);
+      t.sessions.yield(MAC, M1);
+      expect(missed(await phone)).toEqual(["after"]);
+    });
+
+    it("a push the page couldn't place yet is kept, whatever came after it", async () => {
+      const t = setup();
+      const { id } = await t.open(MAC, M1, HOME_TARGET) as { id: string };
+      const [a, b] = ["a", "b"].map((r) => (t.sessions.keep(M1, "live", { type: "turn", result: r }) as { n: number }).n);
+      t.save(MAC, M1, id, "b", { upTo: b!, except: [a!] });
+      const phone = t.open(t.PHONE, P1, HOME_TARGET);
+      t.sessions.yield(MAC, M1);
+      expect(missed(await phone)).toEqual(["a"]);
+    });
+
+    it("the close catch-up may come after the chat was let go, from the device that had it only", async () => {
+      const t = setup();
+      await t.open(MAC, M1, HOME_TARGET);
+      const phone = t.open(t.PHONE, P1, HOME_TARGET);
+      t.sessions.yield(MAC, M1);
+      await phone;
+      const o = { incognito: false, rejected: [], mountId: M1 };
+      t.sessions.rememberOnClose(t.PHONE, [], o);
+      expect(t.memory.rememberOnClose).not.toHaveBeenCalled();
+      t.sessions.rememberOnClose(MAC, [{ role: "user", content: "I live in Camas", source: "typed" }], o);
+      expect(t.memory.rememberOnClose).toHaveBeenCalledTimes(1);
+    });
+
     it("off the record, and for an app that can't hand over, nothing is kept", async () => {
       const t = setup();
       await t.open(MAC, M1, HOME_TARGET);
@@ -319,9 +435,14 @@ describe("one chat, two devices", () => {
     const t = setup();
     await t.open(t.PHONE, P1, HOME_TARGET);
     const taking = t.open(MAC, M1, HOME_TARGET);
-    await vi.advanceTimersByTimeAsync(HANDOVER_MS);
+    await vi.advanceTimersByTimeAsync(HANDOVER_MS - 1);
+    t.phone.asks.length = 0;
+    await vi.advanceTimersByTimeAsync(1);
     expect(await taking).toHaveProperty("home");
     expect(t.sessions.holder(P1)).toBeUndefined();
+    // Should it have been there after all, it's asked once more: its answer finds the chat gone, and the page stops using it.
+    expect(t.phone.asks).toEqual([P1]);
+    expect(() => t.sessions.yield(t.PHONE, P1)).toThrow(/unknown chat session/);
 
     const phone = t.open(t.PHONE, P2, HOME_TARGET);
     await vi.advanceTimersByTimeAsync(HANDOVER_MS);
