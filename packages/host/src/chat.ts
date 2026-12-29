@@ -581,8 +581,9 @@ export interface ChatThreadSaveRequest {
 }
 /** What a chat's device has that its saved transcript drops. */
 export interface ChatResume {
-  /** The last push (`n`) the saved items hold. */
+  /** The last push (`n`) the saved items hold, but for `except`: ones the page couldn't place yet. */
   upTo: number;
+  except?: number[];
   /** Items the save made inert, as they are: a waiting card, a running task, a streaming reply. */
   items: unknown[];
   /** Who the composer talks to, and the chat's open agent sessions. */
@@ -1035,6 +1036,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     holderOf: holder,
     /** The same, for a `chatThreadGet` target. */
     holderOfTarget: (target: unknown): string | undefined => (typeof target === "string" ? holder(target === HOME_TARGET ? HOME_THREAD_ID : target) : undefined),
+    /** False = off the record (sticky): the chat exists only on its device. */
+    savable: (key: string): boolean => !unsavable.has(key),
     /** The thread this chat writes, once pinned. */
     pinnedOf: (key: string): string | undefined => threads.get(key),
     /** Whether this chat (mount key) is Home on the main log (#997). Home-only behavior keys on this. */

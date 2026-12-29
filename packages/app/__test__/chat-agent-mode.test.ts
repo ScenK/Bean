@@ -1760,6 +1760,7 @@ describe("ChatWindow agent mode", () => {
     });
 
     it("a remote shell (#1540): a dropped file's own path means nothing to the core, so the image is staged", async () => {
+      bean.chatThreadGet = vi.fn(async () => ({ missing: true }));
       await mount();
       await send("@claude");
       try {

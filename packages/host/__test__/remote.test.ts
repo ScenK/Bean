@@ -802,6 +802,22 @@ describe("remote attach over the unix socket", () => {
     await b.closed;
   });
 
+  // A phone that slept past the heartbeat: the refusal must read as a lost connection, or its page drops the pushed answer.
+  it("a call whose shell was given up meanwhile closes the connection instead of failing the call", async () => {
+    const { path, attachments, getModel } = await serve();
+    const a = shellOverBridge(path);
+    a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+    const { generation } = await a.next((m) => m.type === "attached");
+    let end!: (v: string) => void;
+    getModel.mockImplementationOnce((() => new Promise<string>((r) => { end = r; })) as never);
+    a.send({ type: "call", id: 1, op: "getModel", args: [] });
+    await vi.waitFor(() => expect(end).toBeDefined());
+    attachments.detach(generation);
+    end("late");
+    expect(await a.next((m) => m.type === "error" || m.type === "result")).toMatchObject({ type: "error" });
+    await a.closed;
+  });
+
   it("ignores frames after a refusal, even in the same chunk", async () => {
     const { path, getModel } = await serve();
     const stdin = new PassThrough();

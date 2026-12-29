@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { KEEP_REASONS } from "@bean/host";
+import { KEEP_REASONS, STILL_ANSWERING } from "@bean/host";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { hasPendingCard, WAIT_MS } from "../src/renderer/components/chat/ChatSession.js";
 import { liveItems, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
@@ -11,6 +11,8 @@ import { heldText } from "../src/renderer/components/chat/held-chat.js";
 
 // One chat on two devices: the window lets an idle chat go, shows it read-only, and takes it back.
 describe("a chat that moves between devices", () => {
+  const LOST = new Error("Lost the connection to me@box");
+  const GONE = new Error("Error invoking remote method: unknown chat session");
   const HOME = "4f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
   const OTHER = "9f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
   const listeners: Record<string, (...args: unknown[]) => void> = {};
@@ -48,7 +50,7 @@ describe("a chat that moves between devices", () => {
   const mount = (): string => bean.chatAttach!.mock.calls.at(-1)![0] as string;
   const ask = async (m = mount()): Promise<void> => { await act(async () => { listeners.onChatHandover!(m); }); await flush(); };
   const reattach = async (): Promise<void> => {
-    await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+    for (const state of ["reconnecting", "attached"]) await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state }); });
     await flush();
   };
   const openWindow = async (row: () => Element | null | undefined): Promise<void> => {
@@ -59,7 +61,7 @@ describe("a chat that moves between devices", () => {
 
   beforeEach(() => {
     bean = {
-      handshake: vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] })),
+      handshake: vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [], ops: ["chatThreadTake"] })),
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -278,6 +280,25 @@ describe("a chat that moves between devices", () => {
     expect(shownChat().textContent).toContain("done Y");
   });
 
+  it.each([["never came to be: its message stays, the agent isn't working", [], undefined], ["is running: this chat has it", [{ sessionId: "s1", cli: "claude", projectPath: "/p", turns: 0, busy: true }], "working"]] as const)(
+    "a start whose answer was lost with the other device: %s", async (_n, sessions, why) => {
+      bean.liveBoundAttach = vi.fn(async () => ({ sessions }));
+      bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), missed: [], resume: { upTo: 0, mode: "claude",
+        items: [{ kind: "user", id: "u1", text: "fix X", source: "live", to: "claude", pending: { claude: "k1" }, at: new Date().toISOString() }],
+        lives: [{ key: "k1", agent: "claude", projectPath: "", turns: 0, busy: true, queued: [], rows: [] }] } });
+      let opened = "";
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        await openWindow(otherRow);
+        await act(async () => { await vi.advanceTimersByTimeAsync(5 * WAIT_MS + 100); });
+        expect(shownChat().textContent).toContain("fix X");
+        opened = mount();
+        await ask();
+      } finally { vi.useRealTimers(); }
+      expect(bean.chatYield).toHaveBeenLastCalledWith(opened, ...(why ? [why] : []));
+      if (!why) expect(JSON.stringify(savedBy(opened).items)).toContain("fix X");
+    });
+
   it("what a lost device never showed is put in as it would have been there, once", async () => {
     const first = await agentChat();
     const save = savedBy(first); // its turn still runs in this save
@@ -361,13 +382,15 @@ describe("a chat that moves between devices", () => {
   it("the chat was taken while this device was away: the unsent message follows it, back on Take back", async () => {
     await openWindow(otherRow);
     await type("written on the train");
-    bean.chatYield!.mockRejectedValueOnce(new Error("Error invoking remote method: unknown chat session"));
+    const first = mount();
+    bean.chatThreadTake!.mockRejectedValueOnce(GONE);
     await reattach();
+    expect(bean.chatThreadTake).toHaveBeenCalledWith(OTHER, first, true);
     expect(bean.chatThreadTake).toHaveBeenLastCalledWith(OTHER, mount(), true);
     expect(usable()).toBe(false);
     await click(away()!.querySelector("button"));
     expect(usable()).toBe(true);
-    expect(composer().value).toBe("written on the train");
+    await vi.waitFor(() => expect(composer().value).toBe("written on the train"));
     expect(bean.chat).not.toHaveBeenCalled(); // never sent by itself
   });
 
@@ -382,6 +405,15 @@ describe("a chat that moves between devices", () => {
     await click(away()!.querySelector("button"));
     expect(root.querySelector(".bean-chat-sidebar-home--active")).not.toBeNull();
     expect(away()).toBeNull();
+    expect(usable()).toBe(true);
+  });
+
+  it("the core gave this mount up while the chat was opening: Try again opens it afresh", async () => {
+    bean.chatThreadTake!.mockRejectedValueOnce(GONE);
+    await openWindow(otherRow);
+    const first = mount();
+    await click(away()!.querySelector("button"));
+    expect(mount()).not.toBe(first);
     expect(usable()).toBe(true);
   });
 
@@ -420,6 +452,251 @@ describe("a chat that moves between devices", () => {
     await openWindow(otherRow);
     expect(shownChat().textContent).toContain("from chatThreadGet");
     expect(usable()).toBe(true);
+  });
+
+  /** The next ask finds the chat here: the core has it as this window last saved it. */
+  const stillHere = (): void => { bean.chatThreadTake!.mockImplementationOnce(async () => ({ ...thread(OTHER, "restored reply"), resume: { upTo: 0, items: [], mode: "bean", lives: [] }, missed: [] })); };
+  const cardButtons = (): HTMLButtonElement[] => [...shownChat().querySelectorAll<HTMLButtonElement>(".bean-card button")];
+
+  it.each([
+    ["the next save says so", async () => { bean.chatThreadSave!.mockRejectedValue(GONE); await send("one more thing"); }],
+    ["its answer to the ask says so", async () => { await type("half a thou"); bean.chatYield!.mockRejectedValueOnce(GONE); await ask(); }],
+    ["its last answer says so", async () => { bean.chatYield!.mockRejectedValueOnce(GONE); await ask(); }],
+  ])("the chat was taken while this device slept, on the same connection: %s, and it isn't usable here", async (_n, act2) => {
+    await openWindow(otherRow);
+    await act2();
+    expect(bean.chatThreadTake).toHaveBeenLastCalledWith(OTHER, mount(), true);
+    expect(away()).not.toBeNull();
+    expect(usable()).toBe(false);
+    expect(bean.chatThreadTake!.mock.calls.filter((c) => c[2] === true)).toHaveLength(1);
+  });
+
+  it("after a core restart this chat's thread is its again; opened elsewhere meanwhile, it isn't", async () => {
+    await openWindow(otherRow);
+    const first = mount();
+    bean.chatThreadSave!.mockRejectedValueOnce(LOST);
+    await send("one more thing");
+    const saves = bean.chatThreadSave!.mock.calls.length;
+    stillHere();
+    await reattach();
+    expect(bean.chatThreadTake).toHaveBeenLastCalledWith(OTHER, first, true);
+    expect(usable()).toBe(true);
+    expect(bean.chatThreadSave!.mock.calls.length).toBe(saves + 1); // what the lost connection kept from it
+    expect(JSON.stringify(bean.chatThreadSave!.mock.calls.at(-1)![0])).toContain("one more thing");
+    await reattach();
+    expect(bean.chatThreadTake).toHaveBeenLastCalledWith(OTHER, mount(), true);
+    expect(usable()).toBe(false);
+  });
+
+  it("back after a core restart, with the chat further along on disk: this copy is old, never saved over it", async () => {
+    await openWindow(otherRow);
+    await send("one more thing");
+    await type("half a thou");
+    const first = mount();
+    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, "restored reply"), items: [{ kind: "reply", id: "item-9", text: "newer" }] });
+    await reattach();
+    await flush();
+    expect(mount()).not.toBe(first);
+    const saves = bean.chatThreadSave!.mock.calls;
+    expect(saves.filter((c) => c[1] === first)).toHaveLength(saves.length);
+    expect(saves.length).toBeLessThanOrEqual(3);
+    await click(away()!.querySelector("button"));
+    expect(composer().value).toBe("half a thou");
+  });
+
+  it("after a core restart what ran in it is over: the chat isn't kept here for an agent that's gone", async () => {
+    const first = await agentChat();
+    await ask();
+    expect(bean.chatYield).toHaveBeenLastCalledWith(first, "working");
+    bean.chatThreadTake!.mockImplementationOnce(async () => ({ ...thread(OTHER, ""), items: savedBy(first).items }));
+    await reattach();
+    expect(mount()).toBe(first);
+    expect(shownChat().textContent).toContain("fix X");
+    await ask();
+    expect(bean.chatYield).toHaveBeenLastCalledWith(first);
+  });
+
+  it("nothing is saved between the connection's return and the core's word that the chat is still here", async () => {
+    await openWindow(otherRow);
+    await send("one more thing");
+    let answer!: (v: unknown) => void;
+    bean.chatThreadTake!.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    await reattach();
+    const saves = bean.chatThreadSave!.mock.calls.length;
+    await act(async () => { listeners.onChatReply!({ mountId: mount(), turnId: "u-elsewhere", n: 6, result: { reply: "later", model: "m" } }); });
+    await flush();
+    expect(bean.chatThreadSave).toHaveBeenCalledTimes(saves);
+    await act(async () => { answer({ ...thread(OTHER, ""), missed: [] }); });
+    await flush();
+    expect(JSON.stringify(savedBy(mount()).items)).toContain("later");
+  });
+
+  it("a message sent before the core's word goes once the chat is still here, and stays in the composer when it isn't", async () => {
+    await openWindow(otherRow);
+    let answer!: (v: unknown) => void;
+    const hold = (): void => { bean.chatThreadTake!.mockImplementationOnce(() => new Promise((r) => { answer = r; })); };
+    hold();
+    await reattach();
+    await send("still mine?");
+    expect(bean.chat).not.toHaveBeenCalled();
+    await act(async () => { answer({ ...thread(OTHER, ""), missed: [] }); });
+    await flush();
+    expect(bean.chat).toHaveBeenCalledTimes(1);
+
+    hold();
+    await reattach();
+    await send("and now?");
+    await act(async () => { answer(held(OTHER)); });
+    await flush();
+    await flush(); // the composer's refill
+    await click(away()!.querySelector("button"));
+    await vi.waitFor(() => expect(composer().value).toBe("and now?"));
+    expect(bean.chat).toHaveBeenCalledTimes(1);
+  });
+
+  it("the core restarted while this device was away and has only what's on disk: what went along with a save is a draft again", async () => {
+    await openWindow(otherRow);
+    bean.liveStart = vi.fn(() => new Promise(() => {}));
+    await send("@claude look into it"); // its agent never confirms it: only in the save's `resume`
+    expect(JSON.stringify(savedBy(mount()).resume!.items)).toContain("look into it");
+    bean.chatThreadTake!.mockResolvedValueOnce(held(OTHER));
+    await reattach();
+    await click(away()!.querySelector("button"));
+    await vi.waitFor(() => expect(composer().value).toBe("look into it"));
+  });
+
+  it("a message that waited for the chat to open doesn't take the draft that came with it", async () => {
+    await openWindow(otherRow);
+    await type("written on the train");
+    bean.chatThreadTake!.mockRejectedValueOnce(GONE);
+    await reattach();
+    let answer!: (v: unknown) => void;
+    bean.chatThreadTake!.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    await click(away()!.querySelector("button"));
+    await send("quick one");
+    await act(async () => { answer(thread(OTHER, "")); });
+    await vi.waitFor(() => expect(bean.chat).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(composer().value).toBe("written on the train"));
+  });
+
+  it("a drop and the reattach landing together (a phone that wakes) still ask the core for the chat", async () => {
+    await openWindow(otherRow);
+    bean.chatThreadTake!.mockResolvedValue({ ...thread(OTHER, ""), missed: [] });
+    await reattach();
+    bean.chatThreadTake!.mockClear();
+    await act(async () => { for (const state of ["reconnecting", "attached"]) listeners.onCoreStatus!({ kind: "remote", host: "me@box", state }); });
+    await flush();
+    expect(bean.chatThreadTake).toHaveBeenCalledWith(OTHER, expect.any(String), true);
+  });
+
+  it.each([["never saved, goes along unsent", LOST, "are you there?"], ["saved, stays in the transcript only", undefined, ""]] as const)(
+    "a message Bean couldn't be reached with: %s", async (_n, saving, draft) => {
+      await openWindow(otherRow);
+      if (saving) bean.chatThreadSave!.mockRejectedValue(saving);
+      bean.chat!.mockRejectedValueOnce(LOST);
+      await send("are you there?");
+      bean.chatThreadTake!.mockRejectedValueOnce(GONE);
+      await reattach();
+      await click(away()!.querySelector("button"));
+      expect(composer().value).toBe(draft);
+    });
+
+  it("the core's answer got lost but the chat is still here: its card can be answered, and what goes along next is as it is then", async () => {
+    await openWindow(otherRow);
+    await propose(NOTE);
+    const before = cardButtons().length;
+    bean.chatYield!.mockRejectedValueOnce(LOST);
+    await ask();
+    expect(cardButtons()).toHaveLength(0);
+    stillHere();
+    await reattach();
+    expect(cardButtons()).toHaveLength(before);
+    await click(cardButtons().find((b) => /Dismiss|Cancel|Not now/.test(b.textContent!)));
+    await send("go on");
+    expect(savedBy(mount()).resume.items).toEqual([]);
+  });
+
+  it("the close catch-up is sent only once the chat is really gone", async () => {
+    await openWindow(otherRow);
+    await send("I live in Camas");
+    const first = mount();
+    bean.chatYield!.mockResolvedValueOnce(false);
+    await ask();
+    expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    await ask();
+    expect(bean.rememberOnClose).toHaveBeenCalledTimes(1);
+    expect(bean.rememberOnClose!.mock.calls[0]![1]).toMatchObject({ mountId: first });
+  });
+
+  it("a message its agent hasn't taken yet is saved at once, and shows where the chat opens next", async () => {
+    let started!: (v: unknown) => void;
+    bean.liveStart = vi.fn(() => new Promise((r) => { started = r; }));
+    await openWindow(otherRow);
+    await send("@claude fix X");
+    const save = savedBy(mount());
+    expect(JSON.stringify(save.items)).not.toContain("fix X"); // a refusal takes it out again
+    expect(save.resume.items).toContainEqual(expect.objectContaining({ kind: "user", text: "fix X" }));
+    const moved = restoreItems(save.items, save.resume.items);
+    expect(moved.map((it) => (it as { text?: string }).text)).toEqual(["restored reply", "fix X"]);
+    expect(new Set(moved.map((it) => it.id)).size).toBe(moved.length);
+    await act(async () => { started({ error: "too many sessions" }); });
+    await flush();
+    expect(savedBy(mount()).resume.items).toEqual([]);
+  });
+
+  it("Bean still answers the message before: said so, and that answer shows when it comes", async () => {
+    await openWindow(otherRow);
+    bean.chat!.mockRejectedValueOnce(LOST);
+    await send("think hard");
+    const { turnId } = bean.chat!.mock.calls.at(-1)![0] as { turnId: string };
+    bean.chat!.mockRejectedValueOnce(new Error(`Error invoking remote method 'bean:chat': Error: ${STILL_ANSWERING}`));
+    await send("and?");
+    expect(shownChat().textContent).toContain(STILL_ANSWERING);
+    expect(shownChat().textContent!.split("Failed to reach")).toHaveLength(2); // the first one's
+    await act(async () => { listeners.onChatReply!({ mountId: mount(), turnId, n: 1, result: { reply: "forty-two", model: "m" } }); });
+    await flush();
+    expect(shownChat().textContent).toContain("forty-two");
+    expect(shownChat().textContent).not.toContain("Failed to reach");
+  });
+
+  it("a card's images go along within the budget of one message, never past it", () => {
+    const note = (id: string, mb: number) => ({ kind: "note", id, state: "pending", note: { title: id, body: "b" }, images: ["x".repeat(mb * 1024 * 1024)] }) as unknown as ChatItem;
+    const items = liveItems([note("a", 3), note("b", 6), note("c", 4)], true) as Array<{ images?: string[] }>;
+    expect(items.map((it) => it.images !== undefined)).toEqual([true, false, true]);
+  });
+
+  it("a result whose card isn't there yet counts as not shown, whatever came after it", async () => {
+    await openWindow(otherRow);
+    await act(async () => {
+      listeners.onDelegateEvent!({ mountId: mount(), taskId: "t9", type: "done", result: "audit ok", n: 5 });
+      listeners.onChatReply!({ mountId: mount(), turnId: "u-elsewhere", n: 6, result: { reply: "later", model: "m" } });
+    });
+    await flush();
+    await send("go on");
+    expect(savedBy(mount()).resume).toMatchObject({ upTo: 6, except: [5] });
+  });
+
+  it("what comes while the chat still opens is shown after what the other device missed, once", async () => {
+    const first = await agentChat();
+    const save = savedBy(first);
+    const event = (seq: number, e: object) => ({ sessionId: "s1", agent: "claude", mountId: first, seq, ...e });
+    let notes!: (v: unknown) => void;
+    bean.listNotes = vi.fn(() => new Promise((r) => { notes = r; }));
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s1", cli: "claude", projectPath: "/p", turns: 2, busy: false }] }));
+    bean.chatThreadTake!.mockResolvedValue({ ...thread(OTHER, ""), noteSlug: "trip", items: save.items, resume: save.resume, missed: [
+      { kind: "live", payload: event(1, { type: "consumed", count: 1, n: 1 }) }, { kind: "live", payload: event(2, { type: "turn", result: "done X", n: 2 }) },
+    ] });
+    render(null, root);
+    await openWindow(otherRow);
+    await act(async () => { live(mount(), 2, { type: "turn", result: "done X", n: 2 }); live(mount(), 3, { type: "turn", result: "done Y", n: 3 }); });
+    await act(async () => { notes([]); });
+    await flush();
+    const text = shownChat().textContent!;
+    expect(text.split("done X")).toHaveLength(2);
+    expect(text.split("done Y")).toHaveLength(2);
+    expect(text.indexOf("done X")).toBeLessThan(text.indexOf("done Y"));
+    await send("hello");
+    expect(savedBy(mount()).resume.upTo).toBe(3);
   });
 
   it("says where the chat is, and why it stays, without a device name", () => {

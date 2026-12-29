@@ -12,7 +12,7 @@ import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { SyncedChatListing } from "@bean/host";
 import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
-import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
+import { coreStatusNow, onCoreStatusChange, otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
@@ -103,12 +103,23 @@ export function ChatWindow() {
   // A remote core (re)attached (#1000): a restarted core lost Home's pin and a `main` ping acked before
   // the drop may never replay, so Home re-opens on the core and pulls. A window opened while connecting
   // (#1095) had its mount-time pulls refused, so the sidebar lists and each chat's pulls run again.
-  const attached = coreStatus.kind === "remote" && coreStatus.state === "attached";
+  // Counted as each lands: a phone that wakes gets its drop and the reattach before one render.
+  const [attaches, setAttaches] = useState(0);
   useEffect(() => {
-    if (!attached) return;
+    let was = false;
+    const land = (s: CoreStatus): void => {
+      const now = s.kind === "remote" && s.state === "attached";
+      if (now && !was) setAttaches((n) => n + 1);
+      was = now;
+    };
+    land(coreStatusNow());
+    return onCoreStatusChange(land);
+  }, []);
+  useEffect(() => {
+    if (!attaches) return;
     pullLists();
     for (const s of sessions.values()) s.reattached();
-  }, [attached]);
+  }, [attaches]);
   const [droppedUrl, setDroppedUrl] = useState<ChatDrop | undefined>(undefined);
   // A per-turn memory receipt is tagged with the mount that asked. One for a chat switched away
   // mid-capture follows its thread: shown at once if that thread is back on screen, otherwise held
