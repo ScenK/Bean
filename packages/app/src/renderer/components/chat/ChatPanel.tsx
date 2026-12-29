@@ -20,7 +20,7 @@ import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
 import { isTextDocument, readTextDocument } from "@bean/core/text-document";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, DOC_NO_PATH, baseName, docFileGuard, formatSize, hasFolder, isDocument, hasPending, userTargets, imageFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
-import { quoteOf, seedQuote } from "./quote.js";
+import { quoteOf, seedQuote, selectedIn } from "./quote.js";
 import {
   HANDOFF_ITEMS, LIVE_AGENTS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
 } from "./agent-mode.js";
@@ -1095,7 +1095,8 @@ export function ChatPanel({
       <>
         {q ? (
           <button type="button" class="bean-reaction bean-reaction--icon bean-reaction--reply" aria-label="Reply to this message" title="Reply"
-            onClick={() => { setQuote(q); inputRef.current?.focus(); }}>
+            onMouseDown={(e) => e.preventDefault()} // keeps the selection the click reads
+            onClick={(e) => { setQuote(quoteOf(it, selectedIn(e.currentTarget.closest(".bean-bubble"))) ?? q); inputRef.current?.focus(); }}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
           </button>
         ) : null}
@@ -1281,7 +1282,7 @@ export function ChatPanel({
                     ))}
                   </span>
                 ) : userTargets(it).some(isLiveAgent) ? <span class="bean-bubble-to"><span aria-hidden="true">→ </span><span class="bean-sr-only">to </span>{userTargets(it).map((a) => AGENT_NAMES[a]).join(", ")}</span> : null}
-                {it.display ?? it.text}
+                <span class="bean-bubble-text">{it.display ?? it.text}</span>
                 {!multi && (hasPending(it) || it.beanQueued) ? <span class="bean-sr-only"> (not read yet)</span> : null}
                 {reactions(it)}
                 {it.pdf ? <span class="bean-chat-file">📄 {it.pdf.name} · {formatSize(it.pdf.size)}</span> : null}
@@ -1463,7 +1464,7 @@ export function ChatPanel({
                 <div key={it.id} class="bean-dm">
                   <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
                     {it.quote ? quotedInBubble(it.quote) : null}
-                    {it.name ? <strong>{it.name}: </strong> : <span class="bean-sr-only">You ({via}): </span>}{it.text}
+                    {it.name ? <strong>{it.name}: </strong> : <span class="bean-sr-only">You ({via}): </span>}<span class="bean-bubble-text">{it.text}</span>
                     {sentAt(it.at)}
                     {reactions(it)}
                   </div>

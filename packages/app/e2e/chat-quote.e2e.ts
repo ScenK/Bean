@@ -25,6 +25,8 @@ test("chat quote: replying to an earlier message", async () => {
   const stub = await startStubOpenAI();
   stub.queue({ content: "Option A is cheaper.\nOption B is faster." });
   stub.queue({ content: "Then go with B." });
+  stub.queue({ content: `Padding ${"x ".repeat(1200)}\n\n\`\`\`\nretry()\n\`\`\`\n\n7\\. Move the retry into the scheduler.` });
+  stub.queue({ content: "Because it leaks." });
   const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
   try {
     const chat = await openChat(app);
@@ -80,6 +82,46 @@ test("chat quote: replying to an earlier message", async () => {
 
     await sent.locator(".bean-quote").click();
     await expect(reply).toHaveClass(/bean-quote-flash/);
+
+    // #1865: Reply quotes just the selected text — a triple-click on the last paragraph runs its range past the time.
+    const text = strip.locator(".bean-quote-text");
+    const long = shown.locator(".bean-bubble--bean").filter({ hasText: "Move the retry" });
+    await composer.fill("review it");
+    await composer.press("Enter");
+    await long.getByText("Move the retry").click({ clickCount: 3 });
+    await long.locator(".bean-reaction--reply").click();
+    await expect(text).toHaveText("7. Move the retry into the scheduler.");
+    await expect(composer).toBeFocused();
+    await composer.fill("why this one?");
+    await composer.press("Enter");
+    await expect(shown.locator(".bean-bubble--bean").filter({ hasText: "Because it leaks." })).toBeVisible();
+    const partial = JSON.stringify(stub.requests[3]);
+    expect(partial).toContain("information only");
+    expect(partial).toContain("> 7. Move the retry into the scheduler.");
+    expect(partial).not.toContain("> Padding");
+
+    // The keyboard reads the selection too, and a code block's "Copied" stays out of it.
+    await long.locator(".bean-code").hover();
+    await long.locator(".bean-code-copy").click();
+    await expect(long.locator(".bean-code-copy")).toHaveText("Copied");
+    await long.locator(".bean-md").evaluate((el) => {
+      window.getSelection()!.setBaseAndExtent(el.querySelector("pre")!, 0, el.lastElementChild!, 1);
+    });
+    await long.locator(".bean-reaction--reply").press("Enter");
+    await expect(text).toHaveText(/^retry\(\)\s+7\. Move the retry into the scheduler\.$/);
+    await composer.press("Escape");
+
+    // Dragged across two messages: the whole message.
+    const from = (await short.locator(".bean-md").boundingBox())!;
+    const to = (await sent.locator(".bean-bubble-text").boundingBox())!;
+    await chat.mouse.move(to.x + 20, to.y + to.height / 2);
+    await chat.mouse.down();
+    await chat.mouse.move(from.x + 40, from.y + from.height / 2, { steps: 5 });
+    await chat.mouse.up();
+    expect(await chat.evaluate(() => window.getSelection()!.toString())).toContain("Then");
+    await short.hover();
+    await short.locator(".bean-reaction--reply").click();
+    await expect(text).toHaveText("Then go with B.");
   } finally {
     await app.close();
     await stub.close();
