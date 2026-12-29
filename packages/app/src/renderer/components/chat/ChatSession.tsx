@@ -898,10 +898,6 @@ export function ChatSession({
   // shared reads it — Bean's history, the Home log, handoffs, deltas, the Discord carry, the saved
   // thread — and a refusal takes the row out and puts the draft back (handBack).
   const unacceptedRef = useRef(new Map<string, { text?: string; quote?: ChatQuote; delivered?: true }>());
-  /** An agent has the user's message: only now did the user speak ("Let them talk" starts a new round). */
-  const acceptRow = (rowId: string): void => {
-    if (unacceptedRef.current.delete(rowId)) talkRef.current = newRound(talkRef.current);
-  };
   // Multi-`@` rows (#1512), by row id: one delivery per agent (fan-out.ts). Session-scoped — a reload
   // restores the row as saved, with only the agents that accepted it. `typed` = the draft it came from.
   // `project` = where it was sent (chat terms): a Retry goes there or not at all.
@@ -1805,13 +1801,16 @@ export function ChatSession({
   // reply already opened it (and its turn may have ended since), so a late reply mustn't reopen one.
   // The send carries what the agent missed (#1452): the host frames it ahead of the text when the turn
   // dispatches. Its ids are in flight until a turn completes; a refused send takes them back.
-  // `relayed` = a reply passed on by "Let them talk": no user row, so its catch-up row says who speaks to whom.
-  const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string, relayed?: string): Promise<void> => {
+  // `relayed` = whose reply "Let them talk" passes on: no user row, so the catch-up row says who speaks to whom.
+  const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string, relayed?: LiveCli): Promise<void> => {
     const l0 = livesRef.current[agent];
     const session = l0 && cliSession(l0);
     const cursor = cursorOf(itemsRef.current, agent, session);
     // The row being sent never rides in its own catch-up (a Retried fan-out row no longer names this agent).
     const d = agentDelta(itemsRef.current, agent, cursor, new Set([...inFlight(agent), ...unconfirmed(), rowId]));
+    // The reply passed on goes last: the size caps keep the newest item, and later bubbles may sit below it.
+    const at = relayed ? d.items.findLastIndex((h) => h.role === "reply" && h.agent === relayed) : -1;
+    if (at >= 0) d.items.push(...d.items.splice(at, 1));
     // A fan-out leg (#1512): this try's answer only counts while it is still the leg's attempt.
     const attempt = fansRef.current.get(rowId)?.legs.get(agent)?.attempt;
     // No cursor of its own though it has one somewhere (a reopened session, or turns completed here and
@@ -1836,7 +1835,6 @@ export function ChatSession({
       // Refused: the message never reached it — out of the transcript, back to the composer.
       handBackRows([rowId]);
       clearPending((it, a) => it.id === rowId && a === agent);
-      if (relayed) talkRef.current.paused = true;
       addStatus(res.error, "error");
       return;
     }
@@ -1846,7 +1844,7 @@ export function ChatSession({
       settleFan(rowId, agent, attempt, !now?.continuing || now.receipt ? "accepted" : "delivered");
       // Another attempt's answer (a Retry replaced it): nothing of it reaches the transcript.
       if (fansRef.current.get(rowId)?.legs.get(agent)?.attempt !== attempt || now?.sessionId !== sessionId) return;
-    } else if (!now?.continuing || now.receipt) acceptRow(rowId);
+    } else if (!now?.continuing || now.receipt) unacceptedRef.current.delete(rowId);
     else {
       const entry = unacceptedRef.current.get(rowId);
       if (entry) entry.delivered = true;
@@ -1855,7 +1853,7 @@ export function ChatSession({
     const framed = res.caughtUp > 0 ? buildDelta(d.items, text) : undefined;
     const caught: ChatItem | undefined = framed && {
       kind: "status", id: newId(), tone: "info",
-      text: relayed ?? (recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
+      text: relayed ? `${AGENT_NAMES[relayed]} → ${name}` : (recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
         : `Caught up on ${res.caughtUp} message${res.caughtUp === 1 ? "" : "s"} → ${name}${res.truncated ? " (trimmed to fit)" : ""}`),
       details: "lines" in framed ? framed.lines : [],
     };
@@ -1899,6 +1897,7 @@ export function ChatSession({
     l.rows.push(userId);
     const attempt = fanRow ? attachLeg(fanRow, agent, l, l.key) : undefined;
     if (!fanRow) {
+      talkRef.current = newRound(talkRef.current);
       unacceptedRef.current.set(userId, refill !== undefined ? { text: refill, ...(quote ? { quote } : {}) } : {});
       setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: { [agent]: l.key }, to: agent, at: new Date().toISOString() }]);
     }
@@ -1919,7 +1918,7 @@ export function ChatSession({
       }
       return;
     }
-    acceptRow(userId);
+    unacceptedRef.current.delete(userId);
     if (fanRow && attempt) settleFan(fanRow, agent, attempt, "accepted");
     knownSessionsRef.current.add(res.sessionId);
     // Admitted: only now is this the chat's destination (a refused start leaves it as it was).
@@ -2006,6 +2005,7 @@ export function ChatSession({
       return [{ id, ...draft }];
     });
     if (!back.length) return;
+    talkRef.current.paused = true; // the message that started the round never got there
     const gone = new Set(back.map((b) => b.id));
     itemsRef.current = itemsRef.current.filter((it) => !gone.has(it.id));
     setItems((prev) => prev.filter((it) => !gone.has(it.id)));
@@ -2061,7 +2061,6 @@ export function ChatSession({
     if (phase === "delivered") return;
     flushRef.current = true; // the save holds the row's final addressing
     if (phase === "accepted") {
-      talkRef.current = newRound(talkRef.current);
       // A Retry's agent rejoins the row's recipients once it has it.
       const l = livesRef.current[agent];
       const stamp = l?.receipt ? { session: l.receipt.sessionId, project: l.projectPath } : undefined;
@@ -2182,6 +2181,7 @@ export function ChatSession({
     };
     itemsRef.current = [...itemsRef.current, row];
     setItems((prev) => [...prev, row]);
+    talkRef.current = newRound(talkRef.current);
     for (const a of agents) launchLeg(rowId, a);
     if (!bean) return SENT;
     const beanImages = images?.length && !skill ? images : undefined;
@@ -2281,6 +2281,7 @@ export function ChatSession({
     l.rows.push(rowId);
     if (fanRow) attachLeg(fanRow, agent, l);
     else {
+      talkRef.current = newRound(talkRef.current);
       unacceptedRef.current.set(rowId, { text: typed, ...(quote ? { quote } : {}) });
       const live = l.receipt ? { live: { session: l.receipt.sessionId, project: l.projectPath } } : {};
       setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: { [agent]: l.key }, to: agent, ...live, at: new Date().toISOString() }]);
@@ -2676,7 +2677,7 @@ export function ChatSession({
       const stamp = { session: e.receipt.sessionId, project: cur.projectPath };
       const rows = new Set(cur.rows);
       // A reopen is confirmed: accept only sends whose own liveSend already succeeded; unresolved follow-ups wait on theirs.
-      for (const id of cur.rows) if (unacceptedRef.current.get(id)?.delivered) acceptRow(id);
+      for (const id of cur.rows) if (unacceptedRef.current.get(id)?.delivered) unacceptedRef.current.delete(id);
       setItems((prev) => prev.map((it) => (it.kind !== "user" || !rows.has(it.id) ? it : stampLive(it, agent, stamp))));
       // A reopen's fan-out legs: acked already = accepted now (an ack after this accepts on its own).
       for (const id of new Set(cur.rows)) {
@@ -3478,7 +3479,8 @@ export function ChatSession({
     else if (stopTarget?.kind === "bean") stopBeanTurn();
   };
   // "Let them talk": once every agent is quiet, the newest reply goes to the next one (relay.ts).
-  const talkers = relayAgents(items, openNow.map((l) => l.agent));
+  const talkersOf = (open: LiveState[]): LiveCli[] => relayAgents(items, open.map((l) => ({ agent: l.agent, messaged: l.rows.length > 0, session: cliSession(l) })));
+  const talkers = talkersOf(openNow);
   const toggleRelay = (): void => {
     talkRef.current = { ...newRound(talkRef.current), due: true };
     setRelay(!relay);
@@ -3490,8 +3492,9 @@ export function ChatSession({
     if (readOnly() || evictingRef.current || activePlan(items)) { talkRef.current.due = false; return; }
     if (relayWaits(items) || openLives().some((l) => l.busy || l.stopping || !l.sessionId)) return;
     talkRef.current.due = false;
-    const next = relayNext(talkRef.current, talkers);
-    const names = talkers.map((a) => AGENT_NAMES[a]).join(" and ");
+    const agents = talkersOf(openLives()); // as open now: one may have ended since this render
+    const next = relayNext(talkRef.current, agents);
+    const names = agents.map((a) => AGENT_NAMES[a]).join(" and ");
     if (!next) return;
     if (next === "done") { addStatus(`${names} are done — over to you.`, "info"); return; }
     if (talkRef.current.passed >= RELAY_MAX) {
@@ -3500,7 +3503,7 @@ export function ChatSession({
       return;
     }
     talkRef.current.passed++;
-    void deliver(livesRef.current[next.to]!.sessionId!, next.to, relayAsk(next.from), newId(), `${AGENT_NAMES[next.from]} → ${AGENT_NAMES[next.to]}`);
+    void deliver(livesRef.current[next.to]!.sessionId!, next.to, relayAsk(next.from), newId(), next.from);
   }, [relay, items, lives]);
   // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
   const endAgent = (agent: LiveCli): void => {

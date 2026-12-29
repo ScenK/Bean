@@ -7,13 +7,14 @@ import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { newRound, newTalk, RELAY_MAX, relayAgents, relayNext, turnEnded, type Talk } from "../src/renderer/components/chat/relay.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
-const u = (text: string, to?: LiveCli): ChatItem => ({ kind: "user", id: text, text, ...(to ? { to } : {}) });
 /** A round where replies were passed on already, unless `passed` says otherwise. */
 const talk = (said: Array<[LiveCli, string]>, from: Talk = { ...newTalk(), passed: 1 }): Talk => said.reduce((t, [a, text]) => turnEnded(t, a, text), from);
 
 describe("relayNext", () => {
-  it("only agents the user messaged here take part", () => {
-    expect(relayAgents([u("q", "claude"), u("to bean")], ["claude", "codex"])).toEqual(["claude"]);
+  it("only sessions the user messaged take part, not another one of the same CLI", () => {
+    const items: ChatItem[] = [{ kind: "user", id: "1", text: "q", to: "codex", live: { session: "old", project: "" } }];
+    expect(relayAgents(items, [{ agent: "claude", messaged: true }, { agent: "codex", messaged: false, session: "new" }])).toEqual(["claude"]);
+    expect(relayAgents(items, [{ agent: "claude", messaged: true }, { agent: "codex", messaged: false, session: "old" }])).toEqual(["claude", "codex"]);
   });
   it("hands the newest reply to the agent quiet the longest", () => {
     expect(relayNext(talk([["codex", "a"], ["claude", "b"], ["agy", "c"]]), ["claude", "codex", "agy"])).toEqual({ from: "agy", to: "codex" });
@@ -171,6 +172,28 @@ describe("Let them talk (chat window)", () => {
     expect(sends()[2]).toMatchObject({ to: "s-codex", delta: ["long"] });
   });
 
+  it("the passed-on reply rides last, so the caps never drop it", async () => {
+    await send("@claude long one");
+    await send("@bean meanwhile"); // sits below claude's bubble
+    await flip();
+    await reply("claude", "long");
+    expect(sends().at(-1)!.delta.at(-1)).toBe("long");
+    expect(sends().at(-1)!.delta).toContain("meanwhile");
+  });
+
+  it("a send whose answer comes after Stop doesn't undo the Stop", async () => {
+    await flip(); // claude is answering
+    let ack!: (r: unknown) => void;
+    bean.liveSend!.mockImplementationOnce(() => new Promise((res) => { ack = res; }));
+    await send("@codex and?");
+    await act(async () => { ([...chat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes("Claude"))!.querySelector("button") as HTMLElement).click(); });
+    await reply("claude", "half", { interrupted: true });
+    await act(async () => { ack({ caughtUp: 0, truncated: false }); });
+    await flush();
+    await reply("codex", "mine");
+    expect(sends()).toHaveLength(2);
+  });
+
   it("a passed-on reply's pickup leaves a user message sent right after it unread", async () => {
     await flip();
     await send("@claude wait");
@@ -193,7 +216,7 @@ describe("Let them talk (chat window)", () => {
     expect(sends().map((x) => x.to)).toEqual(["s-claude", "s-codex", "s-claude"]);
   });
 
-  it("only a message an agent got starts a new round: a bare @agent or a refused send doesn't", async () => {
+  it("only a message that goes out starts a new round: a bare @agent doesn't", async () => {
     await flip();
     for (let i = 0; i < RELAY_MAX - 1; i++) await reply(i % 2 ? "codex" : "claude", `point ${i}`);
     await send("@claude");

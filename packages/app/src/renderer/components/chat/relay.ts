@@ -1,6 +1,6 @@
 import type { LiveCli } from "@bean/core";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import { hasPending, userTargets, type ChatItem } from "../../shared/chat-types.js";
+import { hasPending, userLiveFor, type ChatItem } from "../../shared/chat-types.js";
 
 // "Let them talk": a finished agent's reply goes to the next agent without the user passing it on.
 // Pure; ChatSession owns the switch and the sends. See .memory/project-live-sessions.md.
@@ -25,9 +25,10 @@ export const turnEnded = (t: Talk, agent: LiveCli, text: string): Talk =>
 /** The user spoke or flipped the switch: a new round, where earlier marks no longer count. */
 export const newRound = (t: Talk): Talk => ({ ...t, said: t.said.map((s) => ({ ...s, done: false })), passed: 0, paused: false });
 
-/** Who may talk: the open sessions whose agent the user has messaged in this chat. */
-export const relayAgents = (items: readonly ChatItem[], open: readonly LiveCli[]): LiveCli[] =>
-  open.filter((a) => items.some((it) => it.kind === "user" && userTargets(it).includes(a)));
+/** Who may talk: the open sessions the user has messaged, since they opened here or (reopened) in a row
+ * stamped with that session — never another session of the same CLI, such as one a plan opened. */
+export const relayAgents = (items: readonly ChatItem[], open: readonly { agent: LiveCli; messaged: boolean; session?: string }[]): LiveCli[] =>
+  open.filter((l) => l.messaged || (l.session !== undefined && items.some((it) => it.kind === "user" && userLiveFor(it, l.agent)?.session === l.session))).map((l) => l.agent);
 
 /** An agent is still writing, or a message still waits for one: the turn isn't free yet. */
 export const relayWaits = (items: readonly ChatItem[]): boolean =>
