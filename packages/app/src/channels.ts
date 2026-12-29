@@ -7,6 +7,9 @@ export type Theme = "hearth" | "graphite";
 export interface ChatShortcutState { choice: string | null; registered: boolean }
 /** `refused`: the new combination couldn't be registered, so the saved one stays. */
 export type ChatShortcutResult = ChatShortcutState & { refused?: true };
+/** "Allow my phone to connect": `problem` = it's on but the socket couldn't open; `options` = the
+ * authorized_keys options that go before the phone's key. */
+export interface PhoneAttachState { on: boolean; problem?: string; options: string }
 export type ComponentKind = "chat" | "skills" | "persona" | "projects" | "notes" | "settings" | "about" | "routines" | "dashboard" | "cores";
 /** Windows that need no core: with none attached, every other kind opens the Add a core panel instead. */
 export const SHELL_ONLY_KINDS: readonly ComponentKind[] = ["about", "cores"];
@@ -161,6 +164,8 @@ export const IPC = {
   getChatShortcut: "bean:get-chat-shortcut",
   setChatShortcut: "bean:set-chat-shortcut",
   recordChatShortcut: "bean:record-chat-shortcut",
+  getPhoneAttach: "bean:get-phone-attach",
+  setPhoneAttach: "bean:set-phone-attach",
   chatFocusComposer: "bean:chat-focus-composer",
   openComponent: "bean:open-component",
   componentDroppedUrl: "bean:component-dropped-url",

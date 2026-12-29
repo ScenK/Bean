@@ -39,8 +39,8 @@ Key contracts:
   chat with a running delegate mounted, hidden (#517); every event carries the starting chat's
   `mountId` (stamped by `delegate-tasks` from the task, set by the host's `chat-sessions.ts`) and the shell routes it there,
   so the loopback runs in that chat at once. Closing the window with tasks in any chat shows one
-  Keep working / Stop & close card counting them; main calls `cancelAll()` on chat-window `closed`
-  as the hard backstop, and a chat's release `cancelMount`s its own. The renderer only buffers a
+  Keep working / Stop & close card counting them; the chat window's `closed`
+  releases its chats and each release `cancelMount`s its own (never all: an attached phone's tasks go on). The renderer only buffers a
   chat's delegate events until `delegateStart()` returns the task id, then replays them; a
   delegate never runs on without its human context.
 - **Cancel waits for process close:** `DelegateHandle.cancel(onCancelled)` sends SIGTERM to the

@@ -9,6 +9,7 @@ const common = { bundle: true, platform: "node", format: "esm", target: "node24"
 
 // Main runs as ESM (Electron 28+ supports an ESM main entry).
 const mainOpts = { ...common, entryPoints: ["src/main.ts"], outfile: "dist/main.js" };
+const attachOpts = { ...common, entryPoints: ["src/attach.ts"], outfile: "dist/attach.js" };
 
 // Preload MUST be CommonJS: Electron's sandboxed preload loader does not support
 // ESM `import` statements. The package is `"type": "module"`, so a `.js` file would
@@ -78,14 +79,13 @@ function copyStaticAssets() {
 
 if (!watchMode) {
   await build(mainOpts);
+  await build(attachOpts);
   await build(preloadOpts);
   await build(rendererOpts);
   copyStaticAssets();
 } else {
-  const [mainCtx, preloadCtx, rendererCtx] = await Promise.all([
-    context(mainOpts), context(preloadOpts), context(rendererOpts),
-  ]);
-  await Promise.all([mainCtx.watch(), preloadCtx.watch(), rendererCtx.watch()]);
+  const contexts = await Promise.all([mainOpts, attachOpts, preloadOpts, rendererOpts].map((o) => context(o)));
+  await Promise.all(contexts.map((c) => c.watch()));
   copyStaticAssets();
   // esbuild doesn't watch files it merely copies, so re-copy by hand on change.
   watch("src/renderer", { recursive: true }, (_event, filename) => {

@@ -5,7 +5,7 @@ import type {
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
+import type { Theme, ChatShortcutState, ChatShortcutResult, PhoneAttachState, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
@@ -111,6 +111,9 @@ declare global {
       setChatShortcut(next: string | null): Promise<ChatShortcutResult>;
       /** Recording started (Bean lets go of its shortcut) or was cancelled (it takes it back). */
       recordChatShortcut(on: boolean): void;
+      /** Undefined = no local core on this machine. */
+      getPhoneAttach(): Promise<PhoneAttachState | undefined>;
+      setPhoneAttach(on: boolean): Promise<PhoneAttachState | undefined>;
       onChatFocusComposer(cb: () => void): void;
       openComponent(kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void>;
       onComponentDroppedUrl(cb: (drop: ChatDrop) => void): void;

@@ -241,7 +241,7 @@ helpers live in `core/src/config.ts`.
   `openaiApiKey`/`model` are load-bearing. The desktop local core writes a default on first boot;
   `bean-core` exits without one (and without `TZ`). Remote shells read it with the key blanked.
 - `~/.bean/discord.json`, `~/.bean/teams.json` → each bot starts only when its file exists.
-- `~/.bean/core.sock` → `bean-core`'s remote-attach socket (0600; the dir must be 0700).
+- `~/.bean/core.sock` → the remote-attach socket of `bean-core`, or of the macOS app with "Allow my phone to connect" on (0600; the dir must be 0700).
 - `~/.bean/clis.json` → optional per-provider tweaks to the repo default `.bean/clis.json`:
   `[{ "provider": "codex", "add": ["gpt-6.1-sol"], "hide": ["gpt-6-luna"] }]` adjusts the
   default list (so shipped models still arrive); `"models": [...]` replaces it outright. Read
@@ -257,7 +257,7 @@ helpers live in `core/src/config.ts`.
   `delegate_runs` session log ([`.memory/project-delegate-session-receipts.md`](.memory/project-delegate-session-receipts.md)). Also holds the scheduler lease (`leases`; one scheduler per data dir — [`.memory/safety-one-scheduler-per-data-dir.md`](.memory/safety-one-scheduler-per-data-dir.md)). Other files: `persona.json`, `reminders.json`.
 
 The shell's own state lives in Electron `userData` (`cores.json` = the core list and selection,
-window sizes, theme, chat shortcut). All path helpers live in `core/src/config.ts` — check there for the current set, don't
+window sizes, theme, chat shortcut, the phone switch). All path helpers live in `core/src/config.ts` — check there for the current set, don't
 hand-maintain the list here.
 
 ---

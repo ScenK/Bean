@@ -14,11 +14,11 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname } from "node:path";
-import { buildHandshake, CONTRACT_VERSION } from "./contract.js";
+import { CONTRACT_VERSION } from "./contract.js";
 import { busyWork, coreUpdateStatus, installRoot, updateCore, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
 import { auditCommand, botLogger, CHATOPS_BOTS, cliAuthPresent, jobLogger, ownerNotices, seedChatopsEnabled, tzProblem } from "./headless.js";
-import { attachStdio, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.js";
+import { attachCommand, listenRemote, remoteHandshake, requestUpdate } from "./remote.js";
 
 // Set by the esbuild bundle (the app's version, so a shell and a core from one release match).
 const version = process.env.BEAN_CORE_VERSION ?? "dev";
@@ -28,16 +28,7 @@ if (process.argv[2] === "--version") {
   process.exit(0);
 }
 
-if (process.argv[2] === "attach") {
-  const path = coreSocketFile(beanDir());
-  try {
-    await attachStdio(path, process.stdin, process.stdout);
-    process.exit(0);
-  } catch (err) {
-    console.error(`bean-core attach: no bean-core is listening on ${path} (${(err as Error).message}).`);
-    process.exit(1);
-  }
-}
+if (process.argv[2] === "attach") process.exit(await attachCommand());
 
 if (process.argv[2] === "audit") process.exit(auditCommand(beanDir(), process.argv.slice(3)));
 
@@ -154,12 +145,7 @@ const update = async (force: boolean, contract?: number): Promise<CoreUpdateResu
 // The remote attach socket (#809). No socket = no remote shells; the scheduler and bots still run.
 try {
   const remote = await listenRemote(dir, {
-    // No host capabilities headless (no Terminal.app, pty or path opens).
-    // `ops` (#1531): what this core runs, so a newer shell hides what it doesn't. `Intl` already honors
-    // `TZ`, POSIX strings like EST5EDT included.
-    handshake: buildHandshake(version, process.platform, [], {
-      ops: Object.keys(REMOTE_OPS), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: false, textDocuments: true, handoffCheck: true, workRows: true,
-    }),
+    handshake: remoteHandshake(version, { selfUpdate: true }),
     attachments: host.attachments,
     handlers: host.handlers,
     update,

@@ -148,6 +148,8 @@ export const CHANNEL_CONTRACT = {
   getChatShortcut: shell,
   setChatShortcut: shell,
   recordChatShortcut: shell,
+  getPhoneAttach: shell,
+  setPhoneAttach: shell,
   chatFocusComposer: shell,
   openComponent: shell,
   componentDroppedUrl: shell,

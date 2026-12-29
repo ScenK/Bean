@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type SproutTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
+import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type PhoneAttachState, type ComponentKind, type DashboardTarget, type SproutsTarget, type SproutTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { terminalLink, type TerminalTasks } from "./terminal-tasks.js";
 import { chatPathTarget, openChatPath } from "./chat-open-path.js";
 import type { ChatopsBot, ChatopsState } from "@bean/host";
@@ -338,6 +338,8 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   shell: ShellOps;
   /** Open chat from anywhere (#1733); `set` checks its unchecked argument. */
   chatShortcut: { state: () => ChatShortcutState; set: (next: unknown) => ChatShortcutResult; release: () => void; restore: () => void };
+  /** "Allow my phone to connect"; undefined = no local core here. */
+  phoneAttach?: { state: () => Promise<PhoneAttachState>; set: (on: boolean) => Promise<void> } | undefined;
   openComponent: (kind: ComponentKind, payload?: ComponentPayload) => void;
   getPendingDroppedUrl: () => ChatDrop | undefined;
   getPendingDashboardTarget: () => DashboardTarget | undefined;
@@ -685,6 +687,8 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
 
   ipcMain.handle(IPC.getChatShortcut, () => deps.chatShortcut.state());
   ipcMain.handle(IPC.setChatShortcut, (_e, next: unknown) => deps.chatShortcut.set(next));
+  ipcMain.handle(IPC.getPhoneAttach, () => deps.phoneAttach?.state());
+  ipcMain.handle(IPC.setPhoneAttach, async (_e, on: unknown) => { await deps.phoneAttach?.set(on === true); return deps.phoneAttach?.state(); });
   ipcMain.on(IPC.recordChatShortcut, (_e, on: unknown) => (on === true ? deps.chatShortcut.release() : deps.chatShortcut.restore()));
 
   const updateHandlers = buildUpdateHandlers(deps);

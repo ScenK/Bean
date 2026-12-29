@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { argsOk, buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
-import { attachStdio, boundAttempts, decodeNoteImage, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { attachStdio, boundAttempts, decodeNoteImage, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, NOTE_IMAGE_B64_MAX, REMOTE_OPS, remoteHandshake, requestUpdate, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
@@ -825,6 +825,24 @@ describe("remote attach over the unix socket", () => {
     // A second core on the same data dir doesn't steal a live socket.
     await expect(listenRemote(dir, { handshake: buildHandshake("1", "linux", []), attachments: {} as never, handlers: {} as never }))
       .rejects.toThrow(/already serving/);
+  });
+
+  it("a close cuts the attached shell and removes the socket", async () => {
+    const { path } = await serve();
+    const shell = shellOverBridge(path);
+    shell.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+    await shell.next((m) => m.type === "attached");
+    close!();
+    await shell.closed;
+    expect(readdirSync(dir)).not.toContain("core.sock");
+  });
+
+  it("the handshake offers no host capability, and the update ops only where the core updates itself", () => {
+    const headless = remoteHandshake("1.0.0", { selfUpdate: true });
+    expect(headless).toMatchObject({ contract: CONTRACT_VERSION, core: "1.0.0", platform: process.platform, capabilities: [], ops: Object.keys(REMOTE_OPS), desktopNotify: false });
+    const desktop = remoteHandshake("1.0.0", { selfUpdate: false });
+    expect(headless.ops!.filter((o) => !desktop.ops!.includes(o))).toEqual(["coreUpdateStatus", "coreUpdateApply"]);
+    expect(desktop.capabilities).toEqual([]);
   });
 
   it("refuses a directory others can read", async () => {
