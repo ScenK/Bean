@@ -5,7 +5,7 @@ import { ipcMain, PAGE, pushToPage } from "./electron.js";
 import { heldChats } from "./held-chats.js";
 import { createLink, type FromNative, type ToNative } from "./link.js";
 import { answer, ask, post } from "./native.js";
-import type { ToScreen } from "./wire.js";
+import type { Asks, ToScreen } from "./wire.js";
 
 // The iOS shell's "main process", in the page itself: main.ts's remote branch, minus the Mac.
 
@@ -34,11 +34,13 @@ const push = createPush({
   clients: () => [{ isDestroyed: () => false, send: pushToPage }],
 });
 
+let phone: Exclude<Parameters<Asks["phone"]>[0], { forget: true }> | null | undefined;
 const core = createRemoteCore({
   label: device.label,
   spawn: link.spawn,
   shellId: device.shellId,
   setupCommand: "",
+  phone: () => phone,
   onPush: (mountId, kind, payload) => {
     // The core asks for a chat this page's last life held (iOS killed it): let it go at once.
     if (kind === "handover" && !mounts.has(mountId)) return void core.call("chatYield", [mountId]).catch(() => {});
@@ -60,6 +62,7 @@ const core = createRemoteCore({
   },
 });
 
+answer("phone", (p) => { phone = "forget" in p ? null : p; core.beat(); });
 answer("takeOver", () => core.takeOver());
 answer("takeBack", () => core.takeBack());
 

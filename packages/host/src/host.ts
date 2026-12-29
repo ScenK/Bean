@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
+  apnsFile, phonesFile, configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
@@ -48,6 +48,8 @@ import { buildTranslate } from "./translate.js";
 import { buildGatherContext } from "./task-context.js";
 import { startMemoryDigest } from "./memory-digest.js";
 import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
+import { phoneNotice } from "./notices.js";
+import { createPhones } from "./phones.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
@@ -75,6 +77,8 @@ export interface HostDeps {
   notification: Transport;
   /** Whether a client is the chat window — the only client that may drive chats and agent sessions. */
   isChatClient: (clientId: ClientId) => boolean;
+  /** Whether the owner lets phones in (the desktop's switch): off, none is told anything. Absent = yes. */
+  phonesAllowed?: () => boolean;
   /** Registers a synchronous teardown for the shell's quit. */
   onQuit: (fn: () => void) => void;
   /** Shell-owned per-chat state to drop with a released chat (the desktop's terminals). */
@@ -171,7 +175,10 @@ export async function createHost(deps: HostDeps) {
   };
   // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
+  const phones = createPhones({ file: phonesFile(dir), keyFile: apnsFile(dir), ...(deps.phonesAllowed ? { allowed: deps.phonesAllowed } : {}) });
+  const beanName = (): string => loadPersonaNameSync(personaFile(dir), personaFile(projectDir));
   const attachments = createAttachments({
+    onPhone: phones.said,
     holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), abortTurn: (id) => sessions.abortTurn(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
@@ -179,7 +186,25 @@ export async function createHost(deps: HostDeps) {
   });
   const chatWorks = (id: string): boolean => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id);
   const send = attachments.push(deps.push);
-  const push: HostPush = (k, kind, payload) => send(k, kind, sessions.keep(k, kind, payload));
+  const push: HostPush = (k, kind, payload) => {
+    send(k, kind, sessions.keep(k, kind, payload));
+    try { tellHolder(k, kind, payload); } catch (err) { console.error("bean: telling the phone failed:", err); }
+  };
+  /** A chat's news, to the phone that has the chat but isn't on screen. */
+  const tellHolder: HostPush = (k, kind, payload) => {
+    const holder = sessions.holder(k);
+    const shell = holder === undefined ? undefined : attachments.shellOf(holder);
+    if (!shell || (shell.connected && !phones.isAway(shell.id))) return;
+    const offRecord = sessions.isIncognito(k);
+    const n = phoneNotice(kind, payload, offRecord);
+    if (!n) return;
+    const thread = threads.pinnedOf(k);
+    const home = thread === undefined || thread === HOME_THREAD_ID;
+    void phones.tell({
+      title: (home || offRecord ? undefined : getDesktopChat(db, thread)?.title) || beanName(), body: n.body, ...(n.waits ? { subtitle: n.waits } : {}),
+      thread: `chat ${thread ?? k}`, key: n.key, open: home ? { kind: "home" } : { kind: "chat", id: thread },
+    }, shell.id);
+  };
   const isChatClient = (c: ClientId): boolean => deps.isChatClient(c) || attachments.isClient(c);
 
   // Finder-launched Electron gets a minimal PATH missing whatever the user's shell profile
@@ -234,11 +259,17 @@ export async function createHost(deps: HostDeps) {
   // The avatar's Home bubble (#961); set once the chat threads exist. Declared before the reminder
   // loop, whose Home posts (#1344) recount it; one landing earlier is counted by the bubble's boot refresh.
   let homeBubble: ReturnType<typeof createHomeBubble> | undefined;
+  /** Called right after a Home post went in. */
+  const homePosted = (): void => {
+    homeBubble?.refresh();
+    const p = listPendingHomePosts(db).at(-1);
+    if (p) void phones.tell({ title: p.sprout, body: p.body, thread: "home", key: p.id, open: { kind: "home" } });
+  };
   // Lease holder only (the reminder loop's canRun, the scheduler), like Pulse's posts.
   const ownerPost = {
     reach: () => sinkRecipients(dir),
     enqueue: (msg: Parameters<typeof enqueueOutbox>[1]) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
-    home: { dbFile: db, name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), onHomePost: () => homeBubble?.refresh() },
+    home: { dbFile: db, name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), onHomePost: homePosted },
   };
   startReminderLoop({
     dir, canRun: schedulerLease.held,
@@ -437,7 +468,7 @@ export async function createHost(deps: HostDeps) {
   const postHomeNotice = (body: string): void => {
     try {
       insertHomePost(db, { sprout: loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), body, kind: "reminder" });
-      homeBubble?.refresh();
+      homePosted();
     } catch (err) {
       console.error("bean: sprout notice Home post failed", err);
     }
@@ -468,10 +499,14 @@ export async function createHost(deps: HostDeps) {
         if (deps.notification.available()) await deps.notification.send({ ...msg, ...(meta ? { meta } : {}) });
       },
     }),
+    onDigest: ({ sprout, topic, body, runId }) => {
+      void phones.tell({ title: sprout, body, thread: `sprout ${sprout}`, key: runId, open: { kind: "report", id: runId }, ...(topic ? { subtitle: topic } : {}) });
+    },
     onFeedBrainRun: () => pulseHandle?.wake(),
     canSchedule: () => schedulerLease.held() && !updating, // fails closed past the last good renewal
     leaseHolder: schedulerLease.holderId,
     alarm: (routine, error) => {
+      void phones.tell({ title: routine.name, body: `Can't check for new items — ${error}`, thread: `sprout ${routine.name}`, key: `alarm ${routine.name}`, open: { kind: "home" } });
       if (deps.notification.available()) {
         void deps.notification.send({ title: `Sprout: ${routine.name}`, body: `Can't check for new items — ${error}`, meta: { open: "routines" } });
       }
@@ -527,7 +562,7 @@ export async function createHost(deps: HostDeps) {
       void t.done.then((o) => {
         const brief = o.perRun[0]?.brief;
         insertHomePost(db, { sprout: name, body: dispatchNotice({ routine: name, status: o.status, ...(brief ? { brief } : {}) }), kind: "sprout" });
-        homeBubble?.refresh();
+        homePosted();
       }).catch((err: unknown) => console.error(`bean: posting "${name}"'s one-time run in Home failed`, err));
     }
     return t;
@@ -1223,7 +1258,7 @@ export async function createHost(deps: HostDeps) {
         signal,
       }),
       name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-      onHomePost: () => homeBubble?.refresh(),
+      onHomePost: homePosted,
       reach: () => sinkRecipients(dir),
       enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
       // Schedule heads-ups (#1208); headless `notification` is an owner DM, so only a fallback there.
@@ -1245,6 +1280,7 @@ export async function createHost(deps: HostDeps) {
     delegateTasks,
     liveTasks,
     attachments,
+    phones,
     schedulerLease,
     bots,
     killChildren,

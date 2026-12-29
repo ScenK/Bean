@@ -41,6 +41,22 @@ describe("the iOS page's stand-ins for node packages", () => {
     expect(post).toHaveBeenCalledWith({ type: "open", id: 2 });
   });
 
+  it("says where to push as soon as it is attached, and again when that changed", () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const link = createLink((m) => { if (m.type === "frame") sent.push(JSON.parse(Buffer.from(m.body).subarray(4).toString()) as Record<string, unknown>); }); // the real host's frames
+    let phone: { token?: string; mac: string; away: boolean } | null = { token: "t", mac: "m", away: false };
+    const c = createRemoteCore({ label: "mac", shellId: "x", setupCommand: "", onPush: () => {}, onStatus: () => {}, spawn: link.spawn, phone: () => phone });
+    c.beat(); // not connected yet: nothing to say it to
+    c.connect();
+    link.receive({ type: "frame", id: 1, body: realHost.encodeFrame({ type: "attached", generation: 1, handshake: realHost.buildHandshake("1", "darwin", []) }) as unknown as string });
+    phone = { ...phone, away: true };
+    c.beat();
+    phone = null;
+    c.beat();
+    expect(sent.filter((m) => m.type === "heartbeat").map((m) => m.phone)).toEqual([{ token: "t", mac: "m", away: false }, { token: "t", mac: "m", away: true }, null]);
+    c.detach();
+  });
+
   it("reports why a connection closed", () => {
     const onStatus = vi.fn();
     const link = createLink(() => {});

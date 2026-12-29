@@ -150,7 +150,8 @@ describe("createRoutineHost", () => {
 
   it("delivers a digest to the note, chatops outbox and notify sinks", async () => {
     const notify = vi.fn(async () => {});
-    const h = host({ notify });
+    const onDigest = vi.fn();
+    const h = host({ notify, onDigest });
     const r = routine([], { sinks: { note: true, notify: true, chatops: [{ transport: "discord", channel: "c1" }] } });
     await h.deliverDigest(r, { digest: "hello", results: [], record: { id: "run-1", startedAt: "2026-10-23T06:00:00.000Z" } as never });
     const notes = await loadNotes(dbFile(dir));
@@ -160,6 +161,12 @@ describe("createRoutineHost", () => {
     expect(notify).toHaveBeenCalledWith({
       title: "Sprout: r", body: "hello", target: { runId: "run-1" },
     });
+    expect(onDigest.mock.calls).toEqual([[{ sprout: "r", body: "hello", runId: "run-1" }]]);
+    // Nowhere to send it, or only to someone else: nothing for the owner's phone.
+    for (const sinks of [{ note: true }, { chatops: [{ transport: "discord" as const, user: "u2" }] }]) {
+      await h.deliverDigest(routine([], { sinks }), { digest: "hello", results: [], record: { id: "run-2" } as never });
+    }
+    expect(onDigest).toHaveBeenCalledTimes(1);
   });
 
   it("a quiet run is recorded only: no note, Home post, outbox entry or notification; a requested brief gets its line", async () => {

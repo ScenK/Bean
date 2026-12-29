@@ -4,6 +4,7 @@ import SwiftUI
 struct SproutsScreen: View {
     let library: Library
     let openBean: () -> Void
+    @State private var path: [Report] = []
     @State private var picked: String?
     @State private var query = ""
     @State private var searching = false
@@ -38,7 +39,7 @@ struct SproutsScreen: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             let days = days
             List {
                 if !topics.isEmpty { chips }
@@ -69,9 +70,18 @@ struct SproutsScreen: View {
                 Button("Search reports", systemImage: "magnifyingglass") { searching = true }.tint(.ink)
             }
             .onAppear { if library.attached { Task { await library.loadReports() } } }
+            .onChange(of: library.shell.wantedReport, initial: true) { openWanted() }
+            .onChange(of: library.reports.at) { openWanted() }
             .modifier(SearchOnDemand(text: $query, on: $searching))
             .onChange(of: searching) { if !searching { query = "" } }
         }
+    }
+
+    /// The report of a tapped notification, as soon as the list has it.
+    private func openWanted() {
+        guard let id = library.shell.wantedReport, let report = library.reports.value?.reports.first(where: { $0.id == id }) else { return }
+        library.shell.wantedReport = nil
+        path = [report]
     }
 
     private var chips: some View {

@@ -11,7 +11,8 @@ import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
 import { restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
-import { planNotice, createPlanNotices, delegateNotice, createDelegateNotices } from "../src/plan-notices.js";
+import { delegateNotice, planNotice } from "@bean/host";
+import { createPlanNotices, createDelegateNotices } from "../src/plan-notices.js";
 
 type PlanItem = Extract<ChatItem, { kind: "plan" }>;
 

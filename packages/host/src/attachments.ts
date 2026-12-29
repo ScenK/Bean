@@ -72,9 +72,13 @@ export interface AttachmentsDeps {
   release: (clientId: ClientId) => void;
   /** The client has work running: a Bean turn, a delegate (or one starting), a busy live session. */
   working: (clientId: ClientId) => boolean;
+  /** What a shell says of itself with a heartbeat (`phones.said`). */
+  onPhone?: (shellId: string, phone: unknown) => void;
 }
 
 interface Shell {
+  /** Its per-install id. */
+  id: string;
   clientId: ClientId;
   /** The attached connection; undefined while disconnected (in grace) or revoked. */
   conn?: {
@@ -168,7 +172,7 @@ export function createAttachments(deps: AttachmentsDeps) {
         disconnect(prev); // not adopted: its chats keep their own grace
       }
       let shell = shells.get(shellId);
-      if (!shell) shells.set(shellId, shell = { clientId: nextClientId-- });
+      if (!shell) shells.set(shellId, shell = { id: shellId, clientId: nextClientId-- });
       clearTimeout(shell.grace);
       shell.grace = undefined;
       generation += 1;
@@ -190,14 +194,15 @@ export function createAttachments(deps: AttachmentsDeps) {
       return result;
     },
     /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers; `idleS` =
-     * the machine's OS idle seconds (missing or invalid = unknown, i.e. active). */
-    heartbeat: (gen: unknown, acks?: unknown, idleS?: unknown): void => {
+     * the machine's OS idle seconds (missing or invalid = unknown, i.e. active); `phone` = where to push to. */
+    heartbeat: (gen: unknown, acks?: unknown, idleS?: unknown, phone?: unknown): void => {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn!.beat = watchdog(shell);
       shell.conn!.idleS = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0 ? idleS : undefined;
       trim(shell, acks);
       sweep();
+      if (phone !== undefined) deps.onPhone?.(shell.id, phone);
     },
     /** After attach: replays each chat's events past the shell's acks, once, then delivers live. */
     resume: (gen: unknown, acks: unknown): void => {
@@ -224,6 +229,11 @@ export function createAttachments(deps: AttachmentsDeps) {
     handover: (clientId: ClientId): "ask" | "gone" | undefined => {
       const shell = shellOf(clientId);
       return !shell?.handover ? undefined : shell.conn ? "ask" : "gone";
+    },
+    /** A remote client's per-install id, and whether its connection is up. */
+    shellOf: (clientId: ClientId): { id: string; connected: boolean } | undefined => {
+      const shell = shellOf(clientId);
+      return shell && { id: shell.id, connected: shell.conn !== undefined };
     },
     /** Whether a client is an attached (or disconnected, in-grace) remote shell. */
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,

@@ -53,6 +53,7 @@ export interface RoutineWiringDeps {
   tools: ActionTool[];
   onStatus?: RoutineHostDeps["onStatus"];
   notify?: RoutineHostDeps["notify"];
+  onDigest?: RoutineHostDeps["onDigest"];
   onFeedBrainRun?: RoutineHostDeps["onFeedBrainRun"];
   /** The active Seeds a `feedBrain` sprout's steps check against (#1172); absent = none. */
   seeds?: RoutineHostDeps["seeds"];
@@ -120,6 +121,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     holdsLease: deps.canSchedule,
     ...(deps.onStatus ? { onStatus: deps.onStatus } : {}),
     ...(deps.notify ? { notify: deps.notify } : {}),
+    ...(deps.onDigest ? { onDigest: deps.onDigest } : {}),
     ...(deps.onFeedBrainRun ? { onFeedBrainRun: deps.onFeedBrainRun } : {}),
   });
   const watchPoll = { fetchText, exec: execWatchCommand(deps.path, dir) };

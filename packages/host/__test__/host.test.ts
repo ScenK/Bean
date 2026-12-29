@@ -6,6 +6,9 @@ import { getDispatch, listPendingHomePosts, loadPulseState, pendingTodoCount, up
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
+const pushed = vi.hoisted(() => vi.fn(async (_key: unknown, _m: unknown): Promise<"sent" | "gone"> => "sent"));
+vi.mock("../src/apns.js", async (real) => ({ ...await real<object>(), createApns: () => pushed }));
+
 // main.ts isn't unit-testable; this boots the real host on a fresh data dir (no Electron) and checks
 // the seams the shell relies on: chats refuse non-chat clients, pushes route by mount, quit hooks stop it.
 test("createHost boots on an empty data dir and its quit hooks tear it down", async () => {
@@ -44,6 +47,8 @@ test("a fired owner reminder lands in Home and its notification opens Home", asy
   vi.useFakeTimers({ toFake: ["setInterval"] });
   const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
   writeFileSync(join(dir, "reminders.json"), JSON.stringify([{ id: "r1", text: "stretch", at: "2020-01-01T00:00:00.000Z" }]));
+  writeFileSync(join(dir, "apns.json"), JSON.stringify({ keyId: "k", teamId: "t", topic: "b", key: "pem" }));
+  writeFileSync(join(dir, "phones.json"), JSON.stringify({ shell: { token: "ab", mac: "m" } }));
   const quit: (() => void)[] = [];
   const send = vi.fn();
   const onJobs = vi.fn();
@@ -57,6 +62,8 @@ test("a fired owner reminder lands in Home and its notification opens Home", asy
     expect(host.schedulerLease.held()).toBe(true);
     vi.advanceTimersByTime(30_000);
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ title: "⏰ Reminder", body: "stretch", meta: { open: "home" } }));
+    // The phone hears of it once, from the Home post.
+    await vi.waitFor(() => expect(pushed.mock.calls.map((c) => c[1])).toEqual([expect.objectContaining({ token: "ab", payload: expect.objectContaining({ open: { kind: "home" }, mac: "m" }) })]));
     expect(listPendingHomePosts(join(dir, "bean.db"))).toEqual([expect.objectContaining({ kind: "reminder", body: expect.stringMatching(/^⏰ stretch · due \d\d:\d\d$/) })]);
     expect(onJobs).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: "home:posts", count: 1 })]));
   } finally {

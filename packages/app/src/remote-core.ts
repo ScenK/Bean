@@ -52,6 +52,8 @@ export interface RemoteCoreDeps {
   onStatus: (status: CoreStatus) => void;
   /** This machine's OS idle time (s), sent with each heartbeat for the core's safe attach. */
   idleSeconds?: () => number | undefined;
+  /** The iOS app: where to push to and whether it is on screen; null = nowhere any more. Sent at once on attach. */
+  phone?: () => { token?: string; mac: string; away: boolean } | null | undefined;
   /** Reconnect backoff (tests shorten it). */
   retryMs?: readonly number[];
 }
@@ -117,6 +119,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   const orphans: Array<Start & Settle> = [];
   /** `started` pushes whose start reply hasn't arrived (yet): what an orphan matches against. */
   const unclaimed: Array<Start & { id: string }> = [];
+  let sendBeat: (() => void) | undefined;
   let orphanTimer: ReturnType<typeof setTimeout> | undefined;
   /** Last seq applied per chat: sent with each heartbeat and on resume, so the core replays only the rest. */
   const acks: Record<string, number> = {};
@@ -239,13 +242,16 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         if (orphans.length > 0) {
           orphanTimer = setTimeout(() => failOrphans(`${deps.label} never confirmed that start — it didn't run.`), ORPHAN_START_MS);
         }
-        beat = setInterval(() => {
+        sendBeat = () => {
           if (child !== c) return;
           let idleS: number | undefined;
           try { idleS = deps.idleSeconds?.(); } catch { idleS = undefined; }
           const known = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0;
-          write(c, { type: "heartbeat", acks, ...(known ? { idleS } : {}) });
-        }, HEARTBEAT_MS);
+          const phone = deps.phone?.();
+          write(c, { type: "heartbeat", acks, ...(known ? { idleS } : {}), ...(phone !== undefined ? { phone } : {}) });
+        };
+        beat = setInterval(sendBeat, HEARTBEAT_MS);
+        if (deps.phone) sendBeat();
         return setState("attached");
       }
       case "result": {
@@ -336,6 +342,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
 
   return {
     connect,
+    /** Says `phone` now rather than with the next beat. */
+    beat: (): void => sendBeat?.(),
     status,
     handshake: (): Handshake | undefined => (generation === undefined ? undefined : handshake),
     /** One remote-safe operation; rejects at once while not attached (the composer is read-only then). */

@@ -1,7 +1,8 @@
 import type { Note, RunRecord } from "@bean/core";
 import type { DestinationView } from "@bean/host";
 import { describe, expect, it, vi } from "vitest";
-import { preview, saveNote, toNoteRow, toReports } from "../src/mobile/library.js";
+import { preview } from "@bean/host";
+import { saveNote, toNoteRow, toReports } from "../src/mobile/library.js";
 
 const run = (at: string, over: Partial<RunRecord> = {}): RunRecord => ({
   id: at, startedAt: at, finishedAt: at, status: "ok", digest: "All good.", steps: [{ kind: "chat", ok: true, summary: "" }], ...over,

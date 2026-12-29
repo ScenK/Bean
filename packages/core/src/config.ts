@@ -46,6 +46,9 @@ export function boardOutDir(dir: string): string { return join(dir, "tmp", "boar
 export function workFilesDir(dir: string): string { return join(dir, "work"); }
 export function runsDir(dir: string): string { return join(dir, "runs"); }
 export function modelMemoryFile(dir: string): string { return join(dir, "model-memory.json"); }
+// Phone notifications: the Apple push key (written by hand, 0600) and the phones that asked for them.
+export function apnsFile(dir: string): string { return join(dir, "apns.json"); }
+export function phonesFile(dir: string): string { return join(dir, "phones.json"); }
 // The Discord/Teams bots the user switched on — the host restarts them at boot (#805).
 export function chatopsEnabledFile(dir: string): string { return join(dir, "chatops-enabled.json"); }
 // A "no project" run's working directory (2a) — the launched CLI's cwd when no real project

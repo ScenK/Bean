@@ -3,9 +3,9 @@ import SwiftUI
 
 @main
 struct BeanApp: App {
-    @State private var shell = Shell()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     var body: some Scene {
-        WindowGroup { RootView(shell: shell) }
+        WindowGroup { RootView(shell: delegate.shell) }
     }
 }
 
@@ -33,10 +33,8 @@ struct RootView: View {
 
 /// The chat page works unseen behind the native screens (it holds the connection and the chat's logic).
 struct Tabs: View {
-    enum Choice { case bean, sprouts, notes }
-    let shell: Shell
+    @Bindable var shell: Shell
     @State private var library: Library
-    @State private var choice = Choice.bean
 
     init(shell: Shell) {
         self.shell = shell
@@ -44,11 +42,11 @@ struct Tabs: View {
     }
 
     var body: some View {
-        TabView(selection: $choice) {
-            Tab(value: Choice.bean) { ChatScreen(shell: shell) } label: { Label { Text("Bean") } icon: { Image("bean") } }
-            Tab("Sprouts", systemImage: "leaf", value: Choice.sprouts) { SproutsScreen(library: library) { choice = .bean }.id(shell.macId) }
+        TabView(selection: $shell.tab) {
+            Tab(value: Shell.Tab.bean) { ChatScreen(shell: shell) } label: { Label { Text("Bean") } icon: { Image("bean") } }
+            Tab("Sprouts", systemImage: "leaf", value: Shell.Tab.sprouts) { SproutsScreen(library: library) { shell.tab = .bean }.id(shell.macId) }
                 .badge(library.unread.count)
-            Tab("Notes", systemImage: "note.text", value: Choice.notes) { NotesScreen(library: library) { choice = .bean }.id(shell.macId) }
+            Tab("Notes", systemImage: "note.text", value: Shell.Tab.notes) { NotesScreen(library: library) { shell.tab = .bean }.id(shell.macId) }
         }
         .modifier(KeepsFresh(library: library))
         .onChange(of: shell.macId) { library = Library(shell: shell) }

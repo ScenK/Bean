@@ -4,6 +4,7 @@ import { SHELL_REMOTE_OPS } from "../../../host/dist/legacy-ops.js";
 
 export * from "../../../host/dist/contract.js";
 export * from "../../../host/dist/legacy-ops.js";
+export * from "../../../host/dist/preview.js";
 
 // Same values as host's remote.ts, chat-sessions.ts and plan-tasks.ts, which import node modules (mobile-shims.test.ts).
 export const MAX_IN_FLIGHT = 32;

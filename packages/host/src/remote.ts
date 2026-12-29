@@ -21,7 +21,7 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
 //   shell → core: {type:"attach", shellId, contract, ifFree?, takeoverGeneration?, features?} first, then
-//                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?}, {type:"resume", acks}, {type:"detach"}
+//                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?, phone?}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
 //                 the attachment's {type:"push"…} / {type:"revoked"}, and {type:"error", message} before a close
 //
@@ -632,7 +632,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
     if (!isObj(msg)) return fail("malformed frame");
     switch (msg.type) {
       case "call": return call(msg, a);
-      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg.idleS));
+      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg.idleS, msg.phone));
       case "resume": return lifecycle(() => deps.attachments.resume(a.generation, msg.acks));
       case "detach":
         lifecycle(() => deps.attachments.detach(a.generation));

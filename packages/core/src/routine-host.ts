@@ -25,7 +25,7 @@ import {
   type Routine, type RoutineChatopsSink, type SinkPolicyContext,
 } from "./routine-store.js";
 import { loadChatopsOwners } from "./chatops/catalog.js";
-import { listDestinations } from "./destinations.js";
+import { destinationLabel, listDestinations } from "./destinations.js";
 import { todoDispatchOrigins } from "./dispatch-store.js";
 import { routineRunId, type RunOrigin } from "./routine-scheduler.js";
 import { stepGroups, stepName } from "./routine-graph.js";
@@ -78,6 +78,8 @@ export interface RoutineHostDeps {
   /** Desktop notification sink; absent (headless `bean-core`, #1221) = `sinks.notify` is skipped
    * and each run records why. `target` names the run, so a click can open what it did. */
   notify?: (msg: { title: string; body: string; target?: { runId: string } }) => Promise<void>;
+  /** The run's digest just went to the owner: a channel (`topic` = its name) or the desktop. For phones. */
+  onDigest?: (d: { sprout: string; topic?: string; body: string; runId: string }) => void;
   newId?: () => string;
   /** The scheduler lease: only its holder wakes Pulse on `feedBrain` runs. Absent = held. */
   holdsLease?: () => boolean;
@@ -386,6 +388,12 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
         title: `Sprout: ${routine.name}`, body: result.digest,
         ...(result.record.id !== undefined ? { target: { runId: result.record.id } } : {}),
       });
+    }
+    const own = kept.find((t) => !t.sink.user);
+    if (deps.onDigest && result.record.id !== undefined && (own || routine.sinks.notify)) {
+      const row = own && ctx?.destinations.find((d) => d.surface === own.sink.transport && d.conversationId === own.channel);
+      const topic = own?.sink.alias ?? (row && destinationLabel(row, ctx!.destinations));
+      deps.onDigest({ sprout: routine.name, body: own ? chatBody : result.digest, runId: result.record.id, ...(topic ? { topic } : {}) });
     }
     return brief ? chatBody : undefined;
   };

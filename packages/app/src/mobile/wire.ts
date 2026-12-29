@@ -167,6 +167,8 @@ export type SaveNoteResult =
 
 /** `window.beanAsk(name, args)`, each answering a promise. */
 export interface Asks {
+  /** Where the core may push to, and whether the app is off screen; `forget` = nowhere any more. */
+  phone: (a: { token?: string; mac: string; away: boolean } | { forget: true }) => void;
   /** Another device uses the core (status "busy"): take it. */
   takeOver: () => void;
   /** Another device took it (status "revoked"): ask for it back. */

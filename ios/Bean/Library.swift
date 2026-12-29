@@ -121,6 +121,7 @@ final class Library {
 
     func mark(_ ids: some Sequence<String>, read now: Bool) {
         save(marks: now ? read.union(ids) : read.subtracting(ids))
+        if now { let read = read; AppDelegate.clear { $0.kind == .report && $0.id.map(read.contains) == true } }
     }
 
     private func save(marks now: Set<String>) {
@@ -187,6 +188,7 @@ struct KeepsFresh: ViewModifier {
             .onChange(of: ObjectIdentifier(library), initial: true) { library.open() }
             .onChange(of: library.shell.attaches, initial: true) { refresh() }
             .onChange(of: phase) { _, now in if now == .active { refresh() } }
+            .onChange(of: library.shell.news) { refresh() }
             .task(id: library.attached) {
                 if library.attached { library.offline = false } else if (try? await Task.sleep(for: .seconds(3))) != nil { library.offline = true }
             }

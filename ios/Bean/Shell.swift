@@ -28,6 +28,17 @@ final class Shell: NSObject, WKScriptMessageHandler {
     /// Which page serves which Mac: another Mac or address is a new page, not a reused one.
     private(set) var pageId = UUID()
 
+    enum Tab { case bean, sprouts, notes }
+    var tab = Tab.bean
+    /// The report a tapped notification is about, until the Sprouts tab shows it.
+    var wantedReport: String?
+    /// Goes up when a report's notification arrives while the app is open.
+    private(set) var news = 0
+    /// Apple's address of this app on this phone.
+    @ObservationIgnored var pushToken: String? { didSet { introduce() } }
+    /// The chat a tapped notification is about, until the Mac answers.
+    @ObservationIgnored private var wantedChat: Topic?
+
     @ObservationIgnored private var key: NIOSSHPrivateKey?
     @ObservationIgnored private var keyError: String?
     @ObservationIgnored private var link: SSHLink?
@@ -119,6 +130,12 @@ final class Shell: NSObject, WKScriptMessageHandler {
     }
 
     func remove(_ mac: Mac) {
+        guard mac.id == macId, state == "attached" else { return drop(mac) }
+        // It shouldn't push here any more; the frame needs a moment to leave.
+        Task { try? await run("phone", ["forget": true]); try? await Task.sleep(for: .milliseconds(300)); drop(mac) }
+    }
+
+    private func drop(_ mac: Mac) {
         macs.removeAll { $0.id == mac.id }
         if macId == mac.id { open(macs.first?.id) } else { Mac.save(macs, selected: macId) }
         // Not before its page is gone: a store in use can't be removed.
@@ -152,6 +169,7 @@ final class Shell: NSObject, WKScriptMessageHandler {
     /// A reply about to land still gets here, and the page saves it, before iOS freezes the app.
     func background() {
         drafts.save()
+        introduce(away: true)
         guard awake == .invalid else { return }
         // Waiting on a promise also keeps the page's own process running, timers and all.
         page?.callAsyncJavaScript("await new Promise((done) => setTimeout(done, 25000))", arguments: [:], in: nil, in: .page)
@@ -159,6 +177,44 @@ final class Shell: NSObject, WKScriptMessageHandler {
         guard awake != .invalid else { return sleep() }
         // Hangs up in good time rather than at iOS's last moment.
         bedtime = Task { if (try? await Task.sleep(for: .seconds(25))) != nil { sleep() } }
+    }
+
+    /// Tells the Mac where to push, and whether this app is on screen.
+    private func introduce(away: Bool = UIApplication.shared.applicationState == .background) {
+        guard state == "attached", let macId else { return }
+        Task { try? await run("phone", ["mac": macId.uuidString, "away": away].merging(pushToken.map { ["token": $0] } ?? [:]) { $1 }) }
+    }
+
+    /// Whether a notification's subject is in front of the user already.
+    func sees(_ topic: Topic) -> Bool {
+        if topic.kind == .report { news += 1 }
+        guard topic.mac == macId else { return false }
+        return switch topic.kind {
+        case .report: tab == .sprouts
+        case .home: tab == .bean && chat?.home == true
+        case .chat: tab == .bean && chat?.draftKey == topic.id
+        }
+    }
+
+    /// Opens what a tapped notification is about, on the Mac it came from.
+    func follow(_ topic: Topic) {
+        guard macs.contains(where: { $0.id == topic.mac }) else { return }
+        if topic.mac != macId { open(topic.mac) }
+        if topic.kind == .report { (tab, wantedReport) = (.sprouts, topic.id); return }
+        (tab, wantedChat) = (.bean, topic)
+        if link != nil, state == "attached" { openWanted() }
+    }
+
+    private func openWanted() {
+        guard let topic = wantedChat else { return }
+        wantedChat = nil
+        Task {
+            // A page that just started has no chat yet, and nothing in it to ask.
+            for _ in 0..<100 where chat == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            if topic.kind == .chat, let id = topic.id {
+                if chat?.draftKey != id { tellPage("openChat", ["id": id]) }
+            } else if chat?.home != true { tellPage("openHome") }
+        }
     }
 
     /// iOS is about to freeze the app: a connection left open could be dead later without either side having heard.
@@ -181,7 +237,8 @@ final class Shell: NSObject, WKScriptMessageHandler {
 
     func foreground() {
         letGo()
-        guard asleep else { return }
+        AppDelegate.clear { [macId] in $0.mac == macId && $0.kind != .report }
+        guard asleep else { return introduce(away: false) }
         asleep = false
         waitingSince = .now
         hangUp() // the page may have dialled again before the freeze
@@ -201,6 +258,11 @@ final class Shell: NSObject, WKScriptMessageHandler {
                 waitingSince = nil
                 attachSeconds = Date.now.timeIntervalSince(since)
                 attaches += 1
+            }
+            if state == "attached" {
+                introduce()
+                openWanted()
+                if pushToken == nil { Task { await AppDelegate.askToNotify() } }
             }
             return
         }

@@ -36,7 +36,7 @@ import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createDelegateNotices, createPlanNotices } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
-import { createPhoneAttach, phoneAttachFile } from "./phone-attach.js";
+import { createPhoneAttach, loadPhoneAttach, phoneAttachFile } from "./phone-attach.js";
 import { phoneKeyOptions } from "./phone-key.js";
 import { createKeepAwake, keepAwakeFile, keepAwakeTooltip, loadKeepAwake, saveKeepAwake, type KeepAwakeState } from "./keep-awake.js";
 import { checkAndDownloadUpdate, installAndRelaunch, installWindowsUpdate, cleanupStagedUpdate, cleanupStaleUpdates } from "./updater.js";
@@ -797,6 +797,7 @@ app.whenReady().then(async () => {
           if (!avatarControls.reloading()) broadcastJobs(jobs);
         },
         notification: notificationTransport,
+        phonesAllowed: () => loadPhoneAttach(phoneAttachFile(userData)),
         isChatClient,
         onQuit: onQuitTeardown,
         // One-time heads-up the first time memory saves itself (same one-shot flag-file shape as the
@@ -1012,7 +1013,8 @@ app.whenReady().then(async () => {
       chatShortcut,
       ...(phoneAttach ? { phoneAttach: {
         state: async () => ({ ...await phoneAttach!.state(), options: phoneKeyOptions(process.execPath, join(dirname(fileURLToPath(import.meta.url)), "attach.js")) }),
-        set: phoneAttach.set,
+        // Off also forgets who to push to: a lost phone stops hearing, and the owner's asks again when it next connects.
+        set: async (on: boolean) => { await phoneAttach!.set(on); if (!on) host?.phones.forget(); },
       } } : {}),
       openChatHome,
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },

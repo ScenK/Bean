@@ -4,13 +4,13 @@ import XCTest
 final class ChatTests: XCTestCase {
     private var app: XCUIApplication!
 
-    @MainActor private func launch() throws {
+    @MainActor private func launch(push: Bool = false) throws {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
         guard let user = env["BEAN_USER"], let hostKey = env["BEAN_HOST_KEY"] else { throw XCTSkip("no dev core") }
         addTeardownBlock { @MainActor in self.shot("last \(self.name.split(separator: " ").last?.dropLast() ?? "")") }
         app = XCUIApplication()
-        app.launchArguments = ["-host", "127.0.0.1", "-port", "2222", "-user", user, "-hostKey", hostKey]
+        app.launchArguments = ["-host", "127.0.0.1", "-port", "2222", "-user", user, "-hostKey", hostKey, "-push", push ? "YES" : "NO"]
         app.launch()
     }
 
@@ -55,6 +55,33 @@ final class ChatTests: XCTestCase {
         sleep(1)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'End of echo.'")).allElementsBoundByIndex.last!.isHittable, "didn't open at the end")
         XCTAssertFalse(text("open that chat").exists)
+    }
+
+    /// Away from the app, a reply and a sprout's report arrive as notifications; a tap opens what they are about.
+    @MainActor func testPush() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["BEAN_PUSH"] != nil, "no push key")
+        try launch(push: true)
+        attached(1)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.alerts.buttons["Allow"]
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
+        sleep(3) // Apple hands out the token
+        send("wait, then tell me")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 3))
+        XCUIDevice.shared.press(.home)
+        func banner(_ words: String) -> XCUIElement { springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch }
+        XCTAssertTrue(banner("Echo: wait, then tell me").waitForExistence(timeout: 20), "no notification for the reply")
+        shot("push-reply")
+        banner("Echo: wait, then tell me").tap()
+        XCTAssertTrue(end.waitForExistence(timeout: 15), "the tap didn't open the chat")
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(banner("Fresh from the oven").waitForExistence(timeout: 75), "no notification for the report")
+        shot("push-report")
+        banner("Fresh from the oven").tap()
+        XCTAssertTrue(app.buttons["Save to notes"].waitForExistence(timeout: 20), "the tap didn't open the report")
+        XCTAssertTrue(text("Fresh from the oven").exists)
+        shot("push-opened")
     }
 
     /// iOS ends a background app without a word: what landed meanwhile is kept, and Home opens as if nothing happened.
