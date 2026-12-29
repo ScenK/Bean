@@ -7,6 +7,7 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "node esbuild.config.mjs",
+    "build:ios": "node esbuild.mobile.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "electron dist/main.js",
     "dist:mac": "pnpm build && electron-builder --mac",

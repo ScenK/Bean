@@ -1,0 +1,6 @@
+.dev/
+Bean/Web/
+Local.xcconfig
+.build/
+xcuserdata/
+.codegraph/

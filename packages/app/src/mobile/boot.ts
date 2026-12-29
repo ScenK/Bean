@@ -1,0 +1,82 @@
+import { IPC, type CoreStatus, type Theme } from "../channels.js";
+import { createPush, HOST_PUSH_CHANNELS } from "../push.js";
+import { createRemoteCore, registerRemoteIpc } from "../remote-core.js";
+import { ipcMain, PAGE, pushToPage } from "./electron.js";
+import { heldChats } from "./held-chats.js";
+import { createLink, type FromNative, type ToNative } from "./link.js";
+
+// The iOS shell's "main process", in the page itself: main.ts's remote branch, minus the Mac.
+
+declare global {
+  interface Window {
+    /** Set by the native side before any script runs. */
+    beanDevice: { label: string; shellId: string; version: string };
+    beanReceive: (m: FromNative) => void;
+    /** The app came to the foreground: don't sit out a retry backoff. */
+    beanForeground: () => void;
+    webkit?: { messageHandlers: { bean: { postMessage: (m: ToNative) => void } } };
+  }
+}
+
+const post = (m: ToNative): void => window.webkit?.messageHandlers.bean.postMessage(m);
+const device = window.beanDevice;
+const link = createLink(post);
+window.beanReceive = link.receive;
+
+const { mounts, releaseStale } = heldChats(localStorage);
+const push = createPush({
+  clientOfMount: (id) => mounts.get(id),
+  client: () => ({ isDestroyed: () => false, send: pushToPage }),
+  clients: () => [{ isDestroyed: () => false, send: pushToPage }],
+});
+
+const core = createRemoteCore({
+  label: device.label,
+  spawn: link.spawn,
+  shellId: device.shellId,
+  setupCommand: "",
+  onPush: (mountId, kind, payload) => {
+    if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
+  },
+  onEvent: (kind, payload) => {
+    if (kind === "chatops") push.broadcast(IPC.chatopsEvent, payload);
+    else if (kind === "synced") push.broadcast(IPC.syncedChatEvent, payload);
+  },
+  onStatus: (status) => {
+    // First: the broadcast below makes the page ask for Home, which its last life may still hold.
+    if (status.kind === "remote" && status.state === "attached") releaseStale((id) => core.call("chatRelease", [id]));
+    push.broadcast(IPC.coreStatusChanged, status);
+    if (status.kind !== "remote") return;
+    post({ type: "status", state: status.state, ...(status.message ? { message: status.message } : {}) });
+    if (status.state !== "attached") return;
+    remote.reattach();
+    push.broadcast(IPC.cliAvailabilityChanged, undefined);
+  },
+});
+
+const remote = registerRemoteIpc(ipcMain, {
+  core, mounts, shellVersion: device.version,
+  isChatClient: (id) => id === PAGE,
+  onPersonaSaved: (name) => push.broadcast(IPC.personaChanged, name),
+  onConfigSaved: () => push.broadcast(IPC.cliAvailabilityChanged, undefined),
+});
+
+const THEME_KEY = "bean.theme";
+const theme = (): Theme => (localStorage.getItem(THEME_KEY) === "graphite" ? "graphite" : "hearth");
+ipcMain.handle(IPC.getTheme, theme);
+ipcMain.handle(IPC.setTheme, (_e, next: Theme) => {
+  localStorage.setItem(THEME_KEY, next);
+  push.broadcast(IPC.themeChanged, next);
+});
+ipcMain.handle(IPC.coreStatus, (): CoreStatus => core.status());
+ipcMain.on(IPC.coreTakeBack, () => core.takeBack());
+ipcMain.on(IPC.coreTakeOver, () => core.takeOver());
+ipcMain.handle(IPC.getAppInfo, () => ({ version: device.version, author: "", description: "", isPackaged: true, selfUpdate: false }));
+ipcMain.handle(IPC.getPendingChatHome, () => true); // a cold start opens Home, as the desktop's Home bubble does
+// Nothing opens this page with a payload.
+for (const channel of [IPC.getPendingChatSynced, IPC.getPendingChatPrompt, IPC.getPendingDroppedUrl, IPC.getPendingInterruptedRunNotices]) {
+  ipcMain.handle(channel, () => undefined);
+}
+window.beanForeground = () => core.connect(); // a no-op while a connection is up or the user must act
+
+core.connect();
