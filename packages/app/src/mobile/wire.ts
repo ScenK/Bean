@@ -154,6 +154,11 @@ export type SendResult =
   /** The draft stays. `pickProject`: the agent needs a project first. */
   | { kind: "held"; hint?: string; pickProject?: boolean };
 
+export type SaveNoteResult =
+  | { kind: "saved"; slug: string; version: number }
+  /** Nothing was written: the note was changed, archived or deleted elsewhere meanwhile. */
+  | { kind: "stale"; why: string };
+
 /** `window.beanAsk(name, args)`, each answering a promise. */
 export interface Asks {
   send: (a: { text: string; images?: Array<{ data: string; mimeType: string }>; quote?: string }) => SendResult;
@@ -189,10 +194,9 @@ export interface Asks {
   /** Sprout runs with something to read, newest first, plus the topics they fall in. */
   reports: () => { topics: string[]; reports: Report[] };
   listNotes: () => NoteRow[];
-  note: (a: { slug: string }) => { title: string; body: string } | null;
   noteImage: (a: { path: string }) => string | null;
-  /** `slug` absent = a new note. The slug it was saved under. */
-  saveNote: (a: { slug?: string; title: string; body: string }) => string;
+  /** `slug` absent = a new note; with it, `version` is the one the text was based on. */
+  saveNote: (a: { slug?: string; version?: number; title: string; body: string }) => SaveNoteResult;
   starNote: (a: { slug: string; on: boolean }) => void;
   archiveNote: (a: { slug: string }) => void;
 }
@@ -207,12 +211,17 @@ export interface Report {
   status: "ok" | "failed" | "attention";
   /** Markdown. */
   text: string;
+  /** Its first words, without the markdown. */
+  preview: string;
 }
 export interface NoteRow {
   slug: string;
   title: string;
-  /** Its first line of text. */
+  /** Its first line of text, without the markdown. */
   preview: string;
+  /** Markdown. */
+  body: string;
+  version: number;
   /** ISO. */
   updated: string;
   project?: string;

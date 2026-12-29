@@ -33,13 +33,24 @@ struct RootView: View {
 
 /// The chat page works unseen behind the native screens (it holds the connection and the chat's logic).
 struct Tabs: View {
+    enum Choice { case bean, sprouts, notes }
     let shell: Shell
+    @State private var library: Library
+    @State private var choice = Choice.bean
+
+    init(shell: Shell) {
+        self.shell = shell
+        _library = State(initialValue: Library(shell: shell))
+    }
+
     var body: some View {
-        TabView {
-            Tab { ChatScreen(shell: shell) } label: { Label { Text("Bean") } icon: { Image("bean") } }
-            Tab("Sprouts", systemImage: "leaf") { SproutsScreen(shell: shell) }
-            Tab("Notes", systemImage: "note.text") { NotesScreen(shell: shell) }
+        TabView(selection: $choice) {
+            Tab(value: Choice.bean) { ChatScreen(shell: shell) } label: { Label { Text("Bean") } icon: { Image("bean") } }
+            Tab("Sprouts", systemImage: "leaf", value: Choice.sprouts) { SproutsScreen(library: library) { choice = .bean } }
+                .badge(library.unread.count)
+            Tab("Notes", systemImage: "note.text", value: Choice.notes) { NotesScreen(library: library) { choice = .bean } }
         }
+        .modifier(KeepsFresh(library: library))
         .tint(.accentInk)
         // Not .hidden(): a page out of the view tree is frozen.
         .background { WebShell(shell: shell).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true) }
