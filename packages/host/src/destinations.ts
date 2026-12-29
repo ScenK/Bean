@@ -181,6 +181,10 @@ export function buildSendHandlers(deps: SendHandlerDeps) {
       }
       return { ok: true, label: now.label };
     },
+    /** The chat goes on in another mount: only that one may Send its cards from here on. */
+    move: (from: string, to: string): void => {
+      for (const p of pending.values()) if (p.owner === from) p.owner = to;
+    },
     /** A chat (mount key) was released: its unconfirmed cards go with it. */
     release: (owner: string): void => {
       for (const [id, p] of pending) if (p.owner === owner) pending.delete(id);

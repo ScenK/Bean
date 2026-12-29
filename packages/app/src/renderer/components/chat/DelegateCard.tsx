@@ -8,6 +8,7 @@ import { AgentAvatar } from "../../shared/AgentAvatar.js";
 import type { AvailableModel, CliName, Project } from "@bean/core";
 import { effortLabel, normalizeModelSelection, pickEffort, pickModel, resolveCliModelSelection } from "@bean/core/models";
 import { useCoreStatus } from "../../shared/core-status.js";
+import { supportNow } from "../../shared/capabilities.js";
 import { FOLLOW_UP_MAX } from "@bean/core/delegate-grant";
 import { ImageRow } from "./ImageRow.js";
 import type { LoadedImage } from "./agent-images.js";
@@ -138,9 +139,11 @@ export function DelegateCard({
     return () => clearInterval(t);
   }, [item.state]);
 
-  // A remote core (#812): the run is on its machine, and outlives a dropped shell only by the grace
-  // (@bean/host DISCONNECT_GRACE_MS).
+  // A remote core (#812): the run is on its machine, and outlives a dropped shell — on a core without the
+  // handover only by the grace (@bean/host DISCONNECT_GRACE_MS).
   const core = useCoreStatus();
+  const lasts = core.kind !== "remote" ? undefined : supportNow("chatThreadTake") === "yes" ? `Goes on if this shell disconnects from ${core.host}`
+    : `Stops 30 minutes after this shell disconnects from ${core.host}`;
   const starting = item.state === "starting";
   const running = item.state === "running";
   const mmss = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
@@ -184,7 +187,7 @@ export function DelegateCard({
   const meta = (
     <span class="bean-delegate-meta">
       {`${item.proposal.cli ?? "agent"} · ${projectName}`}
-      {remote ? <span title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>{` · on ${core.host}`}</span> : null}
+      {remote ? <span title={lasts}>{` · on ${core.host}`}</span> : null}
       {browser ? <span title={browserNote}> · 🌐</span> : null}
     </span>
   );
@@ -336,7 +339,7 @@ export function DelegateCard({
           <span class="bean-chip">no CLI enabled · Settings</span>
         )}
         {remote ? (
-          <span class="bean-chip" title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>runs on {core.host}</span>
+          <span class="bean-chip" title={lasts}>runs on {core.host}</span>
         ) : null}
         {browser ? <span class="bean-chip">🌐 {browserNote}</span> : null}
       </div>

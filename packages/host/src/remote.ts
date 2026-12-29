@@ -1,4 +1,4 @@
-import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
+import { beanDir, coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
@@ -6,16 +6,17 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, buildHandshake, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, resumeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
 import type { StepAttemptView } from "./routines.js";
 import type { ClientId } from "./shell-ops.js";
+import { KEEP_REASONS } from "./chat-sessions.js";
 import { PLAN_CONTROLS } from "./plan-tasks.js";
 
-// Remote attach (#809): bean-core listens on a unix socket inside the 0700 data directory — never a
-// TCP port — and a shell on another machine reaches it through SSH only, with `bean-core attach`
+// Remote attach (#809): bean-core (or the desktop app, when its owner lets a phone in) listens on a unix
+// socket inside the 0700 data directory — never a TCP port — and a shell on another machine reaches it through SSH only, with `bean-core attach`
 // piping stdio to that socket (`ssh <host> bean-core attach`, or `… docker exec -i <c> bean-core
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
@@ -112,7 +113,7 @@ const chatRequest = shape({
 // Home over SSH (#997): its open and its saves, so a remote shell reaches the main conversation too.
 const threadSave = shape({
   id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
-  bindingGeneration: opt(str), bindingCursor: opt(num),
+  bindingGeneration: opt(str), bindingCursor: opt(num), resume: opt(resumeGuard),
 });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
@@ -282,6 +283,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     run: (d, c, req, mountId) => d.handlers.chat.threadSave(c, mountId, req, { keepNote: !d.attachments.hasFeature(c, "noteLink") }),
   },
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
+  // A chat open on another device: handed over, or answered as `held`.
+  chatThreadTake: op((h, c, id, mountId, lookOnly) => h.chat.threadTake(c, mountId, id, lookOnly), str, str, opt(bool)),
+  chatYield: op((h, c, mountId, answer) => h.chat.yield(c, mountId, answer), str, opt(oneOf(...KEEP_REASONS))),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
   // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.
@@ -498,6 +502,16 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, CONTRACT_VERSION)) },
 };
 
+/** What a core tells its remote shells, headless or in the desktop app. No capabilities either way: the
+ * host-bound channels never run over the wire. */
+export const remoteHandshake = (version: string, { selfUpdate }: { selfUpdate: boolean }): Handshake =>
+  buildHandshake(version, process.platform, [], {
+    // `ops` (#1531): what this core runs, so a newer shell hides what it doesn't.
+    ops: Object.keys(REMOTE_OPS).filter((name) => selfUpdate || !name.startsWith("coreUpdate")),
+    // `Intl` already honors `TZ`, POSIX strings like EST5EDT included.
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: false, textDocuments: true, handoffCheck: true, workRows: true,
+  });
+
 export interface RemoteDeps {
   handshake: Handshake;
   attachments: Pick<Attachments, "attach" | "run" | "heartbeat" | "resume" | "detach" | "hasFeature">;
@@ -639,7 +653,12 @@ export async function listenRemote(dir: string, deps: RemoteDeps): Promise<{ pat
   }
   const path = coreSocketFile(dir);
   await clearStale(path);
-  const server = createServer((sock) => serveConnection(sock, deps));
+  const open = new Set<Socket>();
+  const server = createServer((sock) => {
+    open.add(sock);
+    sock.once("close", () => open.delete(sock));
+    serveConnection(sock, deps);
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(path, () => { server.off("error", reject); resolve(); });
@@ -650,6 +669,7 @@ export async function listenRemote(dir: string, deps: RemoteDeps): Promise<{ pat
     path,
     close: () => {
       server.close();
+      for (const sock of open) sock.destroy(); // the desktop app runs on after a close
       try { unlinkSync(path); } catch { /* already gone */ }
     },
   };
@@ -707,4 +727,16 @@ export function attachStdio(path: string, input: Readable, output: Writable): Pr
     // Resolve once the output has flushed: exiting on the socket's close alone truncates a slow stdout.
     sock.once("close", () => output.end(() => resolve()));
   });
+}
+
+/** The `attach` command: this account's core over stdio. Returns the exit code. */
+export async function attachCommand(): Promise<number> {
+  const path = coreSocketFile(beanDir());
+  try {
+    await attachStdio(path, process.stdin, process.stdout);
+    return 0;
+  } catch (err) {
+    console.error(`bean-core attach: no bean-core is listening on ${path} (${(err as Error).message}).`);
+    return 1;
+  }
 }

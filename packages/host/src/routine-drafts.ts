@@ -134,6 +134,10 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       }
       return { ok: true, name };
     },
+    /** The chat goes on in another mount: only that one may Save its cards from here on. */
+    move: (from: string, to: string): void => {
+      for (const p of pending.values()) if (p.owner === from) p.owner = to;
+    },
     /** A chat (mount key) was released: its unconfirmed cards go with it. */
     release: (owner: string): void => {
       for (const [id, p] of pending) if (p.owner === owner) pending.delete(id);

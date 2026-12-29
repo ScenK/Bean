@@ -3,6 +3,8 @@ import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
 import { appendMemories, dbFile } from "@bean/core";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,6 +42,30 @@ test("component windows: skills, projects, settings open and render their fixtur
 
     const settings = await open("settings");
     await expect(settings.locator('input[placeholder="sk-…"]')).toBeVisible();
+
+    // A phone may attach only while the switch is on. The copied line's command, run as sshd would, reaches
+    // the socket: it answers a first frame that isn't the attach handshake (4-byte length + JSON).
+    if (process.platform === "darwin") {
+      const sock = join(home.homeDir, ".bean", "core.sock");
+      const allow = settings.getByLabel("Allow my phone to connect");
+      await expect(allow).toBeEnabled();
+      await expect(allow).not.toBeChecked();
+      expect(existsSync(sock)).toBe(false);
+      await allow.click();
+      const key = `ssh-ed25519 ${Buffer.concat([Buffer.from("\0\0\0\x0bssh-ed25519\0\0\0 "), Buffer.alloc(32, 7)]).toString("base64")}`;
+      await settings.evaluate(() => { navigator.clipboard.writeText = (t) => { (window as { copied?: string }).copied = t; return Promise.resolve(); }; });
+      await settings.getByLabel("Phone's public key").fill(key);
+      await settings.locator("#phone").getByRole("button", { name: "Copy" }).click();
+      const line = (await settings.evaluate(() => (window as { copied?: string }).copied))!;
+      const command = /^restrict,command="(.*)" ssh-ed25519 \S+$/.exec(line)![1]!.replaceAll('\\"', '"');
+      const answer = await new Promise<string>((resolve, reject) => {
+        const child = execFile("/bin/zsh", ["-c", command], { env: { HOME: home.homeDir } }, (err, stdout, stderr) => (err ? reject(new Error(stderr)) : resolve(stdout)));
+        child.stdin!.write(Buffer.from('\0\0\0\x02{}'));
+      });
+      expect(answer).toContain("The first frame must be the attach handshake.");
+      await allow.click();
+      await expect.poll(() => existsSync(sock)).toBe(false);
+    }
 
     // #1733: a recorded combination is registered and saved at once, without Save. `globalShortcut` is
     // faked, so a run never takes a key from the machine it runs on.

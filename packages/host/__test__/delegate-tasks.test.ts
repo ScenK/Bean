@@ -322,11 +322,11 @@ describe("createDelegateTasks", () => {
     expect(h2.reqs).toHaveLength(1);
   });
 
-  it("cancelAll cancels every running task and emits cancelled for each", async () => {
+  it("cancelMount cancels every running task of a chat and emits cancelled for each", async () => {
     const h = harness();
-    const a = await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it" });
-    const b = await h.tasks.start({ projectPath: "/q", prompt: "two", instruction: "do it too" });
-    h.tasks.cancelAll();
+    const a = await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it", mountId: "m" });
+    const b = await h.tasks.start({ projectPath: "/q", prompt: "two", instruction: "do it too", mountId: "m" });
+    h.tasks.cancelMount("m");
     expect(h.cancels).toEqual(["one", "two"]);
     expect(h.sent.filter((e) => e.type === "cancelled")).toEqual([]);
     h.cancelCallbacks.forEach((cb) => cb());
@@ -352,12 +352,12 @@ describe("createDelegateTasks", () => {
     expect(h.sent.map((e) => [e.type, e.mountId])).toEqual([["started", "a"], ["output", "a"], ["done", "a"], ["started", undefined]]);
   });
 
-  it("cancelAll skips already-finished tasks and is idempotent", async () => {
+  it("cancelMount skips already-finished tasks and is idempotent", async () => {
     const h = harness();
-    await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it" });
+    await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it", mountId: "m" });
     h.cbs().onDone("done");
-    h.tasks.cancelAll();
-    h.tasks.cancelAll();
+    h.tasks.cancelMount("m");
+    h.tasks.cancelMount("m");
     expect(h.cancels).toEqual([]);
     expect(h.sent.filter((e) => e.type === "cancelled")).toEqual([]);
   });
@@ -640,11 +640,11 @@ describe("createDelegateTasks — cancel during the async checks (#1442)", () =>
     expect(readdirSync(h.dir).filter((f) => f.startsWith("run"))).toEqual([]); // no recordRun
   });
 
-  it("cancelAll while skillBrowser is pending spawns nothing", async () => {
+  it("cancelMount while skillBrowser is pending spawns nothing", async () => {
     const h = pendingHarness("skill");
     const started = h.start("m");
     await h.parked();
-    h.tasks.cancelAll();
+    h.tasks.cancelMount("m");
     h.resolve(true);
     await started;
     expect(h.run).not.toHaveBeenCalled();

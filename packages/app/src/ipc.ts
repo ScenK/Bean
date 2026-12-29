@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type SproutTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
+import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type PhoneAttachState, type ComponentKind, type DashboardTarget, type SproutsTarget, type SproutTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { terminalLink, type TerminalTasks } from "./terminal-tasks.js";
 import { chatPathTarget, openChatPath } from "./chat-open-path.js";
 import type { ChatopsBot, ChatopsState } from "@bean/host";
@@ -338,6 +338,8 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   shell: ShellOps;
   /** Open chat from anywhere (#1733); `set` checks its unchecked argument. */
   chatShortcut: { state: () => ChatShortcutState; set: (next: unknown) => ChatShortcutResult; release: () => void; restore: () => void };
+  /** "Allow my phone to connect"; undefined = no local core here. */
+  phoneAttach?: { state: () => Promise<PhoneAttachState>; set: (on: boolean) => Promise<void> } | undefined;
   openComponent: (kind: ComponentKind, payload?: ComponentPayload) => void;
   getPendingDroppedUrl: () => ChatDrop | undefined;
   getPendingDashboardTarget: () => DashboardTarget | undefined;
@@ -526,6 +528,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.on(IPC.chatIncognito, (e, on: unknown, mountId: unknown) => chats.incognito(e.sender.id, mountId, on));
   ipcMain.handle(IPC.chatThreadSave, (e, req: unknown, mountId: unknown) => chats.threadSave(e.sender.id, mountId, req));
   ipcMain.handle(IPC.chatThreadGet, (e, id: unknown, mountId: unknown) => chats.threadGet(e.sender.id, mountId, id));
+  ipcMain.handle(IPC.chatThreadTake, (e, id: unknown, mountId: unknown, lookOnly: unknown) => chats.threadTake(e.sender.id, mountId, id, lookOnly));
+  ipcMain.handle(IPC.chatYield, (e, mountId: unknown, answer: unknown) => chats.yield(e.sender.id, mountId, answer));
   ipcMain.handle(IPC.chatMainSince, (e, cursor: unknown, mountId: unknown) => chats.mainSince(e.sender.id, mountId, cursor));
   ipcMain.handle(IPC.chatBoundSince, (e, cursor: unknown, generation: unknown, mountId: unknown) =>
     chats.boundSince(e.sender.id, mountId, cursor, generation));
@@ -685,6 +689,8 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
 
   ipcMain.handle(IPC.getChatShortcut, () => deps.chatShortcut.state());
   ipcMain.handle(IPC.setChatShortcut, (_e, next: unknown) => deps.chatShortcut.set(next));
+  ipcMain.handle(IPC.getPhoneAttach, () => deps.phoneAttach?.state());
+  ipcMain.handle(IPC.setPhoneAttach, async (_e, on: unknown) => { await deps.phoneAttach?.set(on === true); return deps.phoneAttach?.state(); });
   ipcMain.on(IPC.recordChatShortcut, (_e, on: unknown) => (on === true ? deps.chatShortcut.release() : deps.chatShortcut.restore()));
 
   const updateHandlers = buildUpdateHandlers(deps);

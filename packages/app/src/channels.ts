@@ -7,6 +7,9 @@ export type Theme = "hearth" | "graphite";
 export interface ChatShortcutState { choice: string | null; registered: boolean }
 /** `refused`: the new combination couldn't be registered, so the saved one stays. */
 export type ChatShortcutResult = ChatShortcutState & { refused?: true };
+/** "Allow my phone to connect": `problem` = it's on but the socket couldn't open; `options` = the
+ * authorized_keys options that go before the phone's key. */
+export interface PhoneAttachState { on: boolean; problem?: string; options: string }
 export type ComponentKind = "chat" | "skills" | "persona" | "projects" | "notes" | "settings" | "about" | "routines" | "dashboard" | "cores";
 /** Windows that need no core: with none attached, every other kind opens the Add a core panel instead. */
 export const SHELL_ONLY_KINDS: readonly ComponentKind[] = ["about", "cores"];
@@ -161,6 +164,8 @@ export const IPC = {
   getChatShortcut: "bean:get-chat-shortcut",
   setChatShortcut: "bean:set-chat-shortcut",
   recordChatShortcut: "bean:record-chat-shortcut",
+  getPhoneAttach: "bean:get-phone-attach",
+  setPhoneAttach: "bean:set-phone-attach",
   chatFocusComposer: "bean:chat-focus-composer",
   openComponent: "bean:open-component",
   componentDroppedUrl: "bean:component-dropped-url",
@@ -230,6 +235,13 @@ export const IPC = {
   // a chat picked in the sidebar restores.
   chatThreadSave: "bean:chat-thread-save",
   chatThreadGet: "bean:chat-thread-get",
+  // One chat on two devices: `chatThreadTake` opens it here, `chatHandover` asks the chat (mount) that has it
+  // to let it go, and `chatYield` is that chat's answer.
+  chatThreadTake: "bean:chat-thread-take",
+  chatHandover: "bean:chat-handover",
+  // The end of a Bean turn, beside `chat`'s own answer, which a dropped connection loses.
+  chatReply: "bean:chat-reply",
+  chatYield: "bean:chat-yield",
   // Home on the main log (#1000): the owner's DM rows past a cursor; main pushes `chatMainChanged`
   // (the mount id, never text) when a bot wrote the log.
   chatMainSince: "bean:chat-main-since",

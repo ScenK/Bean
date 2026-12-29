@@ -219,6 +219,11 @@ export function ChatPanel({
   onUnlinkThread,
   onReconnect,
   onReopen,
+  away,
+  onAway,
+  moving,
+  stagedImagesRef,
+  cardEditedRef,
   botHeld,
   botEnded,
   onBotContinue,
@@ -389,6 +394,17 @@ export function ChatPanel({
   onReconnect?: () => void;
   /** The core let this chat go while the shell was away (#1582): reopen its thread in a fresh chat. */
   onReopen?: () => void;
+  /** This chat can't be used here now (another device has it, or it couldn't be opened): read-only, with
+   * `text` in place of the composer, which keeps its draft. `action` = `onAway`'s button; none = nothing to do yet. */
+  away?: { text: string; action?: string };
+  /** The `away` row's button: Take back / Try again. */
+  onAway?: () => void;
+  /** Another device waits for this chat, which goes there when this turn ends: the notice to show; the chat works as usual. */
+  moving?: string;
+  /** Kept to the composer's staged images, so an unsent message can follow the chat. */
+  stagedImagesRef?: { current: ImageAttachment[] };
+  /** Set to whether an unanswered card holds text edited here: only this screen has it, so the chat stays. */
+  cardEditedRef?: { current: () => boolean };
   /** #1588: the Discord bot still runs this adopted thread's session — the desk steers it there (#1589). */
   botHeld?: LiveCli;
   /** #1589: the bot held it and stopped (exited, or the session ended there) — not reopened here yet. */
@@ -502,6 +518,9 @@ export function ChatPanel({
   const imageReadsInFlight = readsInFlight + (heldDrop ? 1 : 0);
   // A send still preparing (#1513): another can't start, and its draft stays until it is sent.
   const [preparing, setPreparing] = useState(false);
+  const editedRef = useRef(new Set<HTMLInputElement | HTMLTextAreaElement>());
+  if (cardEditedRef) cardEditedRef.current = () => [...editedRef.current].some((el) => el.isConnected && !el.disabled);
+  if (stagedImagesRef) stagedImagesRef.current = pendingImages.map((p) => p.attachment);
   if (stagedRef) stagedRef.current = pendingImages.length + imageReadsInFlight;
   // Clicked transcript image, shown full-size in the overlay. Generated images carry a `path`
   // (so they also offer "Show in Finder"); pasted/dropped ones only exist as a data URL.
@@ -1087,7 +1106,8 @@ export function ChatPanel({
   const header = chatHeader({ live, status, model });
   const canReact = (it: ChatItem): boolean => !!onReact && offeredReactions(it, incognito).length > 0;
   // Reply is offered only while there's a composer to reply from.
-  const quotable = (it: ChatItem) => (continued ? undefined : quoteOf(it));
+  const closed = continued !== undefined || away !== undefined;
+  const quotable = (it: ChatItem) => (closed ? undefined : quoteOf(it));
   // One action bar on the bubble's top-right corner: the reactions, then Reply, Translate and Copy.
   const reactions = (it: ChatItem) => {
     const q = quotable(it);
@@ -1197,7 +1217,7 @@ export function ChatPanel({
           role="switch"
           class={`bean-chat-incognito${incognito ? " bean-chat-incognito--on" : ""}`}
           aria-checked={incognito}
-          disabled={linked !== undefined}
+          disabled={linked !== undefined || away !== undefined}
           title={linked ? "Linked to Discord — unlink first."
             : home ? `Your chat with ${beanName} stays on the record — this opens a separate, off-the-record chat.`
             : incognito ? "This chat won't be remembered or kept in history" : "Off the record — also removes this chat from history."}
@@ -1244,7 +1264,8 @@ export function ChatPanel({
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 10 3 2-3 2" /><path d="M13 15h4" /></svg>
         </button> : null}
       </div>
-      <div class={`bean-chat-scroll${rail ? " bean-chat-scroll--rail" : ""}`} ref={scrollRef} onScroll={onScroll}>
+      <div class={`bean-chat-scroll${rail ? " bean-chat-scroll--rail" : ""}`} ref={scrollRef} onScroll={onScroll}
+        onInput={(e) => { const el = e.target as HTMLInputElement; if (el.closest(".bean-card")) editedRef.current.add(el); }}>
         {items.length === 0 && home ? (
           <PanelEmptyState message={beanName}>
             <div class="bean-panel-empty-text">Sprouts set to post to your chat with {beanName} land here.</div>
@@ -1363,7 +1384,7 @@ export function ChatPanel({
                 </div>
               );
             }
-            if (it.deliveryRetry && !continued) {
+            if (it.deliveryRetry && !closed) {
               return (
                 <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
                   {it.text}{retryWarning(items, it.deliveryRetry.rowId, it.deliveryRetry.agent)}
@@ -1387,7 +1408,7 @@ export function ChatPanel({
               return (
                 <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
                   {it.text}
-                  {!continued && canContinueLive(it, clis, openAgents) ? (
+                  {!closed && canContinueLive(it, clis, openAgents) ? (
                     <>
                       {" · "}
                       <button type="button" class="bean-status-action" disabled={!!it.exiting}
@@ -1678,7 +1699,7 @@ export function ChatPanel({
                 onPreview={setPreview}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
-                onContinueLive={!continued && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}
+                onContinueLive={!closed && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}
               />
             );
           }
@@ -1717,9 +1738,16 @@ export function ChatPanel({
           {onUnlinkThread ? <button type="button" class="bean-status-action" disabled={offline} onClick={onUnlinkThread}>Unlink</button> : null}
         </div>
       ) : null}
+      {away ? (
+        <div class="bean-status bean-status--info bean-chat-away" role="status">
+          {away.text}{" "}
+          {away.action ? <button type="button" class="bean-status-action" disabled={offline} onClick={onAway}>{away.action}</button> : null}
+        </div>
+      ) : null}
+      {moving && !away ? <div class="bean-status bean-status--info bean-chat-moving" role="status">{moving}</div> : null}
       {/* continued: read-only; the transcript's "Continued in Discord" row carries the link */}
       {continued || linked?.delivery?.state === "owner-changed" ? null : (
-      <div class="bean-chat-input">
+      <div class="bean-chat-input" hidden={away !== undefined}>
         {showJump || homePosts ? (
           <button
             type="button" class="bean-jump-down" aria-label={homePosts ? "New posts" : "Jump to latest"}

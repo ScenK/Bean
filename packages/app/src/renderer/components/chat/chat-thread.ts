@@ -306,6 +306,20 @@ export function conversationKeys(items: readonly ChatItem[]): Set<string> {
 
 const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "plan", "todo", "sprout", "send", "routine", "coordination", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
 
+/** What the save makes inert or cuts off, as it is: a device that takes the chat over goes on from these. Without
+ * step lines (never saved); `images` = a waiting note card's too. */
+export const liveItems = (items: readonly ChatItem[], images = false): ChatItem[] => items.flatMap((it): ChatItem[] => {
+  if (it.kind === "reply") return it.streaming ? [{ ...it, tail: [] }] : [];
+  if (it.kind === "plan" && it.planId !== undefined) return [it];
+  if (!("state" in it) || (it.state !== "pending" && it.state !== "starting" && !(it.kind === "delegate" && it.state === "running"))) return [];
+  if (it.kind === "delegate") return [{ ...it, tail: [] }];
+  return [it.kind === "note" && !images ? { ...it, images: undefined } : it];
+});
+
+/** The confirm cards `ids` name wait for an answer again: a chat that stays after all keeps them. */
+export const reopenCards = (items: ChatItem[], ids: readonly string[]): ChatItem[] =>
+  items.map((it) => (ids.includes(it.id) && "state" in it && it.state === "expired" ? { ...it, state: "pending" } as ChatItem : it));
+
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a
  * restored `item-3` would collide with this load's counter), and user turns stripped of `source` —
  * restored turns are context, never citable by memory extraction again. */
@@ -318,13 +332,15 @@ function ownReplyText(it: ChatItem): ChatItem {
   return { ...it, text: withoutImageLinks(it.text, paths), ...(it.display !== undefined ? { display: withoutImageLinks(it.display, paths) } : {}) };
 }
 
-export function restoreItems(saved: unknown): ChatItem[] {
+export function restoreItems(saved: unknown, live: readonly unknown[] = []): ChatItem[] {
   if (!Array.isArray(saved)) return [];
-  const wellFormed = saved.filter((it): it is ChatItem => {
+  const isItem = (it: unknown): it is ChatItem => {
     const o = it as { kind?: unknown; id?: unknown } | null;
     return typeof o === "object" && o !== null && KINDS.has(o.kind as string) && typeof o.id === "string";
-  });
-  const kept = normalizeForSave(wellFormed.map(ownReplyText));
+  };
+  // `live` = the same items as another device just had them (liveItems).
+  const asIs = new Map(live.filter(isItem).map((it) => [it.id, it]));
+  const kept = normalizeForSave(saved.filter(isItem).map(ownReplyText)).map((it) => (asIs.get(it.id)?.kind === it.kind ? asIs.get(it.id)! : it));
   const ids = new Map(kept.map((it) => [it.id, newId()]));
   return kept.map((it): ChatItem => {
     // normalizeForSave appended the links again; in memory they render from `agentImages`. A cursor

@@ -73,6 +73,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "workList", "workGet", "workAct", "workFile",
   // Another agent for a failed plan step (#1849).
   "planReassign",
+  // One chat on two devices: open it here, and let it go there.
+  "chatThreadTake", "chatYield",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

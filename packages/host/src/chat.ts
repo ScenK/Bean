@@ -12,7 +12,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
-import type { ClientId } from "./shell-ops.js";
+import type { ClientId, MountPushKind } from "./shell-ops.js";
 import type { SyncedChatEvent } from "./bots.js";
 import { cancelReminderTool, setReminderTool } from "./action-tools.js";
 
@@ -576,7 +576,23 @@ export interface ChatThreadSaveRequest {
   /** False: nothing conversational changed (an End/Stop row, a card settling) — the thread keeps its
    * sidebar spot. Absent = true. */
   touch?: boolean;
+  /** Kept in memory with the chat, for a device that takes it over. */
+  resume?: ChatResume;
 }
+/** What a chat's device has that its saved transcript drops. */
+export interface ChatResume {
+  /** The last push (`n`) the saved items hold. */
+  upTo: number;
+  /** Items the save made inert, as they are: a waiting card, a running task, a streaming reply. */
+  items: unknown[];
+  /** Who the composer talks to, and the chat's open agent sessions. */
+  mode: string;
+  lives: unknown[];
+}
+/** A push that changes the transcript; its payload's `n` counts them per chat. */
+export interface MissedPush { kind: MountPushKind; payload: unknown }
+/** A Bean turn's end, pushed too: the answer to `chat` is lost with a connection. Images as paths only. */
+export interface ReplyPush { mountId: string; turnId: string; n?: number; result?: ConverseResult; failed?: string }
 /** `unbound` (#1576): the save held a stale or missing binding generation — the items saved, the turns
  * and the cursor didn't. Never a refusal. */
 export interface ChatThreadAck {
@@ -608,6 +624,9 @@ export type BoundLog = Extract<ChatLog, { kind: "bound" }>;
  * pruned) — the chat opens empty with a status row. */
 export type PendingChatThread = {
   id: string; title: string; items: unknown[]; noteSlug: string | null; sprouts?: SproutOutcome[];
+  /** Just taken over from another device: what it had on top of the saved transcript, and the pushes it never saved. */
+  resume?: ChatResume;
+  missed?: MissedPush[];
   /** Home (#960): its pending posts, handed to this chat to append and drain with its next save.
    * `log` (#997): Home's model history is the main log — the shell sends deltas, not history.
    * `cursor` (#1000): where its owner-DM pull left off (0 = never pulled). */
@@ -893,6 +912,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     handed.set(key, { thread: id, ids: new Set([...(handed.get(key)?.thread === id ? handed.get(key)!.ids : []), ...posts.map((p) => p.id)]) });
     return { ...thread, home: { posts, ...(deps.mainLog?.() ? { log: true as const, cursor: homeMainCursor(deps.dbFile) } : {}) } };
   };
+  /** A saved thread to look at only: nothing is pinned, drained or claimed. */
+  const peek = (target: string): { id: string; title: string; items: unknown[]; home?: true } | undefined => {
+    const id = target === HOME_TARGET ? HOME_THREAD_ID : target;
+    const row = deps.getDesktopChat(deps.dbFile, id);
+    if (!row) return undefined;
+    let items: unknown = [];
+    try { items = JSON.parse(row.itemsJson); } catch { items = []; }
+    return { id, title: isHome(id) ? mainTitle() : row.title, items: Array.isArray(items) ? items : [], ...(isHome(id) ? { home: true as const } : {}) };
+  };
   /** Home is pinned in the sidebar: never deleted, starred, renamed or grouped. */
   const notHome = (id: string, what: string): void => {
     if (isHome(id)) throw new Error(`Home can't be ${what}`);
@@ -941,6 +969,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       return deps.renameDesktopChatGroup(deps.dbFile, from, to);
     },
     get,
+    peek,
     /** Undefined = refused by the latch (quietly: the renderer already stopped saving). */
     /** `keepNote`: the saved note link stays whatever the request says — a remote shell can't look
      * notes up (no `listNotes` over SSH), so its save would otherwise unlink the chat (#997). */
@@ -1004,6 +1033,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     },
     /** The open chat (mount key) that holds this thread, if any. */
     holderOf: holder,
+    /** The same, for a `chatThreadGet` target. */
+    holderOfTarget: (target: unknown): string | undefined => (typeof target === "string" ? holder(target === HOME_TARGET ? HOME_THREAD_ID : target) : undefined),
     /** The thread this chat writes, once pinned. */
     pinnedOf: (key: string): string | undefined => threads.get(key),
     /** Whether this chat (mount key) is Home on the main log (#997). Home-only behavior keys on this. */

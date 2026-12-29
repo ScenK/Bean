@@ -66,8 +66,8 @@ export interface AttachmentsDeps {
   ofClient: (clientId: ClientId) => string[];
   /** Disconnect: abort Bean's own turn in flight in this chat. */
   abortTurn: (mountId: string) => void;
-  /** Grace ran out: close catch-up, then release every chat of the client (cancels its work). */
-  expire: (clientId: ClientId) => void;
+  /** Grace ran out: close catch-up, then release the client's chats (cancels their work). True = some stay, for another grace. */
+  expire: (clientId: ClientId) => boolean;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;
   /** The client has work running: a Bean turn, a delegate (or one starting), a busy live session. */
@@ -86,13 +86,15 @@ interface Shell {
     idleS?: number;
   };
   grace?: ReturnType<typeof setTimeout>;
+  /** Its last connection announced `handover`: kept while disconnected, when its chats run on and may be let go. */
+  handover?: boolean;
 }
 
 interface Buffer { seq: number; events: Extract<AttachmentMessage, { type: "push" }>[] }
 
 // Output lines are a tail the shell can lose; anything else (a delegate result, a live turn's answer,
 // its prose, a receipt, an end) must replay.
-const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown } | null)?.type === "output";
+export const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown } | null)?.type === "output";
 
 const SHELL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -121,19 +123,24 @@ export function createAttachments(deps: AttachmentsDeps) {
   };
   // A released chat's buffer goes too.
   const sweep = (): void => { for (const id of buffers.keys()) if (deps.holder(id) === undefined) buffers.delete(id); };
+  /** Bean's turns in flight, whose replies have nowhere to go now — unless the shell takes them as pushes (`handover`). */
+  const abortTurns = (shell: Shell): void => { if (!shell.handover) for (const id of deps.ofClient(shell.clientId)) deps.abortTurn(id); };
   /** The connection is gone (heartbeat lost, or displaced): the chats keep their work for the grace. */
   const disconnect = (shell: Shell): void => {
     if (!shell.conn) return;
     clearTimeout(shell.conn.beat);
     shell.conn = undefined;
     if (current === shell) current = undefined;
-    for (const id of deps.ofClient(shell.clientId)) deps.abortTurn(id);
+    abortTurns(shell);
     clearTimeout(shell.grace);
-    shell.grace = setTimeout(() => {
-      shell.grace = undefined;
-      deps.expire(shell.clientId);
-      sweep();
-    }, DISCONNECT_GRACE_MS);
+    const wait = (): void => {
+      shell.grace = setTimeout(() => {
+        shell.grace = undefined;
+        if (deps.expire(shell.clientId)) wait();
+        sweep();
+      }, DISCONNECT_GRACE_MS);
+    };
+    wait();
   };
 
   return {
@@ -150,7 +157,7 @@ export function createAttachments(deps: AttachmentsDeps) {
         clearTimeout(old.beat);
         prev.conn = undefined;
         old.close?.();
-        for (const id of deps.ofClient(prev.clientId)) deps.abortTurn(id); // their replies had nowhere to go
+        abortTurns(prev);
       } else if (prev) {
         const conn = prev.conn!;
         const working = deps.working(prev.clientId);
@@ -169,6 +176,7 @@ export function createAttachments(deps: AttachmentsDeps) {
         generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell),
         features: new Set(opts.features ?? []),
       };
+      shell.handover = shell.conn.features.has("handover");
       current = shell;
       return { ok: true, generation, clientId: shell.clientId };
     },
@@ -211,6 +219,12 @@ export function createAttachments(deps: AttachmentsDeps) {
     },
     /** Whether a client's current connection announced `feature`; false while it isn't connected. */
     hasFeature: (clientId: ClientId, feature: ShellFeature): boolean => shellOf(clientId)?.conn?.features.has(feature) === true,
+    /** How a remote shell gives up a chat another device opens: `ask` it, it's `gone` (disconnected), or
+     * undefined = an older one that knows no handover. */
+    handover: (clientId: ClientId): "ask" | "gone" | undefined => {
+      const shell = shellOf(clientId);
+      return !shell?.handover ? undefined : shell.conn ? "ask" : "gone";
+    },
     /** Whether a client is an attached (or disconnected, in-grace) remote shell. */
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
@@ -224,7 +238,7 @@ export function createAttachments(deps: AttachmentsDeps) {
       const b = buffers.get(mountId) ?? { seq: 0, events: [] };
       buffers.set(mountId, b);
       const e = { type: "push" as const, mountId, seq: ++b.seq, kind, payload };
-      b.events.push(e);
+      if (kind !== "handover") b.events.push(e); // an ask is stale by the next attach
       // Bounded: drop the oldest output lines and main-log pings (#1000: a pull reads the log, so
       // any later ping or a reattach's pull covers a dropped one); everything else waits for an ack.
       for (let i = 0; b.events.length > REPLAY_LIMIT && i < b.events.length;) {
