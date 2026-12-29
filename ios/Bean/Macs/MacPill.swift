@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Bean and the Mac it runs on, at the top of the chat; tap to change Macs. How the connection is doing takes the
-/// Mac's place while it isn't up.
+/// Bean's name at the top of the chat; tap to change Macs. A second line only when there's something to say: how the
+/// connection is doing, or off the record.
 struct MacPill: View {
     let shell: Shell
     @State private var managing: MacsScreen.Start?
@@ -23,11 +23,13 @@ struct MacPill: View {
                 Avatar(who: .bean, size: 26)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(shell.chat?.beanName ?? "Bean").font(.callout.weight(.semibold)).foregroundStyle(Color.ink)
-                    HStack(spacing: 4) {
-                        if shell.chat?.incognito == true { Image(systemName: "eye.slash").imageScale(.small) }
-                        Text(line).contentTransition(.opacity)
+                    if let line {
+                        HStack(spacing: 4) {
+                            if shell.chat?.incognito == true { Image(systemName: "eye.slash").imageScale(.small) }
+                            Text(line).contentTransition(.opacity)
+                        }
+                        .font(.caption).foregroundStyle(Color.dim)
                     }
-                    .font(.caption).foregroundStyle(Color.dim)
                 }
                 .lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(Color.dim)
@@ -39,13 +41,13 @@ struct MacPill: View {
         .tint(.ink).buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1) // the bar's height is the system's
         .animation(.default, value: line)
-        .accessibilityLabel("\(shell.chat?.beanName ?? "Bean") on \(shell.mac?.name ?? ""), \(line)").accessibilityHint("Switches Macs").accessibilityIdentifier("macs")
+        .accessibilityLabel("\(shell.chat?.beanName ?? "Bean") on \(shell.mac?.name ?? "")\(line.map { ", \($0)" } ?? "")").accessibilityHint("Switches Macs").accessibilityIdentifier("macs")
         .sheet(item: $managing) { MacsScreen(shell: shell, start: $0) }
         // Which attach this is and how long it took, for the UI tests.
         .background { Text("#\(shell.attaches) · \(shell.attachSeconds, format: .number.precision(.fractionLength(2))) s").font(.system(size: 1)).opacity(0.01).accessibilityIdentifier("attach-time") }
     }
 
-    private var line: String {
-        shell.state != "attached" ? shell.stateText : shell.chat?.incognito == true ? "Off the record" : shell.mac?.name ?? ""
+    private var line: String? {
+        shell.state != "attached" ? shell.stateText : shell.chat?.incognito == true ? "Off the record" : nil
     }
 }
