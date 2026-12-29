@@ -15,7 +15,7 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if shell.target.host.isEmpty || shell.editing { SetupView(shell: shell) } else { ChatScreen(shell: shell) }
+            if shell.target.host.isEmpty || shell.editing { SetupView(shell: shell) } else { Tabs(shell: shell) }
         }
         .onChange(of: phase) { _, now in
             if now == .active { shell.foreground() }
@@ -31,25 +31,18 @@ struct RootView: View {
     }
 }
 
-struct ChatScreen: View {
+/// The chat page works unseen behind the native screens (it holds the connection and the chat's logic).
+struct Tabs: View {
     let shell: Shell
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Circle().fill(shell.state == "attached" ? .green : .orange).frame(width: 8, height: 8)
-                Text(shell.state == "attached" ? shell.target.host : "\(shell.target.host) · \(shell.stateText)")
-                    .font(.footnote).lineLimit(1)
-                if shell.state == "attached" {
-                    Text("#\(shell.attaches) · \(shell.attachSeconds, format: .number.precision(.fractionLength(2))) s")
-                        .font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("attach-time")
-                }
-                Spacer()
-                Button("Connection", systemImage: "gearshape") { shell.editing = true }.labelStyle(.iconOnly)
-            }
-            .padding(.horizontal, 16).padding(.vertical, 6)
-            .accessibilityElement(children: .contain)
-            WebShell(shell: shell).ignoresSafeArea(.container, edges: .bottom)
+        TabView {
+            Tab { ChatScreen(shell: shell) } label: { Label { Text("Bean") } icon: { Image("bean") } }
+            Tab("Sprouts", systemImage: "leaf") { SproutsScreen(shell: shell) }
+            Tab("Notes", systemImage: "note.text") { NotesScreen(shell: shell) }
         }
+        .tint(.accentInk)
+        // Not .hidden(): a page out of the view tree is frozen.
+        .background { WebShell(shell: shell).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true) }
     }
 }
 

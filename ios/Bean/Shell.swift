@@ -16,6 +16,11 @@ final class Shell: NSObject, WKScriptMessageHandler {
     private(set) var attachSeconds = 0.0
     private(set) var publicKey = ""
     var editing = false
+    /// What the page last said (wire.ts `ToScreen`): the shown chat, its rows in order, the chat list.
+    private(set) var chat: ChatView?
+    private(set) var rows: [Row] = []
+    private(set) var chats: ChatList?
+    var notice: String?
     var unknownHost: String?
 
     @ObservationIgnored private var key: NIOSSHPrivateKey?
@@ -107,6 +112,7 @@ final class Shell: NSObject, WKScriptMessageHandler {
 
     func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) {
         guard let body = m.body as? [String: Any], let type = body["type"] as? String else { return }
+        if show(type, body) { return }
         if type == "status" {
             state = body["state"] as? String ?? state
             message = body["message"] as? String
@@ -125,6 +131,52 @@ final class Shell: NSObject, WKScriptMessageHandler {
         default: break
         }
     }
+
+    /// The page's screen messages; false for the link's own.
+    private func show(_ type: String, _ body: [String: Any]) -> Bool {
+        switch type {
+        case "chat":
+            guard let view: ChatView = read(body["view"]), let changed: [Row] = read(body["rows"]), let order = body["order"] as? [String] else { return true }
+            let known = Dictionary((rows + changed).map { ($0.id, $0) }) { $1 }
+            chat = view
+            rows = order.compactMap { known[$0] }
+        case "chats": chats = read(body["list"])
+        case "notice": notice = body["text"] as? String
+        default: return false
+        }
+        return true
+    }
+
+    private func read<T: Decodable>(_ json: Any?) -> T? {
+        guard let json else { return nil }
+        do { return try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json, options: .fragmentsAllowed)) } catch {
+            assertionFailure("\(T.self) doesn't match wire.ts: \(error)")
+            return nil
+        }
+    }
+
+    /// Asks the page to do something (wire.ts `Asks`) and reads what it answers.
+    func ask<T: Decodable>(_ name: String, _ args: [String: Any] = [:]) async throws -> T {
+        guard let page else { throw NotReady() }
+        do {
+            let answer = try await page.callAsyncJavaScript("return await beanAsk(n, a)", arguments: ["n": name, "a": args], contentWorld: .page)
+            guard let value: T = read(answer ?? NSNull()) else { throw NotReady() }
+            return value
+        } catch let e as WKError where e.code == .javaScriptExceptionOccurred {
+            throw PageError(errorDescription: e.userInfo["WKJavaScriptExceptionMessage"] as? String)
+        }
+    }
+
+    /// The same when there is nothing to read; a failure becomes the notice.
+    func tellPage(_ name: String, _ args: [String: Any] = [:]) {
+        Task {
+            do { let _: Nothing = try await ask(name, args) } catch { notice = error.localizedDescription }
+        }
+    }
+
+    private struct Nothing: Decodable { init(from _: Decoder) {} }
+    struct NotReady: LocalizedError { var errorDescription: String? { "Bean isn't ready yet." } }
+    struct PageError: LocalizedError { var errorDescription: String? }
 
     private func open(_ id: Int) {
         drop()

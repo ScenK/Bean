@@ -4,6 +4,8 @@ import { createRemoteCore, registerRemoteIpc } from "../remote-core.js";
 import { ipcMain, PAGE, pushToPage } from "./electron.js";
 import { heldChats } from "./held-chats.js";
 import { createLink, type FromNative, type ToNative } from "./link.js";
+import { ask, post } from "./native.js";
+import type { ToScreen } from "./wire.js";
 
 // The iOS shell's "main process", in the page itself: main.ts's remote branch, minus the Mac.
 
@@ -14,14 +16,16 @@ declare global {
     beanReceive: (m: FromNative) => void;
     /** The app came to the foreground: don't sit out a retry backoff. */
     beanForeground: () => void;
-    webkit?: { messageHandlers: { bean: { postMessage: (m: ToNative) => void } } };
+    /** The native UI's calls into the page (wire.ts Asks). */
+    beanAsk: (name: string, args: unknown) => Promise<unknown>;
+    webkit?: { messageHandlers: { bean: { postMessage: (m: ToNative | ToScreen) => void } } };
   }
 }
 
-const post = (m: ToNative): void => window.webkit?.messageHandlers.bean.postMessage(m);
 const device = window.beanDevice;
 const link = createLink(post);
 window.beanReceive = link.receive;
+window.beanAsk = ask;
 
 const { mounts, releaseStale } = heldChats(localStorage);
 const push = createPush({
