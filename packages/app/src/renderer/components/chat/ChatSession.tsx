@@ -610,7 +610,7 @@ export function ChatSession({
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = undefined;
       removedNoticeRef.current = newId();
-      addStatus("Removed from history. Nothing in this chat will be saved.", "info", undefined, removedNoticeRef.current);
+      addLocalStatus("Removed from history. Nothing in this chat will be saved.", "info", removedNoticeRef.current);
       const gone = threadRef.current?.id;
       setThreads((prev) => prev.filter((t) => t.id !== gone));
     }
@@ -951,7 +951,7 @@ export function ChatSession({
     const st = projectStateRef.current;
     if (projectsStatus !== "loaded" || st.status !== "established" || st.path === "" || chatProject(st.path) || openLives().length > 0) return;
     setProjectState({ status: "unset" });
-    addStatus(`${st.path} isn't configured anymore — pick another`, "info");
+    addLocalStatus(`${st.path} isn't configured anymore — pick another`, "info");
   }, [projectsStatus, projects, projectState]);
   // Sessions this window adopted — events from any other (a start abandoned mid-startup) are ignored.
   const knownSessionsRef = useRef(new Set<string>());
@@ -1022,7 +1022,7 @@ export function ChatSession({
     const doc = pdfRef.current;
     if (!doc || doc.sent) return undefined;
     setPdf(undefined);
-    if (!doc.path) addStatus(DOC_NO_PATH, "info");
+    if (!doc.path) addLocalStatus(DOC_NO_PATH, "info");
     return doc.path || undefined;
   };
   // Async callbacks (a chat prompt after its note lookup, delegate loopbacks) reach sendMessage
@@ -1215,7 +1215,7 @@ export function ChatSession({
       if (goneRef.current) return;
       if ("missing" in t) {
         restoringRef.current = false;
-        addStatus("That chat is no longer in history — it was deleted, or not opened for 90 days.", "info");
+        addLocalStatus("That chat is no longer in history — it was deleted, or not opened for 90 days.", "info");
         return;
       }
       const notes = t.noteSlug ? await window.bean.listNotes().catch(() => undefined) : undefined;
@@ -1308,7 +1308,7 @@ export function ChatSession({
       // Not on Home after all: the Home row takes a click again, which retries (#961).
       if (restoreId === "home" && !hiddenRef.current) onActive(undefined, false);
       failedRestoreRef.current = newId();
-      addStatus(`Couldn't open that chat: ${err instanceof Error ? err.message : String(err)}`, "error", undefined, failedRestoreRef.current);
+      addLocalStatus(`Couldn't open that chat: ${err instanceof Error ? err.message : String(err)}`, "error", failedRestoreRef.current);
     });
   };
   const retryRestore = (): boolean => {
@@ -1337,17 +1337,17 @@ export function ChatSession({
       if (p.noteSlug) {
         try { note = (await window.bean.listNotes()).find((n) => n.slug === p.noteSlug); }
         catch (err) {
-          addStatus(`Couldn't open the note for "${p.label}": ${stripIpcPrefix(err)}`, "error");
+          addLocalStatus(`Couldn't open the note for "${p.label}": ${stripIpcPrefix(err)}`, "error");
           return;
         }
         // Archived or deleted since the click: say so rather than send the ask without its note.
-        if (!note) { addStatus(`That note is archived or gone — "${p.label}" wasn't sent.`, "error"); return; }
+        if (!note) { addLocalStatus(`That note is archived or gone — "${p.label}" wasn't sent.`, "error"); return; }
       }
       if (isLiveAgent(modeRef.current) && !p.here) switchMode("bean");
       // Refused, not queued: a queued turn would read whichever note is linked when it drains.
       const beanBusy = (): boolean => {
         if (isLiveAgent(modeRef.current) || !busyRef.current) return false;
-        addStatus(`${beanNameRef.current} is still answering — send "${p.label}" again when it's done.`, "info");
+        addLocalStatus(`${beanNameRef.current} is still answering — send "${p.label}" again when it's done.`, "info");
         return true;
       };
       if (beanBusy()) return;
@@ -1672,9 +1672,12 @@ export function ChatSession({
     setItems((prev) => [...prev.map((it) => (it.id === rowId && it.kind === "user" ? { ...it, beanQueued: undefined } : it)),
       { kind: "status", id: newId(), tone: "error", text: `${beanNameRef.current} didn't answer this — the turn before it didn't finish.`, retry: { turn: rowId } }]);
   };
+  // A chat fact, saved with the transcript. A hint only this window needs (a refused tap or send) goes to addLocalStatus.
   const addStatus = (text: string, tone: "info" | "done" | "error", details?: string[], id = newId()): void => {
     setItems((prev) => [...prev, { kind: "status", id, text, tone, ...(details?.length ? { details } : {}) }]);
   };
+  // Saved like any status row for now; #1890 moves these to a renderer-only list.
+  const addLocalStatus = (text: string, tone: "info" | "error", id?: string): void => addStatus(text, tone, undefined, id);
   // End one agent's session (End, a project change, a close) and say where the chat goes next. A
   // session still starting is stopped once its id arrives (startSession). The row offers Continue live
   // (and `@agent` resumes it), disabled until the child's `ended` event clears `exiting`.
@@ -1839,7 +1842,7 @@ export function ChatSession({
       // Refused: the message never reached it — out of the transcript, back to the composer.
       handBackRows([rowId]);
       clearPending((it, a) => it.id === rowId && a === agent);
-      addStatus(res.error, "error");
+      addLocalStatus(res.error, "error");
       return;
     }
     // Accepted once liveSend succeeds — or, for an unconfirmed reopen, mark delivered so `session` accepts only these.
@@ -1962,7 +1965,7 @@ export function ChatSession({
       if (livesRef.current[agent]?.key === l.key) {
         setLive(agent, undefined);
         rejectedReceiptsRef.current.add(receipt);
-        addStatus(`${res.error} ${typed() ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
+        addLocalStatus(`${res.error} ${typed() ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
       }
       handBack(l);
       return false;
@@ -1982,7 +1985,7 @@ export function ChatSession({
         : `${projectLabel(ran)}, not in this chat's ${projectLabel(expect!)}`;
       // The host reopened another CLI's run than asked (#1512 checks both): never sent to.
       const what = res.agent !== agent ? `That session isn't ${AGENT_NAMES[agent]}'s.` : `${AGENT_NAMES[agent]}'s last session ran in ${where}.`;
-      addStatus(`${what} ${typed() ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
+      addLocalStatus(`${what} ${typed() ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
       handBack(l);
       return false;
     }
@@ -2215,7 +2218,7 @@ export function ChatSession({
       : gate !== "ready" ? `Pick a project for ${name} first (send it a message), then Retry.`
       : launchProject() !== fan.project ? `This chat is in ${projectLabel(launchProject())} now, not ${projectLabel(fan.project)} where that was sent — send it to ${name} again instead.`
       : undefined;
-    if (blocked) { addStatus(blocked, "error"); return; }
+    if (blocked) { addLocalStatus(blocked, "error"); return; }
     fan.legs = new Map(fan.legs).set(agent, { attempt: newId(), phase: "awaiting" });
     setItems((prev) => prev.map((it) => (it.id === statusId && it.kind === "status" ? { ...it, deliveryRetry: undefined } : it)));
     launchLeg(rowId, agent);
@@ -2231,7 +2234,7 @@ export function ChatSession({
     const refuse = (msg: string, tone: "info" | "error"): void => {
       const attempt = fanRow ? fansRef.current.get(fanRow)?.legs.get(agent)?.attempt : undefined;
       if (fanRow) { if (attempt) settleFan(fanRow, agent, attempt, "refused", msg); return; }
-      addStatus(msg, tone);
+      addLocalStatus(msg, tone);
       setRefill({ text: typed, ...(quote ? { quote } : {}) });
     };
     // The Discord bot still runs this thread's session (#1588): a message to it steers it there (#1589); other
@@ -2243,7 +2246,7 @@ export function ChatSession({
       if (display !== undefined || quote || text !== typed) {
         const why = `${botHeldText(held)} — only plain messages reach it there. Continue live here to send that.`;
         // A generated body (a /skill's prompt, an added note) never refills the composer: only what was typed.
-        if (display !== undefined) addStatus(why, "info"); else refuse(why, "info");
+        if (display !== undefined) addLocalStatus(why, "info"); else refuse(why, "info");
         return;
       }
       void window.bean.liveBotSteer(typed, mountId).then(
@@ -2337,7 +2340,7 @@ export function ChatSession({
     }
     const one = route.mentioned && route.to.length === 1 ? route.to[0]! : undefined;
     if (one !== undefined && one !== "bean" && !clis.includes(one)) {
-      addStatus(`${AGENT_NAMES[one]} isn't installed or is turned off in Settings.`, "error");
+      addLocalStatus(`${AGENT_NAMES[one]} isn't installed or is turned off in Settings.`, "error");
       return { kind: "held", reason: "blocked" };
     }
     // One agent: the same stopping / length checks, before the addressee switches or a thread exists.
@@ -2404,7 +2407,7 @@ export function ChatSession({
   const sendTyped = (text: string, images?: ImageAttachment[], quote?: ChatQuote): void => {
     const slash = resolveSlash(text, modeRef.current, { skills });
     if (slash?.kind === "ambiguous" || slash?.kind === "unknown") {
-      addStatus(slash.kind === "unknown"
+      addLocalStatus(slash.kind === "unknown"
         ? `No skill "${slash.slug}" — check the / menu.`
         : `/${slash.slug} matches more than one skill: ${slash.names.map((n) => `"${n}"`).join(", ")} — rename one in Skills.`, "error");
       return;
@@ -2416,12 +2419,12 @@ export function ChatSession({
       if (isLiveAgent(live)) {
         // Agent mode: any skill (chat or terminal target) runs in the live session — no card. Its
         // images are `[Image #N]` labels in the text (the composer stages them).
-        if (skill.browser && live === "opencode") { addStatus(`"${skill.name}" needs the browser; opencode can't — switch to Claude Code or Codex.`, "error"); return; }
+        if (skill.browser && live === "opencode") { addLocalStatus(`"${skill.name}" needs the browser; opencode can't — switch to Claude Code or Codex.`, "error"); return; }
         sendToAgent(live, composePrompt(skill, slash.rest), label, text, quote);
         return;
       }
       if (skill.target !== "chat") {
-        if (images?.length) { addStatus(`"${skill.name}" runs as a background agent — it takes text only.`, "error"); return; }
+        if (images?.length) { addLocalStatus(`"${skill.name}" runs as a background agent — it takes text only.`, "error"); return; }
         runTerminalSkill(skill, slash.rest);
         return;
       }
@@ -2464,7 +2467,7 @@ export function ChatSession({
   const sendWithImages = async (agent: LiveCli, rest: string, images: ImageAttachment[], quote?: ChatQuote): Promise<void> => {
     // #1589: images would go into the Discord thread as local paths — not to a session the bot holds.
     if (agent === botHeldRef.current) {
-      addStatus(`${botHeldText(agent)} — only plain messages reach it there. Continue live here to send images.`, "info");
+      addLocalStatus(`${botHeldText(agent)} — only plain messages reach it there. Continue live here to send images.`, "info");
       if (rest) setRefill({ text: rest });
       return;
     }
@@ -2472,7 +2475,7 @@ export function ChatSession({
     try {
       paths = await Promise.all(images.map(stageImage));
     } catch {
-      addStatus(`Couldn't attach the image for ${AGENT_NAMES[agent]} — attach it again.`, "error");
+      addLocalStatus(`Couldn't attach the image for ${AGENT_NAMES[agent]} — attach it again.`, "error");
       if (rest) setRefill({ text: rest });
       return;
     }
@@ -2519,13 +2522,13 @@ export function ChatSession({
     if (!agent) return;
     const row = itemsRef.current.findLast((it) => (it.kind === "status" && !it.exiting && it.receipt?.agent === agent) || (it.kind === "delegate" && it.receipt?.agent === agent));
     if (row) continueLive(row.id);
-    else addStatus(`There's no ${AGENT_NAMES[agent]} session of record in this chat to continue.`, "error");
+    else addLocalStatus(`There's no ${AGENT_NAMES[agent]} session of record in this chat to continue.`, "error");
   };
   // #1589: Stop / Esc Esc on the session the bot holds — `stop` in its thread, as typed there.
   const stopBotHeld = (): void => {
     void window.bean.liveBotSteer("stop", mountId).then(
-      (r) => { if ("error" in r) addStatus(r.error, "error"); else pullMain(); },
-      () => addStatus("Couldn't reach the Discord bot — the session wasn't stopped.", "error"),
+      (r) => { if ("error" in r) addLocalStatus(r.error, "error"); else pullMain(); },
+      () => addLocalStatus("Couldn't reach the Discord bot — the session wasn't stopped.", "error"),
     );
   };
   const continueLive = (id: string): void => {
@@ -2814,10 +2817,10 @@ export function ChatSession({
         };
       });
       readWorkRef.current();
-      if (planEnded(card) && !quiet) addStatus(r.error, "error");
+      if (planEnded(card) && !quiet) addLocalStatus(r.error, "error");
       return;
     }
-    if (!quiet) addStatus(r.error, "error");
+    if (!quiet) addLocalStatus(r.error, "error");
   };
   const graduatePlan = async (id: string, name: string): Promise<string | undefined> => {
     const card = planCard((it) => it.id === id);
@@ -2901,13 +2904,13 @@ export function ChatSession({
     if (row.retry.edit) {
       // The composer's own images and reply stay: a refill that can't fit beside them says so instead.
       if (stagedRef.current + (images?.length ?? 0) > MAX_IMAGES_PER_MESSAGE || (turn.quote && quoteRef.current)) {
-        addStatus("Send or clear the draft's images and reply first, then Edit & resend.", "info");
+        addLocalStatus("Send or clear the draft's images and reply first, then Edit & resend.", "info");
         return;
       }
       // A shared row (#1513): resent to Bean only — `@bean` leads, the agents it named become plain words.
       // Merged into a draft of yours it could reach someone else again: that draft goes first.
       if (shared && composerRef.current?.value.trim()) {
-        addStatus("Send or clear your draft first, then Edit & resend.", "info");
+        addLocalStatus("Send or clear your draft first, then Edit & resend.", "info");
         return;
       }
       setRefill({ text: shared ? beanOnlyDraft(turn.text) : turn.text, images, quote: turn.quote });
@@ -3106,7 +3109,7 @@ export function ChatSession({
       if (!("jobId" in res)) {
         set({ state: item.state });
         todoTapsRef.current.delete(id);
-        addStatus(res.reason, "error");
+        addLocalStatus(res.reason, "error");
         return;
       }
       const { jobId } = res;
@@ -3132,7 +3135,7 @@ export function ChatSession({
     } catch (err) {
       set({ state: item.state });
       todoTapsRef.current.delete(id);
-      addStatus(`Couldn't hand over the task: ${err instanceof Error ? err.message : String(err)}`, "error");
+      addLocalStatus(`Couldn't hand over the task: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
   };
 
@@ -3460,10 +3463,10 @@ export function ChatSession({
   const finishWork = (w: WorkRow): void => {
     window.bean.workAct(w.id, { kind: "done" }).then((r) => {
       if (goneRef.current) return;
-      if ("refused" in r) addStatus(r.refused, "error");
+      if ("refused" in r) addLocalStatus(r.refused, "error");
       else focusComposer();
       readWorkRef.current();
-    }, (err: unknown) => { if (!goneRef.current) addStatus(stripIpcPrefix(err), "error"); });
+    }, (err: unknown) => { if (!goneRef.current) addLocalStatus(stripIpcPrefix(err), "error"); });
   };
   const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items) || plan?.run?.state === "running";
   useEffect(() => onWorking(working ? threadRef.current?.id : undefined), [working]);
@@ -3547,7 +3550,7 @@ export function ChatSession({
     evictingRef.current = false;
     setEvicting(false);
     if (!saved) {
-      if (!hiddenRef.current) addStatus("Couldn't save this chat, so it stays open — try switching again.", "error");
+      if (!hiddenRef.current) addLocalStatus("Couldn't save this chat, so it stays open — try switching again.", "error");
       return false;
     }
     if (hasWork()) return false;
@@ -3715,7 +3718,7 @@ export function ChatSession({
     ]),
     open,
     switching: () => evictingRef.current || leavingRef.current,
-    error: (text) => addStatus(text, "error"),
+    error: (text) => addLocalStatus(text, "error"),
     tasks,
     stopTasks,
     closeOut,
@@ -3867,7 +3870,7 @@ export function ChatSession({
     try {
       res = await window.bean.chatUnbind(generation, mountId);
     } catch (err) {
-      addStatus(`Couldn't unlink: ${err instanceof Error ? err.message : String(err)}`, "error");
+      addLocalStatus(`Couldn't unlink: ${err instanceof Error ? err.message : String(err)}`, "error");
       return;
     }
     // Owner changed (#1581): the link is over either way; nothing of the thread comes back.
@@ -3898,7 +3901,7 @@ export function ChatSession({
       continuingRef.current = undefined;
     }
     if (goneRef.current) return;
-    if ("failed" in res) { setReconnectable(false); addStatus(res.failed, "error"); return; }
+    if ("failed" in res) { setReconnectable(false); addLocalStatus(res.failed, "error"); return; }
     setReconnectable(false);
     // An agent-mode Continue's thread (#1589): its catalogued session gets a Continue live row (unless the chat has one).
     const session = res.session;
@@ -3921,7 +3924,7 @@ export function ChatSession({
       continuingRef.current = undefined;
     }
     // A refusal leaves the host's kept thread in place: Retry link stays. A failure dropped it.
-    if ("refused" in res) { addStatus(continueRefusal(res.refused), "error"); return; }
+    if ("refused" in res) { addLocalStatus(continueRefusal(res.refused), "error"); return; }
     if ("failed" in res) {
       setItems((prev) => prev.filter((it) => it.id !== rowId));
       itemsRef.current = itemsRef.current.filter((it) => it.id !== rowId);

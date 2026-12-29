@@ -318,14 +318,15 @@ function ownReplyText(it: ChatItem): ChatItem {
   return { ...it, text: withoutImageLinks(it.text, paths), ...(it.display !== undefined ? { display: withoutImageLinks(it.display, paths) } : {}) };
 }
 
-export function restoreItems(saved: unknown): ChatItem[] {
+/** `nextId` mints the fresh ids (tests pass a fixed sequence). */
+export function restoreItems(saved: unknown, nextId: () => string = newId): ChatItem[] {
   if (!Array.isArray(saved)) return [];
   const wellFormed = saved.filter((it): it is ChatItem => {
     const o = it as { kind?: unknown; id?: unknown } | null;
     return typeof o === "object" && o !== null && KINDS.has(o.kind as string) && typeof o.id === "string";
   });
   const kept = normalizeForSave(wellFormed.map(ownReplyText));
-  const ids = new Map(kept.map((it) => [it.id, newId()]));
+  const ids = new Map(kept.map((it) => [it.id, nextId()]));
   return kept.map((it): ChatItem => {
     // normalizeForSave appended the links again; in memory they render from `agentImages`. A cursor
     // follows its items' new ids (#1452); a trimmed anchor becomes "" (a recap on the next send).

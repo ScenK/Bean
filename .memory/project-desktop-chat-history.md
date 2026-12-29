@@ -110,6 +110,13 @@ unkeyed wrappers remount every kept row when a trim drops older ones. `restoreIt
 collide with the new load's counter) and drops `source` from user turns, so restored turns are context
 only for memory extraction. A restored done delegate has no `taskId`, so no event can loop it back.
 
+**Guards while this moves to core (#1870, #1876).** `__test__/chat-transcript-golden.test.ts` freezes what the
+save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate
+behavior change runs `-u`. A new kind or state goes in `fixtures/chat-transcript-items.ts` too.
+`chat-session-cap.test.ts` caps `ChatSession.tsx`'s lines: lower it, never raise it. Status rows: `addStatus` = a
+chat fact; `addLocalStatus` = a hint only this window needs (a refused tap or send), renderer-only from #1890.
+`pdfAskAgain` must stay a chat fact: `restoredPdf` reads it back from the transcript.
+
 **Chat mounts (#515) — `buildChatMounts` / `createChatSessions` (`@bean/host`, #804).** The host keys per-chat state by a **mount id** (a
 renderer-made UUID per chat session, `chatAttach`/`chatRelease`), not by webContents id, so one window
 can hold several chats. Every per-chat request (chat, thread save/get/pending, incognito, remember on
