@@ -103,8 +103,8 @@ item the core's gap `marker` it went out under. **Time dividers** (`timeDividers
 3 h+ past the **newest** earlier `at` (a post lands later than its `at`), labelled with its absolute
 local time; no calendar-day rule, untimed (older) items never fire one; each post in a batch counts
 (later ones draw theirs inside the fold); `at` must be an ISO instant with a zone. A queued Bean turn
-(loopbacks) starts from an effect after the previous turn renders — `itemsRef` follows the render, so
-draining in `finally` sent history without that turn's reply/marker; the chat stays busy until that hand-off,
+(loopbacks) starts from an effect after the previous turn settled — draining in `finally`
+sent history without that turn's reply/marker; the chat stays busy until that hand-off,
 so a new send can't overtake it. ChatPanel wraps each row (+ divider) in a `Fragment` keyed by item id —
 unkeyed wrappers remount every kept row when a trim drops older ones. `restoreItems` remaps every id with the caller's `nextId` (`newId` in the window; a restored `item-3` would
 collide with the new load's counter) and drops `source` from user turns, so restored turns are context
@@ -123,9 +123,15 @@ The barrel's `threadTitle` is chatops' async one; the transcript's is on the sub
 
 **One reducer (#1879):** `chat-transcript-reducer.ts`'s `reduceTranscript(state, action)` is pure: the caller mints ids and
 times (an action adding several rows derives `id.1`, `id.2`, …), a duplicate or stale action returns the same state, IO comes
-back as effects. `ChatSession`'s `dispatch` is its only caller: it moves `itemsRef` at once, runs the effects once, and
-publishes by reducing **again inside a functional `setItems`** — while direct `setItems` calls remain (#1882), the ref
-lacks their unrendered updates, and publishing it as is would drop them. New transcript changes are actions, never a `setItems`.
+back as effects. `ChatSession`'s `dispatch` is its only caller and the only writer of the transcript (#1882;
+`chat-session-cap.test.ts` fails on any other `setItems` or `itemsRef.current =`): it moves `itemsRef` at once, publishes that
+same array and runs the effects once. `itemsRef` is therefore the truth, `items` its last render. New changes are actions.
+**Live and plan steps (#1882):** `live` / `plan` actions; the pure pieces are core's `chat-transcript-live.ts` (`LiveUpdate` =
+the host's `LiveEvent` without the chat). A live turn is two actions: `turnCommit` lands the reply (deduped by its `turnKey`),
+then `cursor`, only for a completed turn. Leg phases, drafts and sessions stay in the window's refs,
+and `shared()` reads them: a leg's acceptance changes the save without changing an item, so it calls `flushSoon()` (a no-op
+action renders nothing). A plan push older than its
+card (generation, or a plan id it moved on from) changes nothing.
 **The ref moves at once:** read what must not see a change (a Bean turn's history, its gap, Home's delta) *before* dispatching it —
 `sendMessage` dispatches `working` only after building the history, or the message would go out twice.
 **Run results loop back as effects (#1881):** `delegate` / `sprout` steps return `delegateLoopback` / `sproutLoopback` only on the
