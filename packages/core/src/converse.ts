@@ -304,15 +304,16 @@ export interface ConverseResult {
   /** Set when the model call itself failed; `reply` then carries the user-facing explanation. */
   error?: string;
   /** Set with `error` when an action tool ran in an earlier round of this turn (any action tool,
-   * read-only ones included), so a retry could repeat a side effect. */
-  actionsRan?: true;
+   * read-only ones included), so a retry could repeat a side effect. A `stopped` result always
+   * says it either way: `false` = none started, missing = an older core that can't tell. */
+  actionsRan?: boolean;
   /** A new rolling summary of the desktop chat (#975), covering the request's first `covers`
    * history turns — set by the desktop handler (compactHistory), never by converse() itself. */
   summary?: { text: string; covers: number };
   /** The gap marker this turn's message went out with (#977) — set by the desktop handler; the shell
    * keeps it on the user item so the turn reads the same, byte for byte, once it is history. */
   gapMarker?: string;
-  /** The caller aborted the turn (`ConverseInput.signal`); `reply` is "" and nothing else is set. */
+  /** The caller aborted the turn (`ConverseInput.signal`); `reply` is "" and only `actionsRan` is set with it. */
   stopped?: true;
   /** A bound desk chat's turn (#1576) whose `bindingGeneration` was stale or missing, or whose owner
    * changed: it ran on the shell's history and touched no log — set by the desktop handler. */
@@ -1072,7 +1073,7 @@ export interface ConverseInput {
    * Absent = none sent; empty (or nothing fresh) = Bean is told the schedule is unknown. */
   schedule?: ScheduleEvent[];
   /** Abort the turn: the model call and any running action are abandoned promptly and the
-   * result is `{ reply: "", stopped: true }`. Absent = the turn can't be stopped. */
+   * result is `{ reply: "", stopped: true, actionsRan }`. Absent = the turn can't be stopped. */
   signal?: AbortSignal;
   /** Offer propose_plan (#1454) — desktop task chats only, never Home, chatops or sprouts; the host
    * sets it. Default false: off until the host can run plans (#1455/#1456). Needs the desktop live
@@ -1182,7 +1183,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     ? await untilAbort(deps.rankByMeaning(memories, meaningQuery(history, latestUserText, input.gapMarker), { ...recallOpts, signal }), signal)
       .catch(() => undefined)
     : undefined;
-  if (signal?.aborted) return { reply: "", model: deps.model, stopped: true };
+  if (signal?.aborted) return { reply: "", model: deps.model, stopped: true, actionsRan: false };
   const relevant = selectRelevantMemories(memories, latestUserText, undefined, { ...recallOpts, scores });
   // Bean is told its list is partial only where it can look further (#1650).
   const live = actions.some((a) => a.spec.name === SEARCH_MEMORIES) ? memories.filter((m) => isLive(m)).length : 0;
@@ -1275,8 +1276,8 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   // for a confirming reply; propose_run short-circuits out to the UI as before.
   // An abort is checked before every model call and after every await, and is never reported
   // as an error or fed back to the model as a tool result.
-  const stopped = (): ConverseResult => ({ reply: "", model: deps.model, stopped: true });
-  // A failed turn says whether an action tool already ran, so the shell can tell a safe retry.
+  const stopped = (): ConverseResult => ({ reply: "", model: deps.model, stopped: true, actionsRan });
+  // A failed or stopped turn says whether an action tool already ran, so the shell can tell a safe retry.
   let actionsRan = false;
   // A set time was refused: no sprout card this turn, or a retry without `at` would offer to run it now.
   let onceRefused = false;

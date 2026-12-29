@@ -508,7 +508,7 @@ describe("recall by meaning", () => {
     };
     const turn = conv({ latestUserText: "hi", memories, deps, signal: ac.signal });
     setTimeout(() => ac.abort(), 1);
-    expect(await turn).toEqual({ reply: "", model: "m", stopped: true });
+    expect(await turn).toEqual({ reply: "", model: "m", stopped: true, actionsRan: false });
     expect(chats).toBe(0);
   });
 });
@@ -1766,7 +1766,7 @@ describe("abort signal", () => {
     };
     const turn = conv({ latestUserText: "hi", deps, signal: ac.signal });
     ac.abort();
-    expect(await turn).toEqual({ reply: "", model: "m", stopped: true });
+    expect(await turn).toEqual({ reply: "", model: "m", stopped: true, actionsRan: false });
     expect(seen).toBe(ac.signal);
   });
 
@@ -1790,7 +1790,7 @@ describe("abort signal", () => {
     });
     const fast = tool("fast", async () => { ran.push("fast"); return "ok"; });
     const res = await conv({ latestUserText: "go", deps, actions: [slow, fast], signal: ac.signal });
-    expect(res).toEqual({ reply: "", model: "m", stopped: true });
+    expect(res).toEqual({ reply: "", model: "m", stopped: true, actionsRan: true });
     expect(ran).toEqual(["slow"]);
     expect(chats).toBe(1);
   });
@@ -1798,8 +1798,22 @@ describe("abort signal", () => {
   test("an already-aborted signal never calls the model, and a model error after abort isn't reported", async () => {
     let called = false;
     const pre = await conv({ latestUserText: "hi", deps: { model: "m", chat: async () => { called = true; return { content: "x", toolCalls: [] }; } }, signal: AbortSignal.abort() });
-    expect(pre.stopped).toBe(true);
+    expect(pre).toMatchObject({ stopped: true, actionsRan: false });
     expect(called).toBe(false);
+  });
+
+  test("a Stop in the round after an action still says one ran", async () => {
+    const ac = new AbortController();
+    let chats = 0;
+    const deps: ConverseDeps = {
+      model: "m",
+      chat: async () => {
+        if (++chats === 2) { ac.abort(); throw new Error("aborted"); }
+        return { content: "", toolCalls: [{ id: "1", name: "act", args: {} }] };
+      },
+    };
+    const act: ActionTool = { spec: { name: "act", description: "act", parameters: {} }, run: async () => "ok" };
+    expect(await conv({ latestUserText: "go", deps, actions: [act], signal: ac.signal })).toEqual({ reply: "", model: "m", stopped: true, actionsRan: true });
   });
 
   test("no signal leaves results unchanged", async () => {

@@ -1437,15 +1437,86 @@ describe("ChatWindow agent mode", () => {
     expect(bean.chatStop).toHaveBeenCalledWith(expect.any(String), turnId);
     const stopping = [...root.querySelectorAll(".bean-bubble--working button")].find((b) => b.textContent === "Stopping…") as HTMLButtonElement;
     expect(stopping.disabled).toBe(true);
-    await act(async () => { answer({ reply: "", model: "m", stopped: true, remembered: [{ id: "x", text: "Lives in Seattle", createdAt: "" }] }); });
+    await act(async () => { answer({ reply: "", model: "m", stopped: true, actionsRan: false, remembered: [{ id: "x", text: "Lives in Seattle", createdAt: "" }] }); });
     await flush();
     expect(root.querySelector(".bean-bubble--working")).toBeNull();
     expect(root.textContent).toContain("🧠 Remembered — Lives in Seattle");
-    expect([...root.querySelectorAll(".bean-status")].at(-1)?.textContent).toBe("Stopped by you.");
+    expect([...root.querySelectorAll(".bean-status")].at(-1)?.textContent).toBe("Stopped by you. · Edit & resend");
     expect(root.textContent).not.toContain("Failed to reach Bean");
     await send("again");
     expect(root.textContent).toContain("ok");
     expect(bean.chatStop).toHaveBeenCalledTimes(1);
+  });
+
+  // #1866: Edit & resend on the stopped row.
+  const lastStatus = (): string | null | undefined => [...root.querySelectorAll(".bean-status")].at(-1)?.textContent;
+  const button = (label: string): boolean => [...root.querySelectorAll("button")].some((b) => b.textContent?.trim() === label);
+  const stopNext = (res: Record<string, unknown> = {}): void => { bean.chat!.mockResolvedValueOnce({ reply: "", model: "m", stopped: true, ...res }); };
+
+  it("stopped: warns unless the core says no action ran, never offers Try again, and only the latest turn has the button", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const warned = "Stopped by you. An action may already have run, so check before you resend. · Edit & resend";
+    for (const [res, row] of [[{ actionsRan: false }, "Stopped by you. · Edit & resend"], [{ actionsRan: true }, warned], [{}, warned]] as const) {
+      stopNext(res);
+      await send("wrong date");
+      expect(lastStatus()).toBe(row);
+      expect(button("Try again")).toBe(false);
+      expect([...root.querySelectorAll("button")].filter((b) => b.textContent === "Edit & resend")).toHaveLength(1);
+    }
+    await send("moving on");
+    expect(button("Edit & resend")).toBe(false);
+  });
+
+  it("stopped: Edit & resend refills text, image and quote above a queued message Stop returned, and sends nothing", async () => {
+    bean.chatStop = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("hello");
+    const reply = async (): Promise<void> => { await act(async () => { ([...root.querySelectorAll('[aria-label="Reply to this message"]')].at(-1) as HTMLButtonElement).click(); }); };
+    await reply();
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "shot.png", { type: "image/png" });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "" } });
+    await act(async () => { composer().dispatchEvent(paste); });
+    await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+    const answer = hold();
+    await send("wrong date");
+    const sent = bean.chat!.mock.calls.at(-1)![0] as { images: unknown[]; history: ChatTurn[] };
+    expect(sent.images).toHaveLength(1);
+    await send("queued");
+    await click("Stop");
+    await act(async () => { answer({ reply: "", model: "m", stopped: true, actionsRan: false }); });
+    await flush();
+    expect(composer().value).toBe("queued");
+    // A reply staged since doesn't fit beside the stopped one's: nothing is overwritten.
+    await reply();
+    await click("Edit & resend");
+    expect(root.textContent).toContain("Send or clear the draft's images and reply first, then Edit & resend.");
+    expect(composer().value).toBe("queued");
+    await act(async () => { (root.querySelector('[aria-label="Cancel reply"]') as HTMLButtonElement).click(); });
+    await click("Edit & resend");
+    expect(composer().value).toBe("wrong date\nqueued");
+    expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+    expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("wrong date"))).toBe(true);
+    expect(bean.chat).toHaveBeenCalledTimes(2);
+    await send("right date");
+    const again = bean.chat!.mock.calls.at(-1)![0] as typeof sent;
+    expect(again.images).toEqual(sent.images);
+    expect(again.history.at(-1)).toEqual(sent.history.at(-1)); // the quote's framed block
+  });
+
+  it("stopped: a delegate's outcome turn keeps the plain row", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+    await send("hi bean");
+    await click("Delegate");
+    stopNext();
+    await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "audit ok" } satisfies DelegateEvent); });
+    await flush();
+    expect(chatCalls().at(-1)).toMatchObject({ source: "loopback" });
+    expect(lastStatus()).toBe("Stopped by you.");
   });
 
   it("Esc Esc stops Bean's turn; an Esc armed for one turn never carries to the queued loopback that follows", async () => {
@@ -3550,6 +3621,14 @@ describe("ChatWindow agent mode", () => {
         expect(starts()).toHaveLength(2);
         expect(beanCalls().at(-1)).toMatchObject({ message: "what did @claude say" });
         expect(beanCalls().at(-1)!.coRecipients).toBeUndefined();
+      });
+
+      it("Stop on a shared row keeps the plain row: its agents already have the message (#1866)", async () => {
+        bean.chat!.mockResolvedValueOnce({ reply: "", model: "m", stopped: true, actionsRan: false });
+        await mount();
+        await send("@bean @claude zebra time");
+        expect([...root.querySelectorAll(".bean-status")].some((s) => s.textContent === "Stopped by you.")).toBe(true);
+        expect(root.textContent).not.toContain("Edit & resend");
       });
 
       it("two mixed rows queued behind Bean: the first one's turn never reads the second, still-queued row", async () => {

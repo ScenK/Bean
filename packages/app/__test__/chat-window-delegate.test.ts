@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, grantCardAfter, hasActiveDelegates, hasPendingCard,
-  failedTurnRow, markDelegateStarting, placeContinued, retryRow, runAgainCardId, runAgainItems,
+  failedTurnRow, markDelegateStarting, placeContinued, retryRow, stoppedTurnRow, runAgainCardId, runAgainItems,
 } from "../src/renderer/components/chat/ChatSession.js";
 import { COMPLETION_UNCONFIRMED } from "@bean/core";
 import { delegateOutcomeTurn } from "@bean/core/prompt";
@@ -295,6 +295,13 @@ describe("pending cards keep their chat (#1402)", () => {
 
 describe("a failed turn's error row (#1422)", () => {
   const ask: ChatItem = { kind: "user", id: "u", text: "remind me", source: "typed" };
+
+  it("a stopped turn that attached a document keeps its unpinned notice beside Edit & resend (#1866)", () => {
+    expect(stoppedTurnRow("e", "u", true, undefined, "r.pdf")).toEqual({
+      kind: "status", id: "e", tone: "info", retry: { turn: "u", edit: true },
+      text: "Stopped by you. 📄 r.pdf unpinned — drop it again to retry. An action may already have run, so check before you resend.",
+    });
+  });
 
   it("offers Try again only for a clean failure; an action that ran or an unreachable core gets Edit & resend", () => {
     expect(failedTurnRow("e", "u", { reply: "I couldn't reach the model (m): down" }))

@@ -10,6 +10,9 @@
 - **A `stopped` result skips `captureTurn`** and ends the task bubble with no error. The renderer
   renders it on its own path: receipts, then a `Stopped by you.` status; an attaching PDF is
   unpinned (it may be what hung), an earlier-read PDF stays pinned.
+- **Edit & resend after Stop (#1866)** is offered only for words typed to Bean alone, never Try again. Every
+  `stopped` result states `actionsRan` true or false; the row warns unless it is exactly `false`, because an
+  older remote core leaves it out. Home's log still keeps the stopped message.
 - **Esc Esc target order:** the live turn first (banner), else Bean's turn (working row) —
   `ChatSession` computes `StopTarget { key, kind, stopping }`. The arm stores the target's `key`
   and is *derived* (`escArmedKey === stopTarget.key`), not reset by a `useEffect`: Preact runs
