@@ -37,9 +37,16 @@ private struct ChatDetail: View {
         let shell = model.shell
         Group {
             if let view = shell.chat {
-                Transcript(model: model, view: view).id(view.mountId)
+                Transcript(model: model, view: view)
+                    // Anew once its rows are there too: only a scroll view that starts with them opens at the end.
+                    .id([shell.chatNumber, shell.rows.isEmpty ? 0 : 1])
                     .safeAreaBar(edge: .bottom, spacing: 0) {
-                        if let readOnly = view.readOnly { ReadOnlyBar(shell: shell, readOnly: readOnly) } else { Composer(model: model, view: view).id(view.mountId) }
+                        ZStack(alignment: .bottom) {
+                            if let readOnly = view.readOnly { ReadOnlyBar(shell: shell, readOnly: readOnly).transition(.blurReplace) } else {
+                                Composer(model: model, view: view).id(shell.chatNumber).transition(.blurReplace)
+                            }
+                        }
+                        .animation(.spring(duration: 0.35), value: view.readOnly == nil)
                     }
                     .safeAreaInset(edge: .top, spacing: 0) { Trouble(shell: shell, compact: true) }
             } else {
@@ -62,7 +69,6 @@ private struct ChatDetail: View {
         }
         .sheet(item: $model.card) { CardSheet(model: model, id: $0.id) }
         .fullScreenCover(item: $model.photo) { PhotoViewer(open: $0) }
-        .onChange(of: shell.refill, initial: true) { if let refill = shell.refill { model.take(refill) } }
-        .onChange(of: shell.chat?.mountId) { model.hint = nil }
+        .onChange(of: shell.chatNumber) { model.hint = nil }
     }
 }

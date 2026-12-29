@@ -23,10 +23,17 @@ enum Reaction: String, CaseIterable {
         }
     }
     /// A menu shows pictures, not text, in a row of its own.
-    @MainActor static let images: [Reaction: UIImage] = Dictionary(uniqueKeysWithValues: allCases.map { r in
-        let text = NSAttributedString(string: r.emoji, attributes: [.font: UIFont.systemFont(ofSize: 26)])
-        return (r, UIGraphicsImageRenderer(size: text.size()).image { _ in text.draw(at: .zero) }.withRenderingMode(.alwaysOriginal))
-    })
+    @MainActor func picture(on: Bool) -> UIImage {
+        let text = NSAttributedString(string: emoji, attributes: [.font: UIFont.systemFont(ofSize: 26)])
+        let words = text.size(), side = max(words.width, words.height) + 4
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            if on {
+                UIColor.label.withAlphaComponent(0.15).setFill()
+                UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).fill()
+            }
+            text.draw(at: CGPoint(x: (side - words.width) / 2, y: (side - words.height) / 2))
+        }.withRenderingMode(.alwaysOriginal)
+    }
 }
 
 extension View {
@@ -37,13 +44,14 @@ extension View {
                 if let offered = row.reactable?.compactMap(Reaction.init), !offered.isEmpty {
                     ControlGroup {
                         ForEach(offered, id: \.self) { r in
-                            Toggle(isOn: Binding(get: { row.reactions?.contains(r.rawValue) == true },
-                                                 set: { _ in model.shell.tellPage("react", ["row": row.id, "reaction": r.rawValue]) })) {
-                                Label { Text(r.label) } icon: { Image(uiImage: Reaction.images[r]!) }
+                            // Not a toggle: those leave the menu open.
+                            let on = row.reactions?.contains(r.rawValue) == true
+                            Button { model.shell.tellPage("react", ["row": row.id, "reaction": r.rawValue]) } label: {
+                                Label { Text(on ? "Remove \(r.label)" : r.label) } icon: { Image(uiImage: r.picture(on: on)) }
                             }
                         }
                     }
-                    .controlGroupStyle(.palette)
+                    .controlGroupStyle(.compactMenu)
                 }
                 if let text = row.text, !text.isEmpty {
                     Button("Reply", systemImage: "arrowshape.turn.up.left") { model.reply(to: row) }

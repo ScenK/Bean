@@ -8,7 +8,7 @@ final class ChatTests: XCTestCase {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
         guard let user = env["BEAN_USER"], let hostKey = env["BEAN_HOST_KEY"] else { throw XCTSkip("no dev core") }
-        addTeardownBlock { @MainActor in self.shot("last") }
+        addTeardownBlock { @MainActor in self.shot("last \(self.name.split(separator: " ").last?.dropLast() ?? "")") }
         app = XCUIApplication()
         app.launchArguments = ["-host", "127.0.0.1", "-port", "2222", "-user", user, "-hostKey", hostKey]
         app.launch()
@@ -34,9 +34,13 @@ final class ChatTests: XCTestCase {
         app.scrollViews["transcript"].swipeDown()
         shot("4-scrolled")
 
-        // Away long enough for the app to drop its connection, then back.
+        // A short while away the connection holds; long enough for iOS to freeze the app, it is made anew.
         XCUIDevice.shared.press(.home)
         sleep(7)
+        app.activate()
+        attached(1)
+        XCUIDevice.shared.press(.home)
+        sleep(30)
         app.activate()
         attached(2)
         XCTAssertTrue(end.exists)
@@ -48,7 +52,43 @@ final class ChatTests: XCTestCase {
         attached(1)
         XCTAssertTrue(end.waitForExistence(timeout: 10), "Home came back empty")
         shot("6-relaunched")
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'open that chat'")).firstMatch.exists)
+        sleep(1)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'End of echo.'")).allElementsBoundByIndex.last!.isHittable, "didn't open at the end")
+        XCTAssertFalse(text("open that chat").exists)
+    }
+
+    /// iOS ends a background app without a word: what landed meanwhile is kept, and Home opens as if nothing happened.
+    @MainActor func testKilledWhileAReplyIsOnItsWay() throws {
+        try launch()
+        attached(1)
+        send("wait, first")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 3))
+        XCUIDevice.shared.press(.home)
+        sleep(8)
+        app.terminate()
+        app.launch()
+        attached(1)
+        XCTAssertTrue(text("Echo: wait, first").waitForExistence(timeout: 3), "the reply that landed in the background is gone")
+
+        send("wait, second")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 3))
+        app.terminate()
+        app.launch()
+        let start = Date.now
+        XCTAssertTrue(text("Echo: wait, first").waitForExistence(timeout: 10), "Home came back empty")
+        XCTAssertLessThan(Date.now.timeIntervalSince(start), 3, "Home took its time")
+        shot("killed")
+        XCTAssertFalse(text("open").exists, "Home counts as open elsewhere")
+        composer.tap()
+        composer.typeText("half a thought")
+        app.terminate()
+        sleep(5)
+        app.launch()
+        attached(1)
+        sleep(2)
+        shot("killed-later")
+        send("go on")
+        XCTAssertTrue(text("Echo: go on").waitForExistence(timeout: 10))
     }
 
     /// The page's cards and lists on the native screens, each answer coming back from the core.
@@ -69,6 +109,9 @@ final class ChatTests: XCTestCase {
         app.buttons["action-dismiss"].tap()
         shot("card-dismissed")
 
+        // The keyboard is over the tabs.
+        app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.4)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.98)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "a drag down must put the keyboard away")
         tab("Notes")
         XCTAssertTrue(text("Stub note").waitForExistence(timeout: 10))
         shot("notes")
@@ -108,8 +151,8 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(app.buttons["Heart"].waitForExistence(timeout: 5))
         shot("hold")
         app.buttons["Heart"].tap()
+        XCTAssertTrue(app.buttons["Heart"].waitForNonExistence(timeout: 3), "a reaction must close the menu")
         XCTAssertTrue(app.descendants(matching: .any)["Reactions: Heart"].firstMatch.waitForExistence(timeout: 10), "the reaction didn't come back")
-        sleep(1) // the reaction moved the bubble
         end.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Reply"].waitForExistence(timeout: 5))
         app.buttons["Reply"].tap()
@@ -158,6 +201,9 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue((composer.value as? String)?.contains("hello agent") == true, "leaving the chat lost its draft")
         shot("chat-again")
         app.buttons["chat-list"].tap()
+        renamed.swipeRight()
+        app.buttons["Unstar"].tap()
+        XCTAssertTrue(app.staticTexts["Starred"].waitForNonExistence(timeout: 10))
         renamed.swipeLeft()
         app.buttons["Delete"].tap()
         app.alerts.buttons["Delete"].tap()

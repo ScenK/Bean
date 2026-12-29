@@ -46,7 +46,7 @@ struct ChatListScreen: View {
             Button("Cancel", role: .cancel) {}
         }
         .alert("Delete this chat?", isPresented: $deleting.isSet, presenting: deleting) { chat in
-            Button("Delete", role: .destructive) { shell.tellPage("deleteChat", ["id": chat.id]) }
+            Button("Delete", role: .destructive) { delete(chat) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("“\($0.title)” is deleted from your Mac too.") }
     }
@@ -69,7 +69,7 @@ struct ChatListScreen: View {
                         .plainRow(selected: chat.active)
                         .swipeActions(edge: .leading) { if chat.editable { star(chat).tint(.star) } }
                         .swipeActions(edge: .trailing) {
-                            if chat.editable { Button("Delete", systemImage: "trash") { deleting = chat }.tint(.problem) }
+                            if chat.editable, !chat.starred { Button("Delete", systemImage: "trash") { deleting = chat }.tint(.problem) }
                         }
                         .contextMenu { if chat.editable { menu(chat) } }
                 }
@@ -104,12 +104,22 @@ struct ChatListScreen: View {
             }
             Button("New group…", systemImage: "folder.badge.plus") { name = ""; grouping = chat }
         }
-        Button("Delete", systemImage: "trash", role: .destructive) { deleting = chat }
+        if !chat.starred { Button("Delete", systemImage: "trash", role: .destructive) { deleting = chat } } // the star protects it
     }
 
     private func star(_ chat: ChatList.Entry) -> some View {
         Button(chat.starred ? "Unstar" : "Star", systemImage: chat.starred ? "star.slash" : "star") {
             shell.tellPage("starChat", ["id": chat.id, "on": !chat.starred])
+        }
+    }
+
+    /// The page won't delete the chat it shows, and here that is the one just come from.
+    private func delete(_ chat: ChatList.Entry) {
+        Task {
+            do {
+                if chat.active { try await shell.run("openHome") }
+                try await shell.run("deleteChat", ["id": chat.id])
+            } catch { shell.notice = error.localizedDescription }
         }
     }
 

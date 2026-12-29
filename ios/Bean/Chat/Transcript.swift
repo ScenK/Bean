@@ -28,7 +28,9 @@ struct Transcript: View {
             g.visibleRect.maxY - g.contentInsets.bottom >= g.contentSize.height - 40
         } action: { atEnd = $1 }
         // What the owner just sent is worth seeing, wherever they had scrolled to.
-        .onChange(of: model.shell.rows.last { $0.kind == "me" }?.id) { withAnimation { position.scrollTo(edge: .bottom) } }
+        .onChange(of: model.shell.rows.last { $0.kind == "me" }?.id) { was, _ in
+            if was != nil { withAnimation { position.scrollTo(edge: .bottom) } } // nil: the chat has only just loaded
+        }
         .accessibilityIdentifier("transcript")
         .overlay(alignment: .bottomTrailing) {
             if !atEnd || view.newPosts { jump }

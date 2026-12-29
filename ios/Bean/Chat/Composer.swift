@@ -51,10 +51,10 @@ struct Composer: View {
 
     /// Bound to this chat: a field can still report after another one opened.
     private var typed: Binding<String> {
-        let chat = view.mountId
-        return Binding { model[chat].text } set: {
-            guard $0 != model[chat].text else { return }
-            model[chat].text = $0
+        let chat = model.shell.chatNumber, drafts = model.shell.drafts
+        return Binding { drafts[chat].text } set: {
+            guard $0 != drafts[chat].text else { return }
+            drafts[chat].text = $0
             model.hint = nil
         }
     }
@@ -95,9 +95,9 @@ struct Composer: View {
     }
 
     @ViewBuilder private var attachments: some View {
-        if let quote = model.draft.quote {
+        if let quote = model.quoted {
             HStack(alignment: .top) {
-                QuoteStrip(quote: quote.shown)
+                QuoteStrip(quote: quote)
                 Spacer(minLength: 0)
                 remove("Cancel reply") { model.draft.quote = nil }
             }

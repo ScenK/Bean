@@ -96,6 +96,7 @@ final class Demo {
                 r.card = card
             }
         case "rowAction": rows.removeAll { $0.id == row }; publish()
+        case "viewAction": (view.mountId, view.readOnly) = ("back again", nil); publish() // a chat that comes back has a new mount
         case "homePosts": view.newPosts = false; publish()
         case "newChat": open("new", [])
         case "openHome": view = Self.home; rows = Self.homeRows; publish()
@@ -121,7 +122,7 @@ final class Demo {
 
     private func open(_ id: String, _ new: [Row]) {
         view = Self.home
-        (view.mountId, view.home, view.newPosts, view.open, view.document) = (id, false, false, [], nil)
+        (view.mountId, view.draftKey, view.home, view.newPosts, view.open, view.document) = (id, id, false, false, [], nil)
         if id == "g2" {
             view.document = .init(name: "Screens for the iPhone app.pdf", sent: true)
             (view.incognito, view.mode, view.project) = (true, .claude, Self.project)
@@ -134,9 +135,14 @@ final class Demo {
         post("chats", ["list": chats])
     }
 
-    /// "refuse" is held; an agent without a project asks for one; anything else streams an answer.
+    /// "refuse" is held; "to the mac" moves the chat there; an agent without a project asks for one; anything else streams an answer.
     private func send(_ a: [String: Any]) throws -> Any {
         let text = a["text"] as! String
+        if text == "to the mac" {
+            view.readOnly = .init(text: "Open on your Mac.", actions: [.init(id: "away", label: "Take back")])
+            publish()
+            return ["kind": "held"]
+        }
         if text == "refuse" { return ["kind": "held", "hint": "Bean is still finishing the last answer."] }
         if view.mode != .bean, view.project?.value == "?" { return ["kind": "held", "hint": "Pick a project for \(view.mode.name) first.", "pickProject": true] }
         sent += 1
@@ -177,7 +183,7 @@ private extension Demo {
     static let efforts = ["Low", "Medium", "High"].map { FieldOption(id: $0.lowercased(), label: $0) }
 
     static let home = ChatView(
-        mountId: "home", home: true, beanName: "Bean", incognito: false, canIncognito: true, mode: .bean,
+        mountId: "home", draftKey: "home", home: true, beanName: "Bean", incognito: false, canIncognito: true, mode: .bean,
         agents: [.init(who: .bean, name: "Bean", open: false), .init(who: .claude, name: "Claude Code", open: true), .init(who: .codex, name: "Codex", open: false),
                  .init(who: .opencode, name: "opencode", open: false), .init(who: .agy, name: "Antigravity", open: false)],
         open: [.init(who: .claude, busy: true, stopping: false, model: "Opus", project: "my-app")],

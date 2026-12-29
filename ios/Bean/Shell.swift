@@ -21,8 +21,9 @@ final class Shell: NSObject, WKScriptMessageHandler {
     private(set) var rows: [Row] = []
     private(set) var chats: ChatList?
     var notice: String?
-    /// For the composer, which takes it and clears this.
-    var refill: Refill?
+    /// Which chat is shown: the same number while it moves between devices or is first saved (`Drafts`).
+    private(set) var chatNumber = 0
+    let drafts: Drafts
     var unknownHost: String?
     /// Which page serves which Mac: another Mac or address is a new page, not a reused one.
     private(set) var pageId = UUID()
@@ -31,13 +32,21 @@ final class Shell: NSObject, WKScriptMessageHandler {
     @ObservationIgnored private var keyError: String?
     @ObservationIgnored private var link: SSHLink?
     @ObservationIgnored private var linkId = 0
-    @ObservationIgnored private var backgroundedAt: Date?
+    /// Keeps the app running for a while after it leaves the screen.
+    @ObservationIgnored private var awake = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored private var bedtime: Task<Void, Never>?
+    @ObservationIgnored private var asleep = false
     @ObservationIgnored private var waitingSince: Date? = .now
     @ObservationIgnored weak var page: WKWebView?
     @ObservationIgnored private let defaults = UserDefaults.standard
 
     override init() {
         (macs, macId) = Mac.load()
+        var kept = true
+        #if DEBUG
+        kept = !UserDefaults.standard.bool(forKey: "demo")
+        #endif
+        drafts = Drafts(file: kept ? URL.applicationSupportDirectory.appending(path: "drafts.json") : nil)
         super.init()
         do {
             let k = try DeviceKey.load()
@@ -140,13 +149,42 @@ final class Shell: NSObject, WKScriptMessageHandler {
     /// Doesn't sit out the page's wait before its next try.
     func retry() { page?.evaluateJavaScript("beanForeground()") }
 
-    func background() { backgroundedAt = .now }
+    /// A reply about to land still gets here, and the page saves it, before iOS freezes the app.
+    func background() {
+        drafts.save()
+        guard awake == .invalid else { return }
+        // Waiting on a promise also keeps the page's own process running, timers and all.
+        page?.callAsyncJavaScript("await new Promise((done) => setTimeout(done, 25000))", arguments: [:], in: nil, in: .page)
+        awake = UIApplication.shared.beginBackgroundTask { [weak self] in MainActor.assumeIsolated { self?.sleep() } }
+        guard awake != .invalid else { return sleep() }
+        // Hangs up in good time rather than at iOS's last moment.
+        bedtime = Task { if (try? await Task.sleep(for: .seconds(25))) != nil { sleep() } }
+    }
 
-    /// iOS froze the socket: past a few seconds away it can be dead without either side having heard.
+    /// iOS is about to freeze the app: a connection left open could be dead later without either side having heard.
+    private func sleep() {
+        asleep = true
+        hangUp()
+        letGo()
+    }
+
+    private func hangUp() {
+        drop()
+        tell(["type": "closed", "id": linkId])
+    }
+
+    private func letGo() {
+        bedtime?.cancel()
+        UIApplication.shared.endBackgroundTask(awake)
+        awake = .invalid
+    }
+
     func foreground() {
-        guard let since = backgroundedAt else { return }
-        backgroundedAt = nil
-        if Date.now.timeIntervalSince(since) > 5 { waitingSince = .now; drop(); tell(["type": "closed", "id": linkId]) }
+        letGo()
+        guard asleep else { return }
+        asleep = false
+        waitingSince = .now
+        hangUp() // the page may have dialled again before the freeze
         retry()
     }
 
@@ -181,10 +219,13 @@ final class Shell: NSObject, WKScriptMessageHandler {
         case "chat":
             guard let view: ChatView = read(body["view"]), let changed: [Row] = read(body["rows"]), let order = body["order"] as? [String] else { return true }
             let known = Dictionary((rows + changed).map { ($0.id, $0) }) { $1 }
-            chat = view
-            rows = order.compactMap { known[$0] }
+            let number = drafts.show(view, was: chat, mac: macId)
+            // A chat that moved here or reopened loads its rows once more: until then the ones on screen stay.
+            let loading = number == chatNumber && view.mountId != chat?.mountId && order.isEmpty
+            if !loading { rows = order.compactMap { known[$0] } }
+            (chatNumber, chat) = (number, view)
         case "chats": chats = read(body["list"])
-        case "refill": refill = read(body)
+        case "refill": if let refill: Refill = read(body) { drafts.take(refill) }
         case "notice": notice = body["text"] as? String
         default: return false
         }

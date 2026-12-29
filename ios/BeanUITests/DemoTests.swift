@@ -88,6 +88,26 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "refuse")
     }
 
+    @MainActor func testAChatThatWentToTheMacComesBackAsItWas() {
+        launch("-demoRows", "60")
+        composer.tap()
+        composer.typeText("to the mac")
+        app.buttons["send"].tap()
+        XCTAssertTrue(app.buttons["Take back"].waitForExistence(timeout: 3))
+        XCTAssertFalse(composer.exists)
+        app.scrollViews["transcript"].swipeDown()
+        sleep(2)
+        let row = app.buttons["card-c2"]
+        let before = row.frame.minY
+        shot("away")
+        app.buttons["Take back"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertEqual(composer.value as? String, "to the mac")
+        XCTAssertEqual(row.frame.minY, before, accuracy: 1, "the rows moved")
+        shot("back")
+    }
+
     @MainActor func testCards() {
         launch()
         app.buttons["Review"].firstMatch.tap()
