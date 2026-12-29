@@ -1,0 +1,67 @@
+// Node-free, part of `@bean/core/chat-transcript`: what a saved transcript's quotes, reactions, agent images and
+// report names must look like to be kept, and the quotes a chat offers.
+import type { ChatItem, ChatQuote, ReactionName } from "./chat-transcript.js";
+import { LIVE_AGENT_NAMES } from "./handoff.js";
+import type { MindItem } from "./mind-store.js";
+
+/** How much of the quoted message is kept (and shown to the model); the UI clamps it to two lines. */
+export const CHAT_QUOTE_MAX = 2000;
+const CUT = "…";
+
+const capTo = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - CUT.length)}${CUT}` : text);
+const capQuote = (text: string): string => capTo(text, CHAT_QUOTE_MAX);
+
+const quoted = (id: string, from: ChatQuote["from"], text: string): ChatQuote | undefined =>
+  (text.trim() ? { id, from, text: capQuote(text.trim()) } : undefined);
+
+/** The quote a user/reply bubble, a Home post or a pulled DM line (#1307) offers, or undefined (other
+ * items, a DM status row, a reply still streaming, no text). `selected` (#1865) stands in for the whole text. */
+export function quoteOf(it: ChatItem, selected?: string): ChatQuote | undefined {
+  const part = (whole: string): string => (selected?.trim() ? selected : whole);
+  if (it.kind === "post") return quoted(it.id, "bean", part(it.text));
+  if (it.kind === "dm") return it.role === "status" ? undefined : quoted(it.id, it.role === "user" ? "user" : it.role === "agent" ? it.agent ?? "bean" : "bean", part(it.text));
+  if (it.kind !== "user" && it.kind !== "reply") return undefined;
+  if (it.kind === "reply" && it.streaming) return undefined;
+  return quoted(it.id, it.kind === "user" ? "user" : it.agent ?? "bean", part(it.display ?? it.text));
+}
+
+/** A Seed's quote (#1327): its text plus its evidence excerpt, the two together within CHAT_QUOTE_MAX. */
+export function seedQuote(seed: Pick<MindItem, "text" | "excerpt">, excerpt = seed.excerpt): ChatQuote | undefined {
+  const text = seed.text.trim();
+  if (!text) return undefined;
+  const capped = capQuote(text);
+  const room = CHAT_QUOTE_MAX - capped.length;
+  const ex = typeof excerpt === "string" && room > CUT.length ? capTo(excerpt.trim(), room) : "";
+  return { id: "", from: "seed", text: capped, ...(ex ? { excerpt: ex } : {}) };
+}
+
+const FROMS = new Set<string>(["user", "bean", ...Object.keys(LIVE_AGENT_NAMES)]);
+
+/** A saved quote kept only when well-formed (known author, non-empty text), its text re-capped. */
+export function validQuote(q: unknown): ChatQuote | undefined {
+  const o = q as Partial<ChatQuote> | null | undefined;
+  if (typeof o !== "object" || o === null || typeof o.text !== "string" || !o.text.trim()) return undefined;
+  if (o.from === "seed") return seedQuote({ text: o.text }, o.excerpt);
+  if (!FROMS.has(o.from as string)) return undefined;
+  return { id: typeof o.id === "string" && o.id.length <= 100 ? o.id : "", from: o.from as ChatQuote["from"], text: capQuote(o.text) };
+}
+
+const REACTION_NAMES: Record<ReactionName, true> = { thumbs_up: true, heart: true, thumbs_down: true, seedling: true, check: true, alarm: true };
+
+/** Kept picks from a saved item: known names only, deduped; undefined when none. */
+export function validReactions(raw: unknown): ReactionName[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const ok = [...new Set(raw.filter((r): r is ReactionName => typeof r === "string" && Object.hasOwn(REACTION_NAMES, r)))];
+  return ok.length ? ok : undefined;
+}
+
+/** Saved `agentImages`, validated on restore: absolute paths only, at most 4 (the core's own cap). */
+export function validAgentImages(v: unknown): { agentImages?: string[] } {
+  if (!Array.isArray(v)) return {};
+  const paths = v.filter((p): p is string => typeof p === "string" && p.startsWith("/") && p.length <= 4096 && !/\p{Cc}/u.test(p)).slice(0, 4);
+  return paths.length ? { agentImages: paths } : {};
+}
+
+const REPORT_FILE_RE = / report \d{4}-\d{2}-\d{2} \d{2}-\d{2}\.md$/;
+/** A sprout report's file name, as the shell's reportFileName builds it (#1715). */
+export const isReportFile = (name: string): boolean => REPORT_FILE_RE.test(name);

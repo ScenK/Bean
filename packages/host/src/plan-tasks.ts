@@ -2,7 +2,7 @@ import {
   advancePlan, approveCheckpoint, canReassignStep, continueExpiredPlan, isPlanContinuable, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, reassignPlanStep, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
   type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
-  type PlanInvalidation, type PlanProgress, type PlanRefusal, type PlanRunState, type PlanState, type PlanStep, type PlanStepStatus, type Routine,
+  type PlanInvalidation, type PlanProgress, type PlanRefusal, type PlanState, type PlanStep, type PlanStepStatus, type PlanUpdate, type Routine,
 } from "@bean/core";
 import { canonicalPath, type LiveEvent, type LiveOwner, type LiveResumeResult, type LiveSendResult, type LiveStartResult } from "./live-tasks.js";
 import type { ClientId } from "./shell-ops.js";
@@ -26,13 +26,7 @@ const IDLE_CHECK_MS = 60_000;
 export type { PlanStepStatus };
 /** The `plan` push (mount-tagged). By its `cause` the shell notifies only on `done` or a
  * `system` pause/failure — never for the user's own Pause or Stop. */
-export interface PlanStateEvent extends PlanRunState {
-  mountId: string;
-  planId: string;
-  /** A command step that just settled (#1456): pushed once, on the next state push after it — the
-   * chat shows its output's tail (collapsed on a pass, open on a fail). */
-  command?: { stepId: string; exitCode: number; tail: string };
-}
+export interface PlanStateEvent extends PlanUpdate { mountId: string }
 
 /** `status` (#1456) moves nothing: it re-pushes the plan's state — a reattached remote shell reconciles. */
 /** `oneMore` = one more loop of a backward gate that ran out of rounds (core oneMoreRound). */

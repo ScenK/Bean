@@ -1,28 +1,8 @@
-import type { MindItem } from "@bean/core";
 import { quoteBlock as platformQuoteBlock } from "@bean/core/quote-block";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import type { ChatItem, ChatQuote } from "../../shared/chat-types.js";
+import type { ChatQuote } from "../../shared/chat-types.js";
 
-/** How much of the quoted message is kept (and shown to the model); the UI clamps it to two lines. */
-export const QUOTE_MAX = 2000;
-const CUT = "…";
-
-const capTo = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - CUT.length)}${CUT}` : text);
-const capQuote = (text: string): string => capTo(text, QUOTE_MAX);
-
-const quoted = (id: string, from: ChatQuote["from"], text: string): ChatQuote | undefined =>
-  (text.trim() ? { id, from, text: capQuote(text.trim()) } : undefined);
-
-/** The quote a user/reply bubble, a Home post or a pulled DM line (#1307) offers, or undefined (other
- * items, a DM status row, a reply still streaming, no text). `selected` (#1865) stands in for the whole text. */
-export function quoteOf(it: ChatItem, selected?: string): ChatQuote | undefined {
-  const part = (whole: string): string => (selected?.trim() ? selected : whole);
-  if (it.kind === "post") return quoted(it.id, "bean", part(it.text));
-  if (it.kind === "dm") return it.role === "status" ? undefined : quoted(it.id, it.role === "user" ? "user" : it.role === "agent" ? it.agent ?? "bean" : "bean", part(it.text));
-  if (it.kind !== "user" && it.kind !== "reply") return undefined;
-  if (it.kind === "reply" && it.streaming) return undefined;
-  return quoted(it.id, it.kind === "user" ? "user" : it.agent ?? "bean", part(it.display ?? it.text));
-}
+export { CHAT_QUOTE_MAX as QUOTE_MAX, quoteOf, seedQuote, validQuote } from "@bean/core/chat-transcript";
 
 /** The text selected inside this bubble's own message, as displayed; undefined when nothing is, or when the
  * selection takes in any other text (another message, a label, the steps).
@@ -45,27 +25,6 @@ export function selectedIn(bubble: Element | null): string | undefined {
   const text = sel.toString();
   sel.removeAllRanges();
   return text.trim() === all.trim() ? text : undefined;
-}
-
-/** A Seed's quote (#1327): its text plus its evidence excerpt, the two together within QUOTE_MAX. */
-export function seedQuote(seed: Pick<MindItem, "text" | "excerpt">, excerpt = seed.excerpt): ChatQuote | undefined {
-  const text = seed.text.trim();
-  if (!text) return undefined;
-  const capped = capQuote(text);
-  const room = QUOTE_MAX - capped.length;
-  const ex = typeof excerpt === "string" && room > CUT.length ? capTo(excerpt.trim(), room) : "";
-  return { id: "", from: "seed", text: capped, ...(ex ? { excerpt: ex } : {}) };
-}
-
-const FROMS = new Set<string>(["user", "bean", ...Object.keys(AGENT_NAMES)]);
-
-/** A saved quote kept only when well-formed (known author, non-empty text), its text re-capped. */
-export function validQuote(q: unknown): ChatQuote | undefined {
-  const o = q as Partial<ChatQuote> | null | undefined;
-  if (typeof o !== "object" || o === null || typeof o.text !== "string" || !o.text.trim()) return undefined;
-  if (o.from === "seed") return seedQuote({ text: o.text }, o.excerpt);
-  if (!FROMS.has(o.from as string)) return undefined;
-  return { id: typeof o.id === "string" && o.id.length <= 100 ? o.id : "", from: o.from as ChatQuote["from"], text: capQuote(o.text) };
 }
 
 const quoteLines = (text: string): string => text.split("\n").map((l) => `> ${l}`).join("\n");

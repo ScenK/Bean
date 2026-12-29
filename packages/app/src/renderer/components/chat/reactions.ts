@@ -1,5 +1,7 @@
 import type { ChatItem, ReactionName } from "../../shared/chat-types.js";
 
+export { validReactions } from "@bean/core/chat-transcript";
+
 // Desktop reactions (#1287): which emoji a Bean reply or Home post offers, what `chatReact` gets,
 // and how the item keeps the owner's picks. Pure and node-free (tests without a DOM).
 
@@ -12,16 +14,9 @@ export const REACTION_LABEL: Record<ReactionName, string> = {
 };
 /** 👍❤️👎: inert toggles, a second click takes the pick back. The rest are one-shot actions. */
 export const FEEDBACK: readonly ReactionName[] = ["thumbs_up", "heart", "thumbs_down"];
-/** The host refuses a longer excerpt (core HOME_POST_MAX_CHARS, = chat-thread's TEXT_MAX). */
+/** The host refuses a longer excerpt (core HOME_POST_MAX_CHARS, = chat-transcript's THREAD_TEXT_MAX). */
 const TEXT_MAX = 20_000;
 export const isFeedback = (r: ReactionName): boolean => FEEDBACK.includes(r);
-
-/** Kept picks from a saved item: known names only, deduped; undefined when none. */
-export function validReactions(raw: unknown): ReactionName[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const ok = [...new Set(raw.filter((r): r is ReactionName => typeof r === "string" && Object.hasOwn(REACTION_GLYPH, r)))];
-  return ok.length ? ok : undefined;
-}
 
 type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" } | { kind: "dm" }>;
 

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { botHeldText, ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
-import { MAX_IMAGES_PER_MESSAGE, DOC_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type QueuedMessage, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, DOC_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
 import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
@@ -11,8 +11,8 @@ import { useOnAttached } from "../../shared/core-read.js";
 import { focusComposer } from "./focus-composer.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
-  agentDelta, agentStates, commitTurn, cursorOf, resumableReceipt, stopWho,
+  CARRY_ITEMS, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
+  agentDelta, agentStates, closeTranscript, commitTurn, linkExcerpt, cursorOf, resumableReceipt, stopWho,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   projectGate, projectPathOf, SENT, type ProjectState, type ProjectsStatus, type SendVerdict,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
@@ -28,18 +28,26 @@ import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conve
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
-import { planAgain, PlanBar, PlanCard, planEnded, planOffered, withProgress } from "./PlanCard.js";
+import { planAgain, PlanBar, PlanCard, withProgress } from "./PlanCard.js";
+import {
+  activePlan, addDelegateProposal, adoptContinued, adoptPlan, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems,
+  continuedRows, continueRefusal, expirePending, failedTurnRow, grantCardAfter, hasActiveDelegates, hasPendingCard, hasRunningSprouts, markDelegateStarting,
+  offeredPlan, placeContinued, planCardFor, planEnded, planRows, queuedRow, railPlan, retryRow, runAgainCardId, runAgainItems, stoppedTurnRow, withReassigned,
+  type PlanItem, type QueuedSend, type QueuedTyped,
+} from "./chat-cards.js";
+export * from "./chat-cards.js";
+export { closeTranscript, linkExcerpt } from "./agent-mode.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
-import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
+import { composePrompt, linkedNoteData } from "@bean/core/prompt";
 import { isTextDocument } from "@bean/core/text-document";
 import { RUN_ONCE_UNKNOWN, runOnceResultText, sproutCheckText } from "@bean/core/sprout-trigger";
 import { CARD_LEAD, COORDINATION_CHANGED } from "@bean/core/card-record";
-import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
+import { GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
 import type {
-  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
+  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
@@ -50,13 +58,6 @@ import type { BoundDelivery, BoundPull, BoundView, CloseTurn, DeskLinkReply, Mai
 // asks Keep/Stop first (`switchTo` = the pick). Any other chat with work stays mounted, hidden. `null` = no card.
 // Window close asks in the shell (ChatWindow), across every chat.
 type LeaveFlow = { switchTo: string; title: string; stop: string } | null;
-
-// Transcript handed to rememberOnClose — see chatTurns (typed agent steering is citable; agent finals are context).
-// Nothing typed since this window loaded = nothing new to remember (a restored chat's turns were
-// covered when it first closed), so no extraction call at all. Only the items after the latest
-// rolling summary (#975), so an episode's cost stays bounded.
-export const closeTranscript = (items: ChatItem[], typedSinceLoad: boolean): CloseTurn[] =>
-  typedSinceLoad ? chatTurns(sinceSummary(items), { memory: true }) : [];
 
 /** Desktop chat history: a change is written at most this long after it lands. */
 export const THREAD_SAVE_MS = 1000;
@@ -80,306 +81,15 @@ interface LiveState {
 }
 type LivePool = Partial<Record<LiveCli, LiveState>>;
 
-/** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
-type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
 /** Bean's leg of a mixed `@bean` fan-out (#1513): the live agents the shared row also went to. */
 type SharedRow = { coRecipients: LiveCli[] };
-/** Core's queued message with the pinned file itself: its turn attaches that file, whatever is pinned by then.
- * With `coRecipients` it draws no bubble of its own and never goes back to the composer. */
-type QueuedTyped = Omit<QueuedMessage, "pdf"> & { pdf?: PinnedPdf };
-/** Its bubble: "Not read yet" while it waits (`beanQueued`), as agent mode shows a message the session hasn't read. */
-export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
-  kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { beanQueued: true as const } : {}), ...(m.quote ? { quote: m.quote } : {}),
-  ...(m.images?.length ? { images: m.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
-  ...(m.pdf ? { pdf: { name: m.pdf.filename, size: m.pdf.size } } : {}),
-});
-
-/** A chat continued in Discord starts no work here any more: every card still awaiting a tap expires. */
-export const expirePending = (items: readonly ChatItem[]): ChatItem[] =>
-  items.map((it) => ("state" in it && it.state === "pending" ? { ...it, state: "expired" } as ChatItem : it));
-
-/** The rows a successful Continue in Discord appends: a `partial` note, then the pointer. */
-export const continuedRows = (threadId: string, title: string, partial: boolean): ChatItem[] => [
-  ...(partial ? [{ kind: "status" as const, id: newId(), text: "The thread opened, but not everything carried over — see the thread.", tone: "error" as const }] : []),
-  { kind: "continued", id: newId(), surface: "discord", conversationId: threadId, title },
-];
-
-/** A desk-continue refusal code, in words. */
-export function continueRefusal(code: string): string {
-  switch (code) {
-    case "no-owner": return "The Discord bot has no owner set in discord.json.";
-    case "thread-failed": return "Couldn't open a thread there — Bean needs Create Public Threads and Send Messages in Threads in that channel.";
-    case "unsupported": return "The Discord bot can't take an agent session (live sessions are off).";
-    case "cli-missing": return "That agent's CLI isn't installed where the bot runs.";
-    case "no-record": return "The bot has no record of this agent session.";
-    default: return `The Discord bot refused (${code}).`;
-  }
-}
-
-export function markDelegateStarting(items: ChatItem[], id: string): ChatItem[] {
-  return items.map((it) => (it.kind === "delegate" && it.id === id ? { ...it, state: "starting" as const } : it));
-}
-
-export function hasActiveDelegates(items: ChatItem[], pendingStarts: number): boolean {
-  return pendingStarts > 0 || items.some((it) => it.kind === "delegate" && (it.state === "starting" || it.state === "running"));
-}
-
-/** A sprout card still running (its start in flight, or the run admitted) is work: its chat stays
- * mounted, so the result turn lands there (#921). */
-export const hasRunningSprouts = (items: readonly ChatItem[]): boolean =>
-  items.some((it) => (it.kind === "sprout" || it.kind === "todo") && (it.state === "running" || it.state === "sending"));
-
-// Every card that waits on a tap; memory/forgot receipts and status rows aren't decisions.
-const CARD_KINDS: ReadonlySet<ChatItem["kind"]> = new Set(["proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine", "coordination", "plan"]);
-
-type PlanItem = Extract<ChatItem, { kind: "plan" }>;
-/** The chat's plan that's starting or hasn't ended (#1456): work — the chat stays mounted (a release
- * would end it), Cmd+W tucks, and a window close asks first. */
-export const activePlan = (items: readonly ChatItem[]): PlanItem | undefined =>
-  items.findLast((it): it is PlanItem => it.kind === "plan" && (it.state === "starting" || (it.planId !== undefined && !planEnded(it))));
-
-/** The expired plan that can still be continued (#1643): it keeps the chat mounted on a switch (a release
- * drops its saved results), but it isn't running — no close warning, no spinner. */
-export const offeredPlan = (items: readonly ChatItem[]): PlanItem | undefined =>
-  items.findLast((it): it is PlanItem => it.kind === "plan" && planOffered(it));
-
-/** Card `id` got the plan `planId`: the host holds one plan per chat, so no older card can be continued. */
-export const adoptPlan = (items: ChatItem[], id: string, planId: string): ChatItem[] => items.map((it) => {
-  if (it.kind !== "plan") return it;
-  if (it.id === id) { const { error: _e, ...rest } = it; return { ...rest, state: "started" as const, planId }; }
-  if (!it.run?.continuable) return it;
-  const { continuable: _c, ...run } = it.run;
-  return { ...it, run };
-});
-
-/** The card's plan with the agents its steps have now (#1850): the push's, and back to the first one where a step left its list. */
-export const withReassigned = (it: PlanItem, e: Pick<PlanStateEvent, "reassigned">): PlanItem => {
-  const cliOf = (id: string): LiveCli | undefined =>
-    e.reassigned?.find((r) => r.stepId === id)?.cli ?? it.run?.reassigned?.find((r) => r.stepId === id)?.from;
-  return { ...it, plan: { ...it.plan, steps: it.plan.steps.map((s) => (s.kind === "delegate" ? { ...s, cli: cliOf(s.id) ?? s.cli } : s)) } };
-};
-
-/** The card a plan push is for: its own, or the one whose expired plan it continues. */
-export const planCardFor = (items: readonly ChatItem[], e: PlanStateEvent): PlanItem | undefined => {
-  const of = (planId: string): PlanItem | undefined => items.find((it): it is PlanItem => it.kind === "plan" && it.planId === planId);
-  return of(e.planId) ?? (e.replaces === undefined ? undefined : of(e.replaces));
-};
-
-/** The plan the status rail follows: the active one, then still that one (`last`) once it ends — so a
- * plan restored already ended never gets a rail. */
-export const railPlan = (items: readonly ChatItem[], last: string | undefined): PlanItem | undefined =>
-  activePlan(items) ?? items.find((it): it is PlanItem => it.kind === "plan" && it.id === last && planEnded(it));
-
-/** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
-export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>
-  activePlan(items) ? {} : lastExchange(items, agent);
-
-/** The chat rows a plan push adds: a settled check's output (collapsed on a pass, open at its tail on a
- * fail), and one collapsed "Bean → Agent" row per agent dispatch (`lastKey` = the previous dispatch's). */
-export function planRows(card: PlanItem, e: PlanStateEvent, lastKey: string | undefined, beanName: string): { rows: ChatItem[]; key: string | undefined } {
-  const rows: ChatItem[] = [];
-  if (e.command) {
-    const step = card.plan.steps.find((s) => s.id === e.command!.stepId);
-    const lines = step?.kind === "command" ? step.command.split("\n") : [e.command.stepId];
-    const cmd = `${lines[0]}${lines.length > 1 ? " …" : ""}`;
-    const ok = e.command.exitCode === 0;
-    rows.push({
-      kind: "status", id: newId(), tone: ok ? "done" : "error", details: [e.command.tail.trim() || "(no output)"],
-      text: ok ? `Check passed — ${cmd}` : `Check failed (exit ${e.command.exitCode}) — ${cmd}`, ...(ok ? {} : { open: true as const }),
-    });
-  }
-  const step = e.stepIndex === null ? undefined : card.plan.steps[e.stepIndex];
-  if (e.state !== "running" || step?.kind !== "delegate" || e.active?.kind !== "delegate") return { rows, key: lastKey };
-  // A new dispatch = another step, round or generation (a Resume re-sends); Bean's review keeps the key.
-  const key = `${step.id}:${e.generation}:${e.steps[e.stepIndex!]?.rounds ?? 0}`;
-  if (key !== lastKey) rows.push({ kind: "status", id: newId(), tone: "info", text: `${beanName} → ${AGENT_NAMES[step.cli]}`, details: [step.instruction] });
-  return { rows, key };
-}
 
 const ipcError = (err: unknown): string => (err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err));
 
-/** The chat's latest card still waits for your answer (#1402): it keeps the chat mounted on a switch,
- * like an unsent draft, and marks its sidebar row. Only the latest counts — an older one left behind
- * doesn't hold the chat forever. */
-export const hasPendingCard = (items: readonly ChatItem[]): boolean => {
-  const card = items.findLast((it) => CARD_KINDS.has(it.kind));
-  return card !== undefined && "state" in card && card.state === "pending";
-};
-
-export function addDelegateProposal(items: ChatItem[], proposal: ProposedDelegate, id: string): ChatItem[] {
-  return [...items, { kind: "delegate", id, proposal, state: "pending", tail: [] }];
-}
-
-export function applyDelegateEventToItems(
-  items: ChatItem[],
-  e: DelegateEvent,
-): { items: ChatItem[]; loopback?: QueuedSend } {
-  const match = items.find(
-    (it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.taskId === e.taskId,
-  );
-  // A settled task takes no more events: a replayed `done` after a reconnect (#808) must not loop
-  // its result back into the chat a second time — loopbacks are deduplicated by task id.
-  if (!match || match.state === "done" || match.state === "failed" || match.state === "cancelled") return { items };
-  const refused = e.type === "failed" && e.resumeRefused === true;
-  return {
-    items: items.map((it) => {
-      if (it.kind !== "delegate" || it.taskId !== e.taskId) return it;
-      if (e.type === "output") return { ...it, tail: [...it.tail.slice(-29), e.line] };
-      const receipt = e.type !== "started" && e.receipt ? { receipt: e.receipt } : {};
-      const images = (e.type === "done" || e.type === "failed") && e.images?.length ? { agentImages: e.images } : {};
-      if (e.type === "done") return { ...it, state: "done" as const, result: e.result, ...receipt, ...images };
-      const final = (e.type === "failed" || e.type === "cancelled") && e.final ? { final: e.final } : {};
-      if (e.type === "failed") {
-        const unconfirmed = e.completionUnconfirmed ? { completionUnconfirmed: true as const } : {};
-        return { ...it, state: "failed" as const, error: e.message, ...final, ...unconfirmed, ...receipt, ...images };
-      }
-      if (e.type === "cancelled") return { ...it, state: "cancelled" as const, ...final, ...receipt };
-      return it;
-    }).concat(!refused ? [] : match.proposal.followUp
-      // Bean's own follow-up couldn't resume: it needs the user, never a new card (#1132).
-      ? [{ kind: "status", id: newId(), text: followUpRefusedText("revoked"), tone: "info" }]
-      : [{ kind: "delegate", id: newId(), proposal: retryProposal(match.proposal), state: "pending", tail: [] }]),
-    loopback: refused ? undefined : delegateLoopback(match.proposal.instruction, e),
-  };
-}
-
-/** A continuation's card again, after its resume was refused: same instruction, a fresh session. */
-const retryProposal = ({ continue: _c, followUp: _f, ...p }: ProposedDelegate): ProposedDelegate => p;
-
-/** The card that offers Run again / Start again (#1376), if any: the chat's latest delegate card —
- * card-started or a follow-up resumed on its grant — when it ended without success, and no Bean turn
- * is in flight or queued (`busy` covers that run's outcome turn), so a retry can't race a follow-up. */
-export function runAgainCardId(items: readonly ChatItem[], busy: boolean): string | undefined {
-  if (busy) return undefined;
-  const card = items.findLast((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate");
-  // An unconfirmed completion may have finished its side effects (a push): never invite a re-run.
-  return card && !card.completionUnconfirmed && ["failed", "cancelled", "interrupted", "expired"].includes(card.state) ? card.id : undefined;
-}
-
-/** A failed Bean turn's error row (#1422), never a reply bubble: Try again only when the turn surely
- * did nothing — the core answered and no action tool ran. A call that never came back (`unreachable`)
- * or one that already ran an action offers Edit & resend, so a retry never repeats a side effect. */
 /** The header chip's thread (#1579) and its delivery (#1581). */
 export interface LinkedThread { title: string; conversationId: string; delivery: BoundDelivery }
 const linkedOf = (v: BoundView): LinkedThread => ({ title: v.title, conversationId: v.conversationId, delivery: v.delivery });
 export const sameDelivery = (a: BoundDelivery, b: BoundDelivery): boolean => a.state === b.state && (a.waiting ?? 0) === (b.waiting ?? 0);
-
-export function failedTurnRow(id: string, turn: string, f: { reply: string; actionsRan?: true } | { unreachable: string }, doc?: string): ChatItem {
-  const edit = "unreachable" in f || f.actionsRan === true;
-  const text = "unreachable" in f ? f.unreachable : f.actionsRan ? `${f.reply} An action already ran, so check before you resend.` : f.reply;
-  return { kind: "status", id, tone: "error", text, retry: { turn, ...(edit ? { edit: true as const } : {}), ...(doc ? { doc } : {}) } };
-}
-
-/** A stopped Bean turn's row (#1866). `edit` = words the user typed to Bean alone: it offers Edit & resend,
- * with a warning unless the core said no action started (an older remote core can't say). */
-export function stoppedTurnRow(id: string, turn: string, edit: boolean, actionsRan?: boolean, unpinned?: string): ChatItem {
-  const text = `Stopped by you.${unpinned ? ` 📄 ${unpinned} unpinned — drop it again to retry.` : ""}`;
-  if (!edit) return { kind: "status", id, tone: "info", text };
-  const warning = actionsRan === false ? "" : " An action may already have run, so check before you resend.";
-  return { kind: "status", id, tone: "info", text: `${text}${warning}`, retry: { turn, edit: true } };
-}
-
-/** The status row offering Try again / Edit & resend (#1422, #1866), with its user turn: only the latest
- * failed or stopped Bean turn's, while that turn is still the chat's last — an older failure is never replayed.
- * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
-export function retryRow(items: readonly ChatItem[]):
-  { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true; doc?: string } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
-  const row = items.findLast((it) => it.kind === "status" && it.retry !== undefined);
-  const turn = items.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user");
-  if (row?.kind !== "status" || !row.retry || turn?.id !== row.retry.turn) return undefined;
-  return row.retry.edit && turn.source !== "typed" ? undefined : { row: { ...row, retry: row.retry }, turn };
-}
-
-/** Run again: a new pending card after the settled one, prefilled with what it last ran (Start saved
- * the prompt, project, CLI and model on its proposal, effort on the item; a follow-up's card has its
- * own instruction and prompt) — always a fresh session. The old card is untouched. */
-export function runAgainItems(items: ChatItem[], id: string, newCardId: string, lead: ChatItem): ChatItem[] {
-  const old = items.find((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.id === id);
-  if (!old) return items;
-  const next = addDelegateProposal([...items, lead], retryProposal(old.proposal), newCardId);
-  return old.effort ? next.map((it) => (it.id === newCardId ? { ...it, effort: old.effort } : it)) : next;
-}
-
-/** Start commits what the run used onto its card, so the card, a restore and Run again all show it. */
-export function commitDelegateStart(
-  items: ChatItem[], id: string, prompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName },
-): ChatItem[] {
-  const { projectPath, model, effort, cli } = choice;
-  return items.map((it) => {
-    if (it.kind !== "delegate" || it.id !== id) return it;
-    const { model: _m, cli: _c, ...proposal } = it.proposal;
-    const { effort: _e, ...rest } = it;
-    return {
-      ...rest, ...(effort ? { effort } : {}),
-      proposal: { ...proposal, projectPath, composedPrompt: prompt, ...(cli ? { cli } : {}), ...(model ? { model } : {}) },
-    };
-  });
-}
-
-/** A settled run's outcome turn, so Bean judges how the task stands from the agent's own report before
- * it continues it — done, failed or cancelled (#1113, #1131). Undefined for any other event. */
-function delegateLoopback(instruction: string, e: DelegateEvent): QueuedSend | undefined {
-  const turn = (o: DelegateOutcome, display: string): QueuedSend => ({ text: delegateOutcomeTurn(instruction, o, DESKTOP_DELEGATE_FINAL_MAX), display, source: "loopback", settledTask: e.taskId });
-  if (e.type === "done") return turn({ type: "done", result: e.result }, "📦 Delegate finished");
-  if (e.type === "failed") return turn({ type: "failed", message: e.message, final: e.final, originalLength: e.originalLength }, "📦 Delegate failed");
-  if (e.type === "cancelled") return turn({ type: "cancelled", final: e.final, originalLength: e.originalLength }, "📦 Delegate stopped");
-  return undefined;
-}
-
-/** A continuation the host already started (`ConverseResult.continuedDelegate`): its running card,
- * with any of its events that arrived before the chat reply replayed onto it. */
-export function continuedDelegateItems(
-  c: { taskId: string; proposal: ProposedDelegate }, id: string, buffered: DelegateEvent[],
-): { items: ChatItem[]; loopbacks: QueuedSend[] } {
-  const card: ChatItem = { kind: "delegate", id, proposal: c.proposal, state: "pending", tail: [], continued: true };
-  return attachDelegateTaskId([card], id, c.taskId, c.proposal.instruction, buffered);
-}
-
-/** A continuation's `started` push (#1113) for a task this chat has no card for yet: its card. The push
- * is replayed after a remote reconnect, so the card (Stop, outcome) exists even if the chat reply that
- * named it was lost. Undefined = not a continuation, or the card already exists (replays are no-ops). */
-export function adoptContinued(items: readonly ChatItem[], e: DelegateEvent, id: string): ChatItem[] | undefined {
-  if (e.type !== "started" || !e.continued) return undefined;
-  if (items.some((it) => it.kind === "delegate" && it.taskId === e.taskId)) return undefined;
-  return [...items, ...continuedDelegateItems({ taskId: e.taskId, proposal: e.continued }, id, []).items];
-}
-
-/** The chat reply's continuation lands after Bean's sentence: a card its push already made moves
- * there; otherwise the reply's own card (with its buffered events) is appended. */
-export function placeContinued(next: ChatItem[], taskId: string, fresh: readonly ChatItem[]): ChatItem[] {
-  const i = next.findIndex((it) => it.kind === "delegate" && it.taskId === taskId);
-  return i < 0 ? [...next, ...fresh] : [...next.slice(0, i), ...next.slice(i + 1), next[i]!];
-}
-
-/** The delegate card that announces the chat's task grant (its first, confirmed card), after a
- * settled event: `granted` = the host's grant anchors that run. A continuation keeps the current
- * card; a run without it ends the announcement if it was the grant's. */
-export function grantCardAfter(current: string | undefined, items: readonly ChatItem[], e: DelegateEvent): string | undefined {
-  if (e.type !== "done" && e.type !== "failed" && e.type !== "cancelled") return current;
-  const it = items.find((x): x is Extract<ChatItem, { kind: "delegate" }> => x.kind === "delegate" && x.taskId === e.taskId);
-  if (!it) return current;
-  if (e.granted) return it.continued ? current : it.id;
-  return it.continued || it.id === current ? undefined : current;
-}
-
-export function attachDelegateTaskId(
-  items: ChatItem[],
-  id: string,
-  taskId: string,
-  instruction: string,
-  buffered: DelegateEvent[],
-): { items: ChatItem[]; loopbacks: QueuedSend[] } {
-  let next = items.map((it) => (
-    it.kind === "delegate" && it.id === id ? { ...it, state: "running" as const, taskId, proposal: { ...it.proposal, instruction } } : it
-  ));
-  const loopbacks: QueuedSend[] = [];
-  for (const event of buffered) {
-    const result = applyDelegateEventToItems(next, event);
-    next = result.items;
-    if (result.loopback) loopbacks.push(result.loopback);
-  }
-  return { items: next, loopbacks };
-}
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
  * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. */
@@ -612,7 +322,7 @@ export function ChatSession({
       setThreads((prev) => prev.filter((t) => t.id !== gone));
     }
   };
-  // Desktop chat history (chat-thread.ts). `threadRef` (declared at the top) is assigned on the first composer input (or
+  // Desktop chat history (core chat-transcript). `threadRef` (declared at the top) is assigned on the first composer input (or
   // by a restore); `savedRef` is the last written snapshot — a restore's is the baseline, so only a
   // real change writes and viewing a chat never bumps it. `flushRef` = write on the next render.
   // A history pick still loading: not blank (a pushed prompt would merge into the restored thread),
@@ -1201,7 +911,7 @@ export function ChatSession({
     }
   }, [runModels]);
 
-  // A thread picked from history: restored inert (chat-thread.ts), its snapshot the baseline. The
+  // A thread picked from history: restored inert (restoreItems), its snapshot the baseline. The
   // linked-note chip comes back only if that note still exists. A failed restore (a remote core still
   // connecting, #1095) keeps its error row's id: the next attach retries it and drops the row.
   const failedRestoreRef = useRef<string | undefined>(undefined);

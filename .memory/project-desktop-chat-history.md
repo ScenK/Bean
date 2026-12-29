@@ -88,7 +88,7 @@ the host's cap) is refused in the bar. `onGroup` settles with the error message 
 failure keeps the mode, selection and name. Escape: the name input's moves focus to Cancel, then the
 nav's leaves the mode — both default-prevented so the overlay stays.
 
-**Normalizer — `renderer/components/chat/chat-thread.ts`, node-free, runs on every save and again on
+**Normalizer — core `chat-transcript.ts` (`@bean/core/chat-transcript`), node-free, runs on every save and again on
 restore.** Never mutates. Drops `working` items, `reply.session`/`tail`/`streaming` (a streaming reply
 gets the "— turn interrupted" footer), delegate `taskId`/`tail`, status `exiting`, and every image data
 URL (user/reply images → `[image attached]` appended to the text once; note-card images dropped). Pending
@@ -106,7 +106,7 @@ local time; no calendar-day rule, untimed (older) items never fire one; each pos
 (loopbacks) starts from an effect after the previous turn renders — `itemsRef` follows the render, so
 draining in `finally` sent history without that turn's reply/marker; the chat stays busy until that hand-off,
 so a new send can't overtake it. ChatPanel wraps each row (+ divider) in a `Fragment` keyed by item id —
-unkeyed wrappers remount every kept row when a trim drops older ones. `restoreItems` remaps every id with `newId()` (a restored `item-3` would
+unkeyed wrappers remount every kept row when a trim drops older ones. `restoreItems` remaps every id with the caller's `nextId` (`newId` in the window; a restored `item-3` would
 collide with the new load's counter) and drops `source` from user turns, so restored turns are context
 only for memory extraction. A restored done delegate has no `taskId`, so no event can loop it back.
 
@@ -115,7 +115,13 @@ routing helpers and the limits; host and app types extend its DTOs (`PlanStateEv
 reverse. `shared/chat-types.ts` re-exports it and keeps the browser-only helpers. No local file path goes in it (`QueuedMessage.pdf`
 is name + size; the shell's `PinnedPdf` holds the path).
 
-**Guards while this moves to core (#1870, #1876).** `__test__/chat-transcript-golden.test.ts` freezes what the
+**Pure steps live there too (#1878):** the normalizer, restore and trim, `chat-transcript-validators.ts` (quotes, reactions,
+image paths, report names) and `chat-transcript-cards.ts` (card, plan and delegate steps; `DelegateUpdate`/`PlanUpdate` are the
+host pushes without the chat). Core never mints an item id: every helper that needs one takes a required `nextId`. The app's
+`chat-thread.ts` and `chat-cards.ts` only default it to `newId` — import from them in the window, not from `chat-types.ts`'s re-export.
+The barrel's `threadTitle` is chatops' async one; the transcript's is on the subpath only.
+
+**Guards while this moves to core (#1870, #1876).** Core's `__test__/chat-transcript.test.ts` golden freezes what the
 save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate
 behavior change runs `-u`. A new kind or state goes in `fixtures/chat-transcript-items.ts` too.
 `chat-session-cap.test.ts` caps `ChatSession.tsx`'s lines: lower it, never raise it. Status rows: `addStatus` = a

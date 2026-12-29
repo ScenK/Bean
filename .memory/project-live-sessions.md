@@ -305,7 +305,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   consume can beat the IPC reply). `pending` is never saved (normalizeItem). CSS reveals the
   outline/caption after 1.5s so an idle pickup never flashes it.
 - **Multi-recipient `UserItem` (#1510)**: one row per message, however many it went to — never a copy
-  per agent. Saved form is canonical (`validRouting`, chat-thread.ts): one recipient = `to`/`live`
+  per agent. Saved form is canonical (`validRouting`, core chat-transcript.ts): one recipient = `to`/`live`
   (Bean-only = neither), 2–5 = `targets`/`lives` (per-CLI stamps, keys ⊆ targets); malformed or
   inconsistent multi metadata drops the row. Read through `userTargets`/`userLiveFor`/`hasPending`
   (chat-types.ts), never the raw fields. `pending` is `PerLive<string>` (one entry cleared per

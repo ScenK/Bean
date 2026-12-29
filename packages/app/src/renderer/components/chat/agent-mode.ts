@@ -10,6 +10,7 @@ import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
+import { activePlan } from "./chat-cards.js";
 import { IMAGE_PLACEHOLDER, isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
 
 // Agent mode's pure pieces — the shared history mapper and the live-event reducer —
@@ -643,3 +644,14 @@ export function applyLiveEvent(items: ChatItem[], e: LiveEvent, newId: () => str
     return it;
   });
 }
+
+// Transcript handed to rememberOnClose — see chatTurns (typed agent steering is citable; agent finals are context).
+// Nothing typed since this window loaded = nothing new to remember (a restored chat's turns were
+// covered when it first closed), so no extraction call at all. Only the items after the latest
+// rolling summary (#975), so an episode's cost stays bounded.
+export const closeTranscript = (items: ChatItem[], typedSinceLoad: boolean): CloseTurn[] =>
+  typedSinceLoad ? chatTurns(sinceSummary(items), { memory: true }) : [];
+
+/** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
+export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>
+  activePlan(items) ? {} : lastExchange(items, agent);
