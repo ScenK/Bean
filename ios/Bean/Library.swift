@@ -67,12 +67,12 @@ final class Library {
         self.shell = shell
         mac = shell.macId?.uuidString ?? ""
         folder = URL.cachesDirectory.appending(path: "library").appending(path: mac)
-        var cached = true
+        var files: URL? = folder
         #if DEBUG
-        cached = demo == nil
+        if demo != nil { files = nil }
         #endif
-        reports = Shelf(file: cached ? folder.appending(path: "reports.json") : nil)
-        notes = Shelf(file: cached ? folder.appending(path: "notes.json") : nil)
+        reports = Shelf(file: files?.appending(path: "reports.json"))
+        notes = Shelf(file: files?.appending(path: "notes.json"))
     }
 
     private static func fileName(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }

@@ -42,11 +42,11 @@ final class Shell: NSObject, WKScriptMessageHandler {
 
     override init() {
         (macs, macId) = Mac.load()
-        var kept = true
+        var file: URL? = .applicationSupportDirectory.appending(path: "drafts.json")
         #if DEBUG
-        kept = !UserDefaults.standard.bool(forKey: "demo")
+        if UserDefaults.standard.bool(forKey: "demo") { file = nil }
         #endif
-        drafts = Drafts(file: kept ? URL.applicationSupportDirectory.appending(path: "drafts.json") : nil)
+        drafts = Drafts(file: file)
         super.init()
         do {
             let k = try DeviceKey.load()

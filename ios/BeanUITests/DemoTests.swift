@@ -77,12 +77,12 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "refuse")
         shot("refused")
         // Kept while another chat is open.
-        app.buttons["chat-list"].tap()
+        openChatList()
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Weekend trip'")).firstMatch.tap()
         XCTAssertTrue(text("Shall I ask both agents?").waitForExistence(timeout: 3))
         XCTAssertNotEqual(composer.value as? String, "refuse")
         shot("agents")
-        app.buttons["chat-list"].tap()
+        openChatList()
         app.buttons["home"].tap()
         XCTAssertTrue(text("Not read yet").waitForExistence(timeout: 3))
         XCTAssertEqual(composer.value as? String, "refuse")
@@ -139,7 +139,7 @@ final class DemoTests: XCTestCase {
 
     @MainActor func testLongPress() {
         launch()
-        app.buttons["chat-list"].tap()
+        openChatList()
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Weekend trip'")).firstMatch.tap()
         XCTAssertTrue(text("The page. The first").waitForExistence(timeout: 3))
         text("The page. The first").press(forDuration: 1)
@@ -178,7 +178,7 @@ final class DemoTests: XCTestCase {
         sleep(1)
         shot("add-mac")
         app.buttons["Cancel"].tap()
-        app.buttons["chat-list"].tap()
+        openChatList()
         sleep(1)
         shot("chats")
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Weekend trip'")).firstMatch.swipeRight(velocity: .slow)
@@ -224,16 +224,21 @@ final class DemoTests: XCTestCase {
         XCTAssertTrue(app.buttons["jump"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["attach-time"].exists)
         for (title, name) in [("iPhone app", "off-record"), ("general", "read-only")] {
-            app.buttons["chat-list"].tap()
+            openChatList()
             app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch.tap()
             sleep(1)
             shot(name)
         }
-        app.buttons["chat-list"].tap()
+        openChatList()
         app.searchFields.firstMatch.tap()
         app.searchFields.firstMatch.typeText("a")
         XCTAssertTrue(text("Database move").waitForExistence(timeout: 3))
         shot("search")
+    }
+
+    /// An iPad shows the list beside the chat.
+    @MainActor private func openChatList() {
+        if app.buttons["chat-list"].exists { app.buttons["chat-list"].tap() }
     }
 
     @MainActor private func shot(_ name: String) {
