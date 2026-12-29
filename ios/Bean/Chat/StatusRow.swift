@@ -67,7 +67,12 @@ struct ActionButton: View {
             }
         if compact { button.buttonStyle(PillButton(primary: action.style == "primary")) } else {
             VStack(spacing: 6) {
-                button.buttonStyle(WideButton(style: action.style))
+                Group {
+                    if action.style == "primary" { button.buttonStyle(.glassProminent).tint(.accentFill).foregroundStyle(Color.onAccent) } else {
+                        button.buttonStyle(.glass).foregroundStyle(action.style == "danger" ? Color.problem : .ink)
+                    }
+                }
+                .font(.body.weight(.semibold)).controlSize(.extraLarge).buttonSizing(.flexible)
                 if let why = action.blocked { Text(why).font(.footnote).foregroundStyle(Color.dim).multilineTextAlignment(.center) }
             }
         }

@@ -38,7 +38,7 @@ private struct ChatDetail: View {
         Group {
             if let view = shell.chat {
                 Transcript(model: model, view: view).id(view.mountId)
-                    .bottomBar {
+                    .safeAreaBar(edge: .bottom, spacing: 0) {
                         if let readOnly = view.readOnly { ReadOnlyBar(shell: shell, readOnly: readOnly) } else { Composer(model: model, view: view).id(view.mountId) }
                     }
                     .safeAreaInset(edge: .top, spacing: 0) { Trouble(shell: shell, compact: true) }

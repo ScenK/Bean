@@ -33,7 +33,8 @@ struct MacPill: View {
                 Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(Color.dim)
             }
             .padding(.leading, 10).padding(.trailing, 14).frame(minHeight: 44)
-            .glass(in: .capsule).contentShape(.capsule)
+            // By hand: a toolbar takes the glass button style away from its title.
+            .glassEffect(.regular.interactive(), in: .capsule).contentShape(.capsule)
         }
         .tint(.ink).buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1) // the bar's height is the system's

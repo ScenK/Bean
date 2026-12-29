@@ -10,7 +10,7 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 8) {
             if let hint = model.hint { hintLine(hint) }
             suggestions
-            HStack(alignment: .bottom, spacing: 8) {
+            GlassEffectContainer(spacing: 8) { HStack(alignment: .bottom, spacing: 8) {
                 PlusMenu(model: model, view: view)
                 VStack(alignment: .leading, spacing: 0) {
                     attachments
@@ -23,8 +23,8 @@ struct Composer: View {
                         button
                     }
                 }
-                .glass(in: .rect(cornerRadius: 23, style: .continuous))
-            }
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 23, style: .continuous))
+            } }
         }
         .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 8)
         .frame(maxWidth: 792).frame(maxWidth: .infinity)
@@ -164,9 +164,8 @@ struct Composer: View {
     private func chip(_ action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
         Button(action: action) {
             HStack(spacing: 6, content: label).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
-                .padding(.horizontal, 13).padding(.vertical, 9).glass(in: .capsule)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glass)
     }
 }
 
@@ -186,7 +185,7 @@ struct ReadOnlyBar: View {
             }
         }
         .frame(maxWidth: .infinity).padding(16)
-        .glass(in: .rect(cornerRadius: 23, style: .continuous))
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 23, style: .continuous))
         .padding(.horizontal, 16).padding(.bottom, 8)
     }
 }

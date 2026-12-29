@@ -114,7 +114,7 @@ final class ChatModel {
         let title = first.trimmingCharacters(in: CharacterSet(charactersIn: "#*->` ").union(.whitespaces))
         Task {
             do {
-                let _: String = try await shell.ask("saveNote", ["title": String((title.isEmpty ? "Note" : title).prefix(80)), "body": text])
+                let _: SaveNoteResult = try await shell.ask("saveNote", ["title": String((title.isEmpty ? "Note" : title).prefix(80)), "body": text])
                 shell.notice = "Saved to notes"
             } catch { shell.notice = error.localizedDescription }
         }

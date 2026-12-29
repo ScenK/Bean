@@ -23,7 +23,7 @@ struct Transcript: View {
         .defaultScrollAnchor(.bottom)
         .scrollPosition($position)
         .scrollDismissesKeyboard(.interactively)
-        .softEdges()
+        .scrollEdgeEffectStyle(.soft, for: .all)
         .onScrollGeometryChange(for: Bool.self) { g in
             g.visibleRect.maxY - g.contentInsets.bottom >= g.contentSize.height - 40
         } action: { atEnd = $1 }
@@ -42,13 +42,13 @@ struct Transcript: View {
             if view.newPosts { model.shell.tellPage("homePosts") }
             withAnimation { position.scrollTo(edge: .bottom) }
         } label: {
-            Image(systemName: "arrow.down").font(.body.weight(.semibold)).foregroundStyle(Color.ink).frame(width: 44, height: 44)
-                .glass(in: .circle)
-                .overlay(alignment: .topTrailing) {
-                    if view.newPosts { Circle().fill(Color.accentFill).frame(width: 11, height: 11).overlay { Circle().stroke(Color.surface, lineWidth: 2) } }
-                }
+            Image(systemName: "arrow.down").font(.body.weight(.semibold)).foregroundStyle(Color.ink).frame(width: 30, height: 30)
         }
-        .buttonStyle(.plain).padding(.trailing, 16).padding(.bottom, 10)
+        .buttonStyle(.glass).buttonBorderShape(.circle)
+        .overlay(alignment: .topTrailing) {
+            if view.newPosts { Circle().fill(Color.accentFill).frame(width: 11, height: 11).overlay { Circle().stroke(Color.surface, lineWidth: 2) } }
+        }
+        .padding(.trailing, 16).padding(.bottom, 10)
         .transition(.scale(scale: 0.6).combined(with: .opacity))
         .accessibilityLabel(view.newPosts ? "New posts, jump to latest" : "Jump to latest").accessibilityIdentifier("jump")
     }

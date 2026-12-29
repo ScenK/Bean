@@ -108,7 +108,7 @@ final class Demo {
             for i in chats.sections.indices { chats.sections[i].rows.removeAll { $0.id == id } }
             post("chats", ["list": chats])
         case "takeOver", "takeBack": shell.pretend("attached")
-        case "saveNote": return "a-note"
+        case "saveNote": return ["kind": "saved", "slug": "a-note", "version": 1]
         default: throw Shell.PageError(errorDescription: "The demo can't do “\(name)”.")
         }
         return nil

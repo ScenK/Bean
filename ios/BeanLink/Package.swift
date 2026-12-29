@@ -4,7 +4,7 @@ import PackageDescription
 // The connection, apart from the app so `swift test` runs it on the Mac.
 let package = Package(
     name: "BeanLink",
-    platforms: [.iOS(.v18), .macOS(.v14)],
+    platforms: [.iOS("27.0"), .macOS(.v14)],
     products: [.library(name: "BeanLink", targets: ["BeanLink"])],
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio-ssh.git", from: "0.15.5"),

@@ -140,6 +140,7 @@ struct Report: Codable, Hashable, Identifiable {
     var at: String
     var status: String
     var text: String
+    var preview: String
 }
 struct Reports: Codable, Hashable { var topics: [String]; var reports: [Report] }
 
@@ -147,10 +148,12 @@ struct NoteRow: Codable, Hashable, Identifiable {
     var slug: String
     var title: String
     var preview: String
+    var body: String
+    var version: Int
     var updated: String
     var project: String?
     var starred: Bool
     var open: Int
     var id: String { slug }
 }
-struct NoteText: Codable, Hashable { var title: String; var body: String }
+struct SaveNoteResult: Codable { var kind: String; var slug: String?; var version: Int?; var why: String? }

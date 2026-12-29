@@ -30,6 +30,7 @@ export const ipcRenderer = {
     else console.warn(`bean: ${channel} isn't available on this device — dropped.`);
   },
   on: (channel: string, fn: Subscriber): void => { subscribers.set(channel, [...(subscribers.get(channel) ?? []), fn]); },
+  removeListener: (channel: string, fn: Subscriber): void => { subscribers.set(channel, (subscribers.get(channel) ?? []).filter((f) => f !== fn)); },
 };
 
 /** A push to the page (Electron's `webContents.send`). */

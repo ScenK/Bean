@@ -213,7 +213,7 @@ final class Shell: NSObject, WKScriptMessageHandler {
             guard let value: T = read(answer ?? NSNull()) else { throw NotReady() }
             return value
         } catch let e as WKError where e.code == .javaScriptExceptionOccurred {
-            throw PageError(errorDescription: e.userInfo["WKJavaScriptExceptionMessage"] as? String)
+            throw PageError(errorDescription: (e.userInfo["WKJavaScriptExceptionMessage"] as? String)?.replacing(#/^Error: /#, with: ""))
         }
     }
 

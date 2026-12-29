@@ -33,13 +33,25 @@ struct RootView: View {
 
 /// The chat page works unseen behind the native screens (it holds the connection and the chat's logic).
 struct Tabs: View {
+    enum Choice { case bean, sprouts, notes }
     let shell: Shell
+    @State private var library: Library
+    @State private var choice = Choice.bean
+
+    init(shell: Shell) {
+        self.shell = shell
+        _library = State(initialValue: Library(shell: shell))
+    }
+
     var body: some View {
-        TabView {
-            Tab { ChatScreen(shell: shell) } label: { Label { Text("Bean") } icon: { Image("bean") } }
-            Tab("Sprouts", systemImage: "leaf") { SproutsScreen(shell: shell) }
-            Tab("Notes", systemImage: "note.text") { NotesScreen(shell: shell) }
+        TabView(selection: $choice) {
+            Tab(value: Choice.bean) { ChatScreen(shell: shell) } label: { Label { Text("Bean") } icon: { Image("bean") } }
+            Tab("Sprouts", systemImage: "leaf", value: Choice.sprouts) { SproutsScreen(library: library) { choice = .bean }.id(shell.macId) }
+                .badge(library.unread.count)
+            Tab("Notes", systemImage: "note.text", value: Choice.notes) { NotesScreen(library: library) { choice = .bean }.id(shell.macId) }
         }
+        .modifier(KeepsFresh(library: library))
+        .onChange(of: shell.macId) { library = Library(shell: shell) }
         .tint(.accentInk)
         // Not .hidden(): a page out of the view tree is frozen.
         .background {
@@ -58,7 +70,7 @@ private struct Notice: View {
         ZStack {
             if let text = shell.notice {
                 Text(text).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink).multilineTextAlignment(.center)
-                    .padding(.horizontal, 18).padding(.vertical, 12).glass(in: .rect(cornerRadius: 22, style: .continuous))
+                    .padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22, style: .continuous))
                     .padding(.horizontal, 24).padding(.top, 60)
                     .onTapGesture { shell.notice = nil }
                     .transition(.move(edge: .top).combined(with: .opacity))

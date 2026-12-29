@@ -2,3 +2,4 @@
 import "./boot.js";
 import "../preload.js";
 import "../renderer/components/chat/index.js";
+import "./library.js";

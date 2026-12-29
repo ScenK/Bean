@@ -72,7 +72,7 @@ export interface Row {
   stepCount?: number;
   streaming?: boolean;
   footer?: string;
-  /** Reactions on it / that it offers: "up" "heart" "down" "seed" "check" (core's names). */
+  /** Reactions on it / that it offers, by core's names: "thumbs_up" "heart" "thumbs_down" "seedling" "check" "alarm". */
   reactions?: string[];
   reactable?: string[];
   tone?: "info" | "done" | "error";
@@ -103,8 +103,9 @@ export interface ChatView {
   /** The model and effort the next message uses, and what else there is. */
   model: Field;
   effort?: Field;
-  /** The agent's project ("" = scratch); absent while Bean is addressed. */
+  /** The agent's project ("" = scratch, "?" = none chosen yet); absent while Bean is addressed, unless a held send needs one. */
   project?: Field;
+  /** `name` is what goes after the "/". */
   skills: Array<{ name: string; description: string }>;
   document?: { name: string; sent: boolean };
   /** Set = no composer; say this instead, with these buttons (`viewAction`). */
@@ -146,6 +147,8 @@ export type ToScreen =
   /** `order` is every row id, `rows` only the ones that are new or changed. */
   | { type: "chat"; view: ChatView; order: string[]; rows: Row[] }
   | { type: "chats"; list: ChatList }
+  /** Text handed back to that chat's composer, above any draft. `quote` = the row it replies to. */
+  | { type: "refill"; mountId: string; text: string; images?: Array<{ data: string; mimeType: string }>; quote?: string }
   /** Something to tell the user once: a refused send, a failed action. */
   | { type: "notice"; text: string };
 
@@ -154,8 +157,18 @@ export type SendResult =
   /** The draft stays. `pickProject`: the agent needs a project first. */
   | { kind: "held"; hint?: string; pickProject?: boolean };
 
+export type SaveNoteResult =
+  | { kind: "saved"; slug: string; version: number }
+  /** Nothing was written: the note was changed, archived or deleted elsewhere meanwhile. */
+  | { kind: "stale"; why: string };
+
 /** `window.beanAsk(name, args)`, each answering a promise. */
 export interface Asks {
+  /** Another device uses the core (status "busy"): take it. */
+  takeOver: () => void;
+  /** Another device took it (status "revoked"): ask for it back. */
+  takeBack: () => void;
+  /** `quote` = the row it replies to. */
   send: (a: { text: string; images?: Array<{ data: string; mimeType: string }>; quote?: string }) => SendResult;
   /** A PDF or text file pinned to the chat; the error to show, or null. */
   attachDocument: (a: { name: string; data: string; mimeType: string }) => string | null;
@@ -189,10 +202,9 @@ export interface Asks {
   /** Sprout runs with something to read, newest first, plus the topics they fall in. */
   reports: () => { topics: string[]; reports: Report[] };
   listNotes: () => NoteRow[];
-  note: (a: { slug: string }) => { title: string; body: string } | null;
   noteImage: (a: { path: string }) => string | null;
-  /** `slug` absent = a new note. The slug it was saved under. */
-  saveNote: (a: { slug?: string; title: string; body: string }) => string;
+  /** `slug` absent = a new note; with it, `version` is the one the text was based on. */
+  saveNote: (a: { slug?: string; version?: number; title: string; body: string }) => SaveNoteResult;
   starNote: (a: { slug: string; on: boolean }) => void;
   archiveNote: (a: { slug: string }) => void;
 }
@@ -207,12 +219,17 @@ export interface Report {
   status: "ok" | "failed" | "attention";
   /** Markdown. */
   text: string;
+  /** Its first words, without the markdown. */
+  preview: string;
 }
 export interface NoteRow {
   slug: string;
   title: string;
-  /** Its first line of text. */
+  /** Its first line of text, without the markdown. */
   preview: string;
+  /** Markdown. */
+  body: string;
+  version: number;
   /** ISO. */
   updated: string;
   project?: string;

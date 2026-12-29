@@ -42,12 +42,11 @@ struct PlusMenu: View {
                 Toggle("Off the record", systemImage: "eye.slash", isOn: Binding(get: { view.incognito }, set: { _ in model.shell.tellPage("toggleIncognito") }))
             }
         } label: {
-            Image(systemName: "plus").font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.ink).frame(width: 46, height: 46)
-                .glass(in: .circle).contentShape(.circle)
+            Image(systemName: "plus").font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.ink).frame(width: 32, height: 32)
         }
         // The order as written: opening upward would turn it around.
         .menuOrder(.fixed)
-        .tint(.ink).buttonStyle(.plain).accessibilityLabel("Add").accessibilityIdentifier("plus")
+        .buttonStyle(.glass).buttonBorderShape(.circle).tint(.ink).accessibilityLabel("Add").accessibilityIdentifier("plus")
         .photosPicker(isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: room, matching: .images)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }

@@ -37,7 +37,7 @@ struct CardSheet: View {
             .padding(.horizontal, 16).padding(.top, 22).padding(.bottom, 12)
         }
         .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) { actions(card) }
+        .safeAreaBar(edge: .bottom) { actions(card) }
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large]).presentationDragIndicator(.visible).presentationBackground(Color.ground)
         .onChange(of: card.state) { was, _ in if was == "asks" { dismiss() } }
         .onChange(of: card.fields) { fresh = nil }
@@ -55,9 +55,9 @@ struct CardSheet: View {
             }
             Spacer(minLength: 0)
             Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.callout.weight(.semibold)).foregroundStyle(Color.ink).frame(width: 40, height: 40).background(Color.quiet, in: .circle)
+                Image(systemName: "xmark").font(.callout.weight(.semibold)).foregroundStyle(Color.ink).frame(width: 26, height: 26)
             }
-            .buttonStyle(.plain).accessibilityLabel("Close")
+            .buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("Close")
         }
         .padding(.horizontal, 4)
     }
@@ -160,7 +160,6 @@ struct CardSheet: View {
             }
             .disabled(acting)
             .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
-            .background { Rectangle().fill(Color.ground).ignoresSafeArea() }
         }
     }
 

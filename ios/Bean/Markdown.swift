@@ -157,7 +157,8 @@ private struct Inline: View {
     private var withChips: some View {
         text.runs.reduce(Text(verbatim: "")) { all, run in
             let part = AttributedString(text[run.range])
-            return all + (run.isCode ? Text("\u{2009}\(part)\u{2009}").font(.system(.subheadline, design: .monospaced)).customAttribute(CodeSpan()) : Text(part))
+            let piece = run.isCode ? Text("\u{2009}\(part)\u{2009}").font(.system(.subheadline, design: .monospaced)).customAttribute(CodeSpan()) : Text(part)
+            return Text("\(all)\(piece)")
         }
         .textRenderer(CodeChips())
     }

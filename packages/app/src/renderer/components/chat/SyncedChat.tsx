@@ -109,11 +109,8 @@ export function useAdoptOffer(adoptable: boolean): boolean {
   return offer;
 }
 
-/** A Discord/Teams conversation shown in the chat window: its stored transcript, and desk turns
- * sent through the bot. Never saved to desktop history, no incognito, no memory capture — the
- * bot keeps its own (see .memory/project-desktop-chat-history.md → "Synced chats"). */
-export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive, draft = "", onDraft, notice, onOpenHere }: Props) {
-  const offer = useAdoptOffer(listing.adoptable);
+/** A synced chat's transcript, desk turns and session controls. */
+export function useSyncedChat({ listing, botRunning, version, onWorking, draft = "", onDraft, notice }: Props) {
   const mountId = useMemo(() => crypto.randomUUID(), []);
   const beanName = usePersonaName();
   const surface = SURFACE_NAMES[listing.surface];
@@ -130,16 +127,6 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
   const seq = useRef(0);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
-  const scrollRef = useRef<HTMLDivElement>(null);
-  // Grow/shrink the composer with its content, like ChatPanel's resizeInput (the CSS max-height on
-  // .bean-input--composer caps it). Keyed on `text`, so a send's clear shrinks it back too.
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [text]);
 
   useEffect(() => {
     window.bean.chatAttach(mountId);
@@ -165,18 +152,6 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
   }, [listing.live, botRunning]);
   useEffect(() => { onWorking(pending.length > 0); }, [pending.length > 0]);
   useEffect(() => () => onWorking(false), []);
-  // Follow new output only while near the bottom (like ChatPanel), so it can't drag the view off a
-  // find match the user scrolled to; a message the user just sent always snaps down.
-  const atBottomRef = useRef(true);
-  const sentRef = useRef(0);
-  const translations = useTranslations();
-  const keys = useMemo(() => syncedRowKeys(rows), [rows]);
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el && (atBottomRef.current || pending.length > sentRef.current)) el.scrollTop = el.scrollHeight;
-    sentRef.current = pending.length;
-  }, [rows, pending, errors]);
-
   // A remote core this shell can't reach (reconnecting, busy, taken over): read-only like ChatPanel's
   // composer, so a Send can't clear a draft the core will refuse.
   const core = useCoreStatus();
@@ -187,7 +162,6 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
   const readOnly = state.readOnly || offline || fallback;
   const placeholder = offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : fallback ? "Read only here" : state.placeholder;
   const sendable = (value: string): boolean => !readOnly && value.trim().length > 0 && value.length <= MAX_DESK_TEXT;
-  const over = text.length > MAX_DESK_TEXT;
 
   /** `keepDraft`: End sends `stop` without clearing what's typed. False when it wasn't sent. */
   const send = async (value: string, keepDraft = false): Promise<boolean> => {
@@ -237,6 +211,40 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
         : `Not confirmed by the ${surface} bot (${r.failed}). Check ${surface} before trying again.`,
     }]);
   };
+
+  return { beanName, surface, rows, pending, errors, text, setText, opening, ending, readOnly, placeholder, sendable, send, end, continueLive };
+}
+
+/** A Discord/Teams conversation shown in the chat window: its stored transcript, and desk turns
+ * sent through the bot. Never saved to desktop history, no incognito, no memory capture — the
+ * bot keeps its own (see .memory/project-desktop-chat-history.md → "Synced chats"). */
+export function SyncedChat(props: Props) {
+  const { listing, botRunning, hasArchive, notice, onOpenHere } = props;
+  const offer = useAdoptOffer(listing.adoptable);
+  const { beanName, surface, rows, pending, errors, text, setText, opening, ending, readOnly, placeholder, sendable, send, end, continueLive } = useSyncedChat(props);
+  const fallback = notice !== undefined;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Grow/shrink the composer with its content, like ChatPanel's resizeInput (the CSS max-height on
+  // .bean-input--composer caps it). Keyed on `text`, so a send's clear shrinks it back too.
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
+  // Follow new output only while near the bottom (like ChatPanel), so it can't drag the view off a
+  // find match the user scrolled to; a message the user just sent always snaps down.
+  const atBottomRef = useRef(true);
+  const sentRef = useRef(0);
+  const translations = useTranslations();
+  const keys = useMemo(() => syncedRowKeys(rows), [rows]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && (atBottomRef.current || pending.length > sentRef.current)) el.scrollTop = el.scrollHeight;
+    sentRef.current = pending.length;
+  }, [rows, pending, errors]);
+  const over = text.length > MAX_DESK_TEXT;
 
   return (
     <div class="bean-chat bean-chat--synced">

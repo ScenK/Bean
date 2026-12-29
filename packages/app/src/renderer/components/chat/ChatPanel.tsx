@@ -455,6 +455,8 @@ export function ChatPanel({
   /** "Let them talk" (relay.ts): the roster's switch, there once two agents the user messaged are open. */
   relay?: boolean;
   onToggleRelay?: () => void;
+  /** The question before leaving a chat that would be lost. ChatSession shows it itself; the iOS page's panel does from here. */
+  leave?: { title: string; stop: string; onKeep: () => void; onLeave: () => void };
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const caps = useCapabilities();
