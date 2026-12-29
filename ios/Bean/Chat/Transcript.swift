@@ -44,9 +44,10 @@ struct Transcript: View {
             if view.newPosts { model.shell.tellPage("homePosts") }
             withAnimation { position.scrollTo(edge: .bottom) }
         } label: {
-            Image(systemName: "arrow.down").font(.body.weight(.semibold)).foregroundStyle(Color.ink).frame(width: 30, height: 30)
+            Image(systemName: "arrow.down").font(.body.weight(.semibold)).foregroundStyle(Color.ink).frame(width: 44, height: 44)
+                .glassEffect(.regular, in: .circle).contentShape(.circle)
         }
-        .buttonStyle(.glass).buttonBorderShape(.circle)
+        .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
             if view.newPosts { Circle().fill(Color.accentFill).frame(width: 11, height: 11).overlay { Circle().stroke(Color.surface, lineWidth: 2) } }
         }

@@ -39,19 +39,18 @@ enum Reaction: String, CaseIterable {
 extension View {
     /// The long press: reactions in a row, then what else can be done with a message.
     func bubbleMenu(model: ChatModel, row: Row, shape: some Shape) -> some View {
-        contentShape(.contextMenuPreview, shape)
+        let react = { (r: Reaction) in
+            let on = row.reactions?.contains(r.rawValue) == true
+            return Button { model.shell.tellPage("react", ["row": row.id, "reaction": r.rawValue]) } label: {
+                Label { Text(on ? "Remove \(r.label)" : r.label) } icon: { Image(uiImage: r.picture(on: on)) }
+            }
+        }
+        return contentShape(.contextMenuPreview, shape)
             .contextMenu {
                 if let offered = row.reactable?.compactMap(Reaction.init), !offered.isEmpty {
-                    ControlGroup {
-                        ForEach(offered, id: \.self) { r in
-                            // Not a toggle: those leave the menu open.
-                            let on = row.reactions?.contains(r.rawValue) == true
-                            Button { model.shell.tellPage("react", ["row": row.id, "reaction": r.rawValue]) } label: {
-                                Label { Text(on ? "Remove \(r.label)" : r.label) } icon: { Image(uiImage: r.picture(on: on)) }
-                            }
-                        }
-                    }
-                    .controlGroupStyle(.compactMenu)
+                    // Four fit a row. Not a palette: that one stays open after a tap.
+                    ControlGroup { ForEach(offered.prefix(4), id: \.self, content: react) }.controlGroupStyle(.compactMenu)
+                    ForEach(offered.dropFirst(4), id: \.self, content: react)
                 }
                 if let text = row.text, !text.isEmpty {
                     Button("Reply", systemImage: "arrowshape.turn.up.left") { model.reply(to: row) }

@@ -133,7 +133,7 @@ describe("the chat window behind the iOS app", () => {
     await mount();
     bean.chat!.mockResolvedValueOnce({ reply: "drafted", model: "m", proposedNote: { title: "Draft", body: "body" } });
     await tell("send", { text: "note this" });
-    expect(card().card).toMatchObject({ icon: "note", title: "Draft note", state: "asks", fields: [{ id: "title", value: "Draft" }, { id: "body", value: "body" }] });
+    expect(card().card).toMatchObject({ icon: "note", title: "Save a note", sub: "Draft", state: "asks", fields: [{ id: "title", value: "Draft" }, { id: "body", value: "body" }] });
     await tell("cardAction", { row: card().id, action: "save", values: { title: "Edited" } });
     expect(bean.saveNote!.mock.calls[0]![0]).toMatchObject({ title: "Edited", body: "body" });
     expect(card().card).toMatchObject({ state: "done", stateText: "Saved", actions: [] });

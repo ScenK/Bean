@@ -47,7 +47,7 @@ struct AskBar: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 25))
+        .glassEffect(.regular, in: .rect(cornerRadius: 25))
         .padding(.horizontal, 16).padding(.bottom, 8)
         .onChange(of: text) { refusal = nil }
     }

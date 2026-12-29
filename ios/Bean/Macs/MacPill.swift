@@ -34,7 +34,7 @@ struct MacPill: View {
             }
             .padding(.leading, 10).padding(.trailing, 14).frame(minHeight: 44)
             // By hand: a toolbar takes the glass button style away from its title.
-            .glassEffect(.regular.interactive(), in: .capsule).contentShape(.capsule)
+            .glassEffect(.regular, in: .capsule).contentShape(.capsule)
         }
         .tint(.ink).buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1) // the bar's height is the system's

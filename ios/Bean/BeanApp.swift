@@ -70,7 +70,7 @@ private struct Notice: View {
         ZStack {
             if let text = shell.notice {
                 Text(text).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink).multilineTextAlignment(.center)
-                    .padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22, style: .continuous))
+                    .padding(.horizontal, 18).padding(.vertical, 12).glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
                     .padding(.horizontal, 24).padding(.top, 60)
                     .onTapGesture { shell.notice = nil }
                     .transition(.move(edge: .top).combined(with: .opacity))

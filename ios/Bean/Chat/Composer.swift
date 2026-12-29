@@ -23,7 +23,7 @@ struct Composer: View {
                         button
                     }
                 }
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 23, style: .continuous))
+                .glassEffect(.regular, in: .rect(cornerRadius: 23, style: .continuous))
             } }
         }
         .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 8)
@@ -164,8 +164,9 @@ struct Composer: View {
     private func chip(_ action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
         Button(action: action) {
             HStack(spacing: 6, content: label).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
+                .padding(.horizontal, 13).padding(.vertical, 9).glassEffect(.regular, in: .capsule).contentShape(.capsule)
         }
-        .buttonStyle(.glass)
+        .buttonStyle(.plain)
     }
 }
 
@@ -185,7 +186,7 @@ struct ReadOnlyBar: View {
             }
         }
         .frame(maxWidth: .infinity).padding(16)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 23, style: .continuous))
+        .glassEffect(.regular, in: .rect(cornerRadius: 23, style: .continuous))
         .padding(.horizontal, 16).padding(.bottom, 8)
     }
 }

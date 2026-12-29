@@ -17,7 +17,7 @@ struct Trouble: View {
                         HStack(spacing: 8) { buttons }
                     }
                     .foregroundStyle(Color.ink).frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22, style: .continuous))
+                    .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
                     .padding(.horizontal, 16).padding(.vertical, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }

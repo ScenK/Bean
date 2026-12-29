@@ -42,11 +42,13 @@ struct PlusMenu: View {
                 Toggle("Off the record", systemImage: "eye.slash", isOn: Binding(get: { view.incognito }, set: { _ in model.shell.tellPage("toggleIncognito") }))
             }
         } label: {
-            Image(systemName: "plus").font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.ink).frame(width: 32, height: 32)
+            Image(systemName: "plus").font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.ink).frame(width: 46, height: 46)
+                // Never interactive glass (or the glass button style) down here: it steals quick taps from a bubble's menu lying over it.
+                .glassEffect(.regular, in: .circle).contentShape(.circle)
         }
         // The order as written: opening upward would turn it around.
         .menuOrder(.fixed)
-        .buttonStyle(.glass).buttonBorderShape(.circle).tint(.ink).accessibilityLabel("Add").accessibilityIdentifier("plus")
+        .buttonStyle(.plain).tint(.ink).accessibilityLabel("Add").accessibilityIdentifier("plus")
         .photosPicker(isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: room, matching: .images)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
