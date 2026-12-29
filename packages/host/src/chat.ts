@@ -893,6 +893,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     handed.set(key, { thread: id, ids: new Set([...(handed.get(key)?.thread === id ? handed.get(key)!.ids : []), ...posts.map((p) => p.id)]) });
     return { ...thread, home: { posts, ...(deps.mainLog?.() ? { log: true as const, cursor: homeMainCursor(deps.dbFile) } : {}) } };
   };
+  /** A saved thread to look at only: nothing is pinned, drained or claimed. */
+  const peek = (target: string): { id: string; title: string; items: unknown[]; home?: true } | undefined => {
+    const id = target === HOME_TARGET ? HOME_THREAD_ID : target;
+    const row = deps.getDesktopChat(deps.dbFile, id);
+    if (!row) return undefined;
+    let items: unknown = [];
+    try { items = JSON.parse(row.itemsJson); } catch { items = []; }
+    return { id, title: isHome(id) ? mainTitle() : row.title, items: Array.isArray(items) ? items : [], ...(isHome(id) ? { home: true as const } : {}) };
+  };
   /** Home is pinned in the sidebar: never deleted, starred, renamed or grouped. */
   const notHome = (id: string, what: string): void => {
     if (isHome(id)) throw new Error(`Home can't be ${what}`);
@@ -941,6 +950,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       return deps.renameDesktopChatGroup(deps.dbFile, from, to);
     },
     get,
+    peek,
     /** Undefined = refused by the latch (quietly: the renderer already stopped saving). */
     /** `keepNote`: the saved note link stays whatever the request says — a remote shell can't look
      * notes up (no `listNotes` over SSH), so its save would otherwise unlink the chat (#997). */
@@ -1004,6 +1014,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     },
     /** The open chat (mount key) that holds this thread, if any. */
     holderOf: holder,
+    /** The same, for a `chatThreadGet` target. */
+    holderOfTarget: (target: unknown): string | undefined => (typeof target === "string" ? holder(target === HOME_TARGET ? HOME_THREAD_ID : target) : undefined),
     /** The thread this chat writes, once pinned. */
     pinnedOf: (key: string): string | undefined => threads.get(key),
     /** Whether this chat (mount key) is Home on the main log (#997). Home-only behavior keys on this. */

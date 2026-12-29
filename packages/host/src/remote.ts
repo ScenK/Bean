@@ -12,6 +12,7 @@ import {
 import type { HostHandlers } from "./host.js";
 import type { StepAttemptView } from "./routines.js";
 import type { ClientId } from "./shell-ops.js";
+import { KEEP_REASONS } from "./chat-sessions.js";
 import { PLAN_CONTROLS } from "./plan-tasks.js";
 
 // Remote attach (#809): bean-core (or the desktop app, when its owner lets a phone in) listens on a unix
@@ -282,6 +283,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     run: (d, c, req, mountId) => d.handlers.chat.threadSave(c, mountId, req, { keepNote: !d.attachments.hasFeature(c, "noteLink") }),
   },
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
+  // A chat open on another device: handed over, or answered as `held`.
+  chatThreadTake: op((h, c, id, mountId, lookOnly) => h.chat.threadTake(c, mountId, id, lookOnly), str, str, opt(bool)),
+  chatYield: op((h, c, mountId, keep) => h.chat.yield(c, mountId, keep), str, opt(oneOf(...KEEP_REASONS))),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
   // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.

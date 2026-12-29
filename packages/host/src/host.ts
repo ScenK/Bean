@@ -175,8 +175,9 @@ export async function createHost(deps: HostDeps) {
     holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), abortTurn: (id) => sessions.abortTurn(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
-    working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
+    working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some(chatWorks),
   });
+  const chatWorks = (id: string): boolean => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id);
   const push = attachments.push(deps.push);
   const isChatClient = (c: ClientId): boolean => deps.isChatClient(c) || attachments.isClient(c);
 
@@ -847,6 +848,13 @@ export async function createHost(deps: HostDeps) {
   });
   const sessions = createChatSessions({
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
+    handover: {
+      link: (c) => (attachments.isClient(c) ? attachments.handover(c) : "ask"),
+      // "Allow my phone to connect" is the only way into the desktop app's core; a headless one can't tell a phone from a Mac.
+      device: (c) => (!attachments.isClient(c) ? "mac" : deps.headless ? "device" : "phone"),
+      working: (k) => liveTasks.hasWorkingMount(k) || chatWorks(k),
+      unconfirmed: attachments.unconfirmed,
+    },
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskContinue: buildDeskContinueHandler({

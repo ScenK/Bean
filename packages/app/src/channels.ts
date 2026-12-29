@@ -235,6 +235,11 @@ export const IPC = {
   // a chat picked in the sidebar restores.
   chatThreadSave: "bean:chat-thread-save",
   chatThreadGet: "bean:chat-thread-get",
+  // One chat on two devices: `chatThreadTake` opens it here, `chatHandover` asks the chat (mount) that has it
+  // to let it go, and `chatYield` is that chat's answer.
+  chatThreadTake: "bean:chat-thread-take",
+  chatHandover: "bean:chat-handover",
+  chatYield: "bean:chat-yield",
   // Home on the main log (#1000): the owner's DM rows past a cursor; main pushes `chatMainChanged`
   // (the mount id, never text) when a bot wrote the log.
   chatMainSince: "bean:chat-main-since",

@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, KEEP_REASONS, pauseGuard, PLAN_CONTROLS, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -210,6 +210,9 @@ export const CHANNEL_CONTRACT = {
   chatIncognito: core(bool, str),
   chatThreadSave: core(threadSave, str),
   chatThreadGet: core(str, str),
+  chatThreadTake: core(str, str, opt(bool)),
+  chatHandover: core(str),
+  chatYield: core(str, opt(oneOf(...KEEP_REASONS))),
   chatMainSince: core(num, str),
   chatBoundSince: core(num, str, str),
   chatUnbind: core(str, str),

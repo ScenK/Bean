@@ -39,7 +39,7 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 /** Optional features a shell announces on `attach` (`features`, #1531); the core keeps them per
  * connection. A name this core doesn't know is ignored. */
-export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] as const;
+export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce", "handover"] as const;
 export type ShellFeature = (typeof SHELL_FEATURES)[number];
 
 /** Additive v9 fields (#1531): a v9 peer that predates them ignores them, so no contract bump. */

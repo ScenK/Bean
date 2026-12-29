@@ -86,6 +86,8 @@ interface Shell {
     idleS?: number;
   };
   grace?: ReturnType<typeof setTimeout>;
+  /** Its last connection announced `handover`: kept while disconnected, when its idle chats may be let go. */
+  handover?: boolean;
 }
 
 interface Buffer { seq: number; events: Extract<AttachmentMessage, { type: "push" }>[] }
@@ -93,6 +95,9 @@ interface Buffer { seq: number; events: Extract<AttachmentMessage, { type: "push
 // Output lines are a tail the shell can lose; anything else (a delegate result, a live turn's answer,
 // its prose, a receipt, an end) must replay.
 const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown } | null)?.type === "output";
+
+// Pushes that change the saved transcript: unacknowledged, only the replay still has them.
+const CHAT_CONTENT = new Set<MountPushKind>(["delegate", "live", "sprout", "plan"]);
 
 const SHELL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -169,6 +174,7 @@ export function createAttachments(deps: AttachmentsDeps) {
         generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell),
         features: new Set(opts.features ?? []),
       };
+      shell.handover = shell.conn.features.has("handover");
       current = shell;
       return { ok: true, generation, clientId: shell.clientId };
     },
@@ -211,6 +217,15 @@ export function createAttachments(deps: AttachmentsDeps) {
     },
     /** Whether a client's current connection announced `feature`; false while it isn't connected. */
     hasFeature: (clientId: ClientId, feature: ShellFeature): boolean => shellOf(clientId)?.conn?.features.has(feature) === true,
+    /** How a remote shell gives up a chat another device opens: `ask` it, it's `gone` (disconnected), or
+     * undefined = an older one that knows no handover. */
+    handover: (clientId: ClientId): "ask" | "gone" | undefined => {
+      const shell = shellOf(clientId);
+      return !shell?.handover ? undefined : shell.conn ? "ask" : "gone";
+    },
+    /** The chat has output its shell never confirmed, so its saved transcript may miss it. */
+    unconfirmed: (mountId: string): boolean =>
+      buffers.get(mountId)?.events.some((e) => CHAT_CONTENT.has(e.kind) && !isOutputLine(e.payload)) === true,
     /** Whether a client is an attached (or disconnected, in-grace) remote shell. */
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
@@ -224,7 +239,7 @@ export function createAttachments(deps: AttachmentsDeps) {
       const b = buffers.get(mountId) ?? { seq: 0, events: [] };
       buffers.set(mountId, b);
       const e = { type: "push" as const, mountId, seq: ++b.seq, kind, payload };
-      b.events.push(e);
+      if (kind !== "handover") b.events.push(e); // an ask is stale by the next attach
       // Bounded: drop the oldest output lines and main-log pings (#1000: a pull reads the log, so
       // any later ping or a reattach's pull covers a dropped one); everything else waits for an ack.
       for (let i = 0; b.events.length > REPLAY_LIMIT && i < b.events.length;) {

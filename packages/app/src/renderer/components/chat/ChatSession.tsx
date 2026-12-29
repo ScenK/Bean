@@ -9,7 +9,7 @@ import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
 import { useOnAttached } from "../../shared/core-read.js";
 import { focusComposer } from "./focus-composer.js";
-import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
+import { isConnectionLost, isRemoteUnsupported, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   agentDelta, agentStates, commitTurn, cursorOf, resumableReceipt, stopWho,
@@ -44,7 +44,8 @@ import type {
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
 import type { InterruptedRunNotice } from "../../../ipc.js";
-import type { BoundDelivery, BoundPull, BoundView, CloseTurn, DeskLinkReply, MainPull } from "@bean/host";
+import { heldText } from "./held-chat.js";
+import type { BoundDelivery, BoundPull, BoundView, CloseTurn, DeskLinkReply, HeldChat, KeepReason, MainPull, PendingChatThread } from "@bean/host";
 
 // Leaving an off-the-record chat discards it, so a running delegate, live session or terminal command
 // asks Keep/Stop first (`switchTo` = the pick). Any other chat with work stays mounted, hidden. `null` = no card.
@@ -428,6 +429,8 @@ export interface ChatSessionApi {
   imageProgress: () => void;
   /** A bot wrote the main log (#1000): Home pulls the owner's DM rows. */
   mainChanged: () => void;
+  /** Another device opened this chat. */
+  handOver: () => void;
   /** A remote core (re)attached: Home re-opens on it (a restarted core lost its pin), then pulls. */
   reattached: () => void;
   runPrompt: (p: ChatPrompt) => void;
@@ -467,6 +470,9 @@ export interface ChatSessionApi {
   taskDropped: () => void;
 }
 
+/** What was in a chat's composer when another device took the chat. */
+export interface CarriedDraft { text: string; images: ImageAttachment[]; quote?: ChatQuote; pdf?: PinnedPdf; mode: AgentId }
+
 export interface ChatSessionProps {
   /** This chat's key in main (ipc.ts buildChatMounts) — a fresh UUID per mount. */
   mountId: string;
@@ -502,6 +508,12 @@ export interface ChatSessionProps {
   /** This shown chat is leaving for the pick: `keep` = it stays mounted, hidden (work in flight);
    * otherwise it's evicted (saved, memory handed off) and the shell unmounts it. */
   onSwitch: (target: string, keep: boolean) => void;
+  /** `restoreId`'s chat just went to another device: shown read-only, not asked back. */
+  lookOnly?: boolean;
+  /** The core no longer has this chat here (`target` = its thread, or "home"): the shell shows it as it is now. */
+  onLost: (target: string) => void;
+  /** Unsent messages waiting for their thread to open here again. */
+  carried: Map<string, CarriedDraft>;
   /** A hidden chat evicted itself (sweep): the shell unmounts it. */
   onEvicted: () => void;
   /** The mount holding the window's one unsaved-draft slot (#1197), if any. */
@@ -543,7 +555,7 @@ const threadSessionRow = (s: { agent: LiveCli; sessionId: string }, title: strin
 });
 
 export function ChatSession({
-  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, outdatedCore, onOpenSynced,
+  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, onLost, lookOnly, carried, draftSlot, onDraftSlot, takeLateReceipts, discordBot, outdatedCore, onOpenSynced,
   spinOff, onSpinOff, onFirstSave, onOpenThread, botHeldOf, onAdoptFailed, onRelinked,
 }: ChatSessionProps) {
   const threadRef = useRef<{ id: string; title: string } | undefined>(undefined);
@@ -579,6 +591,7 @@ export function ChatSession({
   const toggleIncognito = (): void => {
     // Home never goes off the record: its control opens a separate, off-the-record chat.
     if (homeRef.current) { open("incognito"); return; }
+    if (readOnly()) return;
     // Linked to Discord (#1579): unlink first. A Continue / Retry link in flight may still commit a binding.
     if (bindingRef.current || continuingRef.current) return;
     const on = !incognitoRef.current;
@@ -612,6 +625,14 @@ export function ChatSession({
   // A history pick still loading: not blank (a pushed prompt would merge into the restored thread),
   // so New chat and pushed prompts switch away instead. Cleared when the restore settles.
   const restoringRef = useRef(restoreId !== undefined);
+  // Messages sent while the chat was still opening wait for it, then go as if sent now: with the skills and
+  // agents loaded meanwhile, so after its render.
+  const openedRef = useRef<Array<() => void>>([]);
+  const composerSendRef = useRef<typeof onComposerSend>(undefined!);
+  const opened = (): void => {
+    restoringRef.current = false;
+    for (const go of openedRef.current.splice(0)) setTimeout(go);
+  };
   // Unmounted (evicted, discarded): a restore settling after that changes nothing.
   const goneRef = useRef(false);
   const unsavableRef = useRef(false);
@@ -666,8 +687,12 @@ export function ChatSession({
     frozenRef.current = generation;
     setLinked({ ...at, delivery: { state: "owner-changed" } });
   };
-  /** Nothing new may be sent: continued to Discord, or linked to a thread its owner no longer owns. */
-  const readOnly = (): boolean => continuedTo(itemsRef.current) !== undefined || frozenRef.current !== undefined;
+  // Another device has this chat: its last saved transcript, read-only, until it's taken back.
+  const heldRef = useRef<HeldChat["held"] | undefined>(undefined);
+  /** Nothing new may be sent: continued to Discord, linked to a thread its owner no longer owns, or not open here
+   * (yet) — a message sent then would start a chat of its own. */
+  const readOnly = (): boolean => continuedTo(itemsRef.current) !== undefined || frozenRef.current !== undefined
+    || heldRef.current !== undefined || restoringRef.current || failedRestoreRef.current !== undefined;
   // Reconnect here (#1581): the restored chat's older plain Continue pointer can link back to its thread.
   const [reconnectable, setReconnectable] = useState(false);
   // The core released this mount for good (a remote shell's grace ran out, #1582): Reopen mounts the thread afresh.
@@ -1027,7 +1052,7 @@ export function ChatSession({
     clearTimeout(saveTimerRef.current);
     saveTimerRef.current = undefined;
     const t = threadRef.current;
-    if (!t || unsavableRef.current) return Promise.resolve(true);
+    if (!t || unsavableRef.current || heldRef.current) return Promise.resolve(true);
     const snap = snapshot();
     if (snap === savedRef.current) return savingRef.current;
     savedRef.current = snap;
@@ -1094,7 +1119,7 @@ export function ChatSession({
   // `after` (a remote core reattached, #1000): run even while hidden — the open also re-pins Home on a
   // restarted core, which the DM pull and the saves need — then call it.
   const pullPosts = (after?: () => void): void => {
-    if ((hiddenRef.current && !after) || !homeRef.current) return;
+    if ((hiddenRef.current && !after) || !homeRef.current || heldRef.current) return;
     window.bean.chatThreadGet("home", mountId).then((t) => {
       if (goneRef.current || !homeRef.current || "missing" in t || !t.home || t.id !== threadRef.current?.id) return;
       if (!hiddenRef.current) {
@@ -1199,13 +1224,33 @@ export function ChatSession({
   // linked-note chip comes back only if that note still exists. A failed restore (a remote core still
   // connecting, #1095) keeps its error row's id: the next attach retries it and drops the row.
   const failedRestoreRef = useRef<string | undefined>(undefined);
+  // The other device may take a few seconds to answer.
+  const [opening, setOpening] = useState(false);
+  const olderCoreRef = useRef(false); // the core knows no handover: `chatThreadGet`, as before
   const restore = (): void => {
     if (!restoreId) return;
     const adopting = restoreId.startsWith(ADOPT_PREFIX) ? restoreId.slice(ADOPT_PREFIX.length) : undefined;
-    (adopting !== undefined ? window.bean.chatAdopt(adopting, mountId) : window.bean.chatThreadGet(restoreId, mountId)).then(async (t) => {
+    const slow = setTimeout(() => setOpening(true), 1000);
+    const read: Promise<PendingChatThread | HeldChat> = adopting !== undefined ? window.bean.chatAdopt(adopting, mountId)
+      : olderCoreRef.current ? window.bean.chatThreadGet(restoreId, mountId) : window.bean.chatThreadTake(restoreId, mountId, lookOnly);
+    const settled = (): void => { clearTimeout(slow); setOpening(false); };
+    read.then(async (t) => {
+      settled();
       if (goneRef.current) return;
+      if ("held" in t) {
+        heldRef.current = t.held;
+        homeRef.current = restoreId === "home";
+        setHome(homeRef.current);
+        if (t.thread) threadRef.current = { id: t.thread.id, title: t.thread.title };
+        itemsRef.current = restoreItems(t.thread?.items);
+        opened();
+        setItems(itemsRef.current);
+        onActive(threadRef.current?.id, homeRef.current);
+        unpackDraft();
+        return;
+      }
       if ("missing" in t) {
-        restoringRef.current = false;
+        opened();
         addStatus("That chat is no longer in history — it was deleted, or not opened for 90 days.", "info");
         return;
       }
@@ -1214,7 +1259,7 @@ export function ChatSession({
       if (goneRef.current) return;
       // A lookup that failed (#1541: a core still connecting) is not "that note is gone": saves keep the link.
       unresolvedNoteSlugRef.current = t.noteSlug && !notes ? t.noteSlug : undefined;
-      restoringRef.current = false;
+      opened();
       if (note) {
         const linked = { slug: note.slug, title: note.title, version: note.version, body: note.body };
         linkedNoteRef.current = linked;
@@ -1284,6 +1329,7 @@ export function ChatSession({
       }
       if (!hiddenRef.current) appendPosts();
       setItems(itemsRef.current);
+      unpackDraft();
       for (const lb of sprouts.loopbacks) void sendRef.current(lb.text, lb.display, true, undefined, lb.source);
       pullMain();
       // An end pushed while the thread loaded found no card and waited: its card is here now.
@@ -1293,15 +1339,41 @@ export function ChatSession({
         applySproutEvent(e);
       }
     }, (err: unknown) => {
+      settled();
       if (goneRef.current) return;
-      restoringRef.current = false;
+      if (!olderCoreRef.current && isRemoteUnsupported(err)) { olderCoreRef.current = true; restore(); return; }
+      opened();
       if (adopting !== undefined) { onAdoptFailed?.(); return; } // the shell shows the thread read-only instead
       // Not on Home after all: the Home row takes a click again, which retries (#961).
       if (restoreId === "home" && !hiddenRef.current) onActive(undefined, false);
       failedRestoreRef.current = newId();
-      addStatus(`Couldn't open that chat: ${err instanceof Error ? err.message : String(err)}`, "error", undefined, failedRestoreRef.current);
+      addStatus(`Couldn't open that chat: ${stripIpcPrefix(err)}`, "error", undefined, failedRestoreRef.current);
     });
   };
+  // An unsent message follows its chat (the core let the chat go while this device was away). Agent-mode image
+  // files are gone with the old mount: their `[Image #N]` stays as text.
+  const packDraft = (): void => {
+    const id = threadRef.current?.id;
+    if (id === undefined || unsavableRef.current) return;
+    const queued = typedQueueRef.current.filter((m) => !m.coRecipients);
+    const text = [...[...unacceptedRef.current.values()].map((u) => u.text), ...queued.map((m) => m.text), composerRef.current?.value.trim()].filter(Boolean).join("\n\n");
+    const images = [...queued.flatMap((m) => m.images ?? []), ...stagedImagesRef.current];
+    const quote = quoteRef.current ?? queued.find((m) => m.quote)?.quote;
+    const pdf = unsentPdf() ?? queued.find((m) => m.pdf)?.pdf;
+    if (text || images.length || quote || pdf) carried.set(id, { text, images, ...(quote ? { quote: { ...quote, id: "" } } : {}), ...(pdf ? { pdf } : {}), mode: modeRef.current });
+  };
+  const unpackDraft = (): void => {
+    const id = threadRef.current?.id;
+    const d = id === undefined ? undefined : carried.get(id);
+    if (!d) return;
+    carried.delete(id!);
+    setMode(d.mode);
+    if (d.pdf) setPdf({ ...d.pdf, sent: false });
+    setRefill({ text: d.text, images: d.images, ...(d.quote ? { quote: d.quote } : {}) });
+  };
+  const lost = (): void => { packDraft(); onLost(homeRef.current ? "home" : threadRef.current!.id); };
+  // Take back / Try again: opened afresh, which asks the other device for it.
+  const takeBack = (): void => { packDraft(); onSwitch(homeRef.current ? "home" : threadRef.current?.id ?? restoreId!, false); };
   const retryRestore = (): boolean => {
     const row = failedRestoreRef.current;
     // Nothing failed, or the chat moved on (a turn started a thread of its own): nothing to retry.
@@ -2303,6 +2375,7 @@ export function ChatSession({
     }
   };
   const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict | Promise<SendVerdict> => {
+    if (restoringRef.current) return new Promise<void>((go) => { openedRef.current.push(go); }).then(() => composerSendRef.current(raw, images, quote));
     if (readOnly()) return { kind: "held", reason: "blocked" }; // read-only: it lives in Discord now
     if (evictingRef.current) return { kind: "held", reason: "blocked" }; // its final save is running (a live-only send gets past ChatPanel's busy)
     // The project gate (#1511): a send that would launch an agent waits for a seen destination. Same
@@ -2378,6 +2451,7 @@ export function ChatSession({
     sendTyped(raw, images, quote);
     return SENT;
   };
+  composerSendRef.current = onComposerSend;
   // What one agent would get for `ask`, as the send path composes it — a /skill's prompt, a pending PDF's
   // path (`mentioned`: only `@agent <ask>` carries it), the quote, image paths — measured before anything moves.
   const composedAsk = (agent: LiveCli, ask: string, mentioned: boolean, quote?: ChatQuote): string => {
@@ -3389,12 +3463,18 @@ export function ChatSession({
   // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to. A card
   // still waiting for your answer is held too (#1402: eviction would expire it), but only once its
   // thread has a sidebar row: a new chat's switch saves first, and a failed save keeps it shown.
-  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
-    || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
-    || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || heldLives().length > 0
+  const waitsOnCard = (): boolean => (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current)) || offeredPlan(itemsRef.current) !== undefined;
+  const runs = (): boolean => busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0
     || continuingRef.current !== undefined
     || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
-    || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined || offeredPlan(itemsRef.current) !== undefined;
+    || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined;
+  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
+    || waitsOnCard() || runs() || heldLives().length > 0;
+  /** What keeps this chat here when another device opens it. An agent session waiting for you doesn't: it ends
+   * with its Continue live row, which the other device resumes. */
+  const keepReason = (): KeepReason | undefined =>
+    runs() || startingShellsRef.current > 0 || heldLives().some((l) => l.busy || l.stopping || !l.sessionId || l.queued.length > 0 || batches(l.agent).length > 0) ? "working"
+      : waitsOnCard() ? "card" : hasDraft() ? "draft" : undefined;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
     return {
@@ -3551,6 +3631,22 @@ export function ChatSession({
     return true;
   };
 
+  // Another device opened this chat: saved and let go when idle here, else the core hears why it stays.
+  const handOver = async (): Promise<void> => {
+    const keep = (why: KeepReason): void => { window.bean.chatYield(mountId, why).catch(() => {}); };
+    if (evictingRef.current || leavingRef.current || restoringRef.current) return keep("open");
+    const why = keepReason();
+    if (why) return keep(why);
+    if (!bindingRef.current) endAll();
+    if (!(await evict())) return keep(keepReason() ?? "open");
+    evictingRef.current = true; // nothing starts here until the core has it
+    setEvicting(true);
+    const gone = await window.bean.chatYield(mountId).catch(() => false);
+    evictingRef.current = false;
+    setEvicting(false);
+    if (gone && !goneRef.current) lost();
+  };
+
   // Off the record: leaving discards the chat (rememberNow carries the incognito flag, then the
   // unmount's chatRelease).
   const discard = (target: string): void => {
@@ -3562,6 +3658,7 @@ export function ChatSession({
   // Unsent: composer text, images staged or still reading, a PDF staged but not sent yet (#1197), a
   // staged Reply/Seed quote (#1327).
   const stagedRef = useRef(0);
+  const stagedImagesRef = useRef<ImageAttachment[]>([]);
   const quoteRef = useRef<ChatQuote | undefined>(undefined);
   const hasDraft = (): boolean => (composerRef.current?.value.trim() ?? "") !== "" || stagedRef.current > 0
     || (pdfRef.current !== undefined && !pdfRef.current.sent) || quoteRef.current !== undefined;
@@ -3584,6 +3681,7 @@ export function ChatSession({
   // idle one is evicted. A synced chat shows over this one, which stays mounted unless it's discarded.
   const open = (target: string): void => {
     if (evictingRef.current || leavingRef.current) return;
+    if (heldRef.current && (target === "home" ? homeRef.current : target === threadRef.current?.id)) { takeBack(); return; }
     // Home picked again (its bubble, a banner): already here, so just catch up on its posts (#961). A
     // mount still restoring Home counts as Home: the restore brings the posts.
     if (target === "home" && (homeRef.current || (restoreId === "home" && restoringRef.current))) { pullPosts(); return; }
@@ -3674,7 +3772,7 @@ export function ChatSession({
       for (const p of [activePlan(itemsRef.current), offeredPlan(itemsRef.current)]) if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
       loadProjectsCatalog();
-      if (retryRestore()) return;
+      if (heldRef.current || retryRestore()) return;
       // A bound chat re-opens its thread too (a restarted core lost the pin and the binding index), then pulls.
       const t = threadRef.current;
       const binding = bindingRef.current;
@@ -3693,13 +3791,21 @@ export function ChatSession({
           // a queued message or a synced view over it isn't lost.
           if (goneRef.current || bindingRef.current !== binding || !/unknown chat session/.test(String(err))) return;
           const unsent = hasDraft() || typedQueueRef.current.length > 0 || queuedSendsRef.current.length > 0 || openLives().some((l) => l.queued.length > 0);
-          if (!hiddenRef.current && !unsent) onSwitch(t.id, false);
+          if (!hiddenRef.current && !unsent) onLost(t.id);
           else setExpired(true);
         });
         return;
       }
-      pullPosts(pullMain);
+      // Another device may have taken this chat meanwhile (or the core gave it up): with nothing asked, `chatYield`
+      // changes nothing and says whether the core still has it here.
+      if (!t || unsavableRef.current) return;
+      window.bean.chatYield(mountId, "open").then(() => pullPosts(pullMain), (err: unknown) => {
+        if (goneRef.current) return;
+        if (/unknown chat session/.test(String(err))) lost();
+        else pullPosts(pullMain);
+      });
     },
+    handOver: () => void handOver(),
     runPrompt,
     blank: untouched,
     writable: () => !readOnly(),
@@ -3715,7 +3821,7 @@ export function ChatSession({
     tasks,
     stopTasks,
     closeOut,
-    saved: () => !threadRef.current || unsavableRef.current || snapshot() === landedRef.current,
+    saved: () => !threadRef.current || unsavableRef.current || heldRef.current !== undefined || snapshot() === landedRef.current,
     remember: rememberNow,
     shouldTuck: () => hasWork() || hasDraft() || hasPendingCard(itemsRef.current) || startingShellsRef.current > 0,
     sweep,
@@ -3741,7 +3847,13 @@ export function ChatSession({
   // A message an agent hasn't picked up yet, or picked up (`consumed`) while awaiting `turn-start`: its turn is still coming.
   const unread = (xs: readonly ChatItem[]): boolean => xs.some((it) => it.kind === "user" && hasPending(it));
   const awaitingTurn = (agent: LiveCli): boolean => inflightRef.current.get(agent)?.some((b) => b.consumed) === true;
-  const continueDisabled = outdatedCore !== undefined ? `Update the core on ${outdatedCore} to continue in Discord.`
+  const closed = continued !== undefined || heldRef.current !== undefined;
+  const away = heldRef.current ? { text: heldText(heldRef.current), action: lookOnly ? "Take back" : "Try again" }
+    // Unreachable, the composer waits by itself and the reattach retries.
+    : failedRestoreRef.current !== undefined && !coreOffline(coreStatusNow()) ? { text: "This chat isn't open here.", action: "Try again" }
+    : opening ? { text: "Opening this chat…" } : undefined;
+  const continueDisabled = away ? "This chat isn't open here."
+    : outdatedCore !== undefined ? `Update the core on ${outdatedCore} to continue in Discord.`
     : !discordBot ? "Start the Discord bot in Settings first."
     : !linkable && plan && plan.run?.state !== "paused" ? "Pause or end the plan first."
     // Only Bean's own turn blocks a link: an agent session keeps running through it.
@@ -3954,6 +4066,9 @@ export function ChatSession({
         mountId={mountId}
         inputRef={composerRef}
         stagedRef={stagedRef}
+        stagedImagesRef={stagedImagesRef}
+        away={away}
+        onAway={() => { if (heldRef.current) takeBack(); else retryRestore(); }}
         quoteRef={quoteRef}
         terminalOpen={terminalOpen}
         onToggleTerminal={toggleTerminal}
@@ -4023,7 +4138,7 @@ export function ChatSession({
         onCancel={cancelProposal}
         onNoteSave={(id, edited, asNew, images) => void saveNote(id, edited, asNew, images)}
         onNoteDismiss={dismissNote}
-        onReact={react}
+        onReact={heldRef.current ? undefined : react}
         reactBusy={reactBusy}
         reactFailed={reactFailed}
         onSkillSave={(id, edited) => void saveSkill(id, edited)}
@@ -4064,9 +4179,9 @@ export function ChatSession({
         onDelegateDismiss={dismissDelegate}
         onDelegateCancelTask={cancelDelegateTask}
         grantCardId={grant?.card}
-        runAgainCardId={continuedTo(items) ? undefined : runAgainCardId(items, busy)}
+        runAgainCardId={closed ? undefined : runAgainCardId(items, busy)}
         onDelegateRunAgain={runDelegateAgain}
-        retryRowId={continuedTo(items) ? undefined : retryRow(items)?.row.id}
+        retryRowId={closed ? undefined : retryRow(items)?.row.id}
         onRetryTurn={retryFailedTurn}
         onRetryDelivery={retryDelivery}
         onContinueLive={(id) => void continueLive(id)}

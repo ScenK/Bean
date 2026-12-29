@@ -34,3 +34,9 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   in it (liveStart/liveSend carry no typed-vs-skill provenance).
 - **Loopback dedupe** is in the renderer: `applyDelegateEventToItems` ignores events for a settled task,
   so a replayed `done` can't loop a result back twice.
+- **Handover.** One client writes a chat; opening it elsewhere (`chatThreadTake`) asks the holder (`handover`
+  push, never replayed), which saves and `chatYield`s it, or answers why not (`KEEP_REASONS`). No answer in
+  `HANDOVER_MS` or a disconnected shell: the core frees the chat itself, but never with work running or with
+  unacked pushes in the replay buffer (only that shell can still save them). The in-process window's silence
+  never frees its chat. Shells without the `handover` feature keep "that chat is already open". The loser reopens
+  with `lookOnly`, which never asks: any automatic take-back (focus, reattach) would ping-pong.

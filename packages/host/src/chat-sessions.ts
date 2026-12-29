@@ -82,7 +82,28 @@ export interface ChatSessionsDeps {
   routineDrafts?: Pick<ReturnType<typeof buildRoutineDraftHandlers>, "save" | "release">;
   /** The signal and group-pause cards (#1673), owned the same way. Absent = refused. */
   coordination?: Pick<CoordinationCards, "confirm" | "cancel" | "release">;
+  /** Opening a chat another client holds. Absent = refused, as `chatThreadGet` does. */
+  handover?: {
+    /** `ask` the holder, it's `gone` (disconnected), or undefined = it knows no handover. */
+    link: (holder: ClientId) => "ask" | "gone" | undefined;
+    device: (holder: ClientId) => HeldChat["held"]["by"];
+    /** Work runs in the chat, as the core sees it (a lost shell can't say). */
+    working: (mountKey: string) => boolean;
+    /** Output of the chat its device never confirmed (`Attachments.unconfirmed`). */
+    unconfirmed: (mountKey: string) => boolean;
+  };
 }
+
+/** Why a chat stays with the device that has it. `open` = nothing known; `unsaved` = output that device never confirmed. */
+export const KEEP_REASONS = ["working", "draft", "card", "unsaved", "open"] as const;
+export type KeepReason = (typeof KEEP_REASONS)[number];
+/** A chat another device has open: which one, why it stays there, and its last saved transcript, to read only. */
+export interface HeldChat {
+  held: { by: "mac" | "phone" | "device"; why: KeepReason };
+  thread?: { id: string; title: string; items: unknown[]; home?: true };
+}
+/** How long the other device gets to save a chat and let it go. */
+export const HANDOVER_MS = 5_000;
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
 export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next" | "queued"; ahead?: number; reason?: string;
@@ -251,6 +272,50 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.deskLink?.release(id);
     dropStaged(id);
     deps.onRelease?.(id);
+    asks.get(id)?.answer(undefined);
+  };
+  /** A lost shell's chat: the close catch-up it would have sent, then its release (work stops). */
+  const expire = (client: ClientId, id: string): void => {
+    const t = transcripts.get(id);
+    if (t?.typed) {
+      deps.memory.rememberOnClose(t.turns, { incognito: deps.memory.isIncognito(id), rejected: [], key: id })
+        .catch((err) => console.error("auto-remember failed:", err));
+    }
+    release(client, id);
+  };
+  // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
+  // result back) from them, however long the chat was closed.
+  const threadGet = (client: ClientId, mountId: unknown, id: unknown) => {
+    const t = deps.threads.get(key(client, mountId), id);
+    if ("missing" in t || !deps.sproutOutcomes) return t;
+    let sprouts: SproutOutcome[] = [];
+    try { sprouts = deps.sproutOutcomes(t.id); } catch (err) { console.error("bean: reading a chat's sprout runs failed", err); }
+    return sprouts.length > 0 ? { ...t, sprouts } : t;
+  };
+  // Chats (mount keys) whose holder was asked to let go, until it answers, releases or runs out of time.
+  const asks = new Map<string, { answer: (why: KeepReason | undefined) => void; done: Promise<KeepReason | undefined> }>();
+  /** Gets a chat off the client that holds it; undefined = it's free now, else why it stays. */
+  const letGo = (k: string, from: ClientId): Promise<KeepReason | undefined> => {
+    const h = deps.handover!;
+    // Nobody there to ask: only a chat with nothing running and nothing left unsaved is taken.
+    const reclaim = (): KeepReason | undefined => {
+      if (h.working(k)) return "working";
+      if (h.unconfirmed(k)) return "unsaved";
+      expire(from, k);
+      return undefined;
+    };
+    if (h.link(from) === "gone") return Promise.resolve(reclaim());
+    const pending = asks.get(k);
+    if (pending) return pending.done;
+    let answer!: (why: KeepReason | undefined) => void;
+    const done = new Promise<KeepReason | undefined>((resolve) => {
+      // A phone locked in a pocket stays "connected" until its heartbeat runs out: no answer counts as gone.
+      const timer = setTimeout(() => { asks.delete(k); resolve(h.device(from) === "mac" ? "open" : reclaim()); }, HANDOVER_MS);
+      answer = (why) => { clearTimeout(timer); asks.delete(k); resolve(why); };
+    });
+    asks.set(k, { answer, done });
+    deps.push(k, "handover", k);
+    return done;
   };
   // The user acted in this chat themselves: a running plan pauses (#1455).
   const steer = (k: string | undefined): void => { if (k !== undefined) deps.plans?.steer(k); };
@@ -318,14 +383,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** A lost shell's grace ran out: each chat gets the close catch-up it would have sent, then is
      * released (delegates cancelled, live session stopped). */
     expireClient: (client: ClientId): void => {
-      for (const id of mounts.ofClient(client)) {
-        const t = transcripts.get(id);
-        if (t?.typed) {
-          deps.memory.rememberOnClose(t.turns, { incognito: deps.memory.isIncognito(id), rejected: [], key: id })
-            .catch((err) => console.error("auto-remember failed:", err));
-        }
-        release(client, id);
-      }
+      for (const id of mounts.ofClient(client)) expire(client, id);
     },
     chat: async (client: ClientId, mountId: unknown, req: ChatRequest): Promise<ConverseResult> => {
       const k = key(client, mountId);
@@ -502,14 +560,33 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     reconnect: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.reconnect(key(client, mountId), conversationId),
     /** Open here (#1588): an owner's Discord live thread as a desk chat on this fresh mount. */
     adopt: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.adopt(key(client, mountId), conversationId),
-    // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
-    // result back) from them, however long the chat was closed.
-    threadGet: (client: ClientId, mountId: unknown, id: unknown) => {
-      const t = deps.threads.get(key(client, mountId), id);
-      if ("missing" in t || !deps.sproutOutcomes) return t;
-      let sprouts: SproutOutcome[] = [];
-      try { sprouts = deps.sproutOutcomes(t.id); } catch (err) { console.error("bean: reading a chat's sprout runs failed", err); }
-      return sprouts.length > 0 ? { ...t, sprouts } : t;
+    threadGet,
+    /** `threadGet`, from any device: a chat another client has open is handed over when it's idle there,
+     * else answered as `held`. `lookOnly` never asks: a chat that was just taken away doesn't take itself back. */
+    threadTake: async (client: ClientId, mountId: unknown, target: unknown, lookOnly?: unknown): Promise<ReturnType<typeof threadGet> | HeldChat> => {
+      const k = key(client, mountId);
+      const h = deps.handover;
+      const other = deps.threads.holderOfTarget(target);
+      const from = other === undefined ? undefined : mounts.holder(other);
+      if (!h || other === undefined || from === undefined || from === client || h.link(from) === undefined) return threadGet(client, mountId, target);
+      const why = lookOnly === true ? (h.working(other) ? "working" : "open") : await letGo(other, from);
+      key(client, mountId); // released while it waited
+      // Who has it now: two devices that asked at once both get here, and the first took it.
+      const now = deps.threads.holderOfTarget(target);
+      const by = now === undefined ? undefined : mounts.holder(now);
+      if (by === undefined || by === client) return threadGet(client, mountId, target);
+      const thread = deps.threads.peek(target as string);
+      return { held: { by: h.device(by), why: why ?? "open" }, ...(thread ? { thread } : {}) };
+    },
+    /** The holder's answer to `handover`: `keep` = why it stays, omitted = saved, let it go. False = it's still
+     * this chat's: kept, or nobody waits for it any more. */
+    yield: (client: ClientId, mountId: unknown, keep?: unknown): boolean => {
+      const k = key(client, mountId);
+      const ask = asks.get(k);
+      if (!ask) return false;
+      if (keep !== undefined) { ask.answer(KEEP_REASONS.find((r) => r === keep) ?? "open"); return false; }
+      release(client, k);
+      return true;
     },
     /** A sprout card's Run (#921): answers at admission with the run's job id (or why it didn't
      * start). Its end reaches the chat holding `thread` as a `sprout` push (`deliverSprout`). */

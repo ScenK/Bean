@@ -133,7 +133,7 @@ process.stdin.on("data", (d) => {
       try { send({ type: "result", id: m.id, ok: true, value: noteSave(m.args[0]) }); } catch (e) { send({ type: "result", id: m.id, ok: false, error: e.message }); }
       continue;
     }
-    if (m.op === "chatThreadGet" && m.args[0] === "home") {
+    if (["chatThreadGet", "chatThreadTake"].includes(m.op) && m.args[0] === "home") {
       send({ type: "result", id: m.id, ok: true, value: { id: "4f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b", title: "Home", items: [], noteSlug: null, home: { posts: [], log: true, cursor: 0 } } });
       continue;
     }
@@ -192,7 +192,7 @@ process.stdin.on("data", (d) => {
       : m.op === "liveBoundAttach" ? { sessions: [] }
       : m.op === "chatBoundSince" ? { rows: [], cursor: 0, trimmed: false, generation: m.args[1] }
       // Once linked (a reconnect re-reads the bound chat), the thread answers with its binding.
-      : m.op === "chatThreadGet" && readFileSync(${JSON.stringify(log)} + ".calls", "utf8").includes('"op":"deskContinueLink"')
+      : ["chatThreadGet", "chatThreadTake"].includes(m.op) && readFileSync(${JSON.stringify(log)} + ".calls", "utf8").includes('"op":"deskContinueLink"')
         ? { id: m.args[0], title: "Week plan", items: [], noteSlug: null, binding: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
       : m.op === "syncedChatList" && core().adopt ? [{ surface: "discord", conversationId: "th-9", kind: "thread", title: "Fix CI", updatedAt: "2026-12-01T00:00:00Z", live: false, liveCli: "claude", resumable: true, archived: false, adoptable: true }]
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]

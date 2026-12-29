@@ -57,7 +57,7 @@ export interface RemoteCoreDeps {
 }
 
 /** What this shell announces on `attach` (#1531): grows as the features it names land. */
-export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"];
+export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce", "handover"];
 
 /** Stop/cancel controls: never stuck behind reads or uploads waiting for an in-flight slot (#1531). */
 const STOP_OPS = new Set(["chatStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
@@ -448,7 +448,7 @@ const SHELL_OPS: ReadonlySet<string> = new Set(Object.keys(REMOTE_OPS));
 /** Ops only the chat window makes (all mount-scoped): another window's call is refused here, as the
  * local host refuses one for a mount it doesn't hold — the core can't tell this shell's windows apart. */
 const CHAT_WINDOW_OPS = new Set([
-  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince", "chatBoundSince", "chatUnbind", "chatReconnect", "chatAdopt",
+  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatThreadTake", "chatYield", "chatMainSince", "chatBoundSince", "chatUnbind", "chatReconnect", "chatAdopt",
   "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
   "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveBotSteer", "liveResume", "liveBoundAttach", "liveBoundSelect", "chatPreviewFile", "deskContinue", "deskContinueLink", "deskContinueRelink", "planStart", "planControl", "planReassign",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",

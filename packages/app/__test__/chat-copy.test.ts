@@ -97,7 +97,7 @@ describe("message Copy (#1847)", () => {
       chatopsStatus: async () => ({ discord: { running: false, enabled: true }, teams: { running: false, enabled: true } }),
       ...over,
     } as Record<string, unknown>, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
+      get: (t, k: string) => t[k] ?? (k === "chatThreadTake" && t.chatThreadGet ? (id: string, mountId: string) => (t.chatThreadGet as (...a: string[]) => unknown)(id, mountId) : k.startsWith("on") ? () => {} : async () => undefined),
     });
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();

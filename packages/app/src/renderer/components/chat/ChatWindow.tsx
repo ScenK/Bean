@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { ChatSession, commandList, type ChatPrompt, type ChatSessionApi, type ChatTasks, type SpinOff } from "./ChatSession.js";
+import { ChatSession, commandList, type CarriedDraft, type ChatPrompt, type ChatSessionApi, type ChatTasks, type SpinOff } from "./ChatSession.js";
 import type { ChatQuote } from "../../shared/chat-types.js";
 import type { TaskContext } from "@bean/core";
 import { adoptTarget, ADOPT_PREFIX, ChatSidebar, cleanGroupName, SIDEBAR_INLINE_MIN, SIDEBAR_OPEN_KEY, type ThreadsProblem } from "./ChatSidebar.js";
@@ -80,7 +80,7 @@ export function closeCard(busy: ChatTasks[]): { title: string; stop: string } {
  * event's mount id (or to the shown chat), along with the one-time pulled data. */
 export function ChatWindow() {
   const sessions = useRef(new Map<string, ChatSessionApi>()).current;
-  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; prompt?: ChatPrompt; incognito?: true; spinOff?: SpinOff }>>(() => [{ mountId: crypto.randomUUID() }]);
+  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; lookOnly?: boolean; prompt?: ChatPrompt; incognito?: true; spinOff?: SpinOff }>>(() => [{ mountId: crypto.randomUUID() }]);
   const [shown, setShownState] = useState(() => mounts[0]!.mountId);
   const shownRef = useRef(shown);
   const setShown = (id: string): void => { shownRef.current = id; setShownState(id); };
@@ -156,6 +156,8 @@ export function ChatWindow() {
   };
   // Unsent synced-chat replies (#1197), by synced key, for this window's lifetime.
   const syncedDraftsRef = useRef(new Map<string, string>());
+  // Unsent text of a chat another device took while this one was away, by thread, until it's open here again.
+  const carriedRef = useRef(new Map<string, CarriedDraft>());
   const adoptedRef = useRef(new Set<string>()); // adopt mounts whose lists were re-pulled
   // The one unsaved new chat whose draft is held hidden behind + New task chat (#1197), until its first
   // save gives it a sidebar row. Off-the-record chats never take it.
@@ -286,6 +288,13 @@ export function ChatWindow() {
     window.bean.homePending().then((n) => setHomePending(n > 0), () => {});
   };
 
+  // A chat may have been started or renamed on another device since.
+  useEffect(() => {
+    const refresh = (): void => { window.bean.chatThreadList().then((t) => setThreads(t ?? []), () => {}); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
   useEffect(() => {
     const setTheme = (theme: string): void => {
       document.documentElement.dataset.theme = theme;
@@ -326,6 +335,7 @@ export function ChatWindow() {
     window.bean.onMemoryUpdated((saved, from) => onMemoryUpdated(saved, from));
     // Progress for a chat that's gone is dropped, never shown in another one.
     window.bean.onChatImageProgress((from) => sessions.get(from)?.imageProgress());
+    window.bean.onChatHandover((from) => sessions.get(from)?.handOver());
     window.bean.onChatMainChanged((from) => sessions.get(from)?.mainChanged());
     window.bean.onTaskStatus((jobs) => setHomePending(jobs.some((j) => j.kind === "home")));
     // The Home bubble, the avatar with posts pending, or a sprout banner: show Home.
@@ -369,7 +379,7 @@ export function ChatWindow() {
   // superseded just stops.
   const closeReqRef = useRef<ChatCloseRequest | undefined>(undefined);
   const current = (requestId: number): boolean => closeReqRef.current?.requestId === requestId;
-  const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
+  const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || carriedRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
   // Every chat's final save; spun-off task chats first (#1329): a first save landing now gives Home its
   // pointer row, which Home's own final save must then carry.
   const saveAll = async (dropQueued = false): Promise<void> => {
@@ -479,7 +489,8 @@ export function ChatWindow() {
   // starts off the record (Home's incognito control — Home itself never goes off the record); `task` =
   // a new chat taking the pending drop or pushed prompt; `draft` = the chat holding the draft slot. A
   // synced key shows that chat over the one left, or over a fresh one when that was discarded.
-  const switchTo = (from: string, target: string, keep: boolean): void => {
+  // `lookOnly` = the chat just went to another device: shown read-only, not asked back.
+  const switchTo = (from: string, target: string, keep: boolean, lookOnly = false): void => {
     if (!keep) dropMount(from);
     const overlay = isSyncedKey(target);
     setUnread((prev) => { const u = new Set(prev); u.delete(target); return u; });
@@ -505,7 +516,7 @@ export function ChatWindow() {
     if (spin) spinsRef.current.set(next, spin.home);
     if (!held) {
       setMounts((prev) => [...prev, {
-        mountId: next, ...(restore !== undefined ? { restoreId: restore } : target === "incognito" ? { incognito: true as const } : { prompt }),
+        mountId: next, ...(restore !== undefined ? { restoreId: restore, ...(lookOnly ? { lookOnly } : {}) } : target === "incognito" ? { incognito: true as const } : { prompt }),
         ...(spun ? { spinOff: spun } : {}),
       }]);
     }
@@ -709,11 +720,12 @@ export function ChatWindow() {
           onRenameGroup={renameGroup}
         />
       ) : null}
-      {mounts.map(({ mountId, restoreId, prompt, incognito, spinOff: spun }) => (
+      {mounts.map(({ mountId, restoreId, lookOnly, prompt, incognito, spinOff: spun }) => (
         <ChatSession
           key={mountId}
           mountId={mountId}
           restoreId={restoreId}
+          lookOnly={lookOnly}
           prompt={prompt}
           startIncognito={incognito === true}
           spinOff={spun}
@@ -757,6 +769,8 @@ export function ChatWindow() {
           onOpenSynced={openSynced}
           onSwitch={(target, keep) => switchTo(mountId, target, keep)}
           onEvicted={() => dropMount(mountId)}
+          onLost={(target) => { if (mountId === shownRef.current) switchTo(mountId, target, false, true); else dropMount(mountId); }}
+          carried={carriedRef.current}
           draftSlot={() => draftSlotRef.current?.mountId}
           onDraftSlot={(preview) => {
             if (preview !== undefined) setDraftSlot({ mountId, preview });
