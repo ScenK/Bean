@@ -63,6 +63,7 @@ const text = (id: string, label: string, value: string, kind: Field["kind"] = "t
 /** Fields whose options don't depend on each other. */
 const plain = (...fields: Field[]): Built["fields"] => (values) => fields.map((f) => ({ ...f, value: values[f.id] ?? f.value }));
 const lines = (...parts: Array<string | false | undefined | null>): string | undefined => parts.filter(Boolean).join("\n\n") || undefined;
+const firstLine = (s: string): string => s.trim().split("\n", 1)[0]!.slice(0, 120);
 /** Fenced past any fence the text itself holds. */
 function fenced(body: string, lang = ""): string {
   const longest = Math.max(2, ...[...body.matchAll(/`+/g)].map((m) => m[0].length));
@@ -135,7 +136,8 @@ function reply(it: Item<"reply">, c: RowContext): Built {
 
 function status(it: Item<"status">, c: RowContext): Built {
   const row = (t: string, ...buttons: Button[]): Built =>
-    built({ id: it.id, kind: "status", text: t, tone: it.tone, ...(it.details?.length ? { details: it.details } : {}) }, buttons);
+    built({ id: it.id, kind: "status", text: t.replace(/^[✓✗⚠]\uFE0F? /u, ""), tone: it.tone, // the screen draws the tone's own mark
+      ...(it.details?.length ? { details: it.details } : {}) }, buttons);
   const link = it.link;
   if (link?.action === "open") return row(it.text, button("open", "Open in Discord", () => c.onOpenLinked?.(link.conversationId)));
   if (link) {
@@ -192,7 +194,7 @@ function note(it: Item<"note">, c: RowContext): Built {
   const save = (asNew: boolean): Run => (v) =>
     c.onNoteSave(it.id, { ...n, title: v.title!, body: v.body! }, asNew, it.images?.length && v.images ? it.images : undefined);
   return cardRow(it, {
-    icon: "note", title: updating ? "Update note" : "Draft note", sub: n.project ? `project · ${n.project}` : "general", ...SAVE[it.state],
+    icon: "note", title: updating ? "Update note" : "Save a note", sub: [n.title, c.projects.find((p) => p.path === n.project)?.name].filter(Boolean).join(" · "), ...SAVE[it.state],
     body: lines(
       it.state === "unknown" && mayHave("Notes"),
       updating && [n.originalTitle && `"${n.originalTitle}"`, version && `v${version} → v${version + 1}`].filter(Boolean).join(" · "),
@@ -200,7 +202,7 @@ function note(it: Item<"note">, c: RowContext): Built {
       !pending && `**${n.title}**\n\n${n.body}`,
     ),
   }, pending ? [
-    button("save", updating ? "Update note" : "Save note", save(false), { style: "primary", blocked }),
+    button("save", updating ? "Update" : "Save", save(false), { style: "primary", blocked }),
     ...(updating ? [button("saveNew", "Save as new note", save(true), { blocked })] : []),
     button("dismiss", "Dismiss", () => c.onNoteDismiss(it.id)),
   ] : [], pending ? plain(
@@ -372,7 +374,7 @@ function delegateFields(it: Item<"delegate">, c: RowContext, v: Record<string, s
     ...(cli ? [{ id: "cli", label: "Agent", kind: "pick" as const, value: cli, options: c.clis.map((x) => ({ id: x, label: AGENT_NAMES[x] })) }] : []),
     ...(at.model ? [{ id: "model", label: "Model", kind: "pick" as const, value: at.model, options: models.map((m) => ({ id: m.id, label: m.label })) }] : []),
     ...(at.effort ? [{ id: "effort", label: "Effort", kind: "pick" as const, value: at.effort, options: efforts.map((e) => ({ id: e, label: effortLabel(e) })) }] : []),
-    { id: "prompt", label: "Prompt", kind: "long", value: v.prompt ?? it.proposal.composedPrompt },
+    { id: "prompt", label: "Task", kind: "long", value: v.prompt ?? it.proposal.composedPrompt },
   ];
 }
 
@@ -380,7 +382,7 @@ function delegate(it: Item<"delegate">, c: RowContext): Built {
   const p = it.proposal;
   const pending = it.state === "pending";
   const at = delegateChoice(it, c, {});
-  const cli = pending ? at.cli : p.cli;
+  const cli = pending ? at.cli : p.cli ?? (it.state === "dismissed" || it.state === "expired" ? at.cli : undefined);
   const project = c.projects.find((x) => x.path === p.projectPath)?.name ?? (p.projectPath || "scratch");
   const browser = c.skills.find((s) => s.name === p.skillName)?.browser === true;
   const pics = images(it);
@@ -389,20 +391,20 @@ function delegate(it: Item<"delegate">, c: RowContext): Built {
   const result = it.state === "done" ? it.result : it.state === "failed" || it.state === "cancelled" ? it.final : undefined;
   return cardRow(it, {
     icon: cli ?? "bean", ...st,
-    title: it.continued ? (p.followUp ? `↻ following up (${p.followUp}/${FOLLOW_UP_MAX})` : "↻ continuing") : p.skillName ?? (pending ? "Delegate" : "Background agent"),
-    sub: `${cli ? AGENT_NAMES[cli] : "agent"} · ${project}`,
-    body: lines(task, browser && `🌐 uses your browser${pending && cli === "codex" ? " and computer" : ""}`,
+    title: it.continued ? (p.followUp ? `↻ following up (${p.followUp}/${FOLLOW_UP_MAX})` : "↻ continuing") : firstLine(task),
+    sub: [cli ? AGENT_NAMES[cli] : "agent", project, p.skillName].filter(Boolean).join(" · "),
+    body: lines(!pending && task, browser && `🌐 uses your browser${pending && cli === "codex" ? " and computer" : ""}`,
       !pending && !it.continued && it.id === c.grantCardId && "Follow-ups of this task continue this session automatically while this chat is open."),
     ...(it.state === "running" && it.tail.length ? { steps: it.tail.map((t) => ({ text: t })) } : {}),
     ...(lines(result, pics.links) ? { result: lines(result, pics.links) } : {}),
     ...(it.state === "failed" && it.error ? { error: it.error } : {}),
     ...(pics.images ? { images: pics.images } : {}),
   }, pending ? [
-    button("start", "Delegate", (v) => {
+    button("start", "Start", (v) => {
       const now = delegateChoice(it, c, v);
       c.onDelegateConfirm(it.id, v.prompt!, { projectPath: now.projectPath, ...(now.model ? { model: now.model } : {}), ...(now.effort ? { effort: now.effort } : {}), ...(now.cli ? { cli: now.cli } : {}) });
     }, { style: "primary", ...(cli ? {} : { blocked: "Enable a CLI in Settings" }) }),
-    button("dismiss", "Dismiss", () => c.onDelegateDismiss(it.id)),
+    button("dismiss", "Not now", () => c.onDelegateDismiss(it.id)),
   ] : [
     ...(it.state === "running" ? [button("stop", it.continued ? "Stop" : "Cancel", () => c.onDelegateCancelTask(it.id), { style: "danger" })] : []),
     ...(!c.continued && canContinueLive(it, c.clis, c.openAgents ?? []) ? [button("live", "Continue live", () => c.onContinueLive(it.id))] : []),

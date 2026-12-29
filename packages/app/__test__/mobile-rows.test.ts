@@ -131,7 +131,7 @@ describe("confirm cards", () => {
     const it: Of<"note"> = { kind: "note", id: "n", state: "pending", images: ["data:x"], note: { title: "T", body: "B", slug: "s", baseVersion: 2, originalTitle: "Old", added: ["a"], removed: ["b"] } as Of<"note">["note"] };
     const r = one(it);
     expect(r.card).toMatchObject({ title: "Update note", body: "\"Old\" · v2 → v3\n\n```diff\n- b\n+ a\n```" });
-    expect(labels(r)).toEqual(["Update note", "Save as new note", "Dismiss"]);
+    expect(labels(r)).toEqual(["Update", "Save as new note", "Dismiss"]);
     const onNoteSave = vi.fn();
     tap(it, "saveNew", { onNoteSave }, { body: "B2", images: "" });
     expect(onNoteSave).toHaveBeenCalledWith("n", expect.objectContaining({ title: "T", body: "B2" }), true, undefined);
@@ -199,7 +199,7 @@ describe("agent runs", () => {
   it("the fields follow the picked CLI, and run as shown", () => {
     const b = build([d])[0]!;
     const value = (v: Record<string, string>): Record<string, string> => Object.fromEntries(b.fields!(v).map((f) => [f.id, f.value]));
-    expect(b.row.card).toMatchObject({ icon: "claude", title: "review", sub: "Claude Code · app", body: "the diff" });
+    expect(b.row.card).toMatchObject({ icon: "claude", title: "the diff", sub: "Claude Code · app · review" });
     expect(b.fields!({})[0]!.options!.map((o) => o.label)).toEqual(["lib", "app", "No project — scratch"]);
     expect(value({})).toEqual({ project: "/p/app", cli: "claude", model: "opus", effort: "high", prompt: "P" });
     expect(value({ cli: "codex", model: "opus", effort: "high" })).toEqual({ project: "/p/app", cli: "codex", model: "gpt", prompt: "P" });
