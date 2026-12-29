@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
+import { useEffect } from "preact/hooks";
 import { act } from "preact/test-utils";
 import { KEEP_REASONS, STILL_ANSWERING } from "@bean/host";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
@@ -8,6 +9,12 @@ import { hasPendingCard, WAIT_MS } from "../src/renderer/components/chat/ChatSes
 import { liveItems, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { heldText } from "../src/renderer/components/chat/held-chat.js";
+
+/** Shells open in the chat's terminal pane. */
+let shells = 0;
+vi.mock("../src/renderer/components/chat/TerminalPane.js", async (real) => ({
+  ...(await real<object>()), TerminalPane: ({ onShells }: { onShells: (n: number) => void }) => { useEffect(() => onShells(shells), []); return null; },
+}));
 
 // One chat on two devices: the window lets an idle chat go, shows it read-only, and takes it back.
 describe("a chat that moves between devices", () => {
@@ -61,7 +68,7 @@ describe("a chat that moves between devices", () => {
 
   beforeEach(() => {
     bean = {
-      handshake: vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [], ops: ["chatThreadTake"] })),
+      handshake: vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: ["pty"], ops: ["chatThreadTake"] })),
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -137,6 +144,28 @@ describe("a chat that moves between devices", () => {
     await flush();
     expect(bean.chatThreadTake!.mock.calls.some((c) => c[2] === true)).toBe(false);
     expect(usable()).toBe(true);
+  });
+
+  it("an idle shell goes with the chat; a command running in it, or no answer about it, keeps the chat", async () => {
+    shells = 1;
+    try {
+      bean.terminalRunning = vi.fn(async () => []);
+      await openWindow(otherRow);
+      const first = mount();
+      bean.terminalRunning.mockResolvedValue(["npm"]);
+      await ask();
+      expect(bean.chatYield!.mock.calls).toEqual([[first, "terminal"]]);
+      bean.terminalRunning.mockRejectedValueOnce(new Error("ps failed"));
+      await ask();
+      expect(bean.chatYield).toHaveBeenLastCalledWith(first, "terminal");
+      expect(usable()).toBe(true);
+      await send("still here");
+      expect(shownChat().textContent).toContain("noted");
+      bean.terminalRunning.mockResolvedValue([]);
+      await ask();
+      expect(bean.chatYield).toHaveBeenLastCalledWith(first);
+      expect(away()!.textContent).toContain("Open on your phone.");
+    } finally { shells = 0; }
   });
 
   // Every kind of card that waits for a tap, as it's proposed.
@@ -704,7 +733,7 @@ describe("a chat that moves between devices", () => {
       "Working on your Mac. Shown as last saved.",
       "There's an unsent message in this chat on your Mac.",
       "You were editing a card in this chat on your Mac.",
-      "This chat's terminal is running on your Mac.",
+      "A command is still running in this chat's terminal on your Mac. Stop it there to open the chat here.",
       "Open on your Mac.",
     ]);
     expect(heldText({ by: "device", why: "open" })).toBe("Open on another device.");

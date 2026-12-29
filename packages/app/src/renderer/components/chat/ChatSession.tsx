@@ -3678,7 +3678,7 @@ export function ChatSession({
       // A sprout already running goes on without the chat, which its result finds wherever it is.
       || xs.some((it) => "state" in it && (it.state === "saving" || it.state === "sending" || ((it.kind === "sprout" || it.kind === "todo") && it.state === "running" && !it.jobId)))
       || openLives().some((l) => l.busy || l.stopping || !l.sessionId || l.queued.length > 0 || batches(l.agent).length > 0)) return "working";
-    if (shellRef.current > 0 || startingShellsRef.current > 0) return "terminal";
+    if (startingShellsRef.current > 0) return "terminal"; // an open shell: `handOver` asks what runs in it
     return cardEditedRef.current() ? "card" : hasDraft() || queued.length > 0 ? "draft" : undefined;
   };
   const tasks = async (): Promise<ChatTasks> => {
@@ -3858,6 +3858,16 @@ export function ChatSession({
     if (!ready) { stay(); return keep(keepReason() ?? "open"); }
     evictingRef.current = true; // nothing starts here until the core has it
     setEvicting(true);
+    // Only a running command keeps the chat: an idle shell closes with it, as on any close. Can't tell = it stays.
+    const commands = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => ["?"]) : [];
+    if (goneRef.current) return;
+    if (commands.length > 0) {
+      goingRef.current = [];
+      evictingRef.current = false;
+      setEvicting(false);
+      stay();
+      return keep("terminal");
+    }
     const gone = await window.bean.chatYield(mountId).catch((err: unknown) => (released(err) ? "before" : isConnectionLost(err) ? undefined : false));
     goingRef.current = [];
     evictingRef.current = false;

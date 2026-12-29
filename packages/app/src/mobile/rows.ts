@@ -144,14 +144,14 @@ function status(it: Item<"status">, c: RowContext): Built {
     return row(it.text, button("link", link.action === "retry" ? "Retry link" : "Check again", () => c.onLinkAction?.(it.id),
       c.offline ? { blocked: offlineText } : c.incognito ? { blocked: "This chat is off the record." } : {}));
   }
-  if (it.deliveryRetry && !c.continued) {
+  if (it.deliveryRetry && !c.continued && !c.away) {
     return row(`${it.text}${retryWarning(c.items, it.deliveryRetry.rowId, it.deliveryRetry.agent)}`,
       button("retry", "Retry", () => c.onRetryDelivery(it.id), c.offline ? { blocked: offlineText } : {}));
   }
   if (it.retry && it.id === c.retryRowId) {
     return row(it.text, button("retry", it.retry.edit ? "Edit & resend" : "Try again", () => c.onRetryTurn(it.id), c.busy ? { blocked: `${c.beanName} is still answering.` } : {}));
   }
-  if (it.receipt && !c.continued && canContinueLive(it, c.clis, c.openAgents ?? [])) {
+  if (it.receipt && !c.continued && !c.away && canContinueLive(it, c.clis, c.openAgents ?? [])) {
     return row(it.text, button("live", "Continue live", () => c.onContinueLive(it.id), it.exiting ? { blocked: "Waiting for the agent to exit…" } : {}));
   }
   return row(it.text === TRIM_NOTICE ? trimNoticeText(c.beanName) : it.text);
@@ -407,7 +407,7 @@ function delegate(it: Item<"delegate">, c: RowContext): Built {
     button("dismiss", "Not now", () => c.onDelegateDismiss(it.id)),
   ] : [
     ...(it.state === "running" ? [button("stop", it.continued ? "Stop" : "Cancel", () => c.onDelegateCancelTask(it.id), { style: "danger" })] : []),
-    ...(!c.continued && canContinueLive(it, c.clis, c.openAgents ?? []) ? [button("live", "Continue live", () => c.onContinueLive(it.id))] : []),
+    ...(!c.continued && !c.away && canContinueLive(it, c.clis, c.openAgents ?? []) ? [button("live", "Continue live", () => c.onContinueLive(it.id))] : []),
     ...(it.id === c.runAgainCardId ? [button("again", it.state === "expired" ? "Start again" : "Run again", () => c.onDelegateRunAgain(it.id))] : []),
   ], pending ? (v) => delegateFields(it, c, v) : undefined);
 }

@@ -81,6 +81,7 @@ describe("status lines", () => {
     const ended = { ...s, receipt: { sessionId: "x", agent: "claude" as const, label: "l" } };
     expect(labels(one(ended))).toEqual(["Continue live"]);
     expect(labels(one(ended, { openAgents: ["claude"] }))).toEqual([]);
+    expect(labels(one(ended, { away: { text: "Open on your Mac." } }))).toEqual([]); // the chat isn't here: a tap would do nothing
     expect(one({ ...ended, exiting: "1" }).actions![0]!.blocked).toContain("Waiting for the agent");
     const leg = { ...s, deliveryRetry: { rowId: "u", agent: "codex" as const } };
     expect(one(leg, { offline: true }).actions![0]).toMatchObject({ label: "Retry", blocked: "Waiting for the core…" });

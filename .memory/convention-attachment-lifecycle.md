@@ -38,7 +38,7 @@ shell never attaches, so local behavior (window close releases at once) is uncha
 - **Handover.** One client writes a chat; opening it elsewhere (`chatThreadTake`) asks the holder (`handover`
   push, never replayed), which saves and `chatYield`s it, or answers why not (`KEEP_REASONS`). It moves only
   while nothing runs in it: told `working`, the opener asks again every `WAIT_MS` while the chat is on screen,
-  and the holder starts no new relay meanwhile. No answer in `HANDOVER_MS` or a disconnected shell: the core
+  and the holder starts no new relay meanwhile. A terminal keeps the chat only while a command runs in it; an idle shell closes with the move. No answer in `HANDOVER_MS` or a disconnected shell: the core
   frees an idle chat itself. The in-process window's silence never frees its chat; a remote shell's own old
   mount (its app was killed and restarted) is freed the same way. Shells without the `handover` feature keep
   "that chat is already open". The loser reopens with `lookOnly`, which never asks: any automatic take-back
