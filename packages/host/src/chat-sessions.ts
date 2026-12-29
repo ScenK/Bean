@@ -7,7 +7,8 @@ import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutOutcome, type SproutStarted, type SproutWork } from "./chat.js";
+import { isOutputLine, REPLAY_LIMIT } from "./attachments.js";
+import { buildChatMounts, THREAD_ID, type ChatResume, type ChatThreadSaveRequest, type MissedPush, type ReplyPush, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutOutcome, type SproutStarted, type SproutWork } from "./chat.js";
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
@@ -19,7 +20,7 @@ import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from 
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
-import type { ClientId, HostPush } from "./shell-ops.js";
+import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 export interface ChatSessionsDeps {
   /** Whether a client is the chat window — the only client whose chats (mounts) may attach. */
@@ -33,7 +34,7 @@ export interface ChatSessionsDeps {
     busy: (sessionId: string) => boolean;
     forgetMount?: (mountId: string) => void;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetMount">> & {
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetMount" | "move">> & {
     projectOf?: (mountId: string) => string | undefined;
   };
   /** Config/secret file paths that `previewFile` must never read. */
@@ -87,15 +88,15 @@ export interface ChatSessionsDeps {
     /** `ask` the holder, it's `gone` (disconnected), or undefined = it knows no handover. */
     link: (holder: ClientId) => "ask" | "gone" | undefined;
     device: (holder: ClientId) => HeldChat["held"]["by"];
+    remote: (client: ClientId) => boolean;
     /** Work runs in the chat, as the core sees it (a lost shell can't say). */
     working: (mountKey: string) => boolean;
-    /** Output of the chat its device never confirmed (`Attachments.unconfirmed`). */
-    unconfirmed: (mountKey: string) => boolean;
   };
 }
 
-/** Why a chat stays with the device that has it. `open` = nothing known; `unsaved` = output that device never confirmed. */
-export const KEEP_REASONS = ["working", "draft", "card", "unsaved", "open"] as const;
+/** Why a chat stays with the device that has it. `working` = until the turn ends; `card` = one with text edited
+ * there; `terminal` = its shell runs there; `open` = nothing known. */
+export const KEEP_REASONS = ["working", "draft", "card", "terminal", "open"] as const;
 export type KeepReason = (typeof KEEP_REASONS)[number];
 /** A chat another device has open: which one, why it stays there, and its last saved transcript, to read only. */
 export interface HeldChat {
@@ -104,6 +105,13 @@ export interface HeldChat {
 }
 /** How long the other device gets to save a chat and let it go. */
 export const HANDOVER_MS = 5_000;
+// Pushes that change the transcript, but for the ones that only say what a session is doing.
+const CHAT_CONTENT = new Set<MountPushKind>(["delegate", "live", "sprout", "plan", "reply"]);
+const PASSING = new Set<unknown>(["session", "turn-start", "consumed"]);
+const isContent = (kind: MountPushKind, payload: unknown): boolean => {
+  const p = payload as { type?: unknown; waiting?: unknown } | null;
+  return CHAT_CONTENT.has(kind) && !(kind === "live" && (PASSING.has(p?.type) || p?.waiting === true));
+};
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
 export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next" | "queued"; ahead?: number; reason?: string;
@@ -250,9 +258,36 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     delete result.proposedDelegate;
     result.continuedDelegate = { taskId, proposal };
   };
+  // What each chat has that its saved transcript doesn't yet: the pushes since its last save (oldest first), and what
+  // its device sent with that save. Memory only; it goes with the chat to the device that takes it over.
+  const kept = new Map<string, { n: number; pushes: Array<MissedPush & { n: number }>; resume?: ChatResume }>();
+  const keptOf = (k: string): NonNullable<ReturnType<typeof kept.get>> => {
+    const c = kept.get(k) ?? { n: 0, pushes: [] };
+    kept.set(k, c);
+    return c;
+  };
+  const taken = <T extends object>(k: string, t: T): T => {
+    const c = kept.get(k);
+    return !c || "missing" in t ? t : { ...t, ...(c.resume ? { resume: c.resume } : {}), missed: c.pushes.map(({ kind, payload }) => ({ kind, payload })) };
+  };
+  /** All the core holds for an idle chat goes to the mount taking it over, before `from` is released. */
+  const moveChat = (from: string, to: string): void => {
+    for (const claims of [deps.sends, deps.routineDrafts, deps.coordination, deps.plans]) claims?.move(from, to);
+    deps.liveTasks.move?.(from, { clientId: mounts.holder(to)!, mountId: to });
+    const g = grants.get(from);
+    if (g) grants.set(to, { ...g, grant: { ...g.grant, scopeKey: to } });
+    epochs.set(to, epoch(from));
+    for (const r of settled.values()) if (r.k === from) r.k = to;
+    const c = kept.get(from);
+    if (c) kept.set(to, c);
+    // An agent that goes on may still read the images it was given.
+    stagedDirs.set(to, [to, ...(stagedDirs.get(from) ?? [from])]);
+    stagedDirs.set(from, []);
+  };
   const release = (client: ClientId, mountId: unknown): void => {
     if (!mounts.release(client, mountId)) return;
     const id = mountId as string;
+    kept.delete(id);
     grants.delete(id);
     epochs.delete(id);
     dropSettled(id);
@@ -285,7 +320,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
   // result back) from them, however long the chat was closed.
-  const threadGet = (client: ClientId, mountId: unknown, id: unknown) => {
+  const threadGet = (client: ClientId, mountId: unknown, id: unknown): ReturnType<typeof deps.threads.get> => {
     const t = deps.threads.get(key(client, mountId), id);
     if ("missing" in t || !deps.sproutOutcomes) return t;
     let sprouts: SproutOutcome[] = [];
@@ -293,17 +328,16 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     return sprouts.length > 0 ? { ...t, sprouts } : t;
   };
   // Chats (mount keys) whose holder was asked to let go, until it answers, releases or runs out of time.
-  // `to` = the mount that asked first: the chat's open cards go to it.
+  // `to` = the mount that asked first: the chat goes to it.
   const asks = new Map<string, { to: string; answer: (why: KeepReason | undefined) => void; done: Promise<KeepReason | undefined> }>();
-  // Mounts taking a chat over: its cards (item ids) that still wait for an answer.
-  const handedCards = new Map<string, string[]>();
   /** Gets a chat off the client that holds it, for mount `to`; undefined = it's free now, else why it stays. */
   const letGo = (k: string, from: ClientId, to: string): Promise<KeepReason | undefined> => {
     const h = deps.handover!;
-    // Nobody there to ask: only a chat with nothing running and nothing left unsaved is taken.
+    // Nobody there to ask: taken once nothing runs in it.
     const reclaim = (): KeepReason | undefined => {
       if (h.working(k)) return "working";
-      if (h.unconfirmed(k)) return "unsaved";
+      if (mounts.holder(to) === undefined) return "open";
+      moveChat(k, to);
       expire(from, k);
       return undefined;
     };
@@ -340,8 +374,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   // stageImages checks mime + size. A chat's subdir goes with its release; the whole dir at quit.
   let stageDir: Promise<string> | undefined;
   let stageRoot: string | undefined;
+  // A chat that moved between devices: the subdirs of all its mounts so far.
+  const stagedDirs = new Map<string, string[]>();
   const dropStaged = (k: string): void => {
-    if (stageRoot) void rm(join(stageRoot, k), { recursive: true, force: true }).catch(() => {});
+    for (const dir of stagedDirs.get(k) ?? [k]) if (stageRoot) void rm(join(stageRoot, dir), { recursive: true, force: true }).catch(() => {});
+    stagedDirs.delete(k);
   };
 
   const synced = (): NonNullable<ChatSessionsDeps["synced"]> => {
@@ -384,9 +421,26 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** A plan in this chat is deliberating, running a command or writing its note. */
     hasPlanWork: (mountId: string): boolean => deps.plans?.isWorking(mountId) ?? false,
     /** A lost shell's grace ran out: each chat gets the close catch-up it would have sent, then is
-     * released (delegates cancelled, live session stopped). */
-    expireClient: (client: ClientId): void => {
-      for (const id of mounts.ofClient(client)) expire(client, id);
+     * released (delegates cancelled, live session stopped). One another device may still take stays while work
+     * runs in it or it has results nobody saved; true = some did. */
+    expireClient: (client: ClientId): boolean => {
+      const waits = (id: string): boolean => deps.handover?.link(client) === "gone"
+        && (deps.handover.working(id) || (kept.get(id)?.pushes.some((p) => !isOutputLine(p.payload)) ?? false));
+      let left = false;
+      for (const id of mounts.ofClient(client)) if (waits(id)) left = true; else expire(client, id);
+      return left;
+    },
+    /** Every mount push on its way out: one that changes the transcript is numbered and kept until the chat's save
+     * holds it. */
+    keep: (k: string, kind: MountPushKind, payload: unknown): unknown => {
+      const holder = mounts.holder(k);
+      if (holder === undefined || deps.handover?.link(holder) === undefined || !isContent(kind, payload) || deps.memory.isIncognito(k)) return payload;
+      const c = keptOf(k);
+      const at = { ...payload as object, n: ++c.n };
+      c.pushes.push({ n: c.n, kind, payload: at });
+      const line = c.pushes.length > REPLAY_LIMIT ? c.pushes.findIndex((p) => isOutputLine(p.payload)) : -1;
+      if (line >= 0) c.pushes.splice(line, 1);
+      return at;
     },
     chat: async (client: ClientId, mountId: unknown, req: ChatRequest): Promise<ConverseResult> => {
       const k = key(client, mountId);
@@ -396,6 +450,10 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const turn = { turnId: req?.turnId, ctl: new AbortController() };
       beanTurns.set(k, turn);
       const end = deps.onChatTurn?.(k);
+      const tell = (r: Pick<ReplyPush, "result" | "failed">): void => {
+        if (mounts.holder(k) === undefined || deps.handover?.link(client) === undefined || !req?.turnId) return;
+        deps.push(k, "reply", { mountId: k, turnId: req.turnId, ...r } satisfies ReplyPush);
+      };
       // The chat's live grant, offered to the model as a session it may continue: on the user's own
       // turns (which also end any chain of automatic follow-ups), or on the outcome turn of a run this
       // chat saw settle, once, while the follow-up budget holds (#1132). The renderer's `source` alone
@@ -421,6 +479,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
           else { const { continue: _c, ...plain } = result.proposedDelegate; result.proposedDelegate = plain; }
         }
         end?.(result.error);
+        tell({ result: { ...result, ...(result.generatedImages ? { generatedImages: result.generatedImages.map(({ path }) => ({ path })) } : {}) } });
         // Stopped by the user: no error bubble, and nothing of this turn is captured as memory.
         if (result.stopped) return result;
         // An off-the-record exchange is never recorded: switching the chip back off must not
@@ -453,6 +512,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         return result;
       } catch (err) {
         end?.(err instanceof Error ? err.message : String(err));
+        tell({ failed: err instanceof Error ? err.message : String(err) });
         throw err;
       } finally {
         if (beanTurns.get(k) === turn) beanTurns.delete(k);
@@ -514,6 +574,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = tryKey(client, mountId);
       if (k === undefined) return;
       deps.memory.setIncognito(k, on === true);
+      kept.delete(k);
       // Off the record: a plan here stops at its next step and its note isn't written (#1455).
       if (on === true) steer(k);
       // Its agents' run log entries lose what was asked (#1840); Home can't go off the record.
@@ -523,7 +584,17 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       }
       try { deps.threads.setIncognito(k, on === true); } catch (err) { console.error("chat history delete failed:", err); }
     },
-    threadSave: (client: ClientId, mountId: unknown, req: unknown, opts?: { keepNote?: boolean }) => deps.threads.save(key(client, mountId), req, opts),
+    threadSave: (client: ClientId, mountId: unknown, req: unknown, opts?: { keepNote?: boolean }): ReturnType<typeof deps.threads.save> => {
+      const k = key(client, mountId);
+      const ack = deps.threads.save(k, req, opts);
+      const { resume } = req as Partial<ChatThreadSaveRequest>;
+      if (ack && resume) {
+        const c = keptOf(k);
+        c.resume = resume;
+        c.pushes = c.pushes.filter((p) => p.n > resume.upTo);
+      }
+      return ack;
+    },
     /** A reaction on one of this chat's messages (#1286): Home vs task chat and its 🕶 decided here, per mount.
      * Read live; a chat released mid-save counts as off the record, since release drops its 🕶 state. */
     react: (client: ClientId, mountId: unknown, req: unknown) => {
@@ -564,40 +635,36 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** Open here (#1588): an owner's Discord live thread as a desk chat on this fresh mount. */
     adopt: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.adopt(key(client, mountId), conversationId),
     threadGet,
-    /** `threadGet`, from any device: a chat another client has open is handed over when it's idle there,
-     * else answered as `held`. `lookOnly` never asks: a chat that was just taken away doesn't take itself back. */
+    /** `threadGet`, from any device: a chat another client has open is handed over when nothing runs in it,
+     * else answered as `held` (asked again, the caller gets it once it's idle). `lookOnly` never asks: a chat that was just taken away doesn't take itself back. */
     threadTake: async (client: ClientId, mountId: unknown, target: unknown, lookOnly?: unknown): Promise<ReturnType<typeof threadGet> | HeldChat> => {
       const k = key(client, mountId);
       const h = deps.handover;
       const other = deps.threads.holderOfTarget(target);
       const from = other === undefined ? undefined : mounts.holder(other);
-      if (!h || other === undefined || from === undefined || from === client || h.link(from) === undefined) return threadGet(client, mountId, target);
+      // Its own chat, on a remote shell: that mount's app was killed and started again, so nobody answers for it.
+      const restarted = from === client && h?.remote(client) === true;
+      if (!h || other === undefined || from === undefined || (from === client && !restarted) || h.link(from) === undefined) return taken(k, threadGet(client, mountId, target));
       const why = lookOnly === true ? (h.working(other) ? "working" : "open") : await letGo(other, from, k);
-      const cards = handedCards.get(k);
-      handedCards.delete(k);
       key(client, mountId); // released while it waited
       // Who has it now: two devices that asked at once both get here, and the first took it.
       const now = deps.threads.holderOfTarget(target);
       const by = now === undefined ? undefined : mounts.holder(now);
-      if (by === undefined || by === client) {
-        const t = threadGet(client, mountId, target);
-        return cards && !("missing" in t) ? { ...t, cards } : t;
-      }
+      if (by === undefined || (by === client && now !== other)) return taken(k, threadGet(client, mountId, target));
       const thread = deps.threads.peek(target as string);
       return { held: { by: h.device(by), why: why ?? "open" }, ...(thread ? { thread } : {}) };
     },
-    /** The holder's answer to `handover`: why it stays, or its cards still waiting for an answer (item ids): it's
-     * saved, let it go. False = it's still this chat's: kept, or nobody waits for it any more. */
+    /** The holder's answer to `handover`: why it stays, or nothing: it's saved, let it go. False = it's still this
+     * chat's: kept, or nobody waits for it any more. */
     yield: (client: ClientId, mountId: unknown, answer?: unknown): boolean => {
       const k = key(client, mountId);
       const ask = asks.get(k);
       if (!ask) return false;
-      const why = typeof answer === "string" ? KEEP_REASONS.find((r) => r === answer) ?? "open"
+      const why = answer !== undefined ? KEEP_REASONS.find((r) => r === answer) ?? "open"
         : deps.handover?.working(k) ? "working" // a card tapped just before
-          : mounts.holder(ask.to) === undefined ? "open" : undefined; // the opener left: nobody to hand the cards to
+          : mounts.holder(ask.to) === undefined ? "open" : undefined; // the opener left
       if (why) { ask.answer(why); return false; }
-      if (Array.isArray(answer) && answer.length > 0) handedCards.set(ask.to, answer.filter((id) => typeof id === "string"));
-      for (const claims of [deps.sends, deps.routineDrafts, deps.coordination]) claims?.move(k, ask.to);
+      moveChat(k, ask.to);
       release(client, k);
       return true;
     },

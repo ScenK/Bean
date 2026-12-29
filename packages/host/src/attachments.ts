@@ -66,8 +66,8 @@ export interface AttachmentsDeps {
   ofClient: (clientId: ClientId) => string[];
   /** Disconnect: abort Bean's own turn in flight in this chat. */
   abortTurn: (mountId: string) => void;
-  /** Grace ran out: close catch-up, then release every chat of the client (cancels its work). */
-  expire: (clientId: ClientId) => void;
+  /** Grace ran out: close catch-up, then release the client's chats (cancels their work). True = some stay, for another grace. */
+  expire: (clientId: ClientId) => boolean;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;
   /** The client has work running: a Bean turn, a delegate (or one starting), a busy live session. */
@@ -86,7 +86,7 @@ interface Shell {
     idleS?: number;
   };
   grace?: ReturnType<typeof setTimeout>;
-  /** Its last connection announced `handover`: kept while disconnected, when its idle chats may be let go. */
+  /** Its last connection announced `handover`: kept while disconnected, when its chats run on and may be let go. */
   handover?: boolean;
 }
 
@@ -94,10 +94,7 @@ interface Buffer { seq: number; events: Extract<AttachmentMessage, { type: "push
 
 // Output lines are a tail the shell can lose; anything else (a delegate result, a live turn's answer,
 // its prose, a receipt, an end) must replay.
-const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown } | null)?.type === "output";
-
-// Pushes that change the saved transcript: unacknowledged, only the replay still has them.
-const CHAT_CONTENT = new Set<MountPushKind>(["delegate", "live", "sprout", "plan"]);
+export const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown } | null)?.type === "output";
 
 const SHELL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -126,19 +123,24 @@ export function createAttachments(deps: AttachmentsDeps) {
   };
   // A released chat's buffer goes too.
   const sweep = (): void => { for (const id of buffers.keys()) if (deps.holder(id) === undefined) buffers.delete(id); };
+  /** Bean's turns in flight, whose replies have nowhere to go now — unless the shell takes them as pushes (`handover`). */
+  const abortTurns = (shell: Shell): void => { if (!shell.handover) for (const id of deps.ofClient(shell.clientId)) deps.abortTurn(id); };
   /** The connection is gone (heartbeat lost, or displaced): the chats keep their work for the grace. */
   const disconnect = (shell: Shell): void => {
     if (!shell.conn) return;
     clearTimeout(shell.conn.beat);
     shell.conn = undefined;
     if (current === shell) current = undefined;
-    for (const id of deps.ofClient(shell.clientId)) deps.abortTurn(id);
+    abortTurns(shell);
     clearTimeout(shell.grace);
-    shell.grace = setTimeout(() => {
-      shell.grace = undefined;
-      deps.expire(shell.clientId);
-      sweep();
-    }, DISCONNECT_GRACE_MS);
+    const wait = (): void => {
+      shell.grace = setTimeout(() => {
+        shell.grace = undefined;
+        if (deps.expire(shell.clientId)) wait();
+        sweep();
+      }, DISCONNECT_GRACE_MS);
+    };
+    wait();
   };
 
   return {
@@ -155,7 +157,7 @@ export function createAttachments(deps: AttachmentsDeps) {
         clearTimeout(old.beat);
         prev.conn = undefined;
         old.close?.();
-        for (const id of deps.ofClient(prev.clientId)) deps.abortTurn(id); // their replies had nowhere to go
+        abortTurns(prev);
       } else if (prev) {
         const conn = prev.conn!;
         const working = deps.working(prev.clientId);
@@ -223,9 +225,6 @@ export function createAttachments(deps: AttachmentsDeps) {
       const shell = shellOf(clientId);
       return !shell?.handover ? undefined : shell.conn ? "ask" : "gone";
     },
-    /** The chat has output its shell never confirmed, so its saved transcript may miss it. */
-    unconfirmed: (mountId: string): boolean =>
-      buffers.get(mountId)?.events.some((e) => CHAT_CONTENT.has(e.kind) && !isOutputLine(e.payload)) === true,
     /** Whether a client is an attached (or disconnected, in-grace) remote shell. */
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */

@@ -12,7 +12,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
-import type { ClientId } from "./shell-ops.js";
+import type { ClientId, MountPushKind } from "./shell-ops.js";
 import type { SyncedChatEvent } from "./bots.js";
 import { cancelReminderTool, setReminderTool } from "./action-tools.js";
 
@@ -576,7 +576,23 @@ export interface ChatThreadSaveRequest {
   /** False: nothing conversational changed (an End/Stop row, a card settling) — the thread keeps its
    * sidebar spot. Absent = true. */
   touch?: boolean;
+  /** Kept in memory with the chat, for a device that takes it over. */
+  resume?: ChatResume;
 }
+/** What a chat's device has that its saved transcript drops. */
+export interface ChatResume {
+  /** The last push (`n`) the saved items hold. */
+  upTo: number;
+  /** Items the save made inert, as they are: a waiting card, a running task, a streaming reply. */
+  items: unknown[];
+  /** Who the composer talks to, and the chat's open agent sessions. */
+  mode: string;
+  lives: unknown[];
+}
+/** A push that changes the transcript; its payload's `n` counts them per chat. */
+export interface MissedPush { kind: MountPushKind; payload: unknown }
+/** A Bean turn's end, pushed too: the answer to `chat` is lost with a connection. Images as paths only. */
+export interface ReplyPush { mountId: string; turnId: string; n?: number; result?: ConverseResult; failed?: string }
 /** `unbound` (#1576): the save held a stale or missing binding generation — the items saved, the turns
  * and the cursor didn't. Never a refusal. */
 export interface ChatThreadAck {
@@ -608,9 +624,9 @@ export type BoundLog = Extract<ChatLog, { kind: "bound" }>;
  * pruned) — the chat opens empty with a status row. */
 export type PendingChatThread = {
   id: string; title: string; items: unknown[]; noteSlug: string | null; sprouts?: SproutOutcome[];
-  /** Just handed over by another device: the items (ids) that are confirm cards still waiting for an answer.
-   * They were saved as expired, as for any reload. */
-  cards?: string[];
+  /** Just taken over from another device: what it had on top of the saved transcript, and the pushes it never saved. */
+  resume?: ChatResume;
+  missed?: MissedPush[];
   /** Home (#960): its pending posts, handed to this chat to append and drain with its next save.
    * `log` (#997): Home's model history is the main log — the shell sends deltas, not history.
    * `cursor` (#1000): where its owner-DM pull left off (0 = never pulled). */

@@ -16,11 +16,11 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   stored as reported, cleared by a heartbeat without it, never extrapolated; unknown = active.
   Generations start at a random value so a restarted core can't match a stale confirmation.
 - **Same install reattaching** (its old socket lingered) is never `busy`: the old connection's `close`
-  hook runs, its Bean turns abort, and there is no `revoked` and no grace.
+  hook runs, its Bean turns abort (not with `handover`, below), and there is no `revoked` and no grace.
 - **Generations.** Every remote request goes through `run(gen, fn)` — checked before *and after* its
   async work; a stale generation throws `StaleAttachmentError`.
 - **Disconnect ≠ release.** No `heartbeat` for `HEARTBEAT_TIMEOUT_MS` = disconnected: Bean's in-flight
-  turn is aborted, delegates/live sessions keep running for `DISCONNECT_GRACE_MS` (30 min, a separate
+  turn is aborted (a shell with `handover` gets its answer as a `reply` push instead), delegates/live sessions keep running for `DISCONNECT_GRACE_MS` (30 min, a separate
   constant from `LIVE_SESSION_IDLE_MS`). Expiry runs `expireClient`: a host-side close catch-up from the
   turns the host saw (incognito → nothing), then release (cancels only that client's work). `detach` is
   the deliberate quit: release now, the shell sends its own catch-up first. Routines/bots never depend on a shell.
@@ -35,12 +35,19 @@ shell never attaches, so local behavior (window close releases at once) is uncha
 - **Loopback dedupe** is in the renderer: `applyDelegateEventToItems` ignores events for a settled task,
   so a replayed `done` can't loop a result back twice.
 - **Handover.** One client writes a chat; opening it elsewhere (`chatThreadTake`) asks the holder (`handover`
-  push, never replayed), which saves and `chatYield`s it, or answers why not (`KEEP_REASONS`). No answer in
-  `HANDOVER_MS` or a disconnected shell: the core frees the chat itself, but never with work running or with
-  unacked pushes in the replay buffer (only that shell can still save them). The in-process window's silence
-  never frees its chat. Shells without the `handover` feature keep "that chat is already open". The loser reopens
-  with `lookOnly`, which never asks: any automatic take-back (focus, reattach) would ping-pong.
-- **Cards go with a handover**, still tappable: the holder makes them inert first, then names their item ids in
-  `chatYield`; the core's claims (send, sprout draft, signal) are re-owned with `move(from, to)` before the release,
-  so a card is answered once in total. The saved transcript still says `expired`, which is what a reload or a chat
-  freed from a lost phone gets. A new card kind with a core-side claim store needs `move` too.
+  push, never replayed), which saves and `chatYield`s it, or answers why not (`KEEP_REASONS`). It moves only
+  while nothing runs in it: told `working`, the opener asks again every `WAIT_MS` while the chat is on screen,
+  and the holder starts no new relay meanwhile. No answer in `HANDOVER_MS` or a disconnected shell: the core
+  frees an idle chat itself. The in-process window's silence never frees its chat; a remote shell's own old
+  mount (its app was killed and restarted) is freed the same way. Shells without the `handover` feature keep
+  "that chat is already open". The loser reopens with `lookOnly`, which never asks: any automatic take-back
+  (focus, reattach) would ping-pong.
+- **Nothing is lost in a move.** The core numbers each push that changes a transcript (`n`) and keeps it until a
+  save says it holds it (`resume.upTo`); that save also brings what the saved items drop (open cards, running
+  tasks, open agent sessions). The opener gets both (`resume`, `missed`) and replays `missed` through its normal
+  handlers. A new transcript push kind goes in `CHAT_CONTENT`. In memory only; none off the record.
+- **A lost `handover` shell's work runs on**, past the grace too, until its results are saved or taken.
+- **What the core holds for a chat moves with it** (`moveChat`: live sessions, plan, grant, card claims, staged
+  images), before the old mount's release would stop it. New per-mount state needs a line there. A waiting card is
+  answered once in total; the saved transcript still says `expired`, which is what a reload gets. A linked chat's
+  sessions are detached and re-attached instead (`attachBound`).

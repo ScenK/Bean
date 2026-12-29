@@ -4,8 +4,8 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { KEEP_REASONS } from "@bean/host";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { hasPendingCard } from "../src/renderer/components/chat/ChatSession.js";
-import { normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
+import { hasPendingCard, WAIT_MS } from "../src/renderer/components/chat/ChatSession.js";
+import { liveItems, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { heldText } from "../src/renderer/components/chat/held-chat.js";
 
@@ -70,7 +70,7 @@ describe("a chat that moves between devices", () => {
       chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString() })),
       chatThreadGet: vi.fn(async (target: string) => thread(target, "from chatThreadGet")),
       chatThreadTake: vi.fn(async (target: string, _m: string, lookOnly?: boolean) => (lookOnly ? held(target) : thread(target, "restored reply"))),
-      chatYield: vi.fn(async (_m: string, answer: unknown) => Array.isArray(answer)),
+      chatYield: vi.fn(async (_m: string, answer: unknown) => answer === undefined),
       chatAttach: vi.fn(),
       chatRelease: vi.fn(),
       rememberOnClose: vi.fn(),
@@ -96,7 +96,7 @@ describe("a chat that moves between devices", () => {
     // Everything said is saved before the core may hand it on.
     const save = bean.chatThreadSave!.mock.calls.findLastIndex((c) => c[1] === first);
     expect(JSON.stringify(bean.chatThreadSave!.mock.calls[save]![0])).toContain("noted");
-    expect(bean.chatYield).toHaveBeenLastCalledWith(first, []);
+    expect(bean.chatYield).toHaveBeenLastCalledWith(first);
     expect(bean.chatThreadSave!.mock.invocationCallOrder[save]!).toBeLessThan(bean.chatYield!.mock.invocationCallOrder.at(-1)!);
     expect(bean.chatThreadTake).toHaveBeenLastCalledWith(target, mount(), true);
     expect(mount()).not.toBe(first);
@@ -153,11 +153,11 @@ describe("a chat that moves between devices", () => {
     const states = (items: ChatItem[]): unknown[] => items.map((it) => [it.kind, (it as { state?: string }).state]);
     const kinds = Object.keys(CARDS);
     expect(states(restoreItems(saved))).toEqual(kinds.map((k) => [k, "expired"]));
-    const moved = restoreItems(saved, live.map((it) => it.id));
+    const moved = restoreItems(saved, liveItems(live, true));
     expect(states(moved)).toEqual(kinds.map((k) => [k, "pending"]));
     // What the tap acts on came along whole.
     for (const [i, it] of moved.entries()) expect({ ...it, id: live[i]!.id }).toEqual(live[i]);
-    expect(states(restoreItems(saved, ["c-note"])).filter(([, st]) => st === "pending")).toEqual([["note", "pending"]]);
+    expect(states(restoreItems(saved, liveItems(live.filter((it) => it.kind === "note")))).filter(([, st]) => st === "pending")).toEqual([["note", "pending"]]);
   });
 
   const propose = async (reply: object): Promise<void> => {
@@ -174,23 +174,22 @@ describe("a chat that moves between devices", () => {
     let release!: (v: boolean) => void;
     bean.chatYield!.mockImplementationOnce(() => new Promise((r) => { release = r; }));
     await ask();
-    const [, cards] = bean.chatYield!.mock.calls.at(-1)! as [string, string[]];
-    const saved = bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === first)![0] as { items: Array<{ id: string; kind: string; state?: string }> };
-    expect(cards).toEqual([saved.items.find((it) => it.kind === "note")!.id]);
+    const saveOf = (m: string) => bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === m)![0] as { items: unknown[]; resume: { items: unknown[] } };
+    const saved = saveOf(first);
+    expect(saved.items).toContainEqual(expect.objectContaining({ kind: "note", state: "expired" })); // what a reload gets
+    expect(saved.resume.items).toEqual([expect.objectContaining({ kind: "note", state: "pending" })]);
     expect([...shownChat().querySelectorAll(".bean-card button")].filter((b) => !(b as HTMLButtonElement).disabled)).toEqual([]);
     await act(async () => { release(true); });
     await flush();
     expect(away()).not.toBeNull();
 
-    // Taken back, still open: under new ids, which the next move must name.
-    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), items: saved.items, cards });
+    // Taken back, still open, and it can move once more.
+    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), items: saved.items, resume: saved.resume });
     await click(away()!.querySelector("button"));
     const second = mount();
     await ask();
-    const [, again] = bean.chatYield!.mock.calls.at(-1)! as [string, string[]];
-    const resaved = bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === second)![0] as typeof saved;
-    expect(again).toEqual([resaved.items.find((it) => it.kind === "note")!.id]);
-    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), items: resaved.items, cards: again });
+    const again = saveOf(second);
+    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), items: again.items, resume: again.resume });
     await click(away()!.querySelector("button"));
     await click([...shownChat().querySelectorAll(".bean-card button")].find((b) => /Save/.test(b.textContent!)));
     expect(bean.saveNote).toHaveBeenCalledTimes(1);
@@ -210,7 +209,7 @@ describe("a chat that moves between devices", () => {
     expect(buttons()).toBe(0);
   });
 
-  it("a card with text edited here, or a note with images, keeps the chat: only this screen has them", async () => {
+  it("a card with text edited here keeps the chat: only this screen has it", async () => {
     await openWindow(otherRow);
     await propose(NOTE);
     const body = shownChat().querySelector(".bean-card textarea") as HTMLTextAreaElement;
@@ -219,7 +218,7 @@ describe("a chat that moves between devices", () => {
     expect(bean.chatYield).toHaveBeenLastCalledWith(mount(), "card");
     await click([...shownChat().querySelectorAll(".bean-card button")].find((b) => /Dismiss|Cancel|Not now/.test(b.textContent!)));
     await ask();
-    expect(bean.chatYield).toHaveBeenLastCalledWith(expect.any(String), []);
+    expect(bean.chatYield).toHaveBeenLastCalledWith(expect.any(String));
   });
 
   it("a failed save keeps the chat here", async () => {
@@ -232,23 +231,92 @@ describe("a chat that moves between devices", () => {
     expect(usable()).toBe(true);
   });
 
-  it("an agent waiting for you doesn't: its session ends, with Continue live in what the other device gets", async () => {
+  const live = (m: string, seq: number, e: object): void => listeners.onLiveEvent!({ sessionId: "s1", agent: "claude", mountId: m, seq, ...e });
+  const agentChat = async (): Promise<string> => {
     bean.liveStart = vi.fn(async () => ({ sessionId: "s1", handedOver: 0 }));
+    bean.liveSend = vi.fn(async () => ({ caughtUp: 0, truncated: false }));
     await openWindow(otherRow);
     await send("@claude fix X");
-    const first = mount();
+    return mount();
+  };
+  const savedBy = (m: string) => bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === m)![0] as
+    { items: unknown[]; resume: { upTo: number; mode: string; items: unknown[]; lives: Array<{ agent: string; sessionId: string; busy: boolean }> } };
+
+  it("an agent's turn holds the chat, which says so here; then it goes with the session still open", async () => {
+    const first = await agentChat();
+    expect(shownChat().querySelector(".bean-chat-moving")).toBeNull();
     await ask();
-    expect(bean.chatYield).toHaveBeenLastCalledWith(first, "working"); // its turn runs
-    await act(async () => {
-      listeners.onLiveEvent!({ sessionId: "s1", agent: "claude", mountId: first, seq: 1, type: "consumed", count: 1 });
-      listeners.onLiveEvent!({ sessionId: "s1", agent: "claude", mountId: first, seq: 2, type: "turn", result: "done X" });
-    });
+    expect(bean.chatYield).toHaveBeenLastCalledWith(first, "working");
+    expect(shownChat().querySelector(".bean-chat-moving")!.textContent).toContain("It moves there when this turn ends");
+    expect(usable()).toBe(true);
+    await act(async () => { live(first, 1, { type: "consumed", count: 1 }); live(first, 2, { type: "turn", result: "done X", n: 7 }); });
+    await flush();
+    await ask(); // the other device asks again
+    expect(bean.liveStop).not.toHaveBeenCalled();
+    expect(bean.chatYield).toHaveBeenLastCalledWith(first);
+    const save = savedBy(first);
+    expect(JSON.stringify(save.items)).toContain("done X");
+    expect(save.resume).toMatchObject({ upTo: 7, mode: "claude", lives: [{ agent: "claude", sessionId: "s1", busy: false }] });
+    expect(away()).not.toBeNull();
+  });
+
+  it("it opens there on the same session: the next message goes to it, and its turns show", async () => {
+    const first = await agentChat();
+    await act(async () => { live(first, 1, { type: "consumed", count: 1 }); live(first, 2, { type: "turn", result: "done X", n: 1 }); });
     await flush();
     await ask();
-    expect(bean.liveStop).toHaveBeenCalled();
-    expect(bean.chatYield).toHaveBeenLastCalledWith(first, []);
-    expect(JSON.stringify(bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === first)![0])).toContain("done X");
-    expect(away()).not.toBeNull();
+    const save = savedBy(first);
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s1", cli: "claude", projectPath: "/p", turns: 1, busy: false }] }));
+    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), items: save.items, resume: save.resume, missed: [] });
+    await click(away()!.querySelector("button"));
+    await send("and Y");
+    expect(bean.liveSend).toHaveBeenCalledWith("s1", "and Y", mount());
+    expect(bean.liveStart).toHaveBeenCalledTimes(1);
+    await act(async () => { live(mount(), 3, { type: "consumed", count: 1 }); live(mount(), 4, { type: "turn", result: "done Y", n: 2 }); });
+    await flush();
+    expect(shownChat().textContent).toContain("done X");
+    expect(shownChat().textContent).toContain("done Y");
+  });
+
+  it("what a lost device never showed is put in as it would have been there, once", async () => {
+    const first = await agentChat();
+    const save = savedBy(first); // its turn still runs in this save
+    expect(save.resume.lives[0]!.busy).toBe(true);
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s1", cli: "claude", projectPath: "/p", turns: 1, busy: false }] }));
+    const items = [...save.items, { kind: "user", id: "u9", text: "and you?", source: "typed" }, { kind: "delegate", id: "d1", taskId: "t1", state: "interrupted", proposal: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" }, tail: [] }];
+    const running = { ...(items.at(-1) as object), state: "running" };
+    const reply = { kind: "reply", payload: { mountId: first, turnId: "u9", n: 4, result: { reply: "Bean's answer", model: "m" } } };
+    bean.chatThreadTake!.mockResolvedValue({ ...thread(OTHER, ""), items, resume: { ...save.resume, items: [...save.resume.items, running] }, missed: [
+      { kind: "live", payload: { sessionId: "s1", agent: "claude", mountId: first, seq: 2, type: "turn", result: "done X", n: 2 } },
+      { kind: "delegate", payload: { taskId: "t1", type: "done", result: "audit ok", n: 3 } }, reply,
+    ] });
+    render(null, root);
+    await openWindow(otherRow);
+    await flush();
+    const text = shownChat().textContent!;
+    for (const said of ["fix X", "done X", "Finished", "Bean's answer"]) expect(text.split(said)).toHaveLength(2);
+    expect(text).not.toMatch(/interrupted/i);
+    // The delegate's result goes on to Bean from here.
+    expect(bean.chat!.mock.calls.at(-1)![0]).toMatchObject({ source: "loopback", settledTask: "t1" });
+    await vi.waitFor(() => expect(savedBy(mount()).resume.upTo).toBe(4));
+  });
+
+  it("the connection drops during Bean's turn: the answer pushed later takes the failure's place; one already here isn't doubled", async () => {
+    await openWindow(otherRow);
+    const push = async (turnId: string, reply: string): Promise<void> => {
+      await act(async () => { listeners.onChatReply!({ mountId: mount(), turnId, n: 1, result: { reply, model: "m" } }); });
+      await flush();
+    };
+    const turn = (): string => (bean.chat!.mock.calls.at(-1)![0] as { turnId: string }).turnId;
+    bean.chat!.mockRejectedValueOnce(new Error("Lost the connection to me@box"));
+    await send("think");
+    const failed = shownChat().querySelectorAll(".bean-status").length;
+    await push(turn(), "forty-two");
+    expect(shownChat().textContent).toContain("forty-two");
+    expect(shownChat().querySelectorAll(".bean-status").length).toBeLessThan(failed);
+    await send("again");
+    await push(turn(), "noted");
+    expect(shownChat().textContent!.split("noted")).toHaveLength(2);
   });
 
   it("the core stops waiting before the save is done: the chat stays usable here", async () => {
@@ -263,17 +331,31 @@ describe("a chat that moves between devices", () => {
     expect(bean.chat).toHaveBeenCalledTimes(n + 1);
   });
 
-  it("a chat opened while the other device works: why, the saved transcript, and Try again", async () => {
-    bean.chatThreadTake!.mockResolvedValueOnce(held("home", "working"));
+  it("a chat opened while the other device works: why, the saved transcript, and it comes by itself; leaving it ends the wait", async () => {
+    bean.chatThreadTake!.mockResolvedValue(held("home", "working"));
     await openWindow(homeRow);
-    expect(away()!.textContent).toBe("Working on your phone. Shown as last saved: what still runs reads as interrupted. Try again");
+    expect(away()!.textContent!.trim()).toBe("Working on your phone. The chat opens here when this turn ends.");
+    expect(away()!.querySelector("button")).toBeNull();
     expect(shownChat().textContent).toContain("as last saved");
     await send("typed anyway");
     expect(bean.chat).not.toHaveBeenCalled();
     expect(bean.chatThreadSave).not.toHaveBeenCalled();
-    await click(away()!.querySelector("button"));
-    expect(away()).toBeNull();
+    bean.chatThreadTake!.mockResolvedValue(thread("home", "restored reply"));
+    await vi.waitFor(() => expect(away()).toBeNull(), WAIT_MS + 1000);
+    await flush();
     expect(shownChat().textContent).toContain("restored reply");
+    expect(shownChat().textContent).not.toContain("as last saved");
+    expect(composer().value).toBe("typed anyway");
+    expect(usable()).toBe(true);
+
+    bean.chatThreadTake!.mockResolvedValue(held(OTHER, "working"));
+    await act(async () => { composer().value = ""; });
+    await click(otherRow());
+    await click(homeRow());
+    const asked = (): number => bean.chatThreadTake!.mock.calls.filter((c) => c[0] === OTHER).length;
+    const n = asked();
+    await new Promise((r) => setTimeout(r, WAIT_MS + 300));
+    expect(asked()).toBe(n);
   });
 
   it("the chat was taken while this device was away: the unsent message follows it, back on Take back", async () => {
@@ -342,10 +424,10 @@ describe("a chat that moves between devices", () => {
 
   it("says where the chat is, and why it stays, without a device name", () => {
     expect(KEEP_REASONS.map((why) => heldText({ by: "mac", why }))).toEqual([
-      "Working on your Mac. Shown as last saved: what still runs reads as interrupted.",
+      "Working on your Mac. Shown as last saved.",
       "There's an unsent message in this chat on your Mac.",
-      "A card in this chat is waiting for your answer on your Mac.",
-      "Open on your Mac, with newer replies that aren't saved yet. Open Bean there first.",
+      "You were editing a card in this chat on your Mac.",
+      "This chat's terminal is running on your Mac.",
       "Open on your Mac.",
     ]);
     expect(heldText({ by: "device", why: "open" })).toBe("Open on another device.");

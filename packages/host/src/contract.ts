@@ -157,6 +157,8 @@ export const guard = {
 // Sprout definitions (#1535): one set of guards for the IPC contract and REMOTE_OPS, so they can't drift.
 const { str, num, bool, arr, opt, oneOf, either, shape } = guard;
 const anObj = guard.obj;
+/** A chat save's `resume` (chat.ts ChatResume). */
+export const resumeGuard: Guard = shape({ upTo: num, items: arr(anObj), mode: str, lives: arr(anObj) });
 export const watchGuard: Guard = either(
   shape({ kind: oneOf("feed"), url: str, everyMinutes: opt(num), window: opt(anObj) }),
   shape({ kind: oneOf("command"), command: str, everyMinutes: opt(num), window: opt(anObj) }),

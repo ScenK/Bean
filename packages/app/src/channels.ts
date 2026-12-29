@@ -239,6 +239,8 @@ export const IPC = {
   // to let it go, and `chatYield` is that chat's answer.
   chatThreadTake: "bean:chat-thread-take",
   chatHandover: "bean:chat-handover",
+  // The end of a Bean turn, beside `chat`'s own answer, which a dropped connection loses.
+  chatReply: "bean:chat-reply",
   chatYield: "bean:chat-yield",
   // Home on the main log (#1000): the owner's DM rows past a cursor; main pushes `chatMainChanged`
   // (the mount id, never text) when a bot wrote the log.

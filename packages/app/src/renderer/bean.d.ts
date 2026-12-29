@@ -6,7 +6,7 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, PhoneAttachState, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, HeldChat, KeepReason, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, HeldChat, KeepReason, ReplyPush, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -283,14 +283,16 @@ declare global {
       chatThreadSave(req: ChatThreadSaveRequest, mountId: string): Promise<ChatThreadAck | undefined>;
       /** A saved thread for this chat (mount) to restore; refused if another open chat holds it. */
       chatThreadGet(id: string, mountId: string): Promise<PendingChatThread>;
-      /** `chatThreadGet` from any device: a chat open on another one is handed over, or answered as `held`.
+      /** `chatThreadGet` from any device: a chat open on another one is handed over once nothing runs there, or
+       * answered as `held`.
        * `lookOnly` never asks that device for it. */
       chatThreadTake(id: string, mountId: string, lookOnly?: boolean): Promise<PendingChatThread | HeldChat>;
       /** Another device wants the chat (mount) this window has; answered with `chatYield`. */
       onChatHandover(cb: (mountId: string) => void): void;
-      /** Why the asked-for chat stays, or its cards still waiting for an answer (item ids): it's saved, let it
-       * go. True = released. */
-      chatYield(mountId: string, answer: KeepReason | string[]): Promise<boolean>;
+      /** Why the asked-for chat stays, or nothing: it's saved, let it go. True = released. */
+      chatYield(mountId: string, why?: KeepReason): Promise<boolean>;
+      /** The end of a Bean turn of this chat, for when `chat`'s own answer was lost with the connection. */
+      onChatReply(cb: (e: ReplyPush) => void): void;
       /** Home on the main log (#1000): the owner's DM rows past `cursor`; refused for any other chat. */
       chatMainSince(cursor: number, mountId: string): Promise<MainPull>;
       /** A desk chat bound to a Discord thread (#1576): its thread rows past `cursor`, for `generation` only. */

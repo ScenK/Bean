@@ -307,7 +307,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
     await bar.getByRole("button", { name: "Take back" }).click();
     await expect(bar).toContainText("Another machine has work running on this core (last active at ");
-    await expect(bar).toContainText("taking over interrupts any chat reply now and stops agent tasks after 30 min.");
+    await expect(bar).toContainText("taking over may interrupt it.");
     await expect(composer).toHaveAttribute("readonly", "");
     await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
     expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });

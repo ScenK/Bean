@@ -17,7 +17,7 @@ local core is assumed to have them until its handshake answers.
   sending the whole form; a remote `getConfig` returns `openaiApiKey: ""`.
 - No chat (local or remote) gets a terminal skill in `propose_run` — those route to a delegate
   ([safety-chatops-no-propose-run](safety-chatops-no-propose-run.md)).
-- Delegate cards on a remote core say where they run and that they stop 30 min after a disconnect.
+- Delegate cards on a remote core say where they run, and whether they outlive a disconnect (a core with the handover: yes; an older one: 30 min).
 - New host-bound UI: gate it with `useCapabilities().has(...)` and extend `remote-core.e2e.ts`'s
   capability test.
 - Core channels missing from `REMOTE_OPS` reject on a remote core (`<key> isn't available on a remote

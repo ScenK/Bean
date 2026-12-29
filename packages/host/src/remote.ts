@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, buildHandshake, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, buildHandshake, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, resumeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -113,7 +113,7 @@ const chatRequest = shape({
 // Home over SSH (#997): its open and its saves, so a remote shell reaches the main conversation too.
 const threadSave = shape({
   id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
-  bindingGeneration: opt(str), bindingCursor: opt(num),
+  bindingGeneration: opt(str), bindingCursor: opt(num), resume: opt(resumeGuard),
 });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
@@ -285,7 +285,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
   // A chat open on another device: handed over, or answered as `held`.
   chatThreadTake: op((h, c, id, mountId, lookOnly) => h.chat.threadTake(c, mountId, id, lookOnly), str, str, opt(bool)),
-  chatYield: op((h, c, mountId, answer) => h.chat.yield(c, mountId, answer), str, opt(g.either(oneOf(...KEEP_REASONS), arr(str)))),
+  chatYield: op((h, c, mountId, answer) => h.chat.yield(c, mountId, answer), str, opt(oneOf(...KEEP_REASONS))),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
   // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.

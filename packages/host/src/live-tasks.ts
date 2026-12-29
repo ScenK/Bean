@@ -832,6 +832,17 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** The project this chat's live sessions (last) ran in; undefined = none yet. */
     projectOf: (mountId: string): string | undefined => mountProjects.get(mountId) ?? undefined,
 
+    /** Another device's mount took this chat over: its sessions go on there. A linked chat's are detached by the
+     * release and taken back with attachBound instead. */
+    move(from: string, to: LiveOwner): void {
+      if (deps.boundOf?.(from)) return;
+      for (const s of sessions.values()) if (s.mountId === from) Object.assign(s, to);
+      const project = mountProjects.get(from);
+      if (project !== undefined) mountProjects.set(to.mountId, project);
+      const ids = recorded.get(from);
+      if (ids) recorded.set(to.mountId, ids);
+    },
+
     /** The chat was released (evicted or discarded): its sessions go with it — a linked chat's are detached. */
     stopMount(mountId: string): void {
       mountProjects.delete(mountId);

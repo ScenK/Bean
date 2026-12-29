@@ -335,6 +335,7 @@ export function ChatWindow() {
     window.bean.onMemoryUpdated((saved, from) => onMemoryUpdated(saved, from));
     // Progress for a chat that's gone is dropped, never shown in another one.
     window.bean.onChatImageProgress((from) => sessions.get(from)?.imageProgress());
+    window.bean.onChatReply((e) => sessions.get(e.mountId)?.reply(e));
     window.bean.onChatHandover((from) => sessions.get(from)?.handOver());
     window.bean.onChatMainChanged((from) => sessions.get(from)?.mainChanged());
     window.bean.onTaskStatus((jobs) => setHomePending(jobs.some((j) => j.kind === "home")));

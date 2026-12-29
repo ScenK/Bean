@@ -594,6 +594,22 @@ describe("plan executor (#1455)", () => {
   });
 });
 
+describe("a plan whose chat moves to another device", () => {
+  it("waiting at a checkpoint, it goes on there, and only there", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "push", command: "git push", checkpoint: "push" }] });
+    await flush();
+    expect(t.last().state).toBe("checkpoint");
+    const seen = t.last().generation;
+    t.plans.move(K, "phone-mount");
+    t.plans.release(K); // the old mount goes
+    expect(await t.plans.control(K, "plan-1", "approve", seen, "push")).toMatchObject({ gone: true });
+    expect(await t.plans.control("phone-mount", "plan-1", "approve", seen, "push")).toEqual({ ok: true });
+    await flush();
+    expect(t.commands).toHaveLength(1);
+  });
+});
+
 describe("idle expiry (#1642)", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });

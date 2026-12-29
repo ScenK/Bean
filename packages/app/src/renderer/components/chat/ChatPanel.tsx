@@ -221,6 +221,7 @@ export function ChatPanel({
   onReopen,
   away,
   onAway,
+  moving,
   stagedImagesRef,
   cardEditedRef,
   botHeld,
@@ -398,6 +399,8 @@ export function ChatPanel({
   away?: { text: string; action?: string };
   /** The `away` row's button: Take back / Try again. */
   onAway?: () => void;
+  /** Another device waits for this chat, which goes there when this turn ends: the notice to show; the chat works as usual. */
+  moving?: string;
   /** Kept to the composer's staged images, so an unsent message can follow the chat. */
   stagedImagesRef?: { current: ImageAttachment[] };
   /** Set to whether an unanswered card holds text edited here: only this screen has it, so the chat stays. */
@@ -1739,6 +1742,7 @@ export function ChatPanel({
           {away.action ? <button type="button" class="bean-status-action" disabled={offline} onClick={onAway}>{away.action}</button> : null}
         </div>
       ) : null}
+      {moving && !away ? <div class="bean-status bean-status--info bean-chat-moving" role="status">{moving}</div> : null}
       {/* continued: read-only; the transcript's "Continued in Discord" row carries the link */}
       {continued || linked?.delivery?.state === "owner-changed" ? null : (
       <div class="bean-chat-input" hidden={away !== undefined}>

@@ -24,7 +24,7 @@ import { newRound, newTalk, RELAY_MAX, relayAgents, relayAsk, relayNext, relayWa
 import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
-import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, reopenCards, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary, bindingEndedItems, type BindingEndView } from "./chat-thread.js";
+import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conversationKeys, liveItems, newPostItems, normalizeForSave, pdfAskAgain, reopenCards, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary, bindingEndedItems, type BindingEndView } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
@@ -39,13 +39,13 @@ import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/c
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
 import type {
-  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
+  AvailableModel, CliName, ConverseResult, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource, WorkRow,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
 import type { InterruptedRunNotice } from "../../../ipc.js";
 import { heldText } from "./held-chat.js";
-import type { BoundDelivery, BoundPull, BoundView, CloseTurn, DeskLinkReply, HeldChat, KeepReason, MainPull, PendingChatThread } from "@bean/host";
+import type { BoundDelivery, BoundPull, BoundView, ChatResume, CloseTurn, DeskLinkReply, HeldChat, KeepReason, MainPull, MissedPush, PendingChatThread, ReplyPush } from "@bean/host";
 
 // Leaving an off-the-record chat discards it, so a running delegate, live session or terminal command
 // asks Keep/Stop first (`switchTo` = the pick). Any other chat with work stays mounted, hidden. `null` = no card.
@@ -61,6 +61,8 @@ export const closeTranscript = (items: ChatItem[], typedSinceLoad: boolean): Clo
 
 /** Desktop chat history: a change is written at most this long after it lands. */
 export const THREAD_SAVE_MS = 1000;
+/** How often a chat that's working on another device is asked for. */
+export const WAIT_MS = 2000;
 
 /** One of the chat's agent sessions — at most one per CLI (#1452). `key` tells a start apart from a later one; `sessionId` arrives with
  * the `started` event (or liveStart's result); texts typed before it are `queued`. `continuing` =
@@ -431,6 +433,8 @@ export interface ChatSessionApi {
   mainChanged: () => void;
   /** Another device opened this chat. */
   handOver: () => void;
+  /** Bean's turn ended: `chat`'s own answer, unless the connection lost it. */
+  reply: (e: ReplyPush) => void;
   /** A remote core (re)attached: Home re-opens on it (a restarted core lost its pin), then pulls. */
   reattached: () => void;
   runPrompt: (p: ChatPrompt) => void;
@@ -730,6 +734,20 @@ export function ChatSession({
   const pullMainAgainRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flushRef = useRef(false);
+  const newestSentRef = useRef<string | undefined>(undefined);
+  // The last push (`n`) the items show: a save says so, and the core keeps the later ones for whoever opens the chat next.
+  const [applied, setApplied] = useState(0);
+  const appliedRef = useRef(0);
+  appliedRef.current = applied;
+  const took = (e: object): void => { const { n } = e as { n?: number }; if (n !== undefined) setApplied((a) => Math.max(a, n)); };
+  // Another device waits for this chat: it goes there at the first moment nothing runs, before any new relay.
+  const [moving, setMoving] = useState(false);
+  const movingRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const setWanted = (): void => {
+    clearTimeout(movingRef.current);
+    movingRef.current = setTimeout(() => { movingRef.current = undefined; setMoving(false); }, 5 * WAIT_MS);
+    setMoving(true);
+  };
   // Each write resolves to whether it landed (it never rejects) — a switch waits on that.
   const savingRef = useRef<Promise<boolean>>(Promise.resolve(true));
   const typedSinceLoadRef = useRef(false);
@@ -997,6 +1015,9 @@ export function ChatSession({
   };
   // Whether the last settled Bean turn succeeded: a failure, Stop or unreachable core sends nothing queued.
   const lastTurnOkRef = useRef(true);
+  // Turns whose answer is in the transcript, and pushed answers that came before `chat`'s own.
+  const answeredRef = useRef(new Set<string>());
+  const repliesRef = useRef(new Map<string, ReplyPush>());
   const pendingDelegateStartsRef = useRef(new Map<string, Promise<string>>());
   const delegateTaskIdsRef = useRef(new Map<string, string>());
   const pendingDelegateEventsRef = useRef(new Map<string, DelegateEvent[]>());
@@ -1045,7 +1066,14 @@ export function ChatSession({
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
   const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow, attach?: PinnedPdf) => Promise<void>>(async () => {});
 
-  const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current ?? null, logRef.current ? mainCursorRef.current : null]);
+  const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current ?? null, logRef.current ? mainCursorRef.current : null,
+    liveItems(shared()), heldLives().map((l) => [l.key, l.sessionId])]);
+  // On its way to another device: what goes along, taken before its cards went inert here.
+  const goingRef = useRef<ChatItem[] | undefined>(undefined);
+  const resume = (): ChatResume => ({
+    upTo: Math.min(appliedRef.current, ...[...repliesRef.current.values()].map((e) => (e.n ?? 1) - 1)),
+    items: goingRef.current ?? liveItems(shared()), mode: modeRef.current, lives: heldLives().map((l) => ({ ...l, queued: [], rows: [] })),
+  });
   // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
   // whether the current snapshot is saved (true when there's nothing to save).
   const saveThread = (): Promise<boolean> => {
@@ -1064,9 +1092,10 @@ export function ChatSession({
     const binding = bindingRef.current;
     const cursor = mainCursor === null ? {} : binding ? { bindingGeneration: binding.generation, bindingCursor: mainCursor } : { mainCursor };
     const keys = conversationKeys(items);
+    const along = olderCoreRef.current || caps.support("chatThreadTake") === "no" ? {} : { resume: resume() };
     savingRef.current = savingRef.current
       // Inside the chain: compared with what the save before this one landed, not a stale baseline.
-      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...cursor,
+      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...cursor, ...along,
         touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
       .then((ack) => {
         landedRef.current = snap;
@@ -1095,9 +1124,12 @@ export function ChatSession({
       return;
     }
     if (!threadRef.current || unsavableRef.current) return;
+    // What was just sent is saved at once: another device may go on with it if this one is lost.
+    const sent = shared().findLast((it) => it.kind === "user")?.id;
+    if (sent !== newestSentRef.current) { newestSentRef.current = sent; flushRef.current = true; }
     if (flushRef.current) { flushRef.current = false; void saveThread(); return; }
     saveTimerRef.current ??= setTimeout(() => void saveThread(), THREAD_SAVE_MS);
-  }, [items, linkedNote]);
+  }, [items, linkedNote, lives]);
   // Every unmount path writes first (evict, closeOut) or must not write (discard), so a debounced
   // save still pending then is stale: left alone it fires a second later against whatever is mounted.
   useEffect(() => () => clearTimeout(saveTimerRef.current), []);
@@ -1226,6 +1258,7 @@ export function ChatSession({
   const failedRestoreRef = useRef<string | undefined>(undefined);
   // The other device may take a few seconds to answer.
   const [opening, setOpening] = useState(false);
+  const heldSeenRef = useRef<string | undefined>(undefined); // the transcript shown while another device has the chat
   const olderCoreRef = useRef(false); // the core knows no handover: `chatThreadGet`, as before
   const restore = (): void => {
     if (!restoreId) return;
@@ -1234,20 +1267,28 @@ export function ChatSession({
     const read: Promise<PendingChatThread | HeldChat> = adopting !== undefined ? window.bean.chatAdopt(adopting, mountId)
       : olderCoreRef.current ? window.bean.chatThreadGet(restoreId, mountId) : window.bean.chatThreadTake(restoreId, mountId, lookOnly);
     const settled = (): void => { clearTimeout(slow); setOpening(false); };
-    read.then(async (t) => {
-      settled();
+    const land = async (t: PendingChatThread | HeldChat): Promise<void> => {
       if (goneRef.current) return;
       if ("held" in t) {
+        if (t.held.why === "working" && !lookOnly) waitForIt();
+        const first = heldRef.current === undefined;
         heldRef.current = t.held;
+        const seen = JSON.stringify(t.thread);
+        if (heldSeenRef.current !== seen) itemsRef.current = restoreItems(t.thread?.items);
+        heldSeenRef.current = seen;
+        setItems([...itemsRef.current]);
+        if (!first) return;
         homeRef.current = restoreId === "home";
         setHome(homeRef.current);
         if (t.thread) threadRef.current = { id: t.thread.id, title: t.thread.title };
-        itemsRef.current = restoreItems(t.thread?.items);
         opened();
-        setItems(itemsRef.current);
         onActive(threadRef.current?.id, homeRef.current);
         unpackDraft();
         return;
+      }
+      if (heldRef.current) { // it's idle there now, and came here
+        heldRef.current = undefined;
+        itemsRef.current = [];
       }
       if ("missing" in t) {
         opened();
@@ -1273,7 +1314,16 @@ export function ChatSession({
         waitingPostsRef.current = t.home.posts;
         for (const p of t.home.posts) undrainedRef.current.add(p.id);
       }
-      let saved = restoreItems(t.items, t.cards);
+      // Straight from another device: its open agent sessions go on here, and what it never saved is applied below.
+      const { resume: moved, missed = [] } = t;
+      for (const l of (moved?.lives ?? []) as LiveState[]) {
+        if (!isLiveAgent(l.agent)) continue;
+        if (l.sessionId) knownSessionsRef.current.add(l.sessionId);
+        setLive(l.agent, l);
+        establishProject(l.projectPath);
+      }
+      if (moved && (moved.mode === "bean" || isLiveAgent(moved.mode as AgentId))) setMode(moved.mode as AgentId);
+      let saved = restoreItems(t.items, moved?.items);
       // The chat's project is the one its newest confirmed session ran in (#1452): it holds over agent defaults.
       const stampOf = (it: ChatItem): LiveStamp | undefined => (it.kind === "user" ? LIVE_AGENTS.map((c) => userLiveFor(it, c)).find(Boolean) : undefined);
       const stamp = saved.map(stampOf).findLast(Boolean);
@@ -1338,7 +1388,27 @@ export function ChatSession({
         pendingSproutEndsRef.current.delete(jobId);
         applySproutEvent(e);
       }
-    }, (err: unknown) => {
+      if (!moved && missed.length === 0) return;
+      // Each in its own tick: the next one reads the items this one rendered.
+      for (const m of missed) setTimeout(() => { if (!goneRef.current) replay(m); });
+      setTimeout(() => {
+        if (goneRef.current) return;
+        // A start the core never got, or a turn it knows nothing more of, reads as after any reload.
+        const over = (it: ChatItem): boolean => (it.kind === "reply" && it.streaming === true && !openLives().some((l) => l.busy && l.sessionId === it.session))
+          || ("state" in it && it.state === "starting");
+        setItems((prev) => prev.flatMap((it) => (over(it) ? normalizeForSave([it]) : [it])));
+        attachBound();
+      });
+    };
+    // Asked for again while it's on screen; leaving the chat ends the wait.
+    const waitForIt = (): void => {
+      setTimeout(() => {
+        if (goneRef.current) return;
+        if (hiddenRef.current || document.hidden) { waitForIt(); return; }
+        window.bean.chatThreadTake(restoreId, mountId).then(land, waitForIt);
+      }, WAIT_MS);
+    };
+    read.then((t) => { settled(); return land(t); }, (err: unknown) => {
       settled();
       if (goneRef.current) return;
       if (!olderCoreRef.current && isRemoteUnsupported(err)) { olderCoreRef.current = true; restore(); return; }
@@ -1483,6 +1553,109 @@ export function ChatSession({
     return ok;
   };
 
+  /** A Bean turn's answer and its cards, in place of its working row. */
+  const landReply = (res: ConverseResult, t: { turnId: string; replyId: string; workingId?: string; owners: string[]; failed: boolean; doc?: string; attached?: string }): void => {
+    // A pushed answer brings its images as paths only.
+    const paths = t.workingId === undefined ? (res.generatedImages ?? []).map((g) => g.path) : [];
+    // A follow-up the host already resumed: its running card, with any early events replayed.
+    let continued: { items: ChatItem[]; loopbacks: QueuedSend[] } | undefined;
+    const contTask = res.continuedDelegate?.taskId;
+    if (res.continuedDelegate && !itemsRef.current.some((it) => it.kind === "delegate" && it.taskId === contTask)) {
+      const { taskId } = res.continuedDelegate;
+      const buffered = pendingDelegateEventsRef.current.get(taskId) ?? [];
+      pendingDelegateEventsRef.current.delete(taskId);
+      continued = continuedDelegateItems(res.continuedDelegate, newId(), buffered);
+      for (const e of buffered) noteGrant(continued.items, e);
+    }
+    // A notice that the grant itself is gone takes its line off the first card.
+    const gone = [GRANT_MISMATCH_TEXT.none, GRANT_MISMATCH_TEXT.revoked, GRANT_MISMATCH_TEXT.expired, GRANT_MISMATCH_TEXT.stale];
+    if (res.delegateNotice && gone.includes(res.delegateNotice)) setGrant(undefined);
+
+    setItems((prev) => {
+      const next = placeSummary(prev.flatMap((it) => (it.id === t.workingId ? []
+        : it.id === t.turnId && it.kind === "user" && res.gapMarker ? [{ ...it, marker: res.gapMarker }] : [it])), t.owners, res.summary);
+      const generated = res.generatedImages?.filter(
+        (g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string",
+      );
+      if (t.failed) next.push(failedTurnRow(newId(), t.turnId, { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }, t.doc));
+      else if (res.reply.trim() || generated?.length || paths.length) {
+        // `target`: the host's main-log key for this reply (chat.ts), what a reaction names it by (#1287).
+        next.push({ kind: "reply", id: t.replyId, text: res.reply, images: generated?.length ? generated : undefined, ...(paths.length ? { agentImages: paths } : {}), at: new Date().toISOString(), target: `desktop:${t.turnId}:reply` });
+      }
+      if (res.proposedRun) {
+        next.push({ kind: "proposal", id: newId(), run: res.proposedRun, state: "pending" });
+      }
+      if (res.proposedNote) {
+        // Offer the images from the chat's latest turn that had any (chatops does the same).
+        const withImages = [...next].reverse().find(
+          (it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user" && (it.images?.length ?? 0) > 0,
+        );
+        next.push({ kind: "note", id: newId(), note: res.proposedNote, state: "pending", images: withImages?.images });
+      }
+      if (res.proposedSkill) next.push({ kind: "skill", id: newId(), skill: res.proposedSkill, state: "pending" });
+      if (res.proposedTodo) next.push({ kind: "todo", id: newId(), todo: res.proposedTodo, state: "pending" });
+      if (res.sproutRun) next.push({ kind: "sprout", id: newId(), plan: res.sproutRun, state: "pending" });
+      if (res.sendCard) next.push({ kind: "send", id: newId(), card: res.sendCard, state: "pending" });
+      if (res.coordinationCard) next.push({ kind: "coordination", id: newId(), card: res.coordinationCard, state: "pending" });
+      if (res.routineDraft) next.push({ kind: "routine", id: newId(), card: res.routineDraft, state: "pending" });
+      if (contTask !== undefined) next.splice(0, next.length, ...placeContinued(next, contTask, continued?.items ?? []));
+      if (res.proposedDelegate) {
+        if (res.delegateNotice) next.push({ kind: "status", id: newId(), text: res.delegateNotice, tone: "info" });
+        next.push(...addDelegateProposal([], res.proposedDelegate, newId()));
+        const skillName = res.proposedDelegate.skillName;
+        if (skillName) {
+          void window.bean.getModelMemory(skillName).then((modelId) => {
+            if (modelId) setLastUsedModels((prev) => ({ ...prev, [skillName]: modelId }));
+          }, () => {});
+          void window.bean.getModelMemory(`effort:${skillName}`).then((eff) => {
+            if (eff) setLastUsedEfforts((prev) => ({ ...prev, [skillName]: eff }));
+          }, () => {});
+        }
+      }
+      // An automatic follow-up the host refused (#1132): a needs-you line, no card.
+      else if (res.delegateNotice) next.push({ kind: "status", id: newId(), text: res.delegateNotice, tone: "info" });
+      if (res.proposedLiveSession) next.push({ kind: "offer", id: newId(), offer: res.proposedLiveSession, state: "pending" });
+      if (res.proposedPlan) {
+        // A revised plan replaces the last one: only the newest card can start.
+        next.splice(0, next.length, ...next.map((it) => (it.kind === "plan" && it.state === "pending" ? { ...it, state: "expired" as const } : it)));
+        next.push({ kind: "plan", id: newId(), plan: res.proposedPlan.plan, state: "pending" });
+      }
+      for (const m of res.remembered ?? []) next.push({ kind: "status", id: newId(), text: `🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, tone: "done" });
+      for (const m of res.forgotten ?? []) next.push({ kind: "forgot", id: newId(), text: m.text, row: m, state: "saved" });
+      if (res.stopped) {
+        next.push({
+          kind: "status", id: newId(), tone: "info",
+          text: t.attached ? `Stopped by you. 📄 ${t.attached} unpinned — drop it again to retry.` : "Stopped by you.",
+        });
+      }
+      return next;
+    });
+    for (const l of continued?.loopbacks ?? []) void sendRef.current(l.text, l.display, true, undefined, l.source, l.settledTask);
+    flushRef.current = true;
+    setStatus("idle");
+    if (hiddenRef.current) onUnread();
+    if (paths.length) {
+      void loadAgentImages(paths, mountId, (img) => setItems((prev) => prev.map((it) =>
+        it.kind === "reply" && it.agentImages === paths ? { ...it, images: [...(it.images ?? []), img] } : it)));
+    }
+  };
+  // The turn's end, pushed as well: it counts only when `chat`'s own answer was lost with the connection, or the
+  // turn began on another device.
+  const onReply = (e: ReplyPush): void => {
+    const { turnId, result } = e;
+    if (beanTurnRef.current?.id === turnId) { repliesRef.current.set(turnId, e); return; }
+    if (!answeredRef.current.has(turnId)) {
+      answeredRef.current.add(turnId);
+      setItems((prev) => prev.filter((it) => !(it.kind === "status" && it.retry?.turn === turnId)));
+      const replyId = newId();
+      if (result) {
+        ackKeys([turnId, replyId]);
+        landReply(result, { turnId, replyId, owners: [], failed: result.error !== undefined && !result.stopped });
+      } else addStatus(e.failed ?? "", "error");
+    }
+    took(e);
+  };
+
   const sendMessage = async (
     text: string, display?: string, queueIfBusy = false, images?: ImageAttachment[], source: TurnSource = "typed",
     settledTask?: string, quote?: ChatQuote, id?: string,
@@ -1552,10 +1725,28 @@ export function ChatSession({
     const history = quoted && !delta ? [...built.turns, quoted] : built.turns;
     if (quoted && !delta) owners.push(turnId);
     const replyId = newId();
+    const answered = (): void => {
+      answeredRef.current.add(turnId);
+      const pushed = repliesRef.current.get(turnId);
+      repliesRef.current.delete(turnId);
+      if (pushed) took(pushed);
+    };
 
     try {
       const documents = doc ? [{ data: doc.data, filename: doc.filename }] : undefined;
-      const res = await window.bean.chat({ history, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}), message, ...(gap ? { gap } : {}), source, incognito: incognitoRef.current, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(sharedRow?.coRecipients.length ? { coRecipients: sharedRow.coRecipients } : {}), ...(turnBinding ? { bindingGeneration: turnBinding.generation } : {}) }, mountId);
+      let res: ConverseResult;
+      try {
+        res = await window.bean.chat({ history, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}), message, ...(gap ? { gap } : {}), source, incognito: incognitoRef.current, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(sharedRow?.coRecipients.length ? { coRecipients: sharedRow.coRecipients } : {}), ...(turnBinding ? { bindingGeneration: turnBinding.generation } : {}) }, mountId);
+      } catch (err) {
+        const pushed = repliesRef.current.get(turnId)?.result;
+        if (!pushed) {
+          if (!isConnectionLost(err)) answered();
+          repliesRef.current.delete(turnId);
+          throw err;
+        }
+        res = pushed;
+      }
+      answered();
       // The host appended the delta, this turn and its reply — unless the binding was stale (#1577):
       // then the turn ran unbound and this chat goes on as an ordinary one.
       if (res.unbound && bindingRef.current === turnBinding) unbind();
@@ -1577,83 +1768,7 @@ export function ChatSession({
       }
       // Forgotten facts go to close catch-up as already handled, so closing doesn't re-save them.
       rejectedMemoriesRef.current.push(...(res.forgotten ?? []).map((m) => m.text));
-      // A follow-up the host already resumed: its running card, with any early events replayed.
-      let continued: { items: ChatItem[]; loopbacks: QueuedSend[] } | undefined;
-      const contTask = res.continuedDelegate?.taskId;
-      if (res.continuedDelegate && !itemsRef.current.some((it) => it.kind === "delegate" && it.taskId === contTask)) {
-        const { taskId } = res.continuedDelegate;
-        const buffered = pendingDelegateEventsRef.current.get(taskId) ?? [];
-        pendingDelegateEventsRef.current.delete(taskId);
-        continued = continuedDelegateItems(res.continuedDelegate, newId(), buffered);
-        for (const e of buffered) noteGrant(continued.items, e);
-      }
-      // A notice that the grant itself is gone takes its line off the first card.
-      const gone = [GRANT_MISMATCH_TEXT.none, GRANT_MISMATCH_TEXT.revoked, GRANT_MISMATCH_TEXT.expired, GRANT_MISMATCH_TEXT.stale];
-      if (res.delegateNotice && gone.includes(res.delegateNotice)) setGrant(undefined);
-
-      setItems((prev) => {
-        const next = placeSummary(prev.flatMap((it) => (it.id === workingId ? []
-          : it.id === turnId && it.kind === "user" && res.gapMarker ? [{ ...it, marker: res.gapMarker }] : [it])), owners, res.summary);
-        const generated = res.generatedImages?.filter(
-          (g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string",
-        );
-        if (failed) next.push(failedTurnRow(newId(), turnId, { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }, doc?.filename));
-        else if (res.reply.trim() || generated?.length) {
-          // `target`: the host's main-log key for this reply (chat.ts), what a reaction names it by (#1287).
-          next.push({ kind: "reply", id: replyId, text: res.reply, images: generated?.length ? generated : undefined, at: new Date().toISOString(), target: `desktop:${turnId}:reply` });
-        }
-        if (res.proposedRun) {
-          next.push({ kind: "proposal", id: newId(), run: res.proposedRun, state: "pending" });
-        }
-        if (res.proposedNote) {
-          // Offer the images from the chat's latest turn that had any (chatops does the same).
-          const withImages = [...next].reverse().find(
-            (it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user" && (it.images?.length ?? 0) > 0,
-          );
-          next.push({ kind: "note", id: newId(), note: res.proposedNote, state: "pending", images: withImages?.images });
-        }
-        if (res.proposedSkill) next.push({ kind: "skill", id: newId(), skill: res.proposedSkill, state: "pending" });
-        if (res.proposedTodo) next.push({ kind: "todo", id: newId(), todo: res.proposedTodo, state: "pending" });
-        if (res.sproutRun) next.push({ kind: "sprout", id: newId(), plan: res.sproutRun, state: "pending" });
-        if (res.sendCard) next.push({ kind: "send", id: newId(), card: res.sendCard, state: "pending" });
-        if (res.coordinationCard) next.push({ kind: "coordination", id: newId(), card: res.coordinationCard, state: "pending" });
-        if (res.routineDraft) next.push({ kind: "routine", id: newId(), card: res.routineDraft, state: "pending" });
-        if (contTask !== undefined) next.splice(0, next.length, ...placeContinued(next, contTask, continued?.items ?? []));
-        if (res.proposedDelegate) {
-          if (res.delegateNotice) next.push({ kind: "status", id: newId(), text: res.delegateNotice, tone: "info" });
-          next.push(...addDelegateProposal([], res.proposedDelegate, newId()));
-          const skillName = res.proposedDelegate.skillName;
-          if (skillName) {
-            void window.bean.getModelMemory(skillName).then((modelId) => {
-              if (modelId) setLastUsedModels((prev) => ({ ...prev, [skillName]: modelId }));
-            }, () => {});
-            void window.bean.getModelMemory(`effort:${skillName}`).then((eff) => {
-              if (eff) setLastUsedEfforts((prev) => ({ ...prev, [skillName]: eff }));
-            }, () => {});
-          }
-        }
-        // An automatic follow-up the host refused (#1132): a needs-you line, no card.
-        else if (res.delegateNotice) next.push({ kind: "status", id: newId(), text: res.delegateNotice, tone: "info" });
-        if (res.proposedLiveSession) next.push({ kind: "offer", id: newId(), offer: res.proposedLiveSession, state: "pending" });
-        if (res.proposedPlan) {
-          // A revised plan replaces the last one: only the newest card can start.
-          next.splice(0, next.length, ...next.map((it) => (it.kind === "plan" && it.state === "pending" ? { ...it, state: "expired" as const } : it)));
-          next.push({ kind: "plan", id: newId(), plan: res.proposedPlan.plan, state: "pending" });
-        }
-        for (const m of res.remembered ?? []) next.push({ kind: "status", id: newId(), text: `🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, tone: "done" });
-        for (const m of res.forgotten ?? []) next.push({ kind: "forgot", id: newId(), text: m.text, row: m, state: "saved" });
-        if (res.stopped) {
-          next.push({
-            kind: "status", id: newId(), tone: "info",
-            text: attach ? `Stopped by you. 📄 ${attach.filename} unpinned — drop it again to retry.` : "Stopped by you.",
-          });
-        }
-        return next;
-      });
-      for (const l of continued?.loopbacks ?? []) void sendRef.current(l.text, l.display, true, undefined, l.source, l.settledTask);
-      flushRef.current = true;
-      setStatus("idle");
-      if (hiddenRef.current) onUnread();
+      landReply(res, { turnId, replyId, workingId, owners, failed, ...(doc ? { doc: doc.filename } : {}), ...(attach ? { attached: attach.filename } : {}) });
     } catch (err) {
       // Main refuses a document that isn't a real PDF or readable text (or is oversize): say so and unpin it.
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
@@ -2638,10 +2753,11 @@ export function ChatSession({
     setItems((prev) => prev.map((it) => (it.id === id && it.kind === "offer" && it.state === "pending" ? { ...it, state: "dismissed" as const } : it)));
   };
 
-  // A linked chat's agent sessions outlive its window (#1582): this mount takes back the ones still open
-  // on the host, so their pill shows again (what they said while no window held them isn't replayed).
+  // A linked chat's agent sessions outlive its window (#1582), and a chat taken over from another device brings
+  // its own: this mount takes back the ones still open on the host, so their pill shows again (what a linked
+  // chat's said while no window held them isn't replayed).
   const attachBound = (): void => {
-    if (!bindingRef.current || caps.support("liveBoundAttach") === "no") return;
+    if (caps.support("liveBoundAttach") === "no") return;
     window.bean.liveBoundAttach(mountId).then((r) => {
       if (goneRef.current) return;
       setThreadAgent(r?.threadAgent?.sessionId);
@@ -3442,6 +3558,21 @@ export function ChatSession({
     if (loopback) void sendRef.current(loopback.text, loopback.display, true, undefined, loopback.source, loopback.settledTask);
   };
 
+  /** A push that reached another device, but no save of it, before the chat came here. */
+  const replay = ({ kind, payload }: MissedPush): void => {
+    if (kind === "reply") { onReply(payload as ReplyPush); return; }
+    if (kind === "delegate") {
+      const e = payload as DelegateEvent;
+      // Its start's answer never got there: the card still waits for its task.
+      const card = e.type === "started" ? itemsRef.current.find((it) => it.kind === "delegate" && it.state === "starting" && it.proposal.instruction === e.instruction) : undefined;
+      if (card?.kind === "delegate") setItems((prev) => attachDelegateTaskId(prev, card.id, e.taskId, card.proposal.instruction, []).items);
+      else applyDelegateEvent(e);
+    } else if (kind === "live") onLiveEvent(payload as LiveEvent);
+    else if (kind === "plan") applyPlanState(payload as PlanStateEvent);
+    else if (kind === "sprout") applySproutEvent(payload as SproutPush);
+    took(payload as object);
+  };
+
   // Close-time memory for this chat, handed to main fire-and-forget — sent before the release (same
   // IPC pipe, so main sees it first). Main extracts in the background; Undo lives in Persona.
   const rememberNow = (): void => {
@@ -3470,19 +3601,21 @@ export function ChatSession({
     || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined;
   const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
     || waitsOnCard() || runs() || heldLives().length > 0;
-  /** A confirm card moves with its chat, but not what only this screen has: its edited text, a note's images
-   * (never saved). Nor an expired plan's results, which the core drops with this mount. */
+  /** Set by the panel: an unanswered card holds text edited on this screen. */
   const cardEditedRef = useRef<() => boolean>(() => false);
-  const stuckCard = (): boolean => {
-    const latest = itemsRef.current.findLast((it) => CARD_KINDS.has(it.kind));
-    return cardEditedRef.current() || offeredPlan(itemsRef.current) !== undefined
-      || (latest?.kind === "note" && latest.state === "pending" && !!latest.images?.length);
+  /** What keeps this chat here when another device opens it: only what runs, and what only this screen has. */
+  const keepReason = (): KeepReason | undefined => {
+    const xs = itemsRef.current;
+    const p = activePlan(xs);
+    const queued = typedQueueRef.current;
+    if (busyRef.current || queuedSendsRef.current.length > 0 || queued.some((m) => !m.unsent) || continuingRef.current !== undefined || spinsRef.current > 0
+      || hasActiveDelegates(xs, pendingDelegateStartsRef.current.size) || (p && (!p.run || p.run.state === "running" || p.run.active !== undefined))
+      // A sprout already running goes on without the chat, which its result finds wherever it is.
+      || xs.some((it) => "state" in it && (it.state === "saving" || it.state === "sending" || ((it.kind === "sprout" || it.kind === "todo") && it.state === "running" && !it.jobId)))
+      || openLives().some((l) => l.busy || l.stopping || !l.sessionId || l.queued.length > 0 || batches(l.agent).length > 0)) return "working";
+    if (shellRef.current > 0 || startingShellsRef.current > 0) return "terminal";
+    return cardEditedRef.current() ? "card" : hasDraft() || queued.length > 0 ? "draft" : undefined;
   };
-  /** What keeps this chat here when another device opens it. An agent session waiting for you doesn't: it ends
-   * with its Continue live row, which the other device resumes. */
-  const keepReason = (): KeepReason | undefined =>
-    runs() || itemsRef.current.some((it) => "state" in it && (it.state === "saving" || it.state === "sending")) || startingShellsRef.current > 0 || heldLives().some((l) => l.busy || l.stopping || !l.sessionId || l.queued.length > 0 || batches(l.agent).length > 0) ? "working"
-      : stuckCard() ? "card" : hasDraft() ? "draft" : undefined;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
     return {
@@ -3575,7 +3708,7 @@ export function ChatSession({
   };
   useEffect(() => { if (talkers.length < 2) setRelay(false); }, [talkers.length]);
   useEffect(() => {
-    if (!relay || !talkRef.current.due || talkRef.current.paused) return;
+    if (!relay || !talkRef.current.due || talkRef.current.paused || moving) return;
     // An agent message pauses a running plan, so the talk waits for the user instead.
     if (readOnly() || evictingRef.current || activePlan(items)) { talkRef.current.due = false; return; }
     if (relayWaits(items) || openLives().some((l) => l.busy || l.stopping || !l.sessionId)) return;
@@ -3592,7 +3725,7 @@ export function ChatSession({
     }
     talkRef.current.passed++;
     void deliver(livesRef.current[next.to]!.sessionId!, next.to, relayAsk(next.from), newId(), next.from);
-  }, [relay, items, lives]);
+  }, [relay, items, lives, moving]);
   // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
   const endAgent = (agent: LiveCli): void => {
     const focused = modeRef.current === agent;
@@ -3622,7 +3755,7 @@ export function ChatSession({
   // then the shell unmounts this chat — which releases it. The composer is blocked meanwhile
   // (ChatPanel's busy); work started some other way during the save (a Plan-popup prompt, a
   // loopback) keeps it mounted instead. Resolves to whether it's gone.
-  const evict = async (): Promise<boolean> => {
+  const evict = async (moves = false): Promise<boolean> => {
     if (evictingRef.current) return false;
     evictingRef.current = true;
     setEvicting(true);
@@ -3634,33 +3767,32 @@ export function ChatSession({
       if (!hiddenRef.current) addStatus("Couldn't save this chat, so it stays open — try switching again.", "error");
       return false;
     }
-    if (hasWork()) return false;
+    if (moves ? keepReason() !== undefined : hasWork()) return false;
     rememberNow();
     return true;
   };
 
-  // Another device opened this chat: saved and let go when idle here, else the core hears why it stays.
+  // Another device opened this chat: saved and let go when nothing runs here, else the core hears why it stays.
   const handOver = async (): Promise<void> => {
     const keep = (why: KeepReason): void => { window.bean.chatYield(mountId, why).catch(() => {}); };
     if (evictingRef.current || leavingRef.current || restoringRef.current) return keep("open");
     const why = keepReason();
+    if (why === "working") setWanted();
     if (why) return keep(why);
-    if (!bindingRef.current) endAll();
-    // Its cards take no tap from here on: they go with the chat, and each is answered once. Saved now, under the
-    // ids they go by.
-    const open = itemsRef.current.filter((it) => "state" in it && it.state === "pending");
-    const cards = open.flatMap((it) => (it.kind === "note" && it.images?.length ? [] : [it.id]));
-    const reopen = (): void => patchItems((xs) => reopenCards(xs, open.map((it) => it.id)));
+    // Its cards take no tap from here on: they go with the chat, and each is answered once.
+    const open = itemsRef.current.filter((it) => "state" in it && it.state === "pending").map((it) => it.id);
+    const stay = (): void => { goingRef.current = undefined; patchItems((xs) => reopenCards(xs, open)); };
+    goingRef.current = liveItems(shared(), true);
     patchItems(expirePending);
-    if (cards.length > 0) savedRef.current = undefined;
-    if (!(await evict())) { reopen(); return keep(keepReason() ?? "open"); }
+    savedRef.current = undefined;
+    if (!(await evict(true))) { stay(); return keep(keepReason() ?? "open"); }
     evictingRef.current = true; // nothing starts here until the core has it
     setEvicting(true);
     // No answer (the connection dropped) may have handed them over: they stay expired here.
-    const gone = await window.bean.chatYield(mountId, cards).catch(() => undefined);
+    const gone = await window.bean.chatYield(mountId).catch(() => undefined);
     evictingRef.current = false;
     setEvicting(false);
-    if (gone === false) reopen();
+    if (gone === false) stay();
     else if (gone && !goneRef.current) lost();
   };
 
@@ -3767,10 +3899,11 @@ export function ChatSession({
   // at unmount.
   sessions.set(mountId, {
     mountId,
-    delegateEvent: applyDelegateEvent,
-    sproutEvent: applySproutEvent,
-    liveEvent: onLiveEvent,
-    planState: applyPlanState,
+    delegateEvent: (e) => { applyDelegateEvent(e); took(e); },
+    sproutEvent: (e) => { applySproutEvent(e); took(e); },
+    liveEvent: (e) => { onLiveEvent(e); took(e); },
+    planState: (e) => { applyPlanState(e); took(e); },
+    reply: onReply,
     threadId: () => threadRef.current?.id,
     home: () => homeRef.current,
     renamed: (title) => { if (threadRef.current) threadRef.current = { ...threadRef.current, title }; },
@@ -3865,7 +3998,8 @@ export function ChatSession({
   const unread = (xs: readonly ChatItem[]): boolean => xs.some((it) => it.kind === "user" && hasPending(it));
   const awaitingTurn = (agent: LiveCli): boolean => inflightRef.current.get(agent)?.some((b) => b.consumed) === true;
   const closed = continued !== undefined || heldRef.current !== undefined;
-  const away = heldRef.current ? { text: heldText(heldRef.current), action: lookOnly ? "Take back" : "Try again" }
+  const waiting = heldRef.current?.why === "working" && !lookOnly;
+  const away = heldRef.current ? { text: heldText(heldRef.current, waiting), ...(waiting ? {} : { action: lookOnly ? "Take back" : "Try again" }) }
     // Unreachable, the composer waits by itself and the reattach retries.
     : failedRestoreRef.current !== undefined && !coreOffline(coreStatusNow()) ? { text: "This chat isn't open here.", action: "Try again" }
     : opening ? { text: "Opening this chat…" } : undefined;
@@ -4086,6 +4220,7 @@ export function ChatSession({
         stagedImagesRef={stagedImagesRef}
         cardEditedRef={cardEditedRef}
         away={away}
+        moving={moving ? "Opened on another device. It moves there when this turn ends." : undefined}
         onAway={() => { if (heldRef.current) takeBack(); else retryRestore(); }}
         quoteRef={quoteRef}
         terminalOpen={terminalOpen}
