@@ -441,8 +441,12 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   the user messaged here (a plan's adopted session isn't one). Once every agent is quiet, the newest completed
   reply goes to the agent quiet the longest through `deliver(…, relayed)`: **no user row** (it would read as the
   user's words in history, memory and the others' catch-up), only an "A → B" status row holding the catch-up.
-  `relayRef.due` is one-shot, so a refused send can't loop; a stopped, failed, empty or ended turn clears it. Ends on a
-  last line of just 🤝 from everyone else, or after `RELAY_MAX` in a row (the sessions bypass permissions).
+  `Talk` (a ref) records it explicitly — never infer it from the transcript, where a bubble sits where it
+  *started*: replies in completion order, `due` (one-shot, so a refused send can't loop), and `paused`, latched by
+  a Stop or a stopped/failed/empty turn even if a sibling finishes later. A new round (marks and count cleared)
+  starts only when an agent **accepted** a user message, or on the switch. A passed-on send is a `rowless` batch:
+  its pickup clears no user row. Ends once every other agent's last line is just 🤝, or after `RELAY_MAX` in a
+  row (the sessions bypass permissions).
 - **Catch-up cursors (#1452)**: per CLI session, a cursor `{session, anchor, seen}` (session = the CLI
   receipt id; anchor/seen = item ids) lives on that agent's newest completed reply of that session
   (`cursorOf(items, agent, session)` — another receipt of the same CLI never reads it) — saved with the

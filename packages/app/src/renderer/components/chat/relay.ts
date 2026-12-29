@@ -11,6 +11,20 @@ const DONE = "🤝";
 /** The agent has nothing left for the others: its reply's last line is just the mark. */
 const saysDone = (text: string): boolean => text.trimEnd().split("\n").at(-1)!.trim() === DONE;
 
+/** `said` = completed replies in the order they completed (a bubble's place in the transcript is where it
+ * started). `due` = the newest one waits to be passed on; `passed` = how many were since the user last
+ * spoke; `paused` = a Stop or a turn without an answer, until the user speaks or flips the switch. */
+export interface Talk { said: { agent: LiveCli; done: boolean }[]; due: boolean; passed: number; paused: boolean }
+export const newTalk = (): Talk => ({ said: [], due: false, passed: 0, paused: false });
+
+/** An agent's turn ended; `text` = its completed reply, "" when stopped, failed or empty. A mark counts
+ * only on an answer to another agent, never on one to the user. */
+export const turnEnded = (t: Talk, agent: LiveCli, text: string): Talk =>
+  text.trim() ? { ...t, said: [...t.said, { agent, done: t.passed > 0 && saysDone(text) }], due: true } : { ...t, due: false, paused: true };
+
+/** The user spoke or flipped the switch: a new round, where earlier marks no longer count. */
+export const newRound = (t: Talk): Talk => ({ ...t, said: t.said.map((s) => ({ ...s, done: false })), passed: 0, paused: false });
+
 /** Who may talk: the open sessions whose agent the user has messaged in this chat. */
 export const relayAgents = (items: readonly ChatItem[], open: readonly LiveCli[]): LiveCli[] =>
   open.filter((a) => items.some((it) => it.kind === "user" && userTargets(it).includes(a)));
@@ -19,17 +33,14 @@ export const relayAgents = (items: readonly ChatItem[], open: readonly LiveCli[]
 export const relayWaits = (items: readonly ChatItem[]): boolean =>
   items.some((it) => (it.kind === "user" && hasPending(it)) || (it.kind === "reply" && it.agent !== undefined && it.agent !== "bean" && it.streaming === true));
 
-/** What follows the newest reply: `to` (the one quiet the longest) answers `from`, or "done" — everyone
- * else has nothing to add. `passed` = replies passed on since the user last spoke or flipped the switch;
- * at 0 a mark is an old one, so the talk (re)starts. */
-export function relayNext(items: readonly ChatItem[], agents: readonly LiveCli[], passed: number): { from: LiveCli; to: LiveCli } | "done" | undefined {
-  const said = items.flatMap((it) => {
-    const agent = it.kind === "reply" && !it.streaming && it.text.trim() ? agents.find((a) => a === it.agent) : undefined;
-    return agent && it.kind === "reply" ? [{ agent, done: saysDone(it.text) }] : [];
-  });
+/** What follows the newest reply: `to` (the one quiet the longest) answers `from`, or "done" — every
+ * other agent has said it has nothing to add since the last reply that did add something. */
+export function relayNext(t: Talk, agents: readonly LiveCli[]): { from: LiveCli; to: LiveCli } | "done" | undefined {
+  const said = t.said.filter((s) => agents.includes(s.agent));
   const from = said.at(-1)?.agent;
   if (!from || agents.length < 2) return undefined;
-  if (passed > 0 && said.slice(1 - agents.length).every((s) => s.done)) return "done";
+  const quiet = new Set(said.slice(said.findLastIndex((s) => !s.done) + 1).map((s) => s.agent));
+  if (quiet.size >= agents.length - 1) return "done";
   const last = (a: LiveCli): number => said.findLastIndex((s) => s.agent === a);
   return { from, to: agents.filter((a) => a !== from).sort((a, b) => last(a) - last(b))[0]! };
 }

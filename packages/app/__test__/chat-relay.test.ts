@@ -4,28 +4,35 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { LiveCli } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { RELAY_MAX, relayAgents, relayNext } from "../src/renderer/components/chat/relay.js";
+import { newRound, newTalk, RELAY_MAX, relayAgents, relayNext, turnEnded, type Talk } from "../src/renderer/components/chat/relay.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
 const u = (text: string, to?: LiveCli): ChatItem => ({ kind: "user", id: text, text, ...(to ? { to } : {}) });
-const r = (agent: LiveCli, text: string): ChatItem => ({ kind: "reply", id: `${agent}:${text}`, text, agent });
+/** A round where replies were passed on already, unless `passed` says otherwise. */
+const talk = (said: Array<[LiveCli, string]>, from: Talk = { ...newTalk(), passed: 1 }): Talk => said.reduce((t, [a, text]) => turnEnded(t, a, text), from);
 
 describe("relayNext", () => {
   it("only agents the user messaged here take part", () => {
     expect(relayAgents([u("q", "claude"), u("to bean")], ["claude", "codex"])).toEqual(["claude"]);
   });
   it("hands the newest reply to the agent quiet the longest", () => {
-    const items = [r("codex", "a"), r("claude", "b"), r("agy", "c")];
-    expect(relayNext(items, ["claude", "codex", "agy"], 1)).toEqual({ from: "agy", to: "codex" });
-    expect(relayNext([r("claude", "a")], ["claude", "codex"], 0)).toEqual({ from: "claude", to: "codex" });
-    expect(relayNext([], ["claude", "codex"], 0)).toBeUndefined();
+    expect(relayNext(talk([["codex", "a"], ["claude", "b"], ["agy", "c"]]), ["claude", "codex", "agy"])).toEqual({ from: "agy", to: "codex" });
+    expect(relayNext(talk([["claude", "a"]]), ["claude", "codex"])).toEqual({ from: "claude", to: "codex" });
+    expect(relayNext(newTalk(), ["claude", "codex"])).toBeUndefined();
   });
-  it("ends once everyone else has nothing to add; a mark from before the user spoke doesn't count", () => {
-    const two = [r("claude", "a"), r("codex", "agreed\n\n🤝\n")];
-    expect(relayNext(two, ["claude", "codex"], 1)).toBe("done");
-    expect(relayNext(two, ["claude", "codex"], 0)).toEqual({ from: "codex", to: "claude" });
-    expect(relayNext(two, ["claude", "codex", "agy"], 1)).toEqual({ from: "codex", to: "agy" });
-    expect(relayNext([r("claude", "a"), r("codex", "🤝 but one thing")], ["claude", "codex"], 1)).toEqual({ from: "codex", to: "claude" });
+  it("ends once every other agent has nothing to add", () => {
+    const two = talk([["claude", "a"], ["codex", "agreed\n\n🤝\n"]]);
+    expect(relayNext(two, ["claude", "codex"])).toBe("done");
+    expect(relayNext(two, ["claude", "codex", "agy"])).toEqual({ from: "codex", to: "agy" });
+    expect(relayNext(talk([["agy", "🤝"]], two), ["claude", "codex", "agy"])).toBe("done");
+    expect(relayNext(talk([["codex", "🤝"]], two), ["claude", "codex", "agy"])).toEqual({ from: "codex", to: "agy" }); // the same agent twice
+    expect(relayNext(talk([["claude", "a"], ["codex", "🤝 but one thing"]]), ["claude", "codex"])).toEqual({ from: "codex", to: "claude" });
+  });
+  it("a new round forgets earlier marks, and one on an answer to the user doesn't count", () => {
+    const again = newRound(talk([["claude", "a"], ["codex", "🤝"]]));
+    expect(relayNext(again, ["claude", "codex"])).toEqual({ from: "codex", to: "claude" });
+    expect(relayNext(talk([["agy", "🤝"]], { ...again, passed: 1 }), ["claude", "codex", "agy"])).toEqual({ from: "agy", to: "claude" });
+    expect(relayNext(talk([["codex", "🤝"]], newTalk()), ["claude", "codex"])).toEqual({ from: "codex", to: "claude" });
   });
 });
 
@@ -140,5 +147,58 @@ describe("Let them talk (chat window)", () => {
     expect(toggle()).toBeNull();
     await reply("claude", "alone");
     expect(sends()).toHaveLength(3);
+  });
+
+  it("Stop holds although the other agent finishes later, until the user speaks", async () => {
+    await flip(); // claude is answering
+    await send("@codex and?");
+    await act(async () => { ([...chat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes("Claude"))!.querySelector("button") as HTMLElement).click(); });
+    await reply("claude", "half", { interrupted: true });
+    await reply("codex", "mine");
+    expect(sends()).toHaveLength(2);
+    await send("@claude go on");
+    await reply("claude", "ok");
+    expect(sends().at(-1)).toMatchObject({ to: "s-codex" });
+    expect(sends()).toHaveLength(4);
+  });
+
+  it("the newest reply is the one that finished last, wherever its bubble started", async () => {
+    await send("@claude long one");
+    await send("@codex short one");
+    await flip();
+    await reply("codex", "short");
+    await reply("claude", "long");
+    expect(sends()[2]).toMatchObject({ to: "s-codex", delta: ["long"] });
+  });
+
+  it("a passed-on reply's pickup leaves a user message sent right after it unread", async () => {
+    await flip();
+    await send("@claude wait");
+    const unread = (): number => chat().textContent!.split("(not read yet)").length - 1;
+    expect(unread()).toBe(1);
+    await emit("claude", { type: "consumed", count: 1 });
+    expect(unread()).toBe(1);
+    await emit("claude", { type: "consumed", count: 1 });
+    expect(unread()).toBe(0);
+  });
+
+  it("an answer to the send that lands after its turn ended opens no Working bubble", async () => {
+    let ack!: (r: unknown) => void;
+    bean.liveSend!.mockImplementationOnce(() => new Promise((res) => { ack = res; }));
+    await flip();
+    await reply("claude", "fast");
+    await act(async () => { ack({ caughtUp: 2, truncated: false }); });
+    await flush();
+    await reply("codex", "next");
+    expect(sends().map((x) => x.to)).toEqual(["s-claude", "s-codex", "s-claude"]);
+  });
+
+  it("only a message an agent got starts a new round: a bare @agent or a refused send doesn't", async () => {
+    await flip();
+    for (let i = 0; i < RELAY_MAX - 1; i++) await reply(i % 2 ? "codex" : "claude", `point ${i}`);
+    await send("@claude");
+    await reply("codex", "last");
+    expect(sends()).toHaveLength(RELAY_MAX);
+    expect(toggle()!.getAttribute("aria-checked")).toBe("false");
   });
 });
