@@ -97,8 +97,8 @@ proposal/delegate/note/skill/todo/offer cards become `expired`, starting/running
 from the thread's dispatch rows at restore (#921, [project-sprout-dispatches](project-sprout-dispatches.md)). Delegate and live-status **receipts are kept** — Continue
 live resumes through the host's `findDelegateRun(…, "desktop")`, never through restored JSON. Each text is
 capped at 20k chars, the list at 500 items (oldest dropped — except the latest rolling `summary` item, see
-[project-desktop-chat-compaction](project-desktop-chat-compaction.md)), the JSON at 2 MB (renderer copy of
-`DESKTOP_CHAT_MAX_BYTES`). User/reply items carry `at` (ISO, #977; kept only when it parses) and a user
+[project-desktop-chat-compaction](project-desktop-chat-compaction.md)), the JSON at 2 MB
+(`DESKTOP_CHAT_MAX_BYTES`). User/reply items carry `at` (ISO, #977; kept only when it parses) and a user
 item the core's gap `marker` it went out under. **Time dividers** (`timeDividers`): above an item `at`
 3 h+ past the **newest** earlier `at` (a post lands later than its `at`), labelled with its absolute
 local time; no calendar-day rule, untimed (older) items never fire one; each post in a batch counts
@@ -109,6 +109,11 @@ so a new send can't overtake it. ChatPanel wraps each row (+ divider) in a `Frag
 unkeyed wrappers remount every kept row when a trim drops older ones. `restoreItems` remaps every id with `newId()` (a restored `item-3` would
 collide with the new load's counter) and drops `source` from user turns, so restored turns are context
 only for memory extraction. A restored done delegate has no `taskId`, so no event can loop it back.
+
+**Types and limits live in core (#1877):** `@bean/core/chat-transcript` (node-free) owns `ChatItem` and its parts, the
+routing helpers and the limits; host and app types extend its DTOs (`PlanStateEvent` = `PlanRunState` + ids), never the
+reverse. `shared/chat-types.ts` re-exports it and keeps the browser-only helpers. No local file path goes in it (`QueuedMessage.pdf`
+is name + size; the shell's `PinnedPdf` holds the path).
 
 **Guards while this moves to core (#1870, #1876).** `__test__/chat-transcript-golden.test.ts` freezes what the
 save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate

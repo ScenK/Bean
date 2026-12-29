@@ -1,9 +1,8 @@
 import type { LiveCli } from "@bean/core";
-import type { SproutEvent } from "@bean/host";
 import { sproutFailureAsk } from "@bean/core/prompt";
 import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
-import { hasPending, newId, type AgentCursor, type AgentId, type ChatItem, type ChatQuote, type LiveStamp, type PerLive, type ReactionName, type UserItem } from "../../shared/chat-types.js";
+import { hasPending, HOME_THREAD_ID, IMAGE_PLACEHOLDER, MAX_TARGETS, newId, SPROUT_UNKNOWN, THREAD_ITEMS_MAX, THREAD_MAX_BYTES, THREAD_TEXT_MAX, type AgentCursor, type AgentId, type ChatItem, type ChatQuote, type LiveStamp, type PerLive, type ReactionName, type SproutEnd, type UserItem } from "../../shared/chat-types.js";
 import { isReportFile } from "../../shared/report-file.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
@@ -15,17 +14,9 @@ import { validAgentImages, withImageLinks, withoutImageLinks } from "./agent-ima
 // back "expired", running work "interrupted", memory and forget receipts without Undo. See
 // .memory/project-desktop-chat-history.md.
 
-export const THREAD_TEXT_MAX = 20_000;
-// core main-cutover.ts keeps a copy (node-free bundle rule) — keep in step.
-export const SPROUT_UNKNOWN = "Started — see the Dashboard for how it went";
-export const THREAD_ITEMS_MAX = 500;
-// Renderer copy of core's DESKTOP_CHAT_MAX_BYTES (node-free bundle rule) — keep in step.
-export const THREAD_MAX_BYTES = 2 * 1024 * 1024;
-export const IMAGE_PLACEHOLDER = "[image attached]";
+export { HOME_THREAD_ID, IMAGE_PLACEHOLDER, SPROUT_UNKNOWN, THREAD_ITEMS_MAX, THREAD_MAX_BYTES, THREAD_TEXT_MAX };
 const DOC_PLACEHOLDER_RE = /(?:^|\n)\[(?:PDF|File) attached: (.+)\]$/; // documentMarker, on its own last line
 const TITLE_MAX = 60;
-// Renderer copy of core's HOME_THREAD_ID (node-free bundle rule; chat-thread test keeps it in step).
-export const HOME_THREAD_ID = "4b33a5fb-dfbf-241c-ba3c-4b234da5abbf";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const cap = (s: string): string => (s.length > THREAD_TEXT_MAX ? `${s.slice(0, THREAD_TEXT_MAX)}…` : s);
@@ -72,8 +63,6 @@ const validStamp = (l: unknown): LiveStamp | undefined => {
   return typeof o === "object" && o !== null && typeof o.session === "string" && o.session.length > 0 && o.session.length <= ITEM_ID_MAX
     && typeof o.project === "string" && o.project.length <= 4096 ? { session: o.session, project: o.project } : undefined;
 };
-/** Renderer bound on a message's recipients (#1510). */
-export const MAX_TARGETS = 5;
 /** A user row's addressing (#1510), written in its one canonical form: one recipient as `to`/`live` (a
  * Bean-only row carries neither), two or more as `targets`/`lives`. A bad legacy `to`/`live` is dropped
  * as before; malformed or inconsistent `targets`/`lives` (unknown or repeated agents, a stamp for an
@@ -381,8 +370,6 @@ type TodoItem = Extract<ChatItem, { kind: "todo" }>;
 const awaitsEnd = (it: ChatItem): it is (SproutItem | TodoItem) & { jobId: string } =>
   Boolean((it.kind === "sprout" && it.state === "running") || (it.kind === "todo" && (it.state === "running" || it.state === "queued")))
   && (it as { jobId?: string }).jobId !== undefined;
-/** A sprout run's end, as its card and the chat learn it (main's `SproutOutcome` with a status). */
-export type SproutEnd = Pick<SproutEvent, "jobId" | "text" | "open" | "asks"> & { status: string }
 
 /** The card's outcome line for a run's end. `asks` = its work waits on something it asked. */
 export function sproutResultLine(status: string, asks = false): string {

@@ -2,7 +2,7 @@ import {
   advancePlan, approveCheckpoint, canReassignStep, continueExpiredPlan, isPlanContinuable, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, reassignPlanStep, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
   type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
-  type PlanInvalidation, type PlanProgress, type PlanRefusal, type PlanState, type PlanStep, type PlanStepStatus, type Routine,
+  type PlanInvalidation, type PlanProgress, type PlanRefusal, type PlanRunState, type PlanState, type PlanStep, type PlanStepStatus, type Routine,
 } from "@bean/core";
 import { canonicalPath, type LiveEvent, type LiveOwner, type LiveResumeResult, type LiveSendResult, type LiveStartResult } from "./live-tasks.js";
 import type { ClientId } from "./shell-ops.js";
@@ -24,36 +24,14 @@ const COMMAND_TAIL = 4000;
 const IDLE_CHECK_MS = 60_000;
 
 export type { PlanStepStatus };
-/** The `plan` push (mount-tagged). `cause` = who moved it last: the shell notifies only on `done` or a
+/** The `plan` push (mount-tagged). By its `cause` the shell notifies only on `done` or a
  * `system` pause/failure — never for the user's own Pause or Stop. */
-export interface PlanStateEvent {
+export interface PlanStateEvent extends PlanRunState {
   mountId: string;
   planId: string;
-  generation: number;
-  state: PlanState;
-  /** The step running, waiting at its checkpoint, or paused at (0-based); null once ended. */
-  stepIndex: number | null;
-  steps: { id: string; status: PlanStepStatus; rounds: number }[];
-  /** What's working now: an agent's turn, a command, Bean's review of a step, or the note finale. */
-  active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
-  note?: { slug: string; title: string; version: number };
-  /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
-  exhausted?: true;
-  /** Ended by sitting idle at this step (0-based) — only then; `stepIndex` is null like any ended plan's. */
-  expired?: { stepIndex: number };
-  /** This expired plan can be picked up at that step (`continueExpired`, #1643). */
-  continuable?: true;
-  /** Paused because this step's agent failed: another agent may take it (`reassign`, #1849). */
-  reassignable?: true;
-  /** Steps whose agent isn't the one first confirmed (`from`). */
-  reassigned?: { stepId: string; from: LiveCli; cli: LiveCli }[];
-  /** The id of the plan this one goes on from (expired, or a step got another agent): its card moves to `planId`. */
-  replaces?: string;
   /** A command step that just settled (#1456): pushed once, on the next state push after it — the
    * chat shows its output's tail (collapsed on a pass, open on a fail). */
   command?: { stepId: string; exitCode: number; tail: string };
-  reason?: string;
-  cause: "user" | "system";
 }
 
 /** `status` (#1456) moves nothing: it re-pushes the plan's state — a reattached remote shell reconciles. */

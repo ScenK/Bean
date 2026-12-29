@@ -10,7 +10,7 @@ import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
-import { isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
+import { IMAGE_PLACEHOLDER, isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
 
 // Agent mode's pure pieces — the shared history mapper and the live-event reducer —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
@@ -316,7 +316,7 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
       const typed = it.quote ? `${quoteBlock(it.quote)}\n\n${it.text}` : it.text;
       const addressed = addressedTo(it, typed);
       const said = it.marker ? `${it.marker}\n${addressed}` : addressed;
-      const text = it.images?.length ? `${said}\n[image attached]` : said;
+      const text = it.images?.length ? `${said}\n${IMAGE_PLACEHOLDER}` : said;
       return [{ role: "user", content: it.pdf ? `${text}\n${documentMarker(it.pdf.name)}` : text, source: it.source }];
     }
     // A Home post: sprout output, never the user's words — a fenced user-role turn the model reads as

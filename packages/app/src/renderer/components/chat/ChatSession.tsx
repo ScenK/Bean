@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { botHeldText, ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
-import { MAX_IMAGES_PER_MESSAGE, DOC_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, DOC_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type QueuedMessage, type ReactionName } from "../../shared/chat-types.js";
 import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
@@ -84,12 +84,9 @@ type LivePool = Partial<Record<LiveCli, LiveState>>;
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
 /** Bean's leg of a mixed `@bean` fan-out (#1513): the live agents the shared row also went to. */
 type SharedRow = { coRecipients: LiveCli[] };
-/** A message typed while Bean answers (#1435), waiting for its turn. `unsent` = handed back after a
- * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained.
- * `coRecipients` = Bean's leg of a mixed `@bean` fan-out (#1513): `id` is the shared row already in the
- * transcript (marked `beanQueued`), so it draws no bubble of its own and never goes back to the composer.
- * `pdf` = the document it was sent with: its turn attaches that file, whatever is pinned by then. */
-type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true; coRecipients?: LiveCli[]; pdf?: PinnedPdf };
+/** Core's queued message with the pinned file itself: its turn attaches that file, whatever is pinned by then.
+ * With `coRecipients` it draws no bubble of its own and never goes back to the composer. */
+type QueuedTyped = Omit<QueuedMessage, "pdf"> & { pdf?: PinnedPdf };
 /** Its bubble: "Not read yet" while it waits (`beanQueued`), as agent mode shows a message the session hasn't read. */
 export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
   kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { beanQueued: true as const } : {}), ...(m.quote ? { quote: m.quote } : {}),

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
-import { HOME_THREAD_ID } from "./desktop-chats.js";
+import { HOME_THREAD_ID, SPROUT_UNKNOWN } from "./chat-transcript.js";
 import { postTurn } from "./prompt.js";
 import { cardRecord, runEndState, type CardRecordKind, type CardRecordState } from "./card-record.js";
 import { savedReplyText } from "./agent-image-links.js";
@@ -37,8 +37,7 @@ const timeOf = (at: unknown): number | undefined => {
   return Number.isNaN(t) ? undefined : t;
 };
 
-// The renderer's SPROUT_UNKNOWN (chat-thread.ts): a sprout/todo card settled without a known end.
-const SPROUT_UNKNOWN = "Started — see the Dashboard for how it went";
+export { SPROUT_UNKNOWN };
 
 // A Home card item's record kind and catalog name (the renderer's cardItemRecord, read loosely).
 const CARDS: Record<string, { kind: CardRecordKind; name?: (it: Record<string, unknown>) => unknown }> = {

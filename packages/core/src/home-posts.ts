@@ -3,6 +3,7 @@
 // in `bean.db`'s `home_posts`; a shell drains the pending ones into its Home transcript. Written
 // only by the scheduler-lease holder (routine-host.ts).
 import { randomUUID } from "node:crypto";
+import { THREAD_TEXT_MAX } from "./chat-transcript.js";
 import { openDb } from "./db.js";
 import { saveDesktopChat, type DesktopChatInput } from "./desktop-chats.js";
 import { insertTurn } from "./chatops/conversation.js";
@@ -23,9 +24,8 @@ export interface HomePost {
   seed?: { seedId: string; seedVersion: number };
 }
 
-/** The renderer's per-text transcript cap (chat-thread.ts THREAD_TEXT_MAX) — keep in step, so a
- * drained post is never cut again. */
-export const HOME_POST_MAX_CHARS = 20_000;
+/** The transcript's per-text cap, so a drained post is never cut again. */
+export const HOME_POST_MAX_CHARS = THREAD_TEXT_MAX;
 const CUT_TAIL = "\n\n… (cut — full digest in Sprouts)";
 /** Undrained rows kept (newest win), so a core no shell ever drains stays bounded. */
 export const HOME_PENDING_CAP = 50;
