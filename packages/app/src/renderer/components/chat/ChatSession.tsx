@@ -3950,6 +3950,7 @@ export function ChatSession({
       <ChatPanel
         hidden={hidden}
         homePosts={home && homePending}
+        leave={leaveFlow ? { title: leaveFlow.title, stop: leaveFlow.stop, onKeep: () => setLeaveFlow(null), onLeave: () => void stopAndDiscard() } : undefined}
         onHomePosts={pullPosts}
         mountId={mountId}
         inputRef={composerRef}

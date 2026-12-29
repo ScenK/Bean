@@ -37,11 +37,14 @@ const OUTCOME: Partial<Record<CardRecordState, [string, CardTone]>> = {
   unknown: ["Outcome unknown", "idle"],
 };
 
-/** A settled sprout/todo run's status (`sproutOutcome`) and whether its result line adds anything. */
-export function outcomeStatus(outcome: CardRecordState, result?: string): { status: JSX.Element; detail?: string } {
+/** A settled sprout/todo run's status in words (`sproutOutcome`) and whether its result line adds anything. */
+export function outcomeText(outcome: CardRecordState, result?: string): { label: string; tone: CardTone; detail?: string } {
   const [label, tone] = OUTCOME[outcome] ?? [outcome, "idle" as const];
-  if (result?.startsWith(`${label}, `)) return { status: cardStatus(result, tone) }; // "Finished, waiting on your Desk"
-  const detail = result && result.toLowerCase() !== label.toLowerCase() ? result : undefined;
+  if (result?.startsWith(`${label}, `)) return { label: result, tone }; // "Finished, waiting on your Desk"
+  return { label, tone, ...(result && result.toLowerCase() !== label.toLowerCase() ? { detail: result } : {}) };
+}
+export function outcomeStatus(outcome: CardRecordState, result?: string): { status: JSX.Element; detail?: string } {
+  const { label, tone, detail } = outcomeText(outcome, result);
   return { status: cardStatus(label, tone, detail), ...(detail ? { detail } : {}) };
 }
 

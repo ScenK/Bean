@@ -2,12 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 import * as realCore from "@bean/core";
 import * as realHost from "@bean/host";
 import * as core from "../src/mobile/core.js";
+import { ipcRenderer, pushToPage } from "../src/mobile/electron.js";
 import { heldChats } from "../src/mobile/held-chats.js";
 import * as host from "../src/mobile/host.js";
 import { createLink } from "../src/mobile/link.js";
 import { createRemoteCore } from "../src/remote-core.js";
 
 describe("the iOS page's stand-ins for node packages", () => {
+  it("stop delivering a push once its listener is removed", () => {
+    const fn = vi.fn();
+    ipcRenderer.on("c", fn);
+    pushToPage("c", 1);
+    ipcRenderer.removeListener("c", fn);
+    pushToPage("c", 2);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it("copy the real values", () => {
     expect(core.MAX_NOTE_IMAGE_BYTES).toBe(realCore.MAX_NOTE_IMAGE_BYTES);
     for (const cli of [...realCore.LIVE_CLIS, "bean", undefined]) expect(core.isLiveCli(cli)).toBe(realCore.isLiveCli(cli));
@@ -51,26 +61,30 @@ describe("the chats a killed page left held", () => {
 
   it("are released by the next page, and only those", async () => {
     const store = storage();
-    const first = heldChats(store);
+    const first = heldChats(store, "mac");
     first.mounts.set("a", 1);
     first.mounts.set("b", 1);
     first.mounts.delete("a");
-    const next = heldChats(store);
+    const next = heldChats(store, "mac");
     next.mounts.set("c", 1);
     const release = vi.fn(async (_id: string) => {});
     next.releaseStale(release);
     await Promise.resolve();
     next.releaseStale(release);
     expect(release.mock.calls).toEqual([["b"]]);
+    // Another Mac never held them.
+    const other = vi.fn(async (_id: string) => {});
+    heldChats(store, "other mac").releaseStale(other);
+    expect(other).not.toHaveBeenCalled();
   });
 
   it("are tried again when the release got no answer", async () => {
     const store = storage();
-    heldChats(store).mounts.set("a", 1);
-    heldChats(store).releaseStale(() => Promise.reject(new Error("offline")));
+    heldChats(store, "mac").mounts.set("a", 1);
+    heldChats(store, "mac").releaseStale(() => Promise.reject(new Error("offline")));
     await Promise.resolve();
     const release = vi.fn(async (_id: string) => {});
-    heldChats(store).releaseStale(release);
+    heldChats(store, "mac").releaseStale(release);
     expect(release).toHaveBeenCalledWith("a");
   });
 });

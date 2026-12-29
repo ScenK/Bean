@@ -4,7 +4,7 @@ import { createRemoteCore, registerRemoteIpc } from "../remote-core.js";
 import { ipcMain, PAGE, pushToPage } from "./electron.js";
 import { heldChats } from "./held-chats.js";
 import { createLink, type FromNative, type ToNative } from "./link.js";
-import { ask, post } from "./native.js";
+import { answer, ask, post } from "./native.js";
 import type { ToScreen } from "./wire.js";
 
 // The iOS shell's "main process", in the page itself: main.ts's remote branch, minus the Mac.
@@ -27,7 +27,7 @@ const link = createLink(post);
 window.beanReceive = link.receive;
 window.beanAsk = ask;
 
-const { mounts, releaseStale } = heldChats(localStorage);
+const { mounts, releaseStale } = heldChats(localStorage, device.label);
 const push = createPush({
   clientOfMount: (id) => mounts.get(id),
   client: () => ({ isDestroyed: () => false, send: pushToPage }),
@@ -57,6 +57,9 @@ const core = createRemoteCore({
     push.broadcast(IPC.cliAvailabilityChanged, undefined);
   },
 });
+
+answer("takeOver", () => core.takeOver());
+answer("takeBack", () => core.takeBack());
 
 const remote = registerRemoteIpc(ipcMain, {
   core, mounts, shellVersion: device.version,
