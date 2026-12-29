@@ -10,6 +10,7 @@ import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
+import * as core from "@bean/core/chat-transcript";
 import { activePlan } from "./chat-cards.js";
 import { IMAGE_PLACEHOLDER, isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
 
@@ -357,14 +358,8 @@ export function modelHistory(items: ChatItem[]): { summary?: string; turns: Clos
   return { ...(s?.kind === "summary" ? { summary: s.text } : {}), turns, owners };
 }
 
-/** A reply's new summary (covering the request's first `covers` turns) as a hidden item right after
- * the last item it covers; unchanged when there is none or that item is gone. */
-export function placeSummary(items: ChatItem[], owners: readonly string[], summary: { text: string; covers: number } | undefined): ChatItem[] {
-  const owner = summary && Number.isInteger(summary.covers) && summary.covers > 0 ? owners[summary.covers - 1] : undefined;
-  const at = owner === undefined ? -1 : items.findIndex((it) => it.id === owner);
-  if (at < 0 || !summary?.text) return items;
-  return [...items.slice(0, at + 1), { kind: "summary", id: newId(), text: summary.text }, ...items.slice(at + 1)];
-}
+export const placeSummary = (items: ChatItem[], owners: readonly string[], summary: { text: string; covers: number } | undefined): ChatItem[] =>
+  core.placeSummary(items, owners, summary, newId);
 
 export { postTurn };
 

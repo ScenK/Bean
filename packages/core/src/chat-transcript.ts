@@ -632,6 +632,15 @@ export function restoredPdf(items: readonly ChatItem[]): string | undefined {
 export const withBootstrapSummary = (items: ChatItem[], brief: string, nextId: NextId): ChatItem[] =>
   !brief.trim() || items.some((it) => it.kind === "summary") ? items : [{ kind: "summary", id: nextId(), text: brief }, ...items];
 
+/** A reply's new summary (covering the request's first `covers` turns) as a hidden item right after
+ * the last item it covers; unchanged when there is none or that item is gone. */
+export function placeSummary(items: ChatItem[], owners: readonly string[], summary: { text: string; covers: number } | undefined, nextId: NextId): ChatItem[] {
+  const owner = summary && Number.isInteger(summary.covers) && summary.covers > 0 ? owners[summary.covers - 1] : undefined;
+  const at = owner === undefined ? -1 : items.findIndex((it) => it.id === owner);
+  if (at < 0 || !summary?.text) return items;
+  return [...items.slice(0, at + 1), { kind: "summary", id: nextId(), text: summary.text }, ...items.slice(at + 1)];
+}
+
 /** The Discord thread this chat continues in, if it was continued (the chat is then read-only). */
 export const continuedTo = (items: readonly ChatItem[]): Extract<ChatItem, { kind: "continued" }> | undefined =>
   items.find((it): it is Extract<ChatItem, { kind: "continued" }> => it.kind === "continued");

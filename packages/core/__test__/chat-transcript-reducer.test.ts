@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AWAY_PREFIX, pdfAskAgain, reduceTranscript, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE,
-  type ChatItem, type StatusRow, type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  normalizeForSave, type CardOutcome, type ChatItem, type QueuedMessage, type StatusRow, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "../src/chat-transcript.js";
 import { ITEMS } from "./fixtures/chat-transcript-items.js";
 
@@ -16,7 +16,7 @@ const run = (state: TranscriptState, action: TranscriptAction): { state: Transcr
   freeze(state);
   const r = reduceTranscript(state, freeze(action));
   expect(reduceTranscript(state, action)).toEqual(r);
-  expect(r.state.queue).toBe(state.queue);
+  if (action.type !== "bean") expect(r.state.queue).toBe(state.queue);
   return { state: r.state, items: r.state.items, effects: r.effects ?? [] };
 };
 const unchanged = (state: TranscriptState, action: TranscriptAction): void => {
@@ -193,5 +193,184 @@ describe("continued in Discord", () => {
     const held: ChatItem = { kind: "status", ...session, id: "s0" };
     expect(run(stateOf(held, pointer), action).items).toEqual([held]);
     expect(run(stateOf(hi, pointer), { type: "continued", step: "reconnected" }).items).toEqual([hi]);
+  });
+});
+
+describe("Bean turns", () => {
+  const working: ChatItem = { kind: "working", id: "w", text: "Spinning up" };
+  const reply: Extract<ChatItem, { kind: "reply" }> = { kind: "reply", id: "r1", text: "hello", target: "desktop:u1:reply" };
+  const answer = (over: object = {}): TranscriptAction => ({ type: "bean", step: "reply", id: "s", working: "w", turn: "u1", owners: ["u1"], reply, ...over }) as TranscriptAction;
+
+  it("queued messages stay out of the items and of what is saved, from Enter until they leave", () => {
+    const empty: TranscriptState = { items: [hi], queue: [] };
+    const message = (id: string, over: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, text: `ask ${id}`, ...over });
+    const add = (id: string, over?: Partial<QueuedMessage>): TranscriptAction => ({ type: "bean", step: "enqueueTyped", message: message(id, over) });
+    const one = run(empty, add("a", { pdf: { name: "a.pdf", size: 1 } }));
+    unchanged(one.state, add("a"));
+    const two = run(one.state, add("b"));
+    expect(two.state.queue.map((m) => m.id)).toEqual(["a", "b"]);
+    expect(two.items).toBe(empty.items);
+    expect(JSON.stringify(normalizeForSave(two.items as ChatItem[]))).not.toContain("ask a");
+
+    const back = run(two.state, { type: "bean", step: "dequeue", ids: ["b"], unsent: ["a"] });
+    expect(back.state.queue).toEqual([message("a", { pdf: { name: "a.pdf", size: 1 }, unsent: true })]);
+    expect(back.items).toBe(empty.items);
+    unchanged(back.state, { type: "bean", step: "dequeue", ids: ["b"], unsent: ["a"] });
+    const cleared = run(two.state, { type: "bean", step: "clearQueue" });
+    expect(cleared.state).toEqual(empty);
+    unchanged(cleared.state, { type: "bean", step: "clearQueue" });
+  });
+
+  it("unpin takes the document off the waiting message and the row it shares, once", () => {
+    const pdf = { name: "a.pdf", size: 1 };
+    const state: TranscriptState = { items: [{ kind: "user", id: "a", text: "read", pdf }, { kind: "user", id: "z", text: "old", pdf }], queue: [{ id: "a", text: "read", pdf }] };
+    const r = run(state, { type: "bean", step: "unpin", ids: ["a"] });
+    expect(r.state).toEqual({ items: [{ kind: "user", id: "a", text: "read" }, state.items[1]], queue: [{ id: "a", text: "read" }] });
+    unchanged(r.state, { type: "bean", step: "unpin", ids: ["a"] });
+  });
+
+  it("working adds the message and its bubble once; a shared row stops waiting instead", () => {
+    const start: TranscriptAction = { type: "bean", step: "working", id: "w", text: "Spinning up", user: { kind: "user", id: "u2", text: "go" } };
+    const r = run(stateOf(hi), start);
+    expect(r.items).toEqual([hi, { kind: "user", id: "u2", text: "go" }, working]);
+    unchanged(r.state, start);
+    const row: ChatItem = { kind: "user", id: "u2", text: "go", targets: ["claude", "bean"], beanQueued: true };
+    expect(run(stateOf(row), { type: "bean", step: "working", id: "w", text: "Spinning up", user: { id: "u2", pdf: { name: "a.pdf", size: 1 } } }).items)
+      .toEqual([{ kind: "user", id: "u2", text: "go", targets: ["claude", "bean"], pdf: { name: "a.pdf", size: 1 } }, working]);
+  });
+
+  it("progress renames the working bubble", () => {
+    const action: TranscriptAction = { type: "bean", step: "progress", text: "🎨 Painting" };
+    const r = run(stateOf(hi, working), action);
+    expect(r.items).toEqual([hi, { ...working, text: "🎨 Painting" }]);
+    unchanged(r.state, action);
+    unchanged(stateOf(hi), action);
+  });
+
+  it("reply takes the bubble's place, with the gap marker and the summary after what it covers", () => {
+    const action = answer({ marker: "[gap]", summary: { text: "S", covers: 1 } });
+    const r = run(stateOf(hi, working, status("n")), action);
+    expect(r.items).toEqual([{ ...hi, marker: "[gap]" }, { kind: "summary", id: "s", text: "S" }, status("n"), reply]);
+    unchanged(r.state, action);
+    const wordless = run(stateOf(hi, working), answer({ reply: undefined }));
+    expect(wordless.items).toEqual([hi]);
+    unchanged(wordless.state, answer({ reply: undefined }));
+    expect(run(stateOf(hi), answer()).items).toEqual([hi, reply]); // never lost, even with no bubble to replace
+  });
+
+  it("summary settles the gathering row and opens the chat with the brief, never over a newer summary", () => {
+    const action: TranscriptAction = { type: "bean", step: "summary", id: "s", row: { id: "g", text: "Brought context", tone: "done", details: ["B"] }, brief: "B" };
+    const settled = status("g", "Brought context", { tone: "done", details: ["B"] });
+    const r = run(stateOf(status("g", "Gathering…"), hi), action);
+    expect(r.items).toEqual([{ kind: "summary", id: "s", text: "B" }, settled, hi]);
+    unchanged(r.state, action);
+    const rolled: ChatItem = { kind: "summary", id: "x", text: "rolled" };
+    expect(run(stateOf(status("g", "Gathering…"), rolled), action).items).toEqual([settled, rolled]);
+  });
+
+  it("stop and failRetry leave one row each; Try again takes the row, and its turn unless agents have it", () => {
+    const typed: ChatItem = { kind: "user", id: "u1", text: "hi", source: "typed" };
+    const stop: TranscriptAction = { type: "bean", step: "stop", id: "e", turn: "u1", edit: true, actionsRan: false };
+    const stopped = run(stateOf(typed), stop);
+    expect(stopped.items).toEqual([typed, status("e", "Stopped by you.", { retry: { turn: "u1", edit: true } })]);
+    unchanged(stopped.state, stop);
+
+    const fail: TranscriptAction = { type: "bean", step: "failRetry", id: "e", working: "w", turn: "u1", failure: { reply: "down" }, doc: "a.pdf" };
+    const failed = run(stateOf(typed, working), fail);
+    expect(failed.items).toEqual([typed, status("e", "down", { tone: "error", retry: { turn: "u1", doc: "a.pdf" } })]);
+    unchanged(failed.state, fail);
+
+    const again: TranscriptAction = { type: "bean", step: "retry", id: "e", keepTurn: false };
+    const gone = run(failed.state, again);
+    expect(gone.items).toEqual([]);
+    unchanged(gone.state, again);
+    expect(run(failed.state, { ...again, keepTurn: true }).items).toEqual([typed]);
+    unchanged(freeze({ items: [...failed.items, { kind: "user", id: "u9", text: "later" }], queue: [] }), again); // an older failure is never replayed
+  });
+
+  it("strand ends a shared row's wait for Bean, once", () => {
+    const shared: ChatItem = { kind: "user", id: "u1", text: "hi", targets: ["claude", "bean"], beanQueued: true };
+    const action: TranscriptAction = { type: "bean", step: "strand", turn: "u1", row: row("e", "no answer", { tone: "error", retry: { turn: "u1" } }) };
+    const r = run(stateOf(shared), action);
+    expect(r.items).toEqual([{ kind: "user", id: "u1", text: "hi", targets: ["claude", "bean"] }, status("e", "no answer", { tone: "error", retry: { turn: "u1" } })]);
+    unchanged(r.state, action);
+  });
+
+  it("reaction keeps and takes back a pick", () => {
+    const pick = (on: boolean, id = "r1"): TranscriptAction => ({ type: "bean", step: "reaction", id, name: "heart", on });
+    const on = run(stateOf(hi, reply), pick(true));
+    expect(on.items).toEqual([hi, { ...reply, reactions: ["heart"] }]);
+    unchanged(on.state, pick(true));
+    expect(run(on.state, pick(false)).items).toEqual([hi, reply]);
+    unchanged(on.state, pick(true, "u1"));
+  });
+});
+
+describe("confirm cards", () => {
+  // Every card a `card` action moves: what a tap makes of it, how it settles, what Dismiss leaves.
+  const of = (kind: ChatItem["kind"]): ChatItem => ({ ...ITEMS.find((it) => it.kind === kind && "state" in it && it.state === "pending")!, id: "k" }) as ChatItem;
+  const cases: Array<[ChatItem["kind"], string, CardOutcome | undefined, string]> = [
+    ["proposal", "confirmed", undefined, "cancelled"],
+    ["offer", "started", undefined, "dismissed"],
+    ["note", "saving", { kind: "note", state: "saved" }, "dismissed"],
+    ["skill", "saving", { kind: "skill", state: "unknown" }, "dismissed"],
+    ["send", "sending", { kind: "send", state: "sent" }, "dismissed"],
+    ["routine", "sending", { kind: "routine", state: "saved" }, "dismissed"],
+    ["coordination", "sending", { kind: "coordination", state: "failed", notice: "gone" }, "dismissed"],
+    ["todo", "sending", { kind: "todo", state: "queued", jobId: "j", result: "Queued" }, "dismissed"],
+  ];
+
+  it.each(cases)("%s: one claim, then it settles or is offered again; Dismiss only while it waits", (kind, claimedState, outcome, dismissed) => {
+    const card = of(kind);
+    const step = (s: "claim" | "retry" | "dismiss"): TranscriptAction => ({ type: "card", step: s, id: "k" });
+    const held = run(stateOf(hi, card), step("claim"));
+    expect(held.items).toEqual([hi, { ...card, state: claimedState }]);
+    unchanged(held.state, step("claim"));
+    unchanged(held.state, step("dismiss"));
+
+    const gone = run(stateOf(card), step("dismiss"));
+    expect(gone.items).toEqual([{ ...card, state: dismissed }]);
+    unchanged(gone.state, step("dismiss"));
+    unchanged(gone.state, step("claim"));
+    unchanged(stateOf(card), step("retry"));
+
+    if (!outcome) { unchanged(held.state, step("retry")); return; }
+    expect(run(held.state, step("retry")).items).toEqual([hi, card]);
+    const settle: TranscriptAction = { type: "card", step: "settle", id: "k", outcome };
+    unchanged(stateOf(card), settle);
+    const settled = run(held.state, settle);
+    expect(settled.items).toEqual([hi, { ...card, ...outcome }]);
+    unchanged(settled.state, settle);
+    unchanged(settled.state, step("retry"));
+  });
+
+  it("propose adds a turn's cards once: a note offers the latest images, a new plan expires the waiting one", () => {
+    const pictured: ChatItem = { kind: "user", id: "u0", text: "look", images: ["data:image/png;base64,AA"] };
+    const plan = { ...of("plan"), id: "p0" } as ChatItem;
+    const cards = [{ ...of("note"), id: "n", images: undefined }, { ...of("plan"), id: "p1" }] as ChatItem[];
+    const action: TranscriptAction = { type: "card", step: "propose", cards };
+    const r = run(stateOf(pictured, plan, hi), action);
+    expect(r.items).toEqual([pictured, { ...plan, state: "expired" }, hi, { ...cards[0], images: ["data:image/png;base64,AA"] }, cards[1]]);
+    unchanged(r.state, action);
+    unchanged(r.state, { type: "card", step: "propose", cards: [] });
+  });
+
+  it("a queued todo can be claimed again, and goes back in line when that is refused", () => {
+    const queued = { ...of("todo"), state: "queued", jobId: "j", result: "Queued" } as ChatItem;
+    const held = run(stateOf(queued), { type: "card", step: "claim", id: "k" });
+    expect(held.items).toEqual([{ ...queued, state: "running" }]);
+    expect(run(held.state, { type: "card", step: "retry", id: "k" }).items).toEqual([queued]);
+    const settle: TranscriptAction = { type: "card", step: "settle", id: "k", outcome: { kind: "todo", state: "running", jobId: "j", result: "Running" } };
+    const running = run(held.state, settle);
+    expect(running.items).toEqual([{ ...queued, state: "running", result: "Running" }]);
+    unchanged(running.state, settle);
+    unchanged(stateOf({ ...queued, state: "done" } as ChatItem), { type: "card", step: "retry", id: "k" }); // its end came first
+  });
+
+  it("a coordination card that changed meanwhile is offered again as its new version", () => {
+    const card = of("coordination") as Extract<ChatItem, { kind: "coordination" }>;
+    const changed = { card: { ...card.card, id: "c2" }, notice: "This changed" };
+    const held = run(stateOf(card), { type: "card", step: "claim", id: "k" });
+    expect(run(held.state, { type: "card", step: "retry", id: "k", changed }).items).toEqual([{ ...card, ...changed }]);
   });
 });

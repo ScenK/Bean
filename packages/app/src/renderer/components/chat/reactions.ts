@@ -1,6 +1,6 @@
 import type { ChatItem, ReactionName } from "../../shared/chat-types.js";
 
-export { validReactions } from "@bean/core/chat-transcript";
+export { validReactions, withReaction } from "@bean/core/chat-transcript";
 
 // Desktop reactions (#1287): which emoji a Bean reply or Home post offers, what `chatReact` gets,
 // and how the item keeps the owner's picks. Pure and node-free (tests without a DOM).
@@ -17,8 +17,6 @@ export const FEEDBACK: readonly ReactionName[] = ["thumbs_up", "heart", "thumbs_
 /** The host refuses a longer excerpt (core HOME_POST_MAX_CHARS, = chat-transcript's THREAD_TEXT_MAX). */
 const TEXT_MAX = 20_000;
 export const isFeedback = (r: ReactionName): boolean => FEEDBACK.includes(r);
-
-type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" } | { kind: "dm" }>;
 
 /** What a reaction on `it` reaches the core as: a Home post by its post key, Bean's reply by its
  * main-log turn key (`target`, set as the reply lands), Bean's DM reply by its log seq (#1309; the core
@@ -43,14 +41,6 @@ export function offeredReactions(it: ChatItem, incognito: boolean): ReactionName
     ...(it.kind === "post" && it.postKind === "pulse" && it.seed ? (["check"] as const) : []),
     ...(reminder ? (["alarm"] as const) : []),
   ];
-}
-
-/** `it` with `r` picked (`on`) or taken back. */
-export function withReaction<T extends Reactable>(it: T, r: ReactionName, on: boolean): T {
-  const rest = (it.reactions ?? []).filter((x) => x !== r);
-  const next = on ? [...rest, r] : rest;
-  const { reactions: _r, ...base } = it;
-  return (next.length ? { ...base, reactions: next } : base) as T;
 }
 
 /** Whether the core's answer means an action took (or already had, `replay`): its pill stays. */

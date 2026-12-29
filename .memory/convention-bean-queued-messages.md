@@ -1,7 +1,8 @@
-# Messages typed while Bean answers queue renderer-only (#1435)
+# Messages typed while Bean answers queue outside the transcript's items (#1435)
 
 In Bean mode, Enter/Send while Bean's turn runs posts the message as a "Not read yet" bubble (the
-agent-mode `pending` look) and queues it in `ChatSession`'s `typedQueueRef`. It replaced #493's
+agent-mode `pending` look) and queues it in `TranscriptState.queue` (`bean` actions, #1880; `ChatSession` reads it as
+`typedQueueRef`). The document it was sent with stays in the window (`queuedPdfsRef`, by message id). It replaced #493's
 keep-the-draft rule; agent mode is unchanged.
 
 - **Never in `items`.** Queued messages render as rows appended to ChatPanel's `items` prop only

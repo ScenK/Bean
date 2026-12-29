@@ -217,10 +217,13 @@ export function runAgainCardId(items: readonly ChatItem[], busy: boolean): strin
   return card && !card.completionUnconfirmed && ["failed", "cancelled", "interrupted", "expired"].includes(card.state) ? card.id : undefined;
 }
 
+/** How a Bean turn failed: the core answered with an error, or the call never came back. */
+export type FailedTurn = { reply: string; actionsRan?: true } | { unreachable: string };
+
 /** A failed Bean turn's error row (#1422), never a reply bubble: Try again only when the turn surely
  * did nothing — the core answered and no action tool ran. A call that never came back (`unreachable`)
  * or one that already ran an action offers Edit & resend, so a retry never repeats a side effect. */
-export function failedTurnRow(id: string, turn: string, f: { reply: string; actionsRan?: true } | { unreachable: string }, doc?: string): ChatItem {
+export function failedTurnRow(id: string, turn: string, f: FailedTurn, doc?: string): ChatItem {
   const edit = "unreachable" in f || f.actionsRan === true;
   const text = "unreachable" in f ? f.unreachable : f.actionsRan ? `${f.reply} An action already ran, so check before you resend.` : f.reply;
   return { kind: "status", id, tone: "error", text, retry: { turn, ...(edit ? { edit: true as const } : {}), ...(doc ? { doc } : {}) } };

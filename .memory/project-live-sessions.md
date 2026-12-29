@@ -471,7 +471,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `scratchPath`). The chatops channel tool and its tests are untouched. The renderer shows an
   `offer` item (`LiveOfferCard`); Start = `startOffer` → the same `startSession` handoff as
   `@claude <ask>` with the model's instruction as the ask, engine = `offerAgent(clis)` (claude
-  first), claimed once via `offersClaimedRef`; an unknown project path (core's scratch) maps to
+  first), claimed once via `claimCard`; an unknown project path (core's scratch) maps to
   `""`. Wording edits: re-run `converse-live-offer.live.test.ts`.
 - Continue live (#479): a desktop `DelegateReceipt` carries `sessionId` + `agent` only when the CLI
   is live-capable with its id shape (`isLiveSessionId`). The card's button (`canContinueLive`:
