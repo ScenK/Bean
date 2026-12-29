@@ -7,6 +7,8 @@ struct WebShell: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        // Each Mac's page remembers its own things (the chats it holds there).
+        if let mac = shell.mac { config.websiteDataStore = WKWebsiteDataStore(forIdentifier: mac.id) }
         config.setURLSchemeHandler(BundleFiles(), forURLScheme: BundleFiles.scheme)
         config.userContentController.add(Weak(shell), name: "bean")
         config.userContentController.addUserScript(.init(source: shell.bootScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))

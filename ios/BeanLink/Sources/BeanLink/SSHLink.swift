@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import Network
 import NIOCore
 import NIOSSH
 import NIOTransportServices
@@ -135,6 +136,12 @@ public final class SSHLink: @unchecked Sendable {
 
     private func describe(_ error: Error) -> String {
         if let e = error as? ChannelError, case .connectTimeout = e { return "\(target.host) didn't answer." }
+        switch error as? NWError {
+        case .posix(.ECONNREFUSED): return "\(target.host) refused the connection on port \(target.port). Is Remote Login on?"
+        case .posix(.EHOSTUNREACH), .posix(.ENETUNREACH), .posix(.ENETDOWN): return "There is no way to \(target.host) from this network."
+        case .dns: return "Nothing here is called \(target.host)."
+        default: break
+        }
         if error is FrameCodec.Oversized { return "The core sent a frame over the size cap." }
         return error.localizedDescription
     }

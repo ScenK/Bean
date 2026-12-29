@@ -8,20 +8,24 @@ import WebKit
 /// attach protocol and decides when to retry; this side only opens, carries and closes connections.
 @MainActor @Observable
 final class Shell: NSObject, WKScriptMessageHandler {
-    private(set) var target: Target
+    private(set) var macs: [Mac]
+    private(set) var macId: Mac.ID?
     private(set) var state = "connecting"
     private(set) var message: String?
     /// How many times this run attached, and how long the last one took from launch or return: the spike's gate.
     private(set) var attaches = 0
     private(set) var attachSeconds = 0.0
     private(set) var publicKey = ""
-    var editing = false
     /// What the page last said (wire.ts `ToScreen`): the shown chat, its rows in order, the chat list.
     private(set) var chat: ChatView?
     private(set) var rows: [Row] = []
     private(set) var chats: ChatList?
     var notice: String?
+    /// For the composer, which takes it and clears this.
+    var refill: Refill?
     var unknownHost: String?
+    /// Which page serves which Mac: another Mac or address is a new page, not a reused one.
+    private(set) var pageId = UUID()
 
     @ObservationIgnored private var key: NIOSSHPrivateKey?
     @ObservationIgnored private var keyError: String?
@@ -33,9 +37,7 @@ final class Shell: NSObject, WKScriptMessageHandler {
     @ObservationIgnored private let defaults = UserDefaults.standard
 
     override init() {
-        let d = UserDefaults.standard
-        target = Target(host: d.string(forKey: "host") ?? "", port: d.integer(forKey: "port"), user: d.string(forKey: "user") ?? "",
-                        hostKey: d.string(forKey: "hostKey"))
+        (macs, macId) = Mac.load()
         super.init()
         do {
             let k = try DeviceKey.load()
@@ -47,13 +49,33 @@ final class Shell: NSObject, WKScriptMessageHandler {
         }
         #if DEBUG
         print("bean device key: \(publicKey)")
+        if defaults.bool(forKey: "demo") { startDemo() }
         #endif
     }
 
+    #if DEBUG
+    var hasPage: Bool { demo == nil }
+    @ObservationIgnored private(set) var demo: Demo?
+    /// Canned chats instead of a page and a Mac (`-demo YES`), for UI tests and screenshots.
+    private func startDemo() {
+        macs = Demo.macs
+        macId = macs[0].id
+        state = "attached"
+        demo = Demo(self)
+        demo?.start()
+    }
+    func pretend(_ state: String) { self.state = state }
+    #else
+    let hasPage = true
+    #endif
+
+    var mac: Mac? { macs.first { $0.id == macId } }
+
     var stateText: String {
         switch state {
+        case "attached": "Connected"
         case "connecting": "Connecting…"
-        case "reconnecting": message ?? "Reconnecting…"
+        case "reconnecting": "Reconnecting…"
         case "busy": "Another device is using it"
         case "revoked": "Another device took over"
         case "mismatch": "Different version"
@@ -72,31 +94,51 @@ final class Shell: NSObject, WKScriptMessageHandler {
     /// `window.beanDevice`, set before the page's scripts run.
     var bootScript: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-        let device = ["label": target.host, "shellId": shellId, "version": version]
+        let device = ["label": mac?.name ?? "", "shellId": shellId, "version": version]
         let json = String(data: try! JSONEncoder().encode(device), encoding: .utf8)!
         return "window.beanDevice = \(json);"
     }
 
-    func connect(host: String, port: Int, user: String) {
-        let sameMac = host == target.host && port == target.port
-        save(Target(host: host, port: port, user: user, hostKey: sameMac ? target.hostKey : nil))
-        editing = false
+    /// Adds a Mac or changes a saved one, and connects to it.
+    func save(_ mac: Mac) {
+        var mac = mac
+        if let i = macs.firstIndex(where: { $0.id == mac.id }) {
+            if macs[i].host != mac.host || macs[i].port != mac.port { mac.hostKey = nil }
+            macs[i] = mac
+        } else { macs.append(mac) }
+        open(mac.id)
+    }
+
+    func remove(_ mac: Mac) {
+        macs.removeAll { $0.id == mac.id }
+        if macId == mac.id { open(macs.first?.id) } else { Mac.save(macs, selected: macId) }
+        // Not before its page is gone: a store in use can't be removed.
+        Task { try? await Task.sleep(for: .seconds(1)); try? await WKWebsiteDataStore.remove(forIdentifier: mac.id) }
+    }
+
+    /// Closes the connection and starts over with a fresh page for this Mac.
+    func open(_ id: Mac.ID?) {
+        drop()
+        (macId, page, linkId) = (id, nil, 0)
+        (chat, rows, chats) = (nil, [], nil)
+        (state, message, unknownHost, waitingSince) = ("connecting", nil, nil, .now)
+        pageId = UUID()
+        Mac.save(macs, selected: id)
+        #if DEBUG
+        if let demo { state = "attached"; demo.start() }
+        #endif
     }
 
     func trust(_ hostKey: String) {
-        var t = target
-        t.hostKey = hostKey
-        save(t)
+        guard let i = macs.firstIndex(where: { $0.id == macId }) else { return }
+        macs[i].hostKey = hostKey
+        Mac.save(macs, selected: macId)
         unknownHost = nil
-        page?.evaluateJavaScript("beanForeground()")
+        retry()
     }
 
-    private func save(_ t: Target) {
-        drop()
-        target = t
-        defaults.set(t.host, forKey: "host"); defaults.set(t.port, forKey: "port"); defaults.set(t.user, forKey: "user")
-        defaults.set(t.hostKey, forKey: "hostKey")
-    }
+    /// Doesn't sit out the page's wait before its next try.
+    func retry() { page?.evaluateJavaScript("beanForeground()") }
 
     func background() { backgroundedAt = .now }
 
@@ -105,13 +147,14 @@ final class Shell: NSObject, WKScriptMessageHandler {
         guard let since = backgroundedAt else { return }
         backgroundedAt = nil
         if Date.now.timeIntervalSince(since) > 5 { waitingSince = .now; drop(); tell(["type": "closed", "id": linkId]) }
-        page?.evaluateJavaScript("beanForeground()")
+        retry()
     }
 
     private func drop() { link?.close(); link = nil }
 
     func userContentController(_: WKUserContentController, didReceive m: WKScriptMessage) {
-        guard let body = m.body as? [String: Any], let type = body["type"] as? String else { return }
+        // A replaced page may still have something to say.
+        guard m.webView === page, let body = m.body as? [String: Any], let type = body["type"] as? String else { return }
         if show(type, body) { return }
         if type == "status" {
             state = body["state"] as? String ?? state
@@ -133,7 +176,7 @@ final class Shell: NSObject, WKScriptMessageHandler {
     }
 
     /// The page's screen messages; false for the link's own.
-    private func show(_ type: String, _ body: [String: Any]) -> Bool {
+    func show(_ type: String, _ body: [String: Any]) -> Bool {
         switch type {
         case "chat":
             guard let view: ChatView = read(body["view"]), let changed: [Row] = read(body["rows"]), let order = body["order"] as? [String] else { return true }
@@ -141,6 +184,7 @@ final class Shell: NSObject, WKScriptMessageHandler {
             chat = view
             rows = order.compactMap { known[$0] }
         case "chats": chats = read(body["list"])
+        case "refill": refill = read(body)
         case "notice": notice = body["text"] as? String
         default: return false
         }
@@ -157,6 +201,12 @@ final class Shell: NSObject, WKScriptMessageHandler {
 
     /// Asks the page to do something (wire.ts `Asks`) and reads what it answers.
     func ask<T: Decodable>(_ name: String, _ args: [String: Any] = [:]) async throws -> T {
+        #if DEBUG
+        if let demo {
+            guard let value: T = read(try await demo.answer(name, args) ?? NSNull()) else { throw NotReady() }
+            return value
+        }
+        #endif
         guard let page else { throw NotReady() }
         do {
             let answer = try await page.callAsyncJavaScript("return await beanAsk(n, a)", arguments: ["n": name, "a": args], contentWorld: .page)
@@ -170,9 +220,11 @@ final class Shell: NSObject, WKScriptMessageHandler {
     /// The same when there is nothing to read; a failure becomes the notice.
     func tellPage(_ name: String, _ args: [String: Any] = [:]) {
         Task {
-            do { let _: Nothing = try await ask(name, args) } catch { notice = error.localizedDescription }
+            do { try await run(name, args) } catch { notice = error.localizedDescription }
         }
     }
+
+    func run(_ name: String, _ args: [String: Any] = [:]) async throws { let _: Nothing = try await ask(name, args) }
 
     private struct Nothing: Decodable { init(from _: Decoder) {} }
     struct NotReady: LocalizedError { var errorDescription: String? { "Bean isn't ready yet." } }
@@ -181,8 +233,9 @@ final class Shell: NSObject, WKScriptMessageHandler {
     private func open(_ id: Int) {
         drop()
         linkId = id
+        guard let mac else { return }
         guard let key else { return tell(["type": "closed", "id": id, "why": keyError ?? "No device key."]) }
-        let l = SSHLink(target: target, key: key) { event in
+        let l = SSHLink(target: mac.target, key: key) { event in
             // The main queue keeps frames in order; a Task per frame would not.
             DispatchQueue.main.async { MainActor.assumeIsolated { self.on(event, id) } }
         }

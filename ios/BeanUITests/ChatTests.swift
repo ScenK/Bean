@@ -9,23 +9,23 @@ final class ChatTests: XCTestCase {
         app.launchArguments = ["-host", "127.0.0.1", "-port", "2222", "-user", user, "-hostKey", hostKey]
         app.launch()
 
-        let composer = app.webViews.textViews.firstMatch
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 20), "the chat never loaded")
         attached(app, 1)
         shot("1-home")
         composer.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         composer.typeText("hello from iOS 你好")
         // The composer must sit right above the keyboard, not under it.
-        XCTAssertLessThanOrEqual(composer.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+        XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY + 1)
         shot("2-typing")
-        app.webViews.buttons["Send"].firstMatch.tap()
-        let end = app.webViews.staticTexts["End of echo."].firstMatch
-        XCTAssertTrue(end.waitForExistence(timeout: 20), "no reply")
+        app.buttons["send"].tap()
+        XCTAssertTrue(end(app).waitForExistence(timeout: 20), "no reply")
         sleep(1) // the scroll that follows the last words
-        XCTAssertLessThanOrEqual(end.frame.maxY, app.webViews.textViews.firstMatch.frame.minY, "the reply's end is under the composer")
+        XCTAssertLessThanOrEqual(end(app).frame.maxY, composer.frame.minY, "the reply's end is under the composer")
         shot("3-reply")
-        app.webViews.firstMatch.swipeDown()
+        app.scrollViews["transcript"].swipeDown()
         shot("4-scrolled")
 
         // Away long enough for the app to drop its connection, then back.
@@ -33,16 +33,20 @@ final class ChatTests: XCTestCase {
         sleep(7)
         app.activate()
         attached(app, 2)
-        XCTAssertTrue(app.webViews.staticTexts["End of echo."].firstMatch.exists)
+        XCTAssertTrue(end(app).exists)
         shot("5-back")
 
         // Killed, as iOS does to background apps: Home opens again, with what was said.
         app.terminate()
         app.launch()
         attached(app, 1)
-        XCTAssertTrue(app.webViews.staticTexts["End of echo."].firstMatch.waitForExistence(timeout: 10), "Home came back empty")
+        XCTAssertTrue(end(app).waitForExistence(timeout: 10), "Home came back empty")
         shot("6-relaunched")
-        XCTAssertFalse(app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'open that chat'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'open that chat'")).firstMatch.exists)
+    }
+
+    @MainActor private func end(_ app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'End of echo.'")).firstMatch
     }
 
     /// Waits for this run's nth attach; the screenshots show how long it took.

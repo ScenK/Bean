@@ -15,7 +15,7 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if shell.target.host.isEmpty || shell.editing { SetupView(shell: shell) } else { Tabs(shell: shell) }
+            if shell.macs.isEmpty { SetupView(shell: shell) } else { Tabs(shell: shell) }
         }
         .onChange(of: phase) { _, now in
             if now == .active { shell.foreground() }
@@ -24,9 +24,9 @@ struct RootView: View {
         .alert("Trust this Mac?", isPresented: Binding(get: { shell.unknownHost != nil }, set: { if !$0 { shell.unknownHost = nil } }),
                presenting: shell.unknownHost) { key in
             Button("Trust") { shell.trust(key) }
-            Button("Cancel", role: .cancel) { shell.editing = true }
+            Button("Cancel", role: .cancel) {}
         } message: { key in
-            Text("First connection to \(shell.target.host). Its key should match the Mac's:\n\(fingerprint(key))")
+            Text("First connection to \(shell.mac?.host ?? "it"). Its key should match the Mac's:\n\(fingerprint(key))")
         }
     }
 }
@@ -42,42 +42,34 @@ struct Tabs: View {
         }
         .tint(.accentInk)
         // Not .hidden(): a page out of the view tree is frozen.
-        .background { WebShell(shell: shell).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true) }
+        .background {
+            if shell.hasPage {
+                WebShell(shell: shell).id(shell.pageId).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .top) { Notice(shell: shell) }
     }
 }
 
-struct SetupView: View {
+/// Something the page or a screen had to say once.
+private struct Notice: View {
     let shell: Shell
-    @State private var host = ""
-    @State private var port = "22"
-    @State private var user = ""
-
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Mac") {
-                    TextField("Host", text: $host)
-                    TextField("Port", text: $port).keyboardType(.numberPad)
-                    TextField("User", text: $user)
-                }
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Section {
-                    Text(shell.publicKey).font(.caption.monospaced()).textSelection(.enabled)
-                    Button("Copy") { UIPasteboard.general.string = shell.publicKey }
-                } header: { Text("This device's key") } footer: { Text("Add it on the Mac before connecting. The private half never leaves this device.") }
-            }
-            .navigationTitle("Connect to Bean")
-            .toolbar {
-                if !shell.target.host.isEmpty { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { shell.editing = false } } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect") { shell.connect(host: host, port: Int(port) ?? 0, user: user) }
-                        .disabled(host.isEmpty || user.isEmpty || !(1...65535).contains(Int(port) ?? 0))
-                }
+        ZStack {
+            if let text = shell.notice {
+                Text(text).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink).multilineTextAlignment(.center)
+                    .padding(.horizontal, 18).padding(.vertical, 12).glass(in: .rect(cornerRadius: 22, style: .continuous))
+                    .padding(.horizontal, 24).padding(.top, 60)
+                    .onTapGesture { shell.notice = nil }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task(id: text) {
+                        AccessibilityNotification.Announcement(text).post()
+                        guard (try? await Task.sleep(for: .seconds(max(3, Double(text.count) / 15)))) != nil else { return }
+                        shell.notice = nil
+                    }
+                    .accessibilityIdentifier("notice")
             }
         }
-        .onAppear {
-            guard !shell.target.host.isEmpty else { return }
-            host = shell.target.host; port = String(shell.target.port); user = shell.target.user
-        }
+        .animation(.spring(duration: 0.35), value: shell.notice)
     }
 }

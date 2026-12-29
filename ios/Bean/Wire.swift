@@ -121,6 +121,16 @@ struct ChatList: Codable, Hashable {
     var problem: String?
 }
 
+/// Text handed back to the composer: an unsent message, "Edit and resend".
+struct Refill: Codable, Hashable {
+    struct Photo: Codable, Hashable { var data: String; var mimeType: String }
+    var mountId: String
+    var text: String
+    var images: [Photo]?
+    /// The row it replied to.
+    var quote: String?
+}
+
 struct SendResult: Codable { var kind: String; var hint: String?; var pickProject: Bool? }
 
 struct Report: Codable, Hashable, Identifiable {
