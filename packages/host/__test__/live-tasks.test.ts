@@ -106,6 +106,26 @@ function harness(opts: {
 }
 
 describe("createLiveTasks", () => {
+  it("a chat that moves to another device takes its open sessions along; the old one can't touch them any more", async () => {
+    const h = harness();
+    const TO = { clientId: -1, mountId: "phone-mount" };
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
+    for (const i of [0, 1]) { h.cbs[i]!.onConsumed?.(1); h.cbs[i]!.onTurnComplete({ result: "done" }); }
+    h.live.move(A.mountId, TO);
+    h.live.stopMount(A.mountId); // the release that follows
+    expect(h.stops()).toBe(0);
+    expect(h.live.send(A, "s1", "from the old one")).toHaveProperty("error");
+    expect(h.raw).toHaveLength(0);
+    expect(h.live.send(TO, "s1", "go on")).not.toHaveProperty("error");
+    expect(h.live.attachBound(TO).sessions.map((x) => [x.cli, x.sessionId, x.busy, x.turns])).toEqual([["claude", "s1", true, 1], ["codex", "s2", false, 1]]);
+    h.cbs[0]!.onTurnComplete({ result: "here now" });
+    expect(h.events.at(-1)!.e).toMatchObject({ type: "turn", mountId: TO.mountId, result: "here now" });
+    expect(h.live.projectOf(TO.mountId)).toBe("/proj");
+    h.live.stopMount(TO.mountId);
+    expect(h.stops()).toBe(2);
+  });
+
   it("a claude send it hasn't echoed yet reads busy to a plan, even between result and the next init (#1455)", async () => {
     const h = harness();
     await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });

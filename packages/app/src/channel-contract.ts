@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, KEEP_REASONS, pauseGuard, PLAN_CONTROLS, resumeGuard, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -55,7 +55,7 @@ const liveStart = shape({
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
 const threadSave = shape({
   id: str, title: str, items: list, noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
-  bindingGeneration: opt(str), bindingCursor: opt(num),
+  bindingGeneration: opt(str), bindingCursor: opt(num), resume: opt(resumeGuard),
 });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
@@ -148,6 +148,8 @@ export const CHANNEL_CONTRACT = {
   getChatShortcut: shell,
   setChatShortcut: shell,
   recordChatShortcut: shell,
+  getPhoneAttach: shell,
+  setPhoneAttach: shell,
   chatFocusComposer: shell,
   openComponent: shell,
   componentDroppedUrl: shell,
@@ -208,6 +210,10 @@ export const CHANNEL_CONTRACT = {
   chatIncognito: core(bool, str),
   chatThreadSave: core(threadSave, str),
   chatThreadGet: core(str, str),
+  chatThreadTake: core(str, str, opt(bool)),
+  chatHandover: core(str),
+  chatReply: core(shape({ mountId: str, turnId: str, result: opt(g.obj), failed: opt(str) })),
+  chatYield: core(str, opt(oneOf(...KEEP_REASONS))),
   chatMainSince: core(num, str),
   chatBoundSince: core(num, str, str),
   chatUnbind: core(str, str),

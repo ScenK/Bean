@@ -2608,7 +2608,7 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
 .bean-chat-linked-chip--offline::before { background: var(--bean-star); }
 .bean-chat-linked-chip--unreachable::before { background: var(--bean-error); }
 .bean-chat-linked-chip--owner-changed::before { background: var(--bean-text-dim); }
-.bean-chat-unreachable, .bean-chat-owner-changed { margin: 0 12px 8px; }
+.bean-chat-unreachable, .bean-chat-owner-changed, .bean-chat-away { margin: 0 12px 8px; }
 .bean-chat-linked-menu {
   position: absolute; top: 100%; right: 0; z-index: 20; padding: 4px;
   border-radius: 8px; background: var(--bean-surface); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);

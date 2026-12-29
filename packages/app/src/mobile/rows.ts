@@ -543,6 +543,7 @@ function bars(c: RowContext): Built[] {
       button("unlink", "Unlink", c.onUnlinkThread, c.busy ? { blocked: `${c.beanName} is still answering.` } : offline)));
   }
   if (c.onReopen) out.push(bar("reopen", "info", "This chat was closed on the core while you were away — copy anything unsent, then reopen it to pick up its agent session.", button("reopen", "Reopen", c.onReopen, offline)));
+  if (c.moving && !c.away) out.push(bar("moving", "info", c.moving));
   if (c.botHeld) {
     out.push(bar("bot", "info", `${AGENT_NAMES[c.botHeld]} · running in Discord bot`,
       ...(c.onBotStop ? [button("stop", "Stop", c.onBotStop)] : []), ...(c.onBotContinue ? [button("live", "Continue live here", c.onBotContinue, offline)] : [])));

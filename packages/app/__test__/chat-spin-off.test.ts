@@ -142,7 +142,7 @@ describe("ChatWindow Open as task", () => {
       chatMainSince: vi.fn(async () => ({ rows: [], cursor: 0, trimmed: false })),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
+      get: (t, k: string) => t[k] ?? (k === "chatThreadTake" && t.chatThreadGet ? (id: string, mountId: string) => (t.chatThreadGet as (...a: string[]) => unknown)(id, mountId) : k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
     });
     root = document.createElement("div");
     document.body.appendChild(root);

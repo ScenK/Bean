@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { buildHandshake, createHost, HOME_JOB_ID, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
+import { buildHandshake, createHost, HOME_JOB_ID, homeJob, listenRemote, remoteHandshake, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
@@ -36,6 +36,8 @@ import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createDelegateNotices, createPlanNotices } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
+import { createPhoneAttach, phoneAttachFile } from "./phone-attach.js";
+import { phoneKeyOptions } from "./phone-key.js";
 import { createKeepAwake, keepAwakeFile, keepAwakeTooltip, loadKeepAwake, saveKeepAwake, type KeepAwakeState } from "./keep-awake.js";
 import { checkAndDownloadUpdate, installAndRelaunch, installWindowsUpdate, cleanupStagedUpdate, cleanupStaleUpdates } from "./updater.js";
 import { TRAY_TINT, tintBitmap } from "./tray-icon.js";
@@ -495,8 +497,10 @@ app.whenReady().then(async () => {
   // its lease, the routine builder, the Discord and Teams bots) through `onQuit`; the shell-owned
   // pieces stop here.
   let killAllTerminals: () => void = () => {};
+  // The phone's socket: only a local core with the switch on opens one.
+  let phoneAttach: ReturnType<typeof createPhoneAttach> | undefined;
   // Chat terminals' shells and their jobs.
-  onQuitTeardown(() => killAllTerminals());
+  onQuitTeardown(() => { phoneAttach?.close(); killAllTerminals(); });
   const componentWindows = new Map<ComponentKind, BrowserWindow>();
   // Each chat window's close requests (chat-close.ts), answered only by its own renderer.
   const chatCloses = new WeakMap<BrowserWindow, ChatClose<number>>();
@@ -618,7 +622,6 @@ app.whenReady().then(async () => {
         remoteIpc?.releaseClient(clientId);
       });
       win.on("closed", () => {
-        host?.delegateTasks.cancelAll();
         host?.liveTasks.stopClient(clientId);
         host?.handlers.chat.releaseClient(clientId);
         remoteIpc?.releaseClient(clientId);
@@ -827,8 +830,14 @@ app.whenReady().then(async () => {
       });
       killAllTerminals = terminals.killAll;
 
+      const phone = phoneAttach = createPhoneAttach({
+        file: phoneAttachFile(userData),
+        listen: () => listenRemote(dir, { handshake: remoteHandshake(pkg.version, { selfUpdate: false }), attachments: h.attachments, handlers: h.handlers }),
+      });
+
       // What the update relaunch must stop first: exit() skips before-quit.
       stopCore = () => {
+        phone.close();
         h.bots.stopAll();
         h.killChildren(); // delegates, commands, live sessions: the same trees a normal quit reaps
         killAllTerminals();
@@ -1001,6 +1010,10 @@ app.whenReady().then(async () => {
       openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()
         ? openChatHome() : openComponent(kind, payload)),
       chatShortcut,
+      ...(phoneAttach ? { phoneAttach: {
+        state: async () => ({ ...await phoneAttach!.state(), options: phoneKeyOptions(process.execPath, join(dirname(fileURLToPath(import.meta.url)), "attach.js")) }),
+        set: phoneAttach.set,
+      } } : {}),
       openChatHome,
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },
       getPendingDroppedUrl: droppedUrlStore.get,

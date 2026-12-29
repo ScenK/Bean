@@ -120,7 +120,7 @@ describe("Home reaction bar (#1287)", () => {
       chatReact: vi.fn(async (req: { emoji: string }) => (req.emoji === "seedling" ? { verb: "plant", done: false } : { verb: "x", done: true })),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
+      get: (t, k: string) => t[k] ?? (k === "chatThreadTake" && t.chatThreadGet ? (id: string, mountId: string) => (t.chatThreadGet as (...a: string[]) => unknown)(id, mountId) : k.startsWith("on") ? () => {} : async () => undefined),
     });
     root = document.createElement("div");
     document.body.appendChild(root);

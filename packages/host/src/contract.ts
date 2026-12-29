@@ -39,7 +39,7 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 /** Optional features a shell announces on `attach` (`features`, #1531); the core keeps them per
  * connection. A name this core doesn't know is ignored. */
-export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] as const;
+export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce", "handover"] as const;
 export type ShellFeature = (typeof SHELL_FEATURES)[number];
 
 /** Additive v9 fields (#1531): a v9 peer that predates them ignores them, so no contract bump. */
@@ -157,6 +157,8 @@ export const guard = {
 // Sprout definitions (#1535): one set of guards for the IPC contract and REMOTE_OPS, so they can't drift.
 const { str, num, bool, arr, opt, oneOf, either, shape } = guard;
 const anObj = guard.obj;
+/** A chat save's `resume` (chat.ts ChatResume). */
+export const resumeGuard: Guard = shape({ upTo: num, items: arr(anObj), mode: str, lives: arr(anObj) });
 export const watchGuard: Guard = either(
   shape({ kind: oneOf("feed"), url: str, everyMinutes: opt(num), window: opt(anObj) }),
   shape({ kind: oneOf("command"), command: str, everyMinutes: opt(num), window: opt(anObj) }),

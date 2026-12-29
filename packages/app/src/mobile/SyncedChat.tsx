@@ -29,7 +29,7 @@ export function SyncedChat(props: ComponentProps<typeof RealSynced>) {
       : undefined;
     return {
       view: {
-        mountId: `${listing.surface}:${listing.conversationId}`, home: false, beanName, incognito: false, canIncognito: false, mode: "bean",
+        mountId: `${listing.surface}:${listing.conversationId}`, draftKey: `${listing.surface}:${listing.conversationId}`, home: false, beanName, incognito: false, canIncognito: false, mode: "bean",
         agents: [], open: [], busy: pending.length > 0 || liveTurnRunning(listing, rows), model: { id: "model", label: "Model", kind: "pick", value: "" }, skills: [],
         ...(readOnly ? { readOnly: { text: placeholder, actions: [] } } : {}), newPosts: false,
       },

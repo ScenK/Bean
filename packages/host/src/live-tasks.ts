@@ -474,6 +474,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     }
   };
 
+  const isWorking = (s: Session): boolean => !s.stopping && (s.busy === true || s.queued || !s.handle);
   const owns = (s: Session, o: LiveOwner): boolean => s.clientId === o.clientId && s.mountId === o.mountId;
   // A session that's stopping (End, a switch) is on its way out: it holds neither its CLI's slot nor the pin.
   const open = (o: LiveOwner): Session[] => [...sessions.values()].filter((s) => owns(s, o) && !s.stopping);
@@ -831,6 +832,17 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** The project this chat's live sessions (last) ran in; undefined = none yet. */
     projectOf: (mountId: string): string | undefined => mountProjects.get(mountId) ?? undefined,
 
+    /** Another device's mount took this chat over: its sessions go on there. A linked chat's are detached by the
+     * release and taken back with attachBound instead. */
+    move(from: string, to: LiveOwner): void {
+      if (deps.boundOf?.(from)) return;
+      for (const s of sessions.values()) if (s.mountId === from) Object.assign(s, to);
+      const project = mountProjects.get(from);
+      if (project !== undefined) mountProjects.set(to.mountId, project);
+      const ids = recorded.get(from);
+      if (ids) recorded.set(to.mountId, ids);
+    },
+
     /** The chat was released (evicted or discarded): its sessions go with it — a linked chat's are detached. */
     stopMount(mountId: string): void {
       mountProjects.delete(mountId);
@@ -1007,7 +1019,11 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** One of this client's sessions is working: a turn running or queued, or the CLI still starting.
      * An idle open session isn't work. */
     hasWorkingClient: (clientId: ClientId): boolean =>
-      [...sessions.values()].some((s) => s.clientId === clientId && s.mountId !== "" && !s.stopping && (s.busy === true || s.queued || !s.handle)),
+      [...sessions.values()].some((s) => s.clientId === clientId && s.mountId !== "" && isWorking(s)),
+
+    /** The same, for one chat. */
+    hasWorkingMount: (mountId: string): boolean =>
+      [...sessions.values()].some((s) => s.mountId === mountId && isWorking(s)),
 
     /** The chat window closed: no agent runs on without its chat — but a linked chat's (#1582). */
     stopClient(clientId: ClientId): void {

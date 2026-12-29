@@ -6,6 +6,7 @@ import type { ChatopsBot, ChatopsState, SinkRecipients } from "@bean/host";
 import { PanelHeader } from "../../shared/Panel.js";
 import { ChannelProjectsList } from "./ChannelProjectsList.js";
 import { ChatShortcutRow } from "./ChatShortcutRow.js";
+import { PhoneSection } from "./PhoneSection.js";
 import { DestinationsList } from "./DestinationsList.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
@@ -43,6 +44,7 @@ const SECTIONS = [
   { id: "chatbots", label: "Chat bots" },
   { id: "destinations", label: "Destinations" },
   { id: "channel-projects", label: "Channel projects" },
+  { id: "phone", label: "Phone" },
   { id: "appearance", label: "Appearance" },
   { id: "data", label: "Data" },
 ];
@@ -253,7 +255,7 @@ export function SettingsWindow() {
   return (
     <div class="bean-dashboard">
       <div class="bean-settings-jumpbar">
-        {SECTIONS.map(({ id, label }) => (
+        {SECTIONS.filter(({ id }) => id !== "phone" || handoff).map(({ id, label }) => (
           <button
             key={id}
             type="button"
@@ -497,6 +499,9 @@ export function SettingsWindow() {
           <div class="bean-settings-card-header">CHANNEL PROJECTS</div>
           <ChannelProjectsList />
         </section>
+
+        {/* A phone attaches to the local core of a Mac, which is what the handoff capability means too. */}
+        {handoff ? <PhoneSection /> : null}
 
         <section id="appearance" class="bean-settings-card">
           <div class="bean-settings-card-header">APPEARANCE</div>

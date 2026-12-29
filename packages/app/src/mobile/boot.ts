@@ -40,6 +40,8 @@ const core = createRemoteCore({
   shellId: device.shellId,
   setupCommand: "",
   onPush: (mountId, kind, payload) => {
+    // The core asks for a chat this page's last life held (iOS killed it): let it go at once.
+    if (kind === "handover" && !mounts.has(mountId)) return void core.call("chatYield", [mountId]).catch(() => {});
     if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
   },
   onEvent: (kind, payload) => {
@@ -48,7 +50,7 @@ const core = createRemoteCore({
   },
   onStatus: (status) => {
     // First: the broadcast below makes the page ask for Home, which its last life may still hold.
-    if (status.kind === "remote" && status.state === "attached") releaseStale((id) => core.call("chatRelease", [id]));
+    if (status.kind === "remote" && status.state === "attached" && !core.handshake()?.ops?.includes("chatThreadTake")) releaseStale((id) => core.call("chatRelease", [id]));
     push.broadcast(IPC.coreStatusChanged, status);
     if (status.kind !== "remote") return;
     post({ type: "status", state: status.state, ...(status.message ? { message: status.message } : {}) });

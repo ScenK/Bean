@@ -68,6 +68,11 @@ describe("the chat window behind the iOS app", () => {
       chatThreadGet: vi.fn(async (id: string) => (id === "home"
         ? { id: HOME, title: "Home", home: { posts: [], main: [] }, items: [{ kind: "reply", id: "item-1", text: "morning" }], noteSlug: null }
         : { id: OTHER, title: "other chat", items: [{ kind: "user", id: "item-1", text: "earlier ask" }, { kind: "reply", id: "item-2", text: "restored reply" }], noteSlug: null })),
+      chatThreadTake: vi.fn(async (id: string, _m: string, lookOnly?: boolean) => {
+        const thread = await bean.chatThreadGet!(id);
+        return lookOnly ? { held: { by: "mac", why: "open" }, thread } : thread;
+      }),
+      chatYield: vi.fn(async (_m: string, answer: unknown) => answer === undefined),
       chatThreadSearch: vi.fn(async () => [{ id: OTHER, excerpt: "…restored reply…" }]),
       chatThreadGroup: vi.fn(async () => { throw new Error("disk full"); }),
       syncedChatList: vi.fn(async () => [{ surface: "discord", conversationId: "d1", kind: "channel", title: "ops", updatedAt: NOW, live: false }]),
@@ -151,14 +156,28 @@ describe("the chat window behind the iOS app", () => {
     posts.length = 0;
     await tell("openChat", { id: OTHER });
     expect(screen.view!.mountId).not.toBe(home);
-    expect(texts()).toEqual([["me", "earlier ask"], ["say", "restored reply"]]);
+    await vi.waitFor(async () => { await settle(); expect(texts()).toEqual([["me", "earlier ask"], ["say", "restored reply"]]); });
     expect(posts.at(-1)!.order).toEqual(screen.rows.map((r) => r.id));
     expect(screen.list!.sections[0]!.rows[0]!.active).toBe(true);
     await tell("newChat");
     expect(screen.rows).toEqual([]);
     await tell("openHome");
-    expect(screen.view!.home).toBe(true);
-    expect(texts()).toEqual([["say", "morning"]]);
+    await vi.waitFor(async () => { await settle(); expect(screen.view!.home).toBe(true); expect(texts()).toEqual([["say", "morning"]]); });
+  });
+
+  it("a chat opened on the Mac turns read-only here, and one tap takes it back with its draft's key", async () => {
+    await mount();
+    const { mountId } = screen.view!;
+    expect(screen.view!.draftKey).toBe("home");
+    await act(async () => { listeners.onChatHandover!(mountId); });
+    await vi.waitFor(async () => { await settle(); expect(screen.view!.readOnly).toBeDefined(); });
+    expect(bean.chatYield).toHaveBeenCalledWith(mountId);
+    expect(screen.view!.readOnly).toEqual({ text: expect.stringContaining("Mac"), actions: [{ id: "away", label: "Take back" }] });
+    expect(await tell("send", { text: "too late" })).toEqual({ kind: "held", hint: screen.view!.readOnly!.text });
+    await tell("viewAction", { action: "away" });
+    await vi.waitFor(async () => { await settle(); expect(screen.view!.readOnly).toBeUndefined(); });
+    expect(screen.view!.draftKey).toBe("home");
+    expect(screen.view!.mountId).not.toBe(mountId);
   });
 
   it("asks before leaving an off-the-record chat with an agent at work", async () => {
@@ -176,7 +195,7 @@ describe("the chat window behind the iOS app", () => {
     expect(screen.view!.readOnly).toBeUndefined();
     await tell("openHome");
     await tell("viewAction", { action: "leave" });
-    expect(screen.view!.home).toBe(true);
+    await vi.waitFor(async () => { await settle(); expect(screen.view!.home).toBe(true); });
     await act(async () => { done({ reply: "late", model: "m" }); });
   });
 

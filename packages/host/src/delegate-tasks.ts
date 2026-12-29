@@ -318,8 +318,6 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       t.cancel((given) => emit({ taskId, type: "cancelled", ...t.ending(given) }));
     },
 
-    cancelAll: (): void => cancelWhere(() => true),
-
     /** A running (or stopping) task drives this CLI session — a second writer must not resume it. */
     busy: (sessionId: string): boolean => reserved.has(sessionId) || [...tasks.values()].some((t) => t.sessionId === sessionId),
 
@@ -335,7 +333,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       eraseDelegateInstructions(dbFile(deps.dir), [...(recorded.get(mountId) ?? [])]);
     },
 
-    // Called only when Bean itself is quitting (before-quit) — unlike cancelAll(), doesn't wait
+    // Called only when Bean itself is quitting (before-quit) — unlike cancelMount(), doesn't wait
     // for the child to confirm termination or emit any chat event (the window is closing right
     // along with it); instead leaves a durable outbox notice so the chat window can report the
     // interruption next launch (see main.ts's startup claimOutbox("chat")).

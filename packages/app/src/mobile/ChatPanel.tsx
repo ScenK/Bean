@@ -36,6 +36,7 @@ function readOnly(p: Panel): { text: string; buttons: Array<Action & { run: (v: 
   if (leave) {
     return { text: leave.title, buttons: [{ id: "keep", label: "Keep working", run: leave.onKeep }, { id: "leave", label: leave.stop, style: "danger", run: leave.onLeave }] };
   }
+  if (p.away) return { text: p.away.text, buttons: p.away.action && p.onAway ? [{ id: "away", label: p.away.action, run: p.onAway, ...(p.offline ? { blocked: `Waiting for ${p.host}…` } : {}) }] : [] };
   if (p.continued) return { text: `Continued in Discord · ${p.continued.title}`, buttons: threadButtons(p) };
   if (linked?.delivery?.state !== "owner-changed") return undefined;
   return {
@@ -71,7 +72,7 @@ function viewOf(p: Panel): ChatView {
   const closed = readOnly(p);
   const placeOf = (path: string): string => p.projects.find((x) => x.path === path)?.name ?? (path || "scratch");
   return {
-    mountId: p.mountId, home: p.home === true, beanName: p.beanName, incognito: p.incognito, canIncognito: p.linked === undefined, mode,
+    mountId: p.mountId, draftKey: p.home ? "home" : p.threadId ?? p.mountId, home: p.home === true, beanName: p.beanName, incognito: p.incognito, canIncognito: p.linked === undefined, mode,
     agents: [{ who: "bean", name: p.beanName, open: false }, ...p.clis.filter(isLiveAgent).map((who) => ({ who, name: AGENT_NAMES[who], open: p.openAgents?.includes(who) === true }))],
     open: (p.roster ?? []).map((r) => ({
       who: r.agent, busy: r.busy, stopping: r.stopping === true, project: placeOf(r.projectPath),
@@ -114,6 +115,7 @@ export function ChatPanel(props: PanelProps) {
   const send = async ({ text: draft, images = [], quote }: Parameters<Asks["send"]>[0]): Promise<SendResult> => {
     const p = now.current;
     const held = (hint?: string): SendResult => ({ kind: "held", ...(hint ? { hint } : {}) });
+    if (p.away) return held(p.away.text);
     if (p.offline) return held(`Waiting for ${p.host}…`);
     if (sending.current) return held("The last message is still being sent.");
     for (const [i, img] of images.entries()) {

@@ -1,12 +1,12 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
+import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type PhoneAttachState, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, HeldChat, KeepReason, ReplyPush, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
@@ -93,6 +93,8 @@ contextBridge.exposeInMainWorld("bean", {
   getChatShortcut: (): Promise<ChatShortcutState> => ipcRenderer.invoke(IPC.getChatShortcut),
   setChatShortcut: (next: string | null): Promise<ChatShortcutResult> => ipcRenderer.invoke(IPC.setChatShortcut, next),
   recordChatShortcut: (on: boolean): void => ipcRenderer.send(IPC.recordChatShortcut, on),
+  getPhoneAttach: (): Promise<PhoneAttachState | undefined> => ipcRenderer.invoke(IPC.getPhoneAttach),
+  setPhoneAttach: (on: boolean): Promise<PhoneAttachState | undefined> => ipcRenderer.invoke(IPC.setPhoneAttach, on),
   onChatFocusComposer: (cb: () => void) => ipcRenderer.on(IPC.chatFocusComposer, () => cb()),
   openComponent: (kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void> =>
     ipcRenderer.invoke(IPC.openComponent, kind, payload),
@@ -246,6 +248,10 @@ contextBridge.exposeInMainWorld("bean", {
   chatThreadSave: (req: ChatThreadSaveRequest, mountId: string): Promise<ChatThreadAck | undefined> =>
     ipcRenderer.invoke(IPC.chatThreadSave, req, mountId),
   chatThreadGet: (id: string, mountId: string): Promise<PendingChatThread> => ipcRenderer.invoke(IPC.chatThreadGet, id, mountId),
+  chatThreadTake: (id: string, mountId: string, lookOnly?: boolean): Promise<PendingChatThread | HeldChat> => ipcRenderer.invoke(IPC.chatThreadTake, id, mountId, lookOnly),
+  chatYield: (mountId: string, why?: KeepReason): Promise<boolean> => ipcRenderer.invoke(IPC.chatYield, mountId, why),
+  onChatReply: (cb: (e: ReplyPush) => void) => ipcRenderer.on(IPC.chatReply, (_e, reply: ReplyPush) => cb(reply)),
+  onChatHandover: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatHandover, (_e, mountId: string) => cb(mountId)),
   chatMainSince: (cursor: number, mountId: string): Promise<MainPull> => ipcRenderer.invoke(IPC.chatMainSince, cursor, mountId),
   chatBoundSince: (cursor: number, generation: string, mountId: string): Promise<BoundPull> =>
     ipcRenderer.invoke(IPC.chatBoundSince, cursor, generation, mountId),

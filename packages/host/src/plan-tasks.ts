@@ -804,6 +804,16 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (e) withdraw(k, e);
     },
 
+    /** Another device's mount took this chat over, its plan waiting on the user or over: it goes on there. */
+    move(from: string, to: string): void {
+      const e = entries.get(from);
+      if (!e) return;
+      entries.delete(from);
+      entries.set(to, e);
+      e.grant = { ...e.grant, scopeKey: to };
+      watchIdle(to, e);
+    },
+
     /** The chat was released (closed, evicted, its shell's grace ran out): the plan ends with it. */
     release,
 

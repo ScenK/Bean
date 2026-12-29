@@ -23,6 +23,7 @@ describe("the iOS page's stand-ins for node packages", () => {
     for (const cli of [...realCore.LIVE_CLIS, "bean", undefined]) expect(core.isLiveCli(cli)).toBe(realCore.isLiveCli(cli));
     expect(host.MAX_IN_FLIGHT).toBe(realHost.MAX_IN_FLIGHT);
     expect(host.MAX_FRAME_BYTES).toBe(realHost.MAX_FRAME_BYTES);
+    expect(host.KEEP_REASONS).toEqual(realHost.KEEP_REASONS);
     expect(host.PLAN_CONTROLS).toEqual(realHost.PLAN_CONTROLS);
     expect(Object.keys(host.REMOTE_OPS).sort()).toEqual(Object.keys(realHost.REMOTE_OPS).sort());
   });

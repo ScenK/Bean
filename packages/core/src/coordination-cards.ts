@@ -156,6 +156,8 @@ export interface CoordinationCards {
   confirm(id: string, kind: CoordinationCard["kind"], owner: string): Promise<CoordinationAnswer>;
   /** False = it wasn't open. */
   cancel(id: string, kind: CoordinationCard["kind"], owner: string): boolean;
+  /** The chat goes on in another mount: only that one may answer its cards from here on. */
+  move(from: string, to: string): void;
   /** Its owner is gone (a closed chat): their cards are too. */
   release(owner: string): void;
 }
@@ -214,6 +216,9 @@ export function createCoordinationCards(deps: {
       return typeof again === "string" ? { problem: again } : { changed: put(c.p, owner, again) };
     },
     cancel: (id, kind, owner) => claim(id, kind, owner) !== undefined,
+    move(from, to) {
+      for (const c of open.values()) if (c.owner === from) c.owner = to;
+    },
     release(owner) {
       for (const [id, c] of open) if (c.owner === owner) open.delete(id);
     },

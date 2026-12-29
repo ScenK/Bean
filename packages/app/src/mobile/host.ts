@@ -5,9 +5,10 @@ import { SHELL_REMOTE_OPS } from "../../../host/dist/legacy-ops.js";
 export * from "../../../host/dist/contract.js";
 export * from "../../../host/dist/legacy-ops.js";
 
-// Same values as host's remote.ts and plan-tasks.ts, which import node modules (mobile-shims.test.ts).
+// Same values as host's remote.ts, chat-sessions.ts and plan-tasks.ts, which import node modules (mobile-shims.test.ts).
 export const MAX_IN_FLIGHT = 32;
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+export const KEEP_REASONS = ["working", "draft", "card", "terminal", "open"];
 export const PLAN_CONTROLS = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote", "status", "oneMore", "continueExpired"];
 /** The shell only asks which ops exist; the core holds their guards. */
 export const REMOTE_OPS: Readonly<Record<string, true>> = Object.fromEntries(SHELL_REMOTE_OPS.map((op) => [op, true]));

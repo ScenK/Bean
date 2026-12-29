@@ -1,11 +1,17 @@
 # Remote attach: unix socket + stdio bridge, default-deny
 
-`@bean/host` `remote.ts` (#809) is how a shell on another machine reaches a `bean-core`.
+`@bean/host` `remote.ts` (#809) is how a shell on another machine reaches a core: a `bean-core`, or the
+macOS app's local core when Settings → Phone → "Allow my phone to connect" is on (off by default).
 
 - **No TCP, ever.** The core listens only on `coreSocketFile(dir)` (`~/.bean/core.sock`, 0600), and
   `listenRemote` refuses unless the data dir is 0700 and owned by this user. Remote = `ssh <host>
   bean-core attach` (stdio piped byte for byte to the socket). A forwarded TCP port would give any
   local process or web page on the shell machine owner-level power, so don't add one "for convenience".
+- **The macOS app's socket:** same `listenRemote`, with `remoteHandshake(…, { selfUpdate: false })` (no host-bound
+  capability, no `coreUpdate*` ops). `phone-attach.ts` keeps the switch in `userData`, so no remote op can turn it on.
+  The app has no `bean-core` on `PATH`: its attach is `ELECTRON_RUN_AS_NODE=1 <Bean> <app.asar>/dist/attach.js`, so the
+  RunAsNode fuse must stay on. The desktop window is a local client beside the attachment, so closing it must end only its
+  own mounts' work. `close()` cuts open connections. Bean only shows the `authorized_keys` line, never edits `~/.ssh`.
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
   before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
   attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
@@ -81,4 +87,4 @@
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace
   ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
-- A live socket isn't replaced (a second core on the same dir runs without one); a stale one is.
+- A live socket isn't replaced (a second core on the same dir runs without one; the app says so in Settings); a stale one is.

@@ -87,6 +87,9 @@ export interface OpenAgent { who: Who; busy: boolean; stopping: boolean; model?:
 /** The shown chat, all but its rows. */
 export interface ChatView {
   mountId: string;
+  /** What an unsent draft belongs to: a chat that moved between devices or reopened keeps this, not its
+   * mount. Changes once under the same mount, when a new chat is first saved. */
+  draftKey: string;
   home: boolean;
   /** The persona's name. */
   beanName: string;
