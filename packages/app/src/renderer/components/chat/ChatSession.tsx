@@ -1280,11 +1280,12 @@ export function ChatSession({
           next.splice(0, next.length, ...next.map((it) => (it.kind === "plan" && it.state === "pending" ? { ...it, state: "expired" as const } : it)));
           next.push({ kind: "plan", id: newId(), plan: res.proposedPlan.plan, state: "pending" });
         }
-        for (const m of res.remembered ?? []) next.push({ kind: "status", id: newId(), text: `🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, tone: "done" });
-        for (const m of res.forgotten ?? []) next.push({ kind: "forgot", id: newId(), text: m.text, row: m, state: "saved" });
-        if (res.stopped) next.push(stoppedTurnRow(newId(), turnId, source === "typed" && !sharedRow, res.actionsRan, attach?.filename));
         return next;
       });
+      // The turn's receipts go under its reply and cards, then the Stop row last.
+      for (const m of res.remembered ?? []) addStatus(`🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, "done");
+      for (const m of res.forgotten ?? []) dispatch({ type: "forgot", step: "saved", id: newId(), row: m });
+      if (res.stopped) dispatch({ type: "appendSystem", row: stoppedTurnRow(newId(), turnId, source === "typed" && !sharedRow, res.actionsRan, attach?.filename) });
       for (const l of continued?.loopbacks ?? []) void sendRef.current(l.text, l.display, true, undefined, l.source, l.settledTask);
       flushRef.current = true;
       setStatus("idle");
@@ -3469,7 +3470,6 @@ export function ChatSession({
       const moved = !("failed" in r) && !("refused" in r);
       // The session was stopped for a move that didn't happen: Continue live picks it up here.
       const stranded = !moved && l?.receipt && livesRef.current[l.agent] === undefined ? l.receipt : undefined;
-      // The ref moves with the dispatch: a close waiting on this request saves what it reads there.
       if (moved) {
         dispatch({
           type: "continued", step: "moved", id: newId(), threadId: r.threadId, title, partial: "partial" in r,

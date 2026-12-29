@@ -90,6 +90,17 @@ describe("receipts", () => {
     unchanged(undone.state, { type: "memory", step: "undone", id: "a" });
   });
 
+  it("a forgotten fact gets one receipt holding its row, after what's already there", () => {
+    const fact = { id: "m2", text: "uses zed", createdAt: "2026-07-01T00:00:00.000Z" };
+    const action: TranscriptAction = { type: "forgot", step: "saved", id: "f", row: fact };
+    const r = run(stateOf(hi), action);
+    expect(r.items).toEqual([hi, { kind: "forgot", id: "f", text: "uses zed", row: fact, state: "saved" }]);
+    expect(r.effects).toEqual([]);
+    unchanged(r.state, action);
+    const undoing = run(r.state, { type: "forgot", step: "undo", id: "f" });
+    unchanged(undoing.state, action); // a repeat never resets a receipt that moved on
+  });
+
   it("a forget's Undo asks for one re-append of its row, and may be tried again after an error", () => {
     const fact = { id: "m2", text: "uses zed", createdAt: "2026-07-01T00:00:00.000Z" };
     const forgot = (state: "saved" | "undoing" | "restored" | "error", error?: string): ChatItem => ({ kind: "forgot", id: "f", text: "uses zed", row: fact, state, error });

@@ -25,11 +25,12 @@ export type TranscriptAction =
   | { type: "trim"; undrained: ReadonlySet<string>; unacked: ReadonlySet<string> }
   /** Takes a row that no longer applies back out (a failed open being retried, a notice that's over). */
   | { type: "clearTransient"; id: string }
-  // Receipts. `undo` asks for the IO; the other steps are its answer.
+  // Receipts. `saved` adds one; `undo` asks for the IO; the other steps are its answer.
   | { type: "memory"; step: "saved"; id: string; saved: MemoryItem["saved"] }
   | { type: "memory"; step: "undo"; id: string }
   | { type: "memory"; step: "undone"; id: string }
   | { type: "memory"; step: "undoFailed"; id: string; row: StatusRow }
+  | { type: "forgot"; step: "saved"; id: string; row: Memory }
   | { type: "forgot"; step: "undo"; id: string }
   | { type: "forgot"; step: "restored"; id: string }
   | { type: "forgot"; step: "undoFailed"; id: string; error: string }
@@ -94,6 +95,7 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
       return to([...put({ ...it, state: "saved" }), { kind: "status", ...action.row }]);
     }
     case "forgot": {
+      if (action.step === "saved") return append({ kind: "forgot", id: action.id, text: action.row.text, row: action.row, state: "saved" });
       const it = items.find((x): x is ForgotItem => x.kind === "forgot" && x.id === action.id);
       if (action.step === "undo") {
         if (!it?.row || (it.state !== "saved" && it.state !== "error")) return same;

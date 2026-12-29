@@ -228,7 +228,7 @@ export function failedTurnRow(id: string, turn: string, f: { reply: string; acti
 
 /** A stopped Bean turn's row (#1866). `edit` = words the user typed to Bean alone: it offers Edit & resend,
  * with a warning unless the core said no action started (an older remote core can't say). */
-export function stoppedTurnRow(id: string, turn: string, edit: boolean, actionsRan?: boolean, unpinned?: string): ChatItem {
+export function stoppedTurnRow(id: string, turn: string, edit: boolean, actionsRan?: boolean, unpinned?: string): Extract<ChatItem, { kind: "status" }> {
   const text = `Stopped by you.${unpinned ? ` 📄 ${unpinned} unpinned — drop it again to retry.` : ""}`;
   if (!edit) return { kind: "status", id, tone: "info", text };
   const warning = actionsRan === false ? "" : " An action may already have run, so check before you resend.";
