@@ -5,8 +5,8 @@ import { newId, type ChatItem } from "../../shared/chat-types.js";
 // window's ids (`newId`) by default. See .memory/project-desktop-chat-history.md.
 
 export {
-  applySproutEnd, awayBatch, AWAY_PREFIX, boundLive, continuedTo, conversationKeys, GAP_MS, HOME_THREAD_ID, IMAGE_PLACEHOLDER, isOutcomeTurn,
-  MAX_TARGETS, normalizeForSave, pdfAskAgain, restoredPdf, resumesAfterGap, settleRestoredSprouts, SPROUT_UNKNOWN, sproutLoopback, sproutResultLine,
+  applySproutEnd, AWAY_PREFIX, boundLive, continuedTo, conversationKeys, GAP_MS, HOME_THREAD_ID, IMAGE_PLACEHOLDER, isOutcomeTurn,
+  MAX_TARGETS, normalizeForSave, pdfAskAgain, resumesAfterGap, settleRestoredSprouts, SPROUT_UNKNOWN, sproutLoopback, sproutResultLine,
   THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, THREAD_MAX_BYTES, THREAD_TEXT_MAX, threadTitle, timeDividers, TRIM_NOTICE, trimNoticeText,
 } from "@bean/core/chat-transcript";
 export type { BindingEndView, MainPullView, SproutEnd } from "@bean/core/chat-transcript";

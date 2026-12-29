@@ -22,6 +22,7 @@ import { isReportFile, validAgentImages, validQuote, validReactions } from "./ch
 import type { RunKey } from "./work-view.js";
 
 export * from "./chat-transcript-cards.js";
+export * from "./chat-transcript-reducer.js";
 export * from "./chat-transcript-validators.js";
 
 /** Home's thread id (#976): one fixed, UUID-shaped SHA-256 of "bean:home" (a test pins it), so every shell of

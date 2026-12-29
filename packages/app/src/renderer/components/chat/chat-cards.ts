@@ -18,7 +18,6 @@ export type QueuedTyped = Omit<QueuedMessage, "pdf"> & { pdf?: PinnedPdf };
 export const queuedRow = ({ pdf, ...m }: QueuedTyped, waiting: boolean): ChatItem =>
   core.queuedRow({ ...m, ...(pdf ? { pdf: { name: pdf.filename, size: pdf.size } } : {}) }, waiting);
 
-export const continuedRows = (threadId: string, title: string, partial: boolean, nextId = newId): ChatItem[] => core.continuedRows(threadId, title, partial, nextId);
 export const planRows = (card: core.PlanItem, e: core.PlanUpdate, lastKey: string | undefined, beanName: string, nextId = newId): ReturnType<typeof core.planRows> =>
   core.planRows(card, e, lastKey, beanName, nextId);
 export const applyDelegateEventToItems = (items: ChatItem[], e: core.DelegateUpdate, nextId = newId): ReturnType<typeof core.applyDelegateEventToItems> =>

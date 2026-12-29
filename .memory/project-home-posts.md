@@ -89,7 +89,7 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
   out. The host never appends to `items_json`.
 - Bounded on screen too: `boundLive` (core chat-transcript.ts) trims a mounted chat past `THREAD_ITEMS_MAX +
   THREAD_LIVE_SLACK` back to the cap — never an unsettled card, an undrained post or the latest
-  summary. It runs from ChatSession's save effect as a **functional** `setItems`: a plain set from
+  summary. It runs from ChatSession's save effect through `dispatch` (the `trim` action), which publishes with a **functional** `setItems`: a plain set from
   the render's snapshot clobbered a reply queued meanwhile (the turn hung on "Spinning up").
 - Once a trim (save or live) drops anything, a `status` row with `TRIM_NOTICE` ("Older messages aren't
   kept here — Bean remembers what mattered.") leads the transcript, counted in the caps, kept through

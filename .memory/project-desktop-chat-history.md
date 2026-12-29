@@ -121,6 +121,12 @@ host pushes without the chat). Core never mints an item id: every helper that ne
 `chat-thread.ts` and `chat-cards.ts` only default it to `newId` — import from them in the window, not from `chat-types.ts`'s re-export.
 The barrel's `threadTitle` is chatops' async one; the transcript's is on the subpath only.
 
+**One reducer (#1879):** `chat-transcript-reducer.ts`'s `reduceTranscript(state, action)` is pure: the caller mints ids and
+times (an action adding several rows derives `id.1`, `id.2`, …), a duplicate or stale action returns the same state, IO comes
+back as effects. `ChatSession`'s `dispatch` is its only caller: it moves `itemsRef` at once, runs the effects once, and
+publishes by reducing **again inside a functional `setItems`** — while direct `setItems` calls remain (#1880–#1882), the ref
+lacks their unrendered updates, and publishing it as is would drop them. New transcript changes are actions, never a `setItems`.
+
 **Guards while this moves to core (#1870, #1876).** Core's `__test__/chat-transcript.test.ts` golden freezes what the
 save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate
 behavior change runs `-u`. A new kind or state goes in `fixtures/chat-transcript-items.ts` too.
