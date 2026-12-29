@@ -288,8 +288,9 @@ declare global {
       chatThreadTake(id: string, mountId: string, lookOnly?: boolean): Promise<PendingChatThread | HeldChat>;
       /** Another device wants the chat (mount) this window has; answered with `chatYield`. */
       onChatHandover(cb: (mountId: string) => void): void;
-      /** Lets the asked-for chat go (it's saved), or keeps it. True = released. */
-      chatYield(mountId: string, keep?: KeepReason): Promise<boolean>;
+      /** Why the asked-for chat stays, or its cards still waiting for an answer (item ids): it's saved, let it
+       * go. True = released. */
+      chatYield(mountId: string, answer: KeepReason | string[]): Promise<boolean>;
       /** Home on the main log (#1000): the owner's DM rows past `cursor`; refused for any other chat. */
       chatMainSince(cursor: number, mountId: string): Promise<MainPull>;
       /** A desk chat bound to a Discord thread (#1576): its thread rows past `cursor`, for `generation` only. */

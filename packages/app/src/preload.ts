@@ -249,7 +249,7 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.invoke(IPC.chatThreadSave, req, mountId),
   chatThreadGet: (id: string, mountId: string): Promise<PendingChatThread> => ipcRenderer.invoke(IPC.chatThreadGet, id, mountId),
   chatThreadTake: (id: string, mountId: string, lookOnly?: boolean): Promise<PendingChatThread | HeldChat> => ipcRenderer.invoke(IPC.chatThreadTake, id, mountId, lookOnly),
-  chatYield: (mountId: string, keep?: KeepReason): Promise<boolean> => ipcRenderer.invoke(IPC.chatYield, mountId, keep),
+  chatYield: (mountId: string, answer: KeepReason | string[]): Promise<boolean> => ipcRenderer.invoke(IPC.chatYield, mountId, answer),
   onChatHandover: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatHandover, (_e, mountId: string) => cb(mountId)),
   chatMainSince: (cursor: number, mountId: string): Promise<MainPull> => ipcRenderer.invoke(IPC.chatMainSince, cursor, mountId),
   chatBoundSince: (cursor: number, generation: string, mountId: string): Promise<BoundPull> =>

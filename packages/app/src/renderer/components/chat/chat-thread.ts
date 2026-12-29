@@ -306,6 +306,10 @@ export function conversationKeys(items: readonly ChatItem[]): Set<string> {
 
 const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "plan", "todo", "sprout", "send", "routine", "coordination", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
 
+/** The confirm cards `ids` name wait for an answer again: a chat handed over between devices keeps them. */
+export const reopenCards = (items: ChatItem[], ids: readonly string[]): ChatItem[] =>
+  items.map((it) => (ids.includes(it.id) && "state" in it && it.state === "expired" ? { ...it, state: "pending" } as ChatItem : it));
+
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a
  * restored `item-3` would collide with this load's counter), and user turns stripped of `source` —
  * restored turns are context, never citable by memory extraction again. */
@@ -318,13 +322,13 @@ function ownReplyText(it: ChatItem): ChatItem {
   return { ...it, text: withoutImageLinks(it.text, paths), ...(it.display !== undefined ? { display: withoutImageLinks(it.display, paths) } : {}) };
 }
 
-export function restoreItems(saved: unknown): ChatItem[] {
+export function restoreItems(saved: unknown, cards: readonly string[] = []): ChatItem[] {
   if (!Array.isArray(saved)) return [];
   const wellFormed = saved.filter((it): it is ChatItem => {
     const o = it as { kind?: unknown; id?: unknown } | null;
     return typeof o === "object" && o !== null && KINDS.has(o.kind as string) && typeof o.id === "string";
   });
-  const kept = normalizeForSave(wellFormed.map(ownReplyText));
+  const kept = reopenCards(normalizeForSave(wellFormed.map(ownReplyText)), cards);
   const ids = new Map(kept.map((it) => [it.id, newId()]));
   return kept.map((it): ChatItem => {
     // normalizeForSave appended the links again; in memory they render from `agentImages`. A cursor

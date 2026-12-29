@@ -529,7 +529,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.chatThreadSave, (e, req: unknown, mountId: unknown) => chats.threadSave(e.sender.id, mountId, req));
   ipcMain.handle(IPC.chatThreadGet, (e, id: unknown, mountId: unknown) => chats.threadGet(e.sender.id, mountId, id));
   ipcMain.handle(IPC.chatThreadTake, (e, id: unknown, mountId: unknown, lookOnly: unknown) => chats.threadTake(e.sender.id, mountId, id, lookOnly));
-  ipcMain.handle(IPC.chatYield, (e, mountId: unknown, keep: unknown) => chats.yield(e.sender.id, mountId, keep));
+  ipcMain.handle(IPC.chatYield, (e, mountId: unknown, answer: unknown) => chats.yield(e.sender.id, mountId, answer));
   ipcMain.handle(IPC.chatMainSince, (e, cursor: unknown, mountId: unknown) => chats.mainSince(e.sender.id, mountId, cursor));
   ipcMain.handle(IPC.chatBoundSince, (e, cursor: unknown, generation: unknown, mountId: unknown) =>
     chats.boundSince(e.sender.id, mountId, cursor, generation));

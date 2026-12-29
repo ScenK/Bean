@@ -78,10 +78,10 @@ export interface ChatSessionsDeps {
   /** Interactive plans (#1455, `createPlanTasks`). Absent = refused. */
   plans?: PlanTasks;
   /** propose_send's and propose_routine's cards (#688, #982): each owned by the chat that asked. Absent = refused. */
-  sends?: Pick<ReturnType<typeof buildSendHandlers>, "send" | "release">;
-  routineDrafts?: Pick<ReturnType<typeof buildRoutineDraftHandlers>, "save" | "release">;
+  sends?: Pick<ReturnType<typeof buildSendHandlers>, "send" | "move" | "release">;
+  routineDrafts?: Pick<ReturnType<typeof buildRoutineDraftHandlers>, "save" | "move" | "release">;
   /** The signal and group-pause cards (#1673), owned the same way. Absent = refused. */
-  coordination?: Pick<CoordinationCards, "confirm" | "cancel" | "release">;
+  coordination?: Pick<CoordinationCards, "confirm" | "cancel" | "move" | "release">;
   /** Opening a chat another client holds. Absent = refused, as `chatThreadGet` does. */
   handover?: {
     /** `ask` the holder, it's `gone` (disconnected), or undefined = it knows no handover. */
@@ -293,9 +293,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     return sprouts.length > 0 ? { ...t, sprouts } : t;
   };
   // Chats (mount keys) whose holder was asked to let go, until it answers, releases or runs out of time.
-  const asks = new Map<string, { answer: (why: KeepReason | undefined) => void; done: Promise<KeepReason | undefined> }>();
-  /** Gets a chat off the client that holds it; undefined = it's free now, else why it stays. */
-  const letGo = (k: string, from: ClientId): Promise<KeepReason | undefined> => {
+  // `to` = the mount that asked first: the chat's open cards go to it.
+  const asks = new Map<string, { to: string; answer: (why: KeepReason | undefined) => void; done: Promise<KeepReason | undefined> }>();
+  // Mounts taking a chat over: its cards (item ids) that still wait for an answer.
+  const handedCards = new Map<string, string[]>();
+  /** Gets a chat off the client that holds it, for mount `to`; undefined = it's free now, else why it stays. */
+  const letGo = (k: string, from: ClientId, to: string): Promise<KeepReason | undefined> => {
     const h = deps.handover!;
     // Nobody there to ask: only a chat with nothing running and nothing left unsaved is taken.
     const reclaim = (): KeepReason | undefined => {
@@ -313,7 +316,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const timer = setTimeout(() => { asks.delete(k); resolve(h.device(from) === "mac" ? "open" : reclaim()); }, HANDOVER_MS);
       answer = (why) => { clearTimeout(timer); asks.delete(k); resolve(why); };
     });
-    asks.set(k, { answer, done });
+    asks.set(k, { to, answer, done });
     deps.push(k, "handover", k);
     return done;
   };
@@ -569,22 +572,32 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const other = deps.threads.holderOfTarget(target);
       const from = other === undefined ? undefined : mounts.holder(other);
       if (!h || other === undefined || from === undefined || from === client || h.link(from) === undefined) return threadGet(client, mountId, target);
-      const why = lookOnly === true ? (h.working(other) ? "working" : "open") : await letGo(other, from);
+      const why = lookOnly === true ? (h.working(other) ? "working" : "open") : await letGo(other, from, k);
+      const cards = handedCards.get(k);
+      handedCards.delete(k);
       key(client, mountId); // released while it waited
       // Who has it now: two devices that asked at once both get here, and the first took it.
       const now = deps.threads.holderOfTarget(target);
       const by = now === undefined ? undefined : mounts.holder(now);
-      if (by === undefined || by === client) return threadGet(client, mountId, target);
+      if (by === undefined || by === client) {
+        const t = threadGet(client, mountId, target);
+        return cards && !("missing" in t) ? { ...t, cards } : t;
+      }
       const thread = deps.threads.peek(target as string);
       return { held: { by: h.device(by), why: why ?? "open" }, ...(thread ? { thread } : {}) };
     },
-    /** The holder's answer to `handover`: `keep` = why it stays, omitted = saved, let it go. False = it's still
-     * this chat's: kept, or nobody waits for it any more. */
-    yield: (client: ClientId, mountId: unknown, keep?: unknown): boolean => {
+    /** The holder's answer to `handover`: why it stays, or its cards still waiting for an answer (item ids): it's
+     * saved, let it go. False = it's still this chat's: kept, or nobody waits for it any more. */
+    yield: (client: ClientId, mountId: unknown, answer?: unknown): boolean => {
       const k = key(client, mountId);
       const ask = asks.get(k);
       if (!ask) return false;
-      if (keep !== undefined) { ask.answer(KEEP_REASONS.find((r) => r === keep) ?? "open"); return false; }
+      const why = typeof answer === "string" ? KEEP_REASONS.find((r) => r === answer) ?? "open"
+        : deps.handover?.working(k) ? "working" // a card tapped just before
+          : mounts.holder(ask.to) === undefined ? "open" : undefined; // the opener left: nobody to hand the cards to
+      if (why) { ask.answer(why); return false; }
+      if (Array.isArray(answer) && answer.length > 0) handedCards.set(ask.to, answer.filter((id) => typeof id === "string"));
+      for (const claims of [deps.sends, deps.routineDrafts, deps.coordination]) claims?.move(k, ask.to);
       release(client, k);
       return true;
     },

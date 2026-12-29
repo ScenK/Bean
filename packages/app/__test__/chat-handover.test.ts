@@ -4,6 +4,9 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { KEEP_REASONS } from "@bean/host";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { hasPendingCard } from "../src/renderer/components/chat/ChatSession.js";
+import { normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
+import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { heldText } from "../src/renderer/components/chat/held-chat.js";
 
 // One chat on two devices: the window lets an idle chat go, shows it read-only, and takes it back.
@@ -56,6 +59,7 @@ describe("a chat that moves between devices", () => {
 
   beforeEach(() => {
     bean = {
+      handshake: vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] })),
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -66,7 +70,7 @@ describe("a chat that moves between devices", () => {
       chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString() })),
       chatThreadGet: vi.fn(async (target: string) => thread(target, "from chatThreadGet")),
       chatThreadTake: vi.fn(async (target: string, _m: string, lookOnly?: boolean) => (lookOnly ? held(target) : thread(target, "restored reply"))),
-      chatYield: vi.fn(async (_m: string, keep?: string) => keep === undefined),
+      chatYield: vi.fn(async (_m: string, answer: unknown) => Array.isArray(answer)),
       chatAttach: vi.fn(),
       chatRelease: vi.fn(),
       rememberOnClose: vi.fn(),
@@ -92,7 +96,7 @@ describe("a chat that moves between devices", () => {
     // Everything said is saved before the core may hand it on.
     const save = bean.chatThreadSave!.mock.calls.findLastIndex((c) => c[1] === first);
     expect(JSON.stringify(bean.chatThreadSave!.mock.calls[save]![0])).toContain("noted");
-    expect(bean.chatYield).toHaveBeenLastCalledWith(first);
+    expect(bean.chatYield).toHaveBeenLastCalledWith(first, []);
     expect(bean.chatThreadSave!.mock.invocationCallOrder[save]!).toBeLessThan(bean.chatYield!.mock.invocationCallOrder.at(-1)!);
     expect(bean.chatThreadTake).toHaveBeenLastCalledWith(target, mount(), true);
     expect(mount()).not.toBe(first);
@@ -114,7 +118,7 @@ describe("a chat that moves between devices", () => {
     expect(bean.chat).toHaveBeenCalledTimes(n + 1);
   });
 
-  it("an unsent message, a waiting card or a running task keeps the chat here, as it was", async () => {
+  it("an unsent message or a running turn keeps the chat here, as it was", async () => {
     await openWindow(otherRow);
     await type("half a thou");
     await ask();
@@ -127,12 +131,95 @@ describe("a chat that moves between devices", () => {
     await send("think hard");
     await ask();
     expect(bean.chatYield).toHaveBeenLastCalledWith(mount(), "working");
-    await act(async () => { answer({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } }); });
+    await act(async () => { answer({ reply: "done", model: "m" }); });
     await flush();
-    await ask();
-    expect(bean.chatYield).toHaveBeenLastCalledWith(mount(), "card");
     expect(bean.chatThreadTake!.mock.calls.some((c) => c[2] === true)).toBe(false);
     expect(usable()).toBe(true);
+  });
+
+  // Every kind of card that waits for a tap, as it's proposed.
+  const CARDS: Record<string, object> = {
+    proposal: { run: { skillName: "s", target: "chat", composedPrompt: "go" } }, delegate: { proposal: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" }, tail: [] },
+    note: { note: { title: "N", body: "b" } }, skill: { skill: { name: "sk", body: "b" } }, offer: { offer: { projectPath: "/p" } },
+    todo: { todo: { routine: "r", text: "x" } }, sprout: { plan: { routine: "r", action: "run", actionLine: "Run r" } },
+    send: { card: { id: "c1", destination: "Family", body: "b", options: [] } }, routine: { card: { id: "c2", name: "r", steps: [], tellYou: [] } },
+    coordination: { card: { id: "c3", kind: "signal", action: "set", title: "Set x", change: "x", lines: [] } },
+    plan: { plan: { title: "P", steps: [{ kind: "command", id: "a", command: "true" }] } },
+  };
+  it("a handed-over card of every kind waits again; reopened from disk it's expired", () => {
+    const live = Object.entries(CARDS).map(([kind, rest]) => ({ kind, id: `c-${kind}`, state: "pending", ...rest })) as unknown as ChatItem[];
+    expect(hasPendingCard(live)).toBe(true);
+    const saved = JSON.parse(JSON.stringify(normalizeForSave(live))) as unknown[];
+    const states = (items: ChatItem[]): unknown[] => items.map((it) => [it.kind, (it as { state?: string }).state]);
+    const kinds = Object.keys(CARDS);
+    expect(states(restoreItems(saved))).toEqual(kinds.map((k) => [k, "expired"]));
+    const moved = restoreItems(saved, live.map((it) => it.id));
+    expect(states(moved)).toEqual(kinds.map((k) => [k, "pending"]));
+    // What the tap acts on came along whole.
+    for (const [i, it] of moved.entries()) expect({ ...it, id: live[i]!.id }).toEqual(live[i]);
+    expect(states(restoreItems(saved, ["c-note"])).filter(([, st]) => st === "pending")).toEqual([["note", "pending"]]);
+  });
+
+  const propose = async (reply: object): Promise<void> => {
+    bean.chat!.mockResolvedValueOnce({ reply: "here", model: "m", ...reply });
+    await send("draft it");
+  };
+  const NOTE = { proposedNote: { title: "Trip", body: "Pack light" } };
+
+  it("a waiting card goes with the chat: no tap here once it's leaving, open where it arrives, and it can go on from there", async () => {
+    bean.saveNote = vi.fn(async () => "trip");
+    await openWindow(otherRow);
+    await propose(NOTE);
+    const first = mount();
+    let release!: (v: boolean) => void;
+    bean.chatYield!.mockImplementationOnce(() => new Promise((r) => { release = r; }));
+    await ask();
+    const [, cards] = bean.chatYield!.mock.calls.at(-1)! as [string, string[]];
+    const saved = bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === first)![0] as { items: Array<{ id: string; kind: string; state?: string }> };
+    expect(cards).toEqual([saved.items.find((it) => it.kind === "note")!.id]);
+    expect([...shownChat().querySelectorAll(".bean-card button")].filter((b) => !(b as HTMLButtonElement).disabled)).toEqual([]);
+    await act(async () => { release(true); });
+    await flush();
+    expect(away()).not.toBeNull();
+
+    // Taken back, still open: under new ids, which the next move must name.
+    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), items: saved.items, cards });
+    await click(away()!.querySelector("button"));
+    const second = mount();
+    await ask();
+    const [, again] = bean.chatYield!.mock.calls.at(-1)! as [string, string[]];
+    const resaved = bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === second)![0] as typeof saved;
+    expect(again).toEqual([resaved.items.find((it) => it.kind === "note")!.id]);
+    bean.chatThreadTake!.mockResolvedValueOnce({ ...thread(OTHER, ""), items: resaved.items, cards: again });
+    await click(away()!.querySelector("button"));
+    await click([...shownChat().querySelectorAll(".bean-card button")].find((b) => /Save/.test(b.textContent!)));
+    expect(bean.saveNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("a card that stays after all can be answered here again, unless the core's answer got lost", async () => {
+    await openWindow(otherRow);
+    await propose(NOTE);
+    const buttons = (): number => shownChat().querySelectorAll(".bean-card button").length;
+    const before = buttons();
+    expect(before).toBeGreaterThan(0);
+    bean.chatYield!.mockResolvedValueOnce(false);
+    await ask();
+    expect(buttons()).toBe(before);
+    bean.chatYield!.mockRejectedValueOnce(new Error("Lost the connection to me@box"));
+    await ask();
+    expect(buttons()).toBe(0);
+  });
+
+  it("a card with text edited here, or a note with images, keeps the chat: only this screen has them", async () => {
+    await openWindow(otherRow);
+    await propose(NOTE);
+    const body = shownChat().querySelector(".bean-card textarea") as HTMLTextAreaElement;
+    await act(async () => { body.value = "Pack light, and a hat"; body.dispatchEvent(new Event("input", { bubbles: true })); });
+    await ask();
+    expect(bean.chatYield).toHaveBeenLastCalledWith(mount(), "card");
+    await click([...shownChat().querySelectorAll(".bean-card button")].find((b) => /Dismiss|Cancel|Not now/.test(b.textContent!)));
+    await ask();
+    expect(bean.chatYield).toHaveBeenLastCalledWith(expect.any(String), []);
   });
 
   it("a failed save keeps the chat here", async () => {
@@ -159,7 +246,7 @@ describe("a chat that moves between devices", () => {
     await flush();
     await ask();
     expect(bean.liveStop).toHaveBeenCalled();
-    expect(bean.chatYield).toHaveBeenLastCalledWith(first);
+    expect(bean.chatYield).toHaveBeenLastCalledWith(first, []);
     expect(JSON.stringify(bean.chatThreadSave!.mock.calls.findLast((c) => c[1] === first)![0])).toContain("done X");
     expect(away()).not.toBeNull();
   });

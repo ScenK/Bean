@@ -285,7 +285,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
   // A chat open on another device: handed over, or answered as `held`.
   chatThreadTake: op((h, c, id, mountId, lookOnly) => h.chat.threadTake(c, mountId, id, lookOnly), str, str, opt(bool)),
-  chatYield: op((h, c, mountId, keep) => h.chat.yield(c, mountId, keep), str, opt(oneOf(...KEEP_REASONS))),
+  chatYield: op((h, c, mountId, answer) => h.chat.yield(c, mountId, answer), str, opt(g.either(oneOf(...KEEP_REASONS), arr(str)))),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
   // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.

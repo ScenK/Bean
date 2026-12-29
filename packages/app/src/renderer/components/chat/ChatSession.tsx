@@ -24,7 +24,7 @@ import { newRound, newTalk, RELAY_MAX, relayAgents, relayAsk, relayNext, relayWa
 import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
-import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary, bindingEndedItems, type BindingEndView } from "./chat-thread.js";
+import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, reopenCards, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary, bindingEndedItems, type BindingEndView } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
@@ -1273,7 +1273,7 @@ export function ChatSession({
         waitingPostsRef.current = t.home.posts;
         for (const p of t.home.posts) undrainedRef.current.add(p.id);
       }
-      let saved = restoreItems(t.items);
+      let saved = restoreItems(t.items, t.cards);
       // The chat's project is the one its newest confirmed session ran in (#1452): it holds over agent defaults.
       const stampOf = (it: ChatItem): LiveStamp | undefined => (it.kind === "user" ? LIVE_AGENTS.map((c) => userLiveFor(it, c)).find(Boolean) : undefined);
       const stamp = saved.map(stampOf).findLast(Boolean);
@@ -3470,11 +3470,19 @@ export function ChatSession({
     || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined;
   const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
     || waitsOnCard() || runs() || heldLives().length > 0;
+  /** A confirm card moves with its chat, but not what only this screen has: its edited text, a note's images
+   * (never saved). Nor an expired plan's results, which the core drops with this mount. */
+  const cardEditedRef = useRef<() => boolean>(() => false);
+  const stuckCard = (): boolean => {
+    const latest = itemsRef.current.findLast((it) => CARD_KINDS.has(it.kind));
+    return cardEditedRef.current() || offeredPlan(itemsRef.current) !== undefined
+      || (latest?.kind === "note" && latest.state === "pending" && !!latest.images?.length);
+  };
   /** What keeps this chat here when another device opens it. An agent session waiting for you doesn't: it ends
    * with its Continue live row, which the other device resumes. */
   const keepReason = (): KeepReason | undefined =>
-    runs() || startingShellsRef.current > 0 || heldLives().some((l) => l.busy || l.stopping || !l.sessionId || l.queued.length > 0 || batches(l.agent).length > 0) ? "working"
-      : waitsOnCard() ? "card" : hasDraft() ? "draft" : undefined;
+    runs() || itemsRef.current.some((it) => "state" in it && (it.state === "saving" || it.state === "sending")) || startingShellsRef.current > 0 || heldLives().some((l) => l.busy || l.stopping || !l.sessionId || l.queued.length > 0 || batches(l.agent).length > 0) ? "working"
+      : stuckCard() ? "card" : hasDraft() ? "draft" : undefined;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
     return {
@@ -3638,13 +3646,22 @@ export function ChatSession({
     const why = keepReason();
     if (why) return keep(why);
     if (!bindingRef.current) endAll();
-    if (!(await evict())) return keep(keepReason() ?? "open");
+    // Its cards take no tap from here on: they go with the chat, and each is answered once. Saved now, under the
+    // ids they go by.
+    const open = itemsRef.current.filter((it) => "state" in it && it.state === "pending");
+    const cards = open.flatMap((it) => (it.kind === "note" && it.images?.length ? [] : [it.id]));
+    const reopen = (): void => patchItems((xs) => reopenCards(xs, open.map((it) => it.id)));
+    patchItems(expirePending);
+    if (cards.length > 0) savedRef.current = undefined;
+    if (!(await evict())) { reopen(); return keep(keepReason() ?? "open"); }
     evictingRef.current = true; // nothing starts here until the core has it
     setEvicting(true);
-    const gone = await window.bean.chatYield(mountId).catch(() => false);
+    // No answer (the connection dropped) may have handed them over: they stay expired here.
+    const gone = await window.bean.chatYield(mountId, cards).catch(() => undefined);
     evictingRef.current = false;
     setEvicting(false);
-    if (gone && !goneRef.current) lost();
+    if (gone === false) reopen();
+    else if (gone && !goneRef.current) lost();
   };
 
   // Off the record: leaving discards the chat (rememberNow carries the incognito flag, then the
@@ -4067,6 +4084,7 @@ export function ChatSession({
         inputRef={composerRef}
         stagedRef={stagedRef}
         stagedImagesRef={stagedImagesRef}
+        cardEditedRef={cardEditedRef}
         away={away}
         onAway={() => { if (heldRef.current) takeBack(); else retryRestore(); }}
         quoteRef={quoteRef}

@@ -222,6 +222,7 @@ export function ChatPanel({
   away,
   onAway,
   stagedImagesRef,
+  cardEditedRef,
   botHeld,
   botEnded,
   onBotContinue,
@@ -399,6 +400,8 @@ export function ChatPanel({
   onAway?: () => void;
   /** Kept to the composer's staged images, so an unsent message can follow the chat. */
   stagedImagesRef?: { current: ImageAttachment[] };
+  /** Set to whether an unanswered card holds text edited here: only this screen has it, so the chat stays. */
+  cardEditedRef?: { current: () => boolean };
   /** #1588: the Discord bot still runs this adopted thread's session — the desk steers it there (#1589). */
   botHeld?: LiveCli;
   /** #1589: the bot held it and stopped (exited, or the session ended there) — not reopened here yet. */
@@ -510,6 +513,8 @@ export function ChatPanel({
   const imageReadsInFlight = readsInFlight + (heldDrop ? 1 : 0);
   // A send still preparing (#1513): another can't start, and its draft stays until it is sent.
   const [preparing, setPreparing] = useState(false);
+  const editedRef = useRef(new Set<HTMLInputElement | HTMLTextAreaElement>());
+  if (cardEditedRef) cardEditedRef.current = () => [...editedRef.current].some((el) => el.isConnected && !el.disabled);
   if (stagedImagesRef) stagedImagesRef.current = pendingImages.map((p) => p.attachment);
   if (stagedRef) stagedRef.current = pendingImages.length + imageReadsInFlight;
   // Clicked transcript image, shown full-size in the overlay. Generated images carry a `path`
@@ -1254,7 +1259,8 @@ export function ChatPanel({
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 10 3 2-3 2" /><path d="M13 15h4" /></svg>
         </button> : null}
       </div>
-      <div class={`bean-chat-scroll${rail ? " bean-chat-scroll--rail" : ""}`} ref={scrollRef} onScroll={onScroll}>
+      <div class={`bean-chat-scroll${rail ? " bean-chat-scroll--rail" : ""}`} ref={scrollRef} onScroll={onScroll}
+        onInput={(e) => { const el = e.target as HTMLInputElement; if (el.closest(".bean-card")) editedRef.current.add(el); }}>
         {items.length === 0 && home ? (
           <PanelEmptyState message={beanName}>
             <div class="bean-panel-empty-text">Sprouts set to post to your chat with {beanName} land here.</div>

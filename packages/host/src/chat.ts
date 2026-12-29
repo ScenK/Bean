@@ -608,6 +608,9 @@ export type BoundLog = Extract<ChatLog, { kind: "bound" }>;
  * pruned) — the chat opens empty with a status row. */
 export type PendingChatThread = {
   id: string; title: string; items: unknown[]; noteSlug: string | null; sprouts?: SproutOutcome[];
+  /** Just handed over by another device: the items (ids) that are confirm cards still waiting for an answer.
+   * They were saved as expired, as for any reload. */
+  cards?: string[];
   /** Home (#960): its pending posts, handed to this chat to append and drain with its next save.
    * `log` (#997): Home's model history is the main log — the shell sends deltas, not history.
    * `cursor` (#1000): where its owner-DM pull left off (0 = never pulled). */

@@ -212,7 +212,7 @@ export const CHANNEL_CONTRACT = {
   chatThreadGet: core(str, str),
   chatThreadTake: core(str, str, opt(bool)),
   chatHandover: core(str),
-  chatYield: core(str, opt(oneOf(...KEEP_REASONS))),
+  chatYield: core(str, opt(g.either(oneOf(...KEEP_REASONS), arr(str)))),
   chatMainSince: core(num, str),
   chatBoundSince: core(num, str, str),
   chatUnbind: core(str, str),

@@ -40,3 +40,7 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   unacked pushes in the replay buffer (only that shell can still save them). The in-process window's silence
   never frees its chat. Shells without the `handover` feature keep "that chat is already open". The loser reopens
   with `lookOnly`, which never asks: any automatic take-back (focus, reattach) would ping-pong.
+- **Cards go with a handover**, still tappable: the holder makes them inert first, then names their item ids in
+  `chatYield`; the core's claims (send, sprout draft, signal) are re-owned with `move(from, to)` before the release,
+  so a card is answered once in total. The saved transcript still says `expired`, which is what a reload or a chat
+  freed from a lost phone gets. A new card kind with a core-side claim store needs `move` too.
