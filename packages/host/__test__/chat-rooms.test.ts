@@ -162,6 +162,21 @@ test("a lapsed lease nobody took still writes (a Mac waking up); leaseLost makes
   expect([a.readOnly, b.readOnly]).toEqual([true, true]);
 });
 
+test("after leaseLost no room is writable again, though the lease row still names this process", () => {
+  seed(A, []);
+  store.open(A);
+  store.leaseLost();
+  expect(ownsSchedulerLease(file, "me")).toBe(true);
+  for (const room of [store.open(A)!, store.create(B, { title: "New" })]) {
+    expect(room.readOnly).toBe(true);
+    expect(room.apply(say("u1"))).toEqual({ ok: false, refused: "readOnly" });
+  }
+  expect(store.evict(A)).toBe(true);
+  expect(store.open(A)!.readOnly).toBe(true); // a fresh opening too
+  expect(texts()).toEqual([]);
+  expect(row(B)).toBeUndefined();
+});
+
 test("a room opened on standby is read-only, and read again once this process owns the data dir", () => {
   seed(A, []);
   const standby = newStore("standby");

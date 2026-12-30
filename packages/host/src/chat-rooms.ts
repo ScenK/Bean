@@ -168,12 +168,18 @@ export class ChatRoom {
 
 export class ChatRoomStore {
   private readonly rooms = new Map<string, ChatRoom>();
+  /** Terminal, like the host's own loss: the lease row can still name this process when its renewals kept failing. */
+  private lost = false;
 
   constructor(private readonly deps: ChatRoomDeps) {}
 
+  private owned(): boolean {
+    return !this.lost && ownsSchedulerLease(this.deps.dbFile, this.deps.leaseHolder());
+  }
+
   /** The chat's room, opened from its saved row if it isn't open. Undefined = no such chat; Home always has one. */
   open(chatId: string): ChatRoom | undefined {
-    const owned = ownsSchedulerLease(this.deps.dbFile, this.deps.leaseHolder());
+    const owned = this.owned();
     const open = this.rooms.get(chatId);
     // One opened while another process owned the data dir may be out of date by now: read it again.
     if (open && !(owned && open.readOnly && !open.dirty)) return open;
@@ -192,7 +198,7 @@ export class ChatRoomStore {
     if (this.rooms.has(chatId) || getDesktopChat(this.deps.dbFile, chatId)) throw new Error("that chat already exists");
     return this.add(chatId, {
       title: chat.title, noteSlug: chat.noteSlug ?? null, stored: false, state: { items: [], queue: [] }, unreadable: false,
-      readOnly: !ownsSchedulerLease(this.deps.dbFile, this.deps.leaseHolder()),
+      readOnly: !this.owned(),
     });
   }
 
@@ -226,8 +232,9 @@ export class ChatRoomStore {
     return new Set(this.rooms.keys());
   }
 
-  /** This process lost the scheduler lease: every room stops writing and keeps what it shows. */
+  /** This process lost the scheduler lease, for good: every room, open now or later, is read-only and keeps what it shows. */
   leaseLost(): void {
+    this.lost = true;
     for (const room of this.rooms.values()) room.readOnly = true;
   }
 

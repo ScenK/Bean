@@ -10,7 +10,8 @@ renderer's `chatThreadSave` stays the single writer. Never run both on one chat.
   ids and `source`; the recovered form is the save baseline. A corrupt row opens `unreadable` and is never written.
 - **The lease check ignores expiry** (`withSchedulerLease`, unlike coordination-store's `holdsLease`): it runs in the write's
   own transaction, and a Mac waking from sleep has a lapsed lease that is still its own. Checking expiry
-  would turn its rooms read-only for good.
+  would turn its rooms read-only for good. So the row alone can't show a loss after failed renewals: `leaseLost()` latches the
+  whole store read-only (open and new rooms) until relaunch.
 - **Quit order:** the host's `schedulerLease.stop()` closes the rooms first; their last saves need the lease.
 - A failed save isn't retried on a timer: the next change, `flush` or eviction tries again (`saveError` says why).
 - `apply` is synchronous and host-internal: never give it an IPC channel or a remote op.
