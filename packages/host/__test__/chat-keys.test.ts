@@ -29,6 +29,8 @@ let reply: ConverseResult;
 let offered: OfferedSession | undefined;
 let starts: { req: DelegateStartRequest; opts: DelegateStartOpts }[];
 let turn = 0;
+let thinking: Promise<void> | undefined; // holds Bean's answer back
+const shells = new Map<string, string>(); // a mount on another computer
 const sends = { send: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, label: "x" })), release: vi.fn() };
 const drafts = { save: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, name: "x" })), release: vi.fn() };
 const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), busy: () => false };
@@ -37,6 +39,8 @@ const plans = { release: vi.fn(), steer: vi.fn() };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  shells.clear();
+  thinking = undefined;
   const dir = mkdtempSync(join(tmpdir(), "bean-chat-keys-"));
   const file = join(dir, "bean.db");
   ownsSchedulerLease(file, "me"); // makes the tables
@@ -47,7 +51,7 @@ beforeEach(() => {
   delegateTasks.start.mockImplementation(async (req: DelegateStartRequest, opts: DelegateStartOpts = {}) => { starts.push({ req, opts }); return `task-${starts.length}`; });
   coordination = createCoordinationCards({ dbFile: file, stateFile: join(dir, ".state.json"), routines: async () => [] });
   vi.spyOn(coordination, "release");
-  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, closed: (id, gone) => sessions.chatClosed(id, gone) });
+  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, shellOf: (m) => shells.get(m) ?? "local", closed: (id, gone) => sessions.chatClosed(id, gone) });
   const threads = buildChatThreadHandlers({
     dbFile: file, getDesktopChat, blocksDelete: store.blocksDelete.bind(store),
     deleteDesktopChat: (f, id) => { deleteDesktopChat(f, id); store.deleted(id); },
@@ -61,7 +65,7 @@ beforeEach(() => {
   sessions = createChatSessions({
     rooms, threads, sends, delegateTasks, coordination, routineDrafts: drafts, liveTasks: liveTasks as never, plans: plans as never, memory: memory as never,
     isChatClient: (c) => c === ME, push: vi.fn(), onRelease: (k) => store.releaseMount(k),
-    chat: (async (_r: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession) => { offered = active; return structuredClone(reply); }) as never,
+    chat: (async (_r: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession) => { offered = active; const r = structuredClone(reply); await thinking; return r; }) as never,
     sproutRun: async () => ({ status: "started" as const, done: new Promise<never>(() => {}), jobId: "job-1" }),
   });
   intents = buildRoomIntents({
@@ -123,6 +127,42 @@ it("a window whose own id is another chat's reaches nothing that chat holds, and
   sessions.release(ME, A);
   expect(sends.release).not.toHaveBeenCalledWith(A);
   await say(M1);
+  expect(offered).toBeDefined();
+});
+
+it("a window on another shell reaches nothing of a chat that went off the record, though it had it pinned", async () => {
+  shells.set(M2, "other");
+  await confirmed({ sendCard: SEND });
+  sessions.release(ME, M1); // the card keeps the room
+  const M3 = "c0000000-0000-4000-8000-000000000003";
+  sessions.attach(ME, M3);
+  expect(sessions.threadGet(ME, M2, A)).not.toHaveProperty("missing"); // pins it, views nothing
+  view(M3);
+
+  // Bean still answers M2 as the chat goes private and gets a new grant.
+  let answer = (): void => {};
+  thinking = new Promise((r) => { answer = r; });
+  const answering = say(M2, { proposedDelegate: FOLLOW }, { chatId: undefined });
+  expect(offered).toBeDefined();
+  expect(sessions.incognito(ME, M3, true)).toBeUndefined();
+  await sessions.delegateStart(ME, M3, { projectPath: "/p", prompt: "fix", instruction: "fix", cli: "claude", chatId: A });
+  starts.at(-1)!.opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
+  const runs = starts.length;
+  answer();
+  expect((await answering).continuedDelegate).toBeUndefined();
+
+  const roomless = await say(M2, { proposedDelegate: FOLLOW }, { chatId: undefined });
+  expect(offered).toBeUndefined();
+  expect(roomless.continuedDelegate).toBeUndefined();
+  expect(starts).toHaveLength(runs);
+  expect(sessions.threadsOf(M2)).toEqual([]);
+  await sessions.sendToDestination(ME, M2, "s1", "0");
+  expect(sends.send).not.toHaveBeenCalledWith("s1", "0", A, expect.anything());
+  sends.release.mockClear();
+  sessions.revokeGrant(ME, M2);
+  sessions.release(ME, M2);
+  expect(sends.release).not.toHaveBeenCalledWith(A);
+  await say(M3, {}, { incognito: true });
   expect(offered).toBeDefined();
 });
 

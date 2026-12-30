@@ -18,7 +18,7 @@ card plus `GRANT_MISMATCH_TEXT[reason]`. Restart drops grants (fail closed).
 - Desktop (#1113): grants live in `host/src/chat-sessions.ts`, one per chat, created when a
   confirmed `delegateStart` reports a valid session (`delegate-tasks` `onSession`), refreshed when
   a run on it settles, revoked by Dismiss / End (`delegateRevoke`, a REMOTE_OP; `revokeChatGrant` for `roomIntent`).
-  Since #1920 the key is the chat's own id (`chatOf(mount)`), never the mount (one in no chat gets a `mount:` key: clients pick mount ids, so a bare one could name another chat): the grant, the
+  Since #1920 the key is the chat's own id (`chatOf(mount)`), never the mount (one in no chat, or whose chat is off the record on another shell, gets a `mount:` key: clients pick mount ids, and a thread pin outlives the access): the grant, the
   settled runs and epochs below, the sprout threads and the send / sprout-draft / coordination cards outlive a window that
   leaves, and go when no room and no window has the chat (`chatClosed`), when it is deleted, or as it goes off the record
   (`dropAllowed`). Three ways out: `reloadClient` keeps the mount; `leaveView` still stops that window's turn, delegates, live

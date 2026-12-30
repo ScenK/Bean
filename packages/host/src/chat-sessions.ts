@@ -138,9 +138,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const beanTurns = new Map<string, { turnId: unknown; ctl: AbortController }>();
   // What a chat holds (below) goes by its own id, not by the window (mount) in it: another window finds it, and it stays
   // while the chat's room is open. A mount in no chat goes by its own id, prefixed: the client picks that id, and one
-  // that is another chat's must not reach what that chat holds.
+  // that is another chat's must not reach what that chat holds. So does one whose chat went off the record on another
+  // shell: it keeps its pin, not the chat.
   const ownKey = (k: string): string => `${NO_CHAT}${k}`;
-  const chatOf = (k: string): string => deps.rooms.chatOf(k) ?? deps.threads.pinnedOf(k) ?? ownKey(k);
+  const chatOf = (k: string): string => {
+    const id = deps.rooms.chatOf(k) ?? deps.threads.pinnedOf(k);
+    return id !== undefined && deps.rooms.allows(k, id) ? id : ownKey(k);
+  };
   /** The chat has a room or a window. */
   const inUse = (c: string): boolean => (c.startsWith(NO_CHAT) ? mounts.holder(c.slice(NO_CHAT.length)) !== undefined
     : deps.rooms.inUse(c) || deps.threads.holderOf(c) !== undefined);
@@ -337,7 +341,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const result = await deps.chat(req, client, k, turn.ctl.signal, offered
         ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote);
       if (result.proposedDelegate?.continue) {
-        if (offered && !result.stopped && !turn.ctl.signal.aborted) await continueDelegate(k, c, result, offered.grant, follow);
+        // The chat may have gone off the record on another shell meanwhile: its grant is not this window's any more.
+        if (offered && !result.stopped && !turn.ctl.signal.aborted && chatOf(k) === c) await continueDelegate(k, c, result, offered.grant, follow);
         else { const { continue: _c, ...plain } = result.proposedDelegate; result.proposedDelegate = plain; }
       }
       end?.(result.error);
@@ -393,8 +398,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     threadsOf: (k: string): string[] => {
       const out = new Set<string>();
       const pinned = deps.threads.pinnedOf(k);
-      if (pinned !== undefined) out.add(pinned);
       const c = chatOf(k);
+      if (pinned === c) out.add(pinned);
       for (const [thread, by] of sproutThreads) if (by === c) out.add(thread);
       return [...out];
     },

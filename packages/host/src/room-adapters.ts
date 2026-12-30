@@ -444,6 +444,11 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
     /** The chat `k` works in, or views. */
     chatOf: (k: string): string | undefined => chats.get(k) ?? rooms.viewedBy(k)?.chatId,
+    /** Whether `k` may reach what the chat holds: an off-the-record one is its own shell's only. */
+    allows: (k: string, chatId: string): boolean => {
+      const room = rooms.peek(chatId);
+      return room === undefined || rooms.allows(room, k);
+    },
     /** The chat has a room, or a window works in it. */
     inUse: (chatId: string): boolean => rooms.peek(chatId) !== undefined || [...chats.values()].includes(chatId),
     /** `k`'s chat is off the record and ends when `k` leaves: no other window views it. Ask while `k` is attached: a released mount has no shell. */
