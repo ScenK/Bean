@@ -7,6 +7,7 @@ import type { LiveOwner } from "../src/live-tasks.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import { buildDeskLinkHandlers } from "../src/desk-continue.js";
+import { noRooms } from "./no-rooms.js";
 
 const K = "mount-1";
 const CLIENT = 7;
@@ -878,14 +879,16 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
       steer: vi.fn(), disconnected: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), handover: vi.fn(), observe: vi.fn(),
     };
     const threads = buildChatThreadHandlers({
-      dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
+      blocksDelete: () => undefined,
+      dbFile: "x", getDesktopChat: () => undefined, deleteDesktopChat: () => {},
       starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
       renameDesktopChatGroup: () => [], listDesktopChats: () => [],
     });
     const sessions = createChatSessions({
+    rooms: noRooms(),
       isChatClient: (c) => c === CLIENT,
       chat: (async () => ({ reply: "ok" })) as never,
-      memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
+      memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
       threads,
       delegateTasks: { start: vi.fn(async () => "t"), cancelMount: vi.fn(), busy: () => false } as never,
       liveTasks: { start: vi.fn(async () => ({ error: "x" })), send: vi.fn(() => ({ error: "x" })), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(() => ({ error: "x" })), stopMount: vi.fn(), holds: () => false } as never,
@@ -910,7 +913,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     await sessions.delegateStart(CLIENT, M, { projectPath: P, prompt: "x", instruction: "x" });
     expect(plans.steer).toHaveBeenCalledTimes(7);
     expect(plans.steer).toHaveBeenCalledWith(M);
-    sessions.incognito(CLIENT, M, true); // off the record: the plan stops at its next step
+    sessions.setPrivate(M, true); // off the record: the plan stops at its next step
     expect(plans.steer).toHaveBeenCalledTimes(8);
   });
 

@@ -18,11 +18,13 @@ import { sproutFailureAsk } from "./prompt.js";
 import { RUN_ONCE_UNKNOWN, type SproutRunPlan } from "./sprout-trigger.js";
 import { documentMarker } from "./text-document.js";
 import { withImageLinks, withoutImageLinks } from "./agent-image-links.js";
+import { activePlan, offeredPlan } from "./chat-transcript-cards.js";
 import { isLiveAgent } from "./chat-transcript-live.js";
 import { isReportFile, validAgentImages, validQuote, validReactions } from "./chat-transcript-validators.js";
 import type { RunKey } from "./work-view.js";
 
 export * from "./chat-transcript-cards.js";
+export * from "./chat-transcript-history.js";
 export * from "./chat-transcript-live.js";
 export * from "./chat-transcript-reducer.js";
 export * from "./chat-transcript-validators.js";
@@ -552,6 +554,10 @@ const UNSETTLED = new Set(["pending", "saving", "sending", "starting", "running"
 const unsettled = (it: ChatItem): boolean => it.kind === "working" || (it.kind === "reply" && it.streaming === true)
   || (it.kind === "status" && it.exiting !== undefined) || ("state" in it && UNSETTLED.has(it.state));
 
+/** Something here is still in motion, waits for a tap, or can still be picked up: letting the chat go would lose it. */
+export const holdsWork = (items: readonly ChatItem[]): boolean =>
+  items.some(unsettled) || activePlan(items) !== undefined || offeredPlan(items) !== undefined;
+
 /** The mounted transcript, bounded like the save (#976): past THREAD_ITEMS_MAX + THREAD_LIVE_SLACK
  * items, the oldest go down to THREAD_ITEMS_MAX — never an unsettled card, a post in `pending` (not
  * yet drained), a message an agent hasn't picked up yet (`pending` on a user row, #1452) or an item
@@ -572,6 +578,10 @@ export function conversationKeys(items: readonly ChatItem[]): Set<string> {
     : it.kind === "reply" && (it.text || it.display) && it.footer !== "— turn interrupted" ? [`r:${it.id}`]
     : []));
 }
+
+/** The newest message or finished reply, for a sidebar's unread dot. */
+export const newestConversationalId = (items: readonly ChatItem[]): string | undefined =>
+  items.findLast((it) => !(it.kind === "reply" && it.streaming) && conversationKeys([it]).size > 0)?.id;
 
 const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "plan", "todo", "sprout", "send", "routine", "coordination", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
 
@@ -779,6 +789,12 @@ export function timeDividers(items: readonly ChatItem[]): Map<string, string> {
     newest = Math.max(newest, t);
   }
   return out;
+}
+
+/** The newest time in `items` (ISO), as timeDividers reads it. */
+export function newestAt(items: readonly ChatItem[]): string | undefined {
+  const times = items.map(atMs).filter((t) => !Number.isNaN(t));
+  return times.length ? new Date(Math.max(...times)).toISOString() : undefined;
 }
 
 /** Whether a message made at `at`, after `earlier`, gets a divider — so Bean gets the gap marker. */

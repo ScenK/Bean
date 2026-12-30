@@ -4,6 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { ReminderShiftResult, ReminderView } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { roomBean } from "./room-bean.js";
 
 describe("Home Reminders (#1364)", () => {
   const HOME = "4f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
@@ -40,10 +41,8 @@ describe("Home Reminders (#1364)", () => {
       availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => []),
       syncedChatList: vi.fn(async () => []),
-      chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString(), home: true })),
-      chatThreadGet: vi.fn(async () => ({ id: HOME, title: "Home", items: [], noteSlug: null, home: { posts: [] } })),
+      savedChat: vi.fn(async () => ({ id: HOME, title: "Home", items: [], noteSlug: null, home: { posts: [] } })),
       homePending: vi.fn(async () => 0),
-      chatMainSince: vi.fn(async () => ({ rows: [], cursor: 0, trimmed: false })),
       // The dial is off: Seeds hide, Reminders don't.
       getConfig: vi.fn(async () => ({ proactivity: "off" })),
       listReminders: vi.fn(async () => list),
@@ -52,9 +51,7 @@ describe("Home Reminders (#1364)", () => {
       shiftReminder: vi.fn(async (): Promise<ReminderShiftResult> => ({ outcome: "missing" })),
       cancelReminder: vi.fn(async (id: string) => { const had = list.some((r) => r.id === id); list = list.filter((r) => r.id !== id); return had; }),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
-    });
+    roomBean(bean);
     root = document.createElement("div");
     document.body.appendChild(root);
   });

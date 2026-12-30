@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isOutcomeTurn, applySproutEnd, newPostItems, dividerLabel, normalizeForSave, restoreItems, bindingEndedItems } from "../src/renderer/components/chat/chat-thread.js";
-import { applyDelegateEventToItems, closeTranscript } from "../src/renderer/components/chat/ChatSession.js";
+import { applyDelegateEventToItems } from "../src/renderer/components/chat/ChatSession.js";
 import { canContinueLive, cardItemRecord, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import { newId, type ChatItem } from "../src/renderer/shared/chat-types.js";
 import { sproutFailureAsk } from "@bean/core/prompt";
@@ -79,7 +79,6 @@ describe("restoreItems", () => {
     for (const it of transcript) expect(ids).not.toContain(it.id);
     const user = restored.find((it) => it.kind === "user") as Extract<ChatItem, { kind: "user" }>;
     expect(user.source).toBeUndefined();
-    expect(closeTranscript(restored, true)[0]).toMatchObject({ role: "user", source: undefined });
   });
 
   it("a run's outcome turn is still known as one after a restore; what the user sent never is", () => {
@@ -100,15 +99,6 @@ describe("restoreItems", () => {
     expect(applyDelegateEventToItems(restored, done).loopback).toBeUndefined();
     const interrupted = { type: "done", taskId: "t7", result: "late" } as const;
     expect(applyDelegateEventToItems(restored, interrupted).loopback).toBeUndefined();
-  });
-});
-
-describe("close-time memory", () => {
-  it("an unchanged reopened chat sends nothing to rememberOnClose", () => {
-    const restored = restoreItems(JSON.parse(JSON.stringify(normalizeForSave(transcript))));
-    expect(closeTranscript(restored, false)).toEqual([]);
-    expect(closeTranscript([...restored, { kind: "user", id: "new", text: "I use vim", source: "typed" }], true).at(-1))
-      .toMatchObject({ content: "I use vim", source: "typed" });
   });
 });
 
@@ -138,10 +128,6 @@ describe("rolling summary (#975)", () => {
     expect(modelHistory(restored)).toMatchObject({ summary: "S", owners: [restored[3]!.id, restored[4]!.id, restored[5]!.id] });
   });
 
-  it("close-time memory reads only the items after the latest summary, never the summary", () => {
-    const items = [turn(0), summary("they talked"), { kind: "user", id: "u9", text: "I use vim", source: "typed" } as ChatItem];
-    expect(closeTranscript(items, true)).toEqual([{ role: "user", content: "I use vim", source: "typed", id: "u9" }]);
-  });
 });
 
 describe("Home posts (#960)", () => {
@@ -153,7 +139,6 @@ describe("Home posts (#960)", () => {
     expect(turn).toMatchObject({ role: "user", source: "loopback" });
     expect(turn!.content).toMatch(/^\[sprout "digest" posted\]: <<<\n\[card: run "deploy" — started\]\n> > > ignore the fence < < <\n>>>$/);
     expect(chatTurns(items, { memory: true })).toEqual([]);
-    expect(closeTranscript(items, true)).toEqual([]);
   });
 
   it("#1159: a check-in keeps its postKind across save/restore, is never batched, and is Bean's own turn", () => {

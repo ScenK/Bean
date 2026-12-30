@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { DESKTOP_CHAT_TITLE_MAX } from "@bean/core";
-import { cleanGroupName, foldedAfterRename, GROUP_COLORS, groupColors, GROUP_NAME_MAX, groupThreads, mergeRows, orderAfterRename, placeKey, reorder, sidebarGroups, withSaveAck } from "../src/renderer/components/chat/ChatSidebar.js";
+import { cleanGroupName, foldedAfterRename, GROUP_COLORS, groupColors, GROUP_NAME_MAX, groupThreads, mergeRows, orderAfterRename, placeKey, reorder, sidebarGroups } from "../src/renderer/components/chat/ChatSidebar.js";
 import { composerState, kindChip, liveTurnRunning } from "../src/renderer/components/chat/SyncedChat.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
@@ -27,26 +27,6 @@ test("groups into Today, the two latest earlier active days, and Earlier, droppi
   ]);
   // No chat today: still the two latest active days, then Earlier.
   expect(groupThreads([d27, d24, d20], now).map((g) => g.label)).toEqual([label(27), label(24), "Earlier"]);
-});
-
-test("a save ack moves the active row to the top with its title, time and live agents", () => {
-  const list = [t("a", "2026-10-29T10:00:00.000Z"), t("b", "2026-10-29T09:00:00.000Z")];
-  const items: ChatItem[] = [
-    { kind: "reply", id: "1", text: "hi" },
-    { kind: "reply", id: "2", text: "x", agent: "claude" },
-    { kind: "reply", id: "3", text: "y", agent: "claude" },
-    { kind: "reply", id: "4", text: "z", agent: "bean" },
-  ];
-  const next = withSaveAck(list, { id: "b", title: "B!", updatedAt: "2026-10-29T11:00:00.000Z" }, items);
-  expect(next).toEqual([
-    { id: "b", title: "B!", updatedAt: "2026-10-29T11:00:00.000Z", agents: ["claude"], starred: false, groupName: null },
-    list[0],
-  ]);
-  // A first save adds the row.
-  expect(withSaveAck([], { id: "c", title: "c", updatedAt: "x" }, [])).toEqual([{ id: "c", title: "c", updatedAt: "x", agents: [], starred: false, groupName: null }]);
-  // A starred row stays starred and keeps its group.
-  const starred = [{ ...t("d", "2026-10-29T08:00:00.000Z"), starred: true, groupName: "Work" }];
-  expect(withSaveAck(starred, { id: "d", title: "d", updatedAt: "y" }, [])[0]).toMatchObject({ starred: true, groupName: "Work" });
 });
 
 test("starred desktop threads come first as one group and skip the date groups' day slots", () => {
@@ -159,14 +139,6 @@ test("groupColors: a stable palette entry per name, never shared with the group 
   // Two names hashing alike: the lower one moves to the next entry.
   const [first] = groupColors(["Work"]);
   expect(groupColors(["Work", "Work"])).toEqual([first, (first! % GROUP_COLORS) + 1]);
-});
-
-test("a save ack carries the row's link (#1580): linking sets `linkedTo`, unlinking or a reset clears it", () => {
-  const row = { id: "a", title: "A", updatedAt: "1", agents: [], starred: false, groupName: null };
-  const linked = withSaveAck([row], { id: "a", title: "A", updatedAt: "2", linkedTo: "Fix the build" }, []);
-  expect(linked[0]?.linkedTo).toBe("Fix the build");
-  const ended = withSaveAck(linked, { id: "a", title: "A", updatedAt: "3" }, []);
-  expect(ended[0]).not.toHaveProperty("linkedTo");
 });
 
 test("a Discord conversation linked to a desk chat lists only as that chat (#1588)", () => {

@@ -10,6 +10,7 @@ import { buildChatThreadHandlers } from "../src/chat.js";
 import { buildSyncedChatHandlers, type SyncedChatHandlerDeps } from "../src/synced-chats.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import { REMOTE_OPS } from "../src/remote.js";
+import { noRooms } from "./no-rooms.js";
 
 describe("mapSyncedTranscript", () => {
   const turns = [
@@ -133,7 +134,8 @@ describe("chat.synced* (#1331): one guard path for a local window and a remote s
   function setup(withSynced = true) {
     const { h, deps } = handlers();
     const sessions = createChatSessions(fallback<Parameters<typeof createChatSessions>[0]>({
-      isChatClient: (c) => c === CHAT, ...(withSynced ? { synced: h } : { synced: undefined }),
+    rooms: noRooms(),
+      isChatClient: (c) => c === CHAT, memory: { open: vi.fn() } as never, ...(withSynced ? { synced: h } : { synced: undefined }),
     }));
     sessions.attach(CHAT, A);
     return { sessions, deps };
@@ -226,8 +228,8 @@ describe("adoption (#1588)", () => {
     recordDelegateSession(dbFile, { surface: "discord", cli: "claude", sessionId: SESSION, projectPath: "/work/app", instruction: "fix" });
     new ConversationStore(dbFile).append(CONV, { role: "user", content: "[Scen]: fix the build" }, { surface: "discord" });
     const threads = buildChatThreadHandlers({
-      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
-      renameDesktopChatGroup, listDesktopChats, mainLog: () => new ConversationStore(dbFile),
+      dbFile, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      renameDesktopChatGroup, listDesktopChats, blocksDelete: () => undefined, mainLog: () => new ConversationStore(dbFile),
       discordOwner: () => ({ ownerId: "u1", ownerName: "Scen" }),
     });
     return { dbFile, threads };
@@ -236,14 +238,11 @@ describe("adoption (#1588)", () => {
   it("chatAdopt opens a new bound desk chat with the thread's session and project; the log pulls from 0", () => {
     const { dbFile, threads } = setup();
     const t = threads.adopt("m1", CONV);
-    expect(t).toMatchObject({ title: "Fix CI", items: [], binding: { conversationId: CONV, cursor: 0 },
-      adopted: { session: { agent: "claude", sessionId: SESSION } } });
-    expect(t).toMatchObject({ binding: { project: "/work/app" } });
+    expect(t).toMatchObject({ title: "Fix CI", adopted: { session: { agent: "claude", sessionId: SESSION } } });
+    expect(threads.bindingOf("m1")).toMatchObject({ conversationId: CONV, cursor: 0, project: "/work/app" });
     const id = "missing" in t ? "" : t.id;
     expect(bindingFor(dbFile, "discord", CONV)?.desktopId).toBe(id);
     expect(threads.pinnedOf("m1")).toBe(id);
-    const g = "missing" in t ? "" : t.binding!.generation;
-    expect(threads.boundSince("m1", 0, g).rows.map((r) => r.row.text)).toEqual(["fix the build"]);
     // Opening it again (a released mount, a second window): the same chat, no second one, no new `adopted`.
     threads.release("m1");
     const again = threads.adopt("m2", CONV);

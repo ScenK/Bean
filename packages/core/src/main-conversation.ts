@@ -55,6 +55,10 @@ export function checkKeyedTurns(v: unknown): KeyedTurn[] {
 
 /** A desktop turn's idempotency key in the log. */
 export const desktopTurnKey = (key: string): string => `desktop:${key}`;
+/** Counts `turnKeys` as on a conversation's log already, as compaction does with the ones it folded: a delta that names them adds nothing. */
+export function markTurnsLogged(file: string, conversationId: string, turnKeys: readonly string[]): void {
+  openDb(file).prepare("INSERT OR IGNORE INTO chatops_compacted_keys (conversation_id, turn_key) SELECT ?, value FROM json_each(?)").run(conversationId, JSON.stringify(turnKeys));
+}
 /** A delivered outbox message's idempotency key in the log (#998). */
 export const deliveryTurnKey = (deliveryId: string): string => `delivery:${deliveryId}`;
 /** A drained Home post's idempotency key in the log. */

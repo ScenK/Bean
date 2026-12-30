@@ -2,6 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID } from "./chat-transcript.js";
 import { openDb } from "./db.js";
 import { eraseInstructions } from "./delegate-runs.js";
+import type { Memory } from "./memory/memory.js";
+import { insertMemories } from "./memory/store.js";
 import { chatWorkSessions, detachChatWork, forgetChatWork } from "./work-store.js";
 
 export { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID };
@@ -52,33 +54,66 @@ function checkSave(chat: Pick<DesktopChatInput, "id" | "itemsJson">): void {
 }
 
 /** A new thread's first save, for a core-owned room: throws when the id already has a row, on a non-UUID id or an
- * oversized transcript. Returns the stored title and `updated_at`. */
+ * oversized transcript. Memory has reviewed none of it yet. Returns the stored title and `updated_at`. */
 export function createDesktopChat(file: string, chat: DesktopChatInput, now: Date = new Date()): { title: string; updatedAt: string } {
   checkSave(chat);
   const at = now.toISOString();
   const title = chat.title.trim().slice(0, DESKTOP_CHAT_TITLE_MAX);
   openDb(file)
-    .prepare("INSERT INTO desktop_chats (id, title, created_at, updated_at, items_json, note_slug) VALUES (?, ?, ?, ?, ?, ?)")
+    .prepare("INSERT INTO desktop_chats (id, title, created_at, updated_at, items_json, note_slug, remembered_through) VALUES (?, ?, ?, ?, ?, ?, '')")
     .run(chat.id, title, at, at, chat.itemsJson, chat.noteSlug ?? null);
   return { title, updatedAt: at };
 }
 
 /** Every later save of a room: never inserts, so a late one can't bring back a deleted or off-the-record chat
- * (`updated: false`). `title` is only renamed, never saved over; `touch` as in saveDesktopChat. Throws like it. */
+ * (`updated: false`). `title` is only renamed, never saved over; `touch` as in saveDesktopChat. `cursor` gives the
+ * memory cursor these items go with, from the stored one: run it in a transaction. Throws like saveDesktopChat. */
 export function updateDesktopChat(
   file: string, chat: { id: string; itemsJson: string; noteSlug: string | null }, now: Date = new Date(), touch = true,
+  cursor: (was: string | null) => string | null = (was) => was,
 ): { updated: boolean; title?: string; updatedAt?: string } {
   checkSave(chat);
-  const row = openDb(file)
+  const db = openDb(file);
+  const was = db.prepare("SELECT remembered_through AS cursor FROM desktop_chats WHERE id = ?").get(chat.id) as { cursor: string | null } | undefined;
+  if (!was) return { updated: false };
+  const row = db
     .prepare(
-      `UPDATE desktop_chats SET items_json = ?, note_slug = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END
+      `UPDATE desktop_chats SET items_json = ?, note_slug = ?, remembered_through = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END
        WHERE id = ? RETURNING title, updated_at`,
     )
-    .get(chat.itemsJson, chat.noteSlug, touch ? 1 : 0, now.toISOString(), chat.id);
+    .get(chat.itemsJson, chat.noteSlug, cursor(was.cursor), touch ? 1 : 0, now.toISOString(), chat.id);
   return row ? { updated: true, title: row.title as string, updatedAt: row.updated_at as string } : { updated: false };
 }
 
-/** Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only
+/** The chats memory follows (#1888): every one with a cursor. */
+export const rememberableChats = (file: string): string[] =>
+  openDb(file).prepare("SELECT id FROM desktop_chats WHERE remembered_through IS NOT NULL ORDER BY updated_at DESC, id").all().map((r) => r.id as string);
+
+/** A chat saved before the core owned chats, with nothing typed in it since (#1891). */
+export const isPreRoomChat = (file: string, id: string): boolean =>
+  openDb(file).prepare("SELECT 1 FROM desktop_chats WHERE id = ? AND remembered_through IS NULL").get(id) !== undefined;
+
+/** A chat's transcript and memory cursor; undefined when it is gone, or has none. */
+export function chatForMemory(file: string, id: string): { itemsJson: string; cursor: string } | undefined {
+  const row = openDb(file)
+    .prepare("SELECT items_json AS itemsJson, remembered_through AS cursor FROM desktop_chats WHERE id = ? AND remembered_through IS NOT NULL").get(id);
+  return row && { itemsJson: row.itemsJson as string, cursor: row.cursor as string };
+}
+
+/** Saves what an episode (the chat's items after `from`, up to `through`) left to remember and moves the cursor, both or
+ * neither. False = nothing written: the cursor isn't at `from` any more, or the chat is gone. */
+export function commitEpisode(file: string, e: { chatId: string; from: string; through: string; memories: readonly Memory[] }): boolean {
+  const db = openDb(file);
+  let moved = false;
+  inTransaction(db, () => {
+    moved = db.prepare("UPDATE desktop_chats SET remembered_through = ? WHERE id = ? AND remembered_through = ?").run(e.through, e.chatId, e.from).changes > 0;
+    if (moved) insertMemories(db, e.memories);
+  });
+  return moved;
+}
+
+/** How a shell saved its chats until v11 (#1891); tests make a chat from before rooms with it, the host never calls it.
+ * Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only
  * later writer of `title`). `updated_at` (the sidebar order) moves to `now` only with `touch` — the
  * shell passes false when nothing conversational changed (an End or Stop row, a card settling).
  * Returns the stored title and `updated_at`. Throws on a non-UUID id or a transcript over
@@ -135,23 +170,28 @@ export function listDesktopChats(file: string, now: Date = new Date(), activeIds
     db.prepare(`UPDATE works SET thread_id = NULL WHERE thread_id IN (${expired})`).run(...params);
     db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(...params);
   });
-  // Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
-  return db
-    .prepare(
-      `SELECT id, title, updated_at AS updatedAt, starred, group_name AS groupName,
-         (SELECT group_concat(agent) FROM (SELECT DISTINCT json_extract(j.value, '$.agent') AS agent
-            FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
-            WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents,
-         (SELECT coalesce(c.title, '') FROM conversation_bindings b LEFT JOIN chatops_conversations c
-            ON c.conversation_id = b.conversation_id AND c.surface = b.surface
-            WHERE b.desktop_id = desktop_chats.id AND b.ended IS NULL) AS linkedTo,
-         EXISTS (SELECT 1 FROM works WHERE thread_id = desktop_chats.id) AS work
-       FROM desktop_chats ORDER BY updated_at DESC, id`,
-    )
-    .all()
-    .map((r) => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, agents: typeof r.agents === "string" ? r.agents.split(",") : [], starred: r.starred === 1,
-      groupName: typeof r.groupName === "string" ? r.groupName : null, ...(typeof r.linkedTo === "string" ? { linkedTo: r.linkedTo } : {}), ...(r.work === 1 ? { work: true } : {}) }) as DesktopChatListing);
+  return db.prepare(`${LISTING} ORDER BY updated_at DESC, id`).all().map(listing);
 }
+
+/** One thread as listDesktopChats lists it (no prune); undefined when it's gone. */
+export function desktopChatListing(file: string, id: string): DesktopChatListing | undefined {
+  const row = openDb(file).prepare(`${LISTING} WHERE id = ?`).get(id);
+  return row && listing(row);
+}
+
+// Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
+const LISTING = `SELECT id, title, updated_at AS updatedAt, starred, group_name AS groupName,
+  (SELECT group_concat(agent) FROM (SELECT DISTINCT json_extract(j.value, '$.agent') AS agent
+     FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
+     WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents,
+  (SELECT coalesce(c.title, '') FROM conversation_bindings b LEFT JOIN chatops_conversations c
+     ON c.conversation_id = b.conversation_id AND c.surface = b.surface
+     WHERE b.desktop_id = desktop_chats.id AND b.ended IS NULL) AS linkedTo,
+  EXISTS (SELECT 1 FROM works WHERE thread_id = desktop_chats.id) AS work
+FROM desktop_chats`;
+const listing = (r: Record<string, unknown>): DesktopChatListing =>
+  ({ id: r.id, title: r.title, updatedAt: r.updatedAt, agents: typeof r.agents === "string" ? r.agents.split(",") : [], starred: r.starred === 1,
+    groupName: typeof r.groupName === "string" ? r.groupName : null, ...(typeof r.linkedTo === "string" ? { linkedTo: r.linkedTo } : {}), ...(r.work === 1 ? { work: true } : {}) }) as DesktopChatListing;
 
 /** A thread whose shown messages contain a search query (#1352). */
 export interface DesktopChatHit {

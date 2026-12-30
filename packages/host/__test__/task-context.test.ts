@@ -10,6 +10,7 @@ import { buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import { REMOTE_OPS } from "../src/remote.js";
 import { buildGatherContext, MAX_GATHERS } from "../src/task-context.js";
+import { noRooms } from "./no-rooms.js";
 
 const CLIENT = 1;
 const HOME = "11111111-1111-4111-8111-111111111111";
@@ -20,7 +21,8 @@ function setup(cutover: boolean) {
   const dbFile = join(mkdtempSync(join(tmpdir(), "bean-gather-")), "bean.db");
   const store = new ConversationStore(dbFile);
   const threads = buildChatThreadHandlers({
-    dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+    blocksDelete: () => undefined,
+    dbFile, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
     renameDesktopChatGroup, listDesktopChats, mainLog: () => (cutover ? store : undefined),
   });
   let release: (() => void) | undefined;
@@ -29,9 +31,10 @@ function setup(cutover: boolean) {
     return { brief: "b" };
   });
   const sessions = createChatSessions({
+    rooms: noRooms(),
     isChatClient: (c) => c === CLIENT,
     chat: (async () => ({ reply: "ok" })) as never,
-    memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn() } as never,
+    memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn() } as never,
     threads,
     delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
     liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,

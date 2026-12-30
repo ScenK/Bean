@@ -13,6 +13,7 @@ import { createChatSessions, HOME_CONTINUE_REFUSED } from "../src/chat-sessions.
 import { buildDeskContinueHandler, buildDeskLinkHandlers, linkSeed, unlinkReceipt } from "../src/desk-continue.js";
 import { buildCarryTail } from "../src/live-tasks.js";
 import { REMOTE_OPS } from "../src/remote.js";
+import { noRooms } from "./no-rooms.js";
 
 const A = { clientId: 1, mountId: "m1" };
 const dest = (over: Partial<Destination>): Destination =>
@@ -128,15 +129,17 @@ describe("chat.deskContinue (#1330): the host's guards, for a local window and a
     const dbFile = join(mkdtempSync(join(tmpdir(), "bean-desk-")), "bean.db");
     const store = new ConversationStore(dbFile);
     const threads = buildChatThreadHandlers({
-      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      blocksDelete: () => undefined,
+      dbFile, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
       renameDesktopChatGroup, listDesktopChats, mainLog: () => (opts.cutover === false ? undefined : store),
     });
     const offRecord = new Set<string>();
     const deskContinue = vi.fn(async () => ({ ok: true, threadId: "th-1" }) as const);
     const sessions = createChatSessions({
+      rooms: noRooms(),
       isChatClient: (c) => c === CLIENT,
       chat: (async () => ({ reply: "ok" })) as never,
-      memory: { release: vi.fn(), isIncognito: (k: string) => offRecord.has(k) } as never,
+      memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => offRecord.has(k) } as never,
       threads,
       delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
       liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
@@ -203,7 +206,8 @@ describe("desk link (#1579)", () => {
   function linkSetup(send: (body: DeskContinueLinkBody, dbFile: string) => Promise<DeskContinueResult>, cliIdOf?: (k: string, cli: string) => string | undefined) {
     const dbFile = join(mkdtempSync(join(tmpdir(), "bean-link-")), "bean.db");
     const threads = buildChatThreadHandlers({
-      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      blocksDelete: () => undefined,
+      dbFile, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
       renameDesktopChatGroup, listDesktopChats, discordOwner: () => ({ ownerId: "u1", ownerName: "Scen" }),
     });
     const sent: DeskContinueLinkBody[] = [];
@@ -226,7 +230,7 @@ describe("desk link (#1579)", () => {
   it("desktopId comes from the pin; seed keys are desktop:-prefixed exactly once; linked = the re-read binding", async () => {
     const { threads, link, sent } = linkSetup(async (body, dbFile) => { commit(dbFile, body.desktopId, "th-1"); return { ok: true, threadId: "th-1" }; });
     expect(await link.link(KEY, false, req)).toEqual({ failed: "Nothing to continue yet." });
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     const r = await link.link(KEY, false, req);
     expect(r).toMatchObject({ linked: { conversationId: "th-1", title: "Week plan", cursor: 0, delivery: { state: "ok" } } });
     expect(sent[0]).toMatchObject({ desktopId: ID, channelId: "c1", title: "Week plan", seed: { summary: "earlier" } });
@@ -234,7 +238,6 @@ describe("desk link (#1579)", () => {
     // Bound now: refused, nothing sent; a bot `saved` ping for the thread reaches this chat.
     expect(await link.link(KEY, false, req)).toEqual({ failed: "This chat is already linked to a Discord thread." });
     expect(sent).toHaveLength(1);
-    expect(threads.mountsBoundTo("th-1")).toEqual([KEY]);
   });
 
   it("an agent chat links too (#1587): the addressed CLI and its reported session id ride along; nothing is stopped", async () => {
@@ -243,7 +246,7 @@ describe("desk link (#1579)", () => {
       async (body, dbFile) => { commit(dbFile, body.desktopId, "th-1"); return { ok: true, threadId: "th-1" }; },
       (k, cli) => { asked.push(`${k}/${cli}`); return cli === "claude" ? "11111111-1111-4111-8111-111111111111" : undefined; },
     );
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     expect(await link.link(KEY, false, { ...req, threadAgent: "bogus" })).toEqual({ failed: "Invalid request." });
     expect(await link.link(KEY, false, { ...req, threadAgent: "claude" })).toMatchObject({ linked: { conversationId: "th-1" } });
     expect(asked).toEqual([`${KEY}/claude`]);
@@ -253,7 +256,7 @@ describe("desk link (#1579)", () => {
 
   it("an agent whose session id isn't reported yet links with the CLI alone; a plain chat carries neither", async () => {
     const { threads, link, sent } = linkSetup(async () => ({ partial: true, threadId: "th-1" }), () => undefined);
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     await link.link(KEY, false, { ...req, threadAgent: "codex" });
     expect(sent[0]).toMatchObject({ threadAgent: "codex" });
     expect(sent[0]).not.toHaveProperty("sessionId");
@@ -264,13 +267,13 @@ describe("desk link (#1579)", () => {
 
   it("a late commit after an ack timeout reads as linked", async () => {
     const { threads, link } = linkSetup(async (body, dbFile) => { commit(dbFile, body.desktopId, "th-1"); throw new Error("discord bot didn't answer"); });
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     expect(await link.link(KEY, false, req)).toMatchObject({ linked: { conversationId: "th-1" } });
   });
 
   it("a timeout with no binding is unknown, and Check again only re-reads — never a new thread", async () => {
     const { threads, link, sent } = linkSetup(async () => { throw new Error("discord bot didn't answer"); });
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     expect(await link.link(KEY, false, req)).toEqual({ unknown: true });
     expect(await link.relink(KEY, false)).toEqual({ failed: "It isn't linked — continue in Discord again." });
     expect(sent).toHaveLength(1);
@@ -284,7 +287,7 @@ describe("desk link (#1579)", () => {
       commit(dbFile, body.desktopId, body.threadId);
       return { ok: true, threadId: body.threadId };
     });
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     expect(await link.link(KEY, false, req)).toEqual({ unlinked: { threadId: "th-1" } });
     expect(await link.relink(KEY, false)).toEqual({ unlinked: { threadId: "th-1" } });
     ok = true;
@@ -297,7 +300,7 @@ describe("desk link (#1579)", () => {
 
   it("a retry after going off the record drops the kept thread and sends nothing", async () => {
     const { threads, link, sent } = linkSetup(async () => ({ partial: true, threadId: "th-1" }));
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     expect(await link.link(KEY, false, req)).toEqual({ unlinked: { threadId: "th-1" } });
     expect(await link.relink(KEY, true)).toEqual({ failed: "Off-the-record chats stay on this Mac." });
     expect(await link.relink(KEY, false)).toEqual({ failed: "It isn't linked — continue in Discord again." });
@@ -306,7 +309,7 @@ describe("desk link (#1579)", () => {
 
   it("refuses off the record, unknown channels and bad titles before any send; a refusal passes through", async () => {
     const { threads, link, sent } = linkSetup(async () => ({ refused: "thread-failed" }));
-    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    threads.bind(KEY, ID);
     expect(await link.link(KEY, true, req)).toEqual({ failed: "Off-the-record chats stay on this Mac." });
     expect(await link.link(KEY, false, { ...req, channelId: "nope" })).toEqual({ failed: "Pick a Discord channel Bean knows." });
     expect(await link.link(KEY, false, { ...req, title: " " })).toMatchObject({ failed: expect.stringMatching(/title/) });
@@ -358,16 +361,18 @@ describe("unlink receipt (#1587)", () => {
   it("chat.unbind reports a successful Unlink of the current generation, before the sweep", () => {
     const dbFile = tmpDb();
     const threads = buildChatThreadHandlers({
-      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      blocksDelete: () => undefined,
+      dbFile, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
       renameDesktopChatGroup, listDesktopChats, discordOwner: () => ({ ownerId: "u1", ownerName: "Scen" }),
     });
     const M = "55555555-5555-4555-8555-555555555555";
     const order: string[] = [];
     const onUnlinked = vi.fn(() => { order.push("unlinked"); });
     const sessions = createChatSessions({
+      rooms: noRooms(),
       isChatClient: (c) => c === 1,
       chat: (async () => ({ reply: "ok" })) as never,
-      memory: { release: vi.fn(), isIncognito: () => false } as never,
+      memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false } as never,
       threads,
       delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
       liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn(), sweepBound: () => { order.push("sweep"); } } as never,
@@ -375,7 +380,7 @@ describe("unlink receipt (#1587)", () => {
       onUnlinked,
     });
     sessions.attach(1, M);
-    threads.save(M, { id: ID, title: "t", items: [] });
+    threads.bind(M, ID);
     new ConversationCatalog(dbFile, "discord").upsert({ conversationId: "th-1", place: { kind: "thread", title: "t" }, ownerId: "u1" });
     insertBinding(new DatabaseSync(dbFile), { desktopId: ID, surface: "discord", conversationId: "th-1", ownerId: "u1" });
     const generation = getBinding(dbFile, ID)!.generation;

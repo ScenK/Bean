@@ -1,10 +1,16 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { getDesktopChat, getDispatch, listPendingHomePosts, loadPulseState, pendingTodoCount, saveDesktopChat, updatePulseState } from "@bean/core";
+import { getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
+
+/** What the saved Home shows of its posts. */
+const homePosts = (dir: string): Record<string, unknown>[] =>
+  (JSON.parse(getDesktopChat(join(dir, "bean.db"), HOME_THREAD_ID)?.itemsJson ?? "[]") as Record<string, unknown>[]).filter((it) => it.kind === "post");
 
 // main.ts isn't unit-testable; this boots the real host on a fresh data dir (no Electron) and checks
 // the seams the shell relies on: chats refuse non-chat clients, pushes route by mount, quit hooks stop it.
@@ -20,7 +26,7 @@ test("createHost boots on an empty data dir and its quit hooks tear it down", as
   });
   try {
     expect(host.handlers.getConfig().paths.config).toBe(join(dir, "config.json"));
-    expect(host.chatRooms).toBeUndefined(); // off until the cutover (#1891): the renderer saves chats
+    expect(host.chatRooms).toBeDefined(); // with or without a shell to push to (#1891)
     const chats = host.handlers.chat;
     const A = "a0000000-0000-4000-8000-000000000001";
     chats.attach(2, A); // not the chat window
@@ -58,7 +64,7 @@ test("a fired owner reminder lands in Home and its notification opens Home", asy
     expect(host.schedulerLease.held()).toBe(true);
     vi.advanceTimersByTime(30_000);
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ title: "⏰ Reminder", body: "stretch", meta: { open: "home" } }));
-    expect(listPendingHomePosts(join(dir, "bean.db"))).toEqual([expect.objectContaining({ kind: "reminder", body: expect.stringMatching(/^⏰ stretch · due \d\d:\d\d$/) })]);
+    expect(homePosts(dir)).toEqual([expect.objectContaining({ postKind: "reminder", text: expect.stringMatching(/^⏰ stretch · due \d\d:\d\d$/) })]);
     expect(onJobs).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: "home:posts", count: 1 })]));
   } finally {
     for (const fn of quit) fn();
@@ -122,9 +128,9 @@ test("a desktop host moves missed sprouts on and posts one Home notice listing t
   });
   try {
     expect(host.schedulerLease.held()).toBe(true);
-    await vi.waitFor(() => expect(listPendingHomePosts(join(dir, "bean.db"))).toHaveLength(1));
-    const [post] = listPendingHomePosts(join(dir, "bean.db"));
-    expect(post).toMatchObject({ kind: "reminder", body: expect.stringMatching(/^While I was closed, 2 sprouts missed their time: \*\*daily\*\* \(.+\) and \*\*inbox\*\* \(.+\)\. I didn't run them\./) });
+    await vi.waitFor(() => expect(homePosts(dir)).toHaveLength(1));
+    const [post] = homePosts(dir);
+    expect(post).toMatchObject({ postKind: "reminder", text: expect.stringMatching(/^While I was closed, 2 sprouts missed their time: \*\*daily\*\* \(.+\) and \*\*inbox\*\* \(.+\)\. I didn't run them\./) });
     const state = JSON.parse(readFileSync(join(dir, "routines", ".state.json"), "utf8")) as Record<string, { lastRun?: string; missed?: boolean }>;
     for (const name of ["daily", "inbox"]) {
       expect(state[name]?.missed).toBeUndefined();
@@ -462,7 +468,7 @@ test("with rooms on, an open one survives the list's prune and is saved before t
   for (const id of [open, old]) saveDesktopChat(db, { id, title: id, itemsJson: "[]" }, new Date("2020-01-01"));
   const quit: (() => void)[] = [];
   const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: true,
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: () => true, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -478,3 +484,170 @@ test("with rooms on, an open one survives the list's prune and is saved before t
   }
   expect(getDesktopChat(db, open)?.itemsJson).toContain("half");
 });
+
+test("rooms on: what a crash left unreviewed is read at boot, chats from before the upgrade aren't, and a quit is held for the rest (#1888)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [old, open] = ["b0000000-0000-4000-8000-000000000001", "b0000000-0000-4000-8000-000000000002"];
+  const itemsJson = JSON.stringify([{ kind: "user", id: "u1", text: "hi", source: "typed" }]);
+  saveDesktopChat(db, { id: old, title: "old", itemsJson });
+  createDesktopChat(db, { id: open, title: "open", itemsJson });
+  const failed = vi.spyOn(console, "error").mockImplementation(() => {});
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    // No API key here: the review fails, and says which chat it was for.
+    const reviewed = (): unknown[] => failed.mock.calls.filter(([m]) => m === "memory episode failed:").map(([, id]) => id);
+    await vi.waitFor(() => expect(reviewed()).toEqual([open]));
+  } finally {
+    for (const fn of quit) fn();
+  }
+  await host.rememberOnQuit!();
+  failed.mockRestore();
+});
+
+test("rooms on: a chat window reads its chat's room, and sidebar changes are told (#1885)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [A, B, mount] = ["b0000000-0000-4000-8000-000000000001", "b0000000-0000-4000-8000-000000000002", "a0000000-0000-4000-8000-000000000001"];
+  for (const id of [A, B]) saveDesktopChat(db, { id, title: id, itemsJson: "[]" });
+  const quit: (() => void)[] = [];
+  const push = vi.fn();
+  const listChanged = vi.fn();
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push, listChanged, roomDeleted: vi.fn() },
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const rooms = host.handlers.rooms!;
+    expect(() => rooms.subscribe(1, A, { mountId: mount })).toThrow(/unknown chat session/);
+    host.handlers.chat.attach(1, mount);
+    expect(rooms.subscribe(1, A, { mountId: mount })).toMatchObject({ mode: "snapshot", items: [] });
+    expect(listChanged).not.toHaveBeenCalled();
+    const room = host.chatRooms!.peek(A)!;
+    room.setLive(true);
+    expect(push).toHaveBeenCalledWith(mount, expect.objectContaining({ type: "room", chatId: A, rev: 1 }));
+    room.setLive(false);
+    listChanged.mockClear();
+    const history = host.handlers.chat.history(1);
+    history.rename(A, "Renamed");
+    history.star(B, true);
+    history.group([B], "g");
+    history.delete(B);
+    expect(room.meta.title).toBe("Renamed");
+    expect(listChanged.mock.calls.map(([e]) => e)).toMatchObject([
+      { kind: "upsert", row: { id: A, title: "Renamed" } }, { kind: "upsert", row: { id: B, starred: true } }, { kind: "refresh" }, { kind: "delete", id: B },
+    ]);
+    host.handlers.chat.release(1, mount);
+    expect(host.chatRooms!.peek(A)).toBeUndefined();
+  } finally {
+    for (const fn of quit) fn();
+  }
+});
+
+test("rooms on: a chat's cards and loopbacks work through createHost, and a reload gets the claim refused (#1886)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [chatId, first, second] = ["b0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"];
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const { chat } = host.handlers;
+    const say = (mount: string, turnId: string, settledTask?: string) =>
+      chat.chat(1, mount, { history: [], message: "hi", turnId, chatId, source: settledTask ? "loopback" : "typed", ...(settledTask ? { settledTask } : {}) });
+    chat.attach(1, first);
+    await say(first, "t1"); // no API key here: the turn ends in its error row
+    const kinds = () => host.chatRooms!.open(chatId)!.state.items.map((it) => it.kind);
+    expect(kinds()).toEqual(["user", "status"]);
+    host.chatRooms!.open(chatId)!.apply({ type: "card", step: "propose", cards: [{ kind: "note", id: "n1", note: { title: "Plan", body: "- a" }, state: "pending" }] });
+    await host.handlers.notes.save({ title: "Plan", body: "- a" }, undefined, { chatId, cardId: "n1" });
+    expect(getDesktopChat(db, chatId)?.itemsJson).toContain('"state":"saved"');
+    expect((await say(first, "t2", "task1")).loopback).toEqual({ claimed: true });
+    chat.release(1, first); // the window reloads: its room is let go, the claim is not
+    expect(host.chatRooms!.peek(chatId)).toBeUndefined();
+    chat.attach(1, second);
+    expect(await say(second, "t3", "task1")).toEqual({ reply: "", loopback: { claimed: false, duplicate: true } });
+  } finally {
+    for (const fn of quit) fn();
+  }
+});
+
+test("rooms on: posts go into Home at once, and the badge clears up to what a device showed (#1887)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [a, b] = ["one", "two"].map((body) => insertHomePost(db, { sprout: "nightly", body }));
+  const quit: (() => void)[] = [];
+  const onJobs = vi.fn();
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs, chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const bubble = () => host.taskStatus.list().find((j) => j.id === "home:posts")?.count;
+    expect(listPendingHomePosts(db)).toEqual([]);
+    expect(getDesktopChat(db, HOME_THREAD_ID)?.itemsJson).toContain('"two"');
+    expect([host.handlers.homePending(), bubble()]).toEqual([2, 2]);
+    expect(host.handlers.homeMarkSeen(a)).toEqual({ pending: 1 });
+    expect(bubble()).toBe(1);
+    expect(host.handlers.homeMarkSeen(a)).toEqual({ pending: 1 }); // stale
+    expect(host.handlers.homeMarkSeen(b)).toEqual({ pending: 0 });
+    expect(bubble()).toBeUndefined();
+    expect(() => host.handlers.homeMarkSeen(3)).toThrow(/string/);
+  } finally {
+    for (const fn of quit) fn();
+  }
+});
+
+test.each([[false, "goes through while Home is open but idle"], [true, "waits for the next boot when Home is mid-turn"]])(
+  "rooms on: the main cutover, mid-turn %s, %s (#1887)", async (midTurn) => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+    const db = join(dir, "bean.db");
+    const mount = "a0000000-0000-4000-8000-000000000001";
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ openaiApiKey: "k", model: "m", proactivity: "off" }));
+    saveDesktopChat(db, { id: HOME_THREAD_ID, title: "Bean", itemsJson: JSON.stringify([{ kind: "user", id: "u1", text: "hello" }]) });
+    let answer: (() => void) | undefined; // the summary call, held until Home is as the case wants it
+    const server = createServer((_req, res) => {
+      answer = () => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: "so far" }] }] })); };
+    });
+    await new Promise<void>((done) => { server.listen(0, "127.0.0.1", done); });
+    vi.stubEnv("OPENAI_BASE_URL", `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const quit: (() => void)[] = [];
+    try {
+      const host = await createHost({
+        dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
+        notification: { name: "notification", available: () => false, send: vi.fn() },
+        isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+        bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+      });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      host.handlers.chat.attach(1, mount);
+      host.handlers.rooms!.subscribe(1, HOME_THREAD_ID, { mountId: mount });
+      const room = host.chatRooms!.peek(HOME_THREAD_ID)!;
+      if (midTurn) room.state = { ...room.state, items: [...room.state.items, { kind: "working", id: "w", text: "Thinking" }] };
+      answer!();
+      if (midTurn) await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("deferred")));
+      else await vi.waitFor(() => expect(mainCutover(db)).toBe(true));
+      expect(mainCutover(db)).toBe(!midTurn);
+    } finally {
+      for (const fn of quit) fn();
+      server.close();
+      server.closeAllConnections();
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });

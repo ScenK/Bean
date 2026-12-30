@@ -8,6 +8,7 @@ import {
   type AttachmentMessage, type AttachResult,
 } from "../src/attachments.js";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { noRooms } from "./no-rooms.js";
 
 const SHELL_A = "5a000000-0000-4000-8000-00000000000a";
 const SHELL_B = "5b000000-0000-4000-8000-00000000000b";
@@ -20,8 +21,7 @@ const R2 = "a0000000-0000-4000-8000-000000000003";
 function setup() {
   let chatImpl = async (_req: ChatRequest, _c: number, _k: string, _signal: AbortSignal): Promise<ConverseResult> => ({ reply: "ok" });
   const memory = {
-    release: vi.fn(), noteTurn: vi.fn(() => false), isIncognito: vi.fn(() => false), setIncognito: vi.fn(),
-    rememberOnClose: vi.fn(async () => []),
+    open: vi.fn(), release: vi.fn(), isIncognito: vi.fn(() => false), setIncognito: vi.fn(),
   };
   const delegateTasks = { start: vi.fn(async () => "t"), cancelMount: vi.fn(), hasMount: vi.fn((_id: string) => false) };
   const liveTasks = {
@@ -37,6 +37,7 @@ function setup() {
   });
   const push = attachments.push(local);
   const sessions = createChatSessions({
+    rooms: noRooms(),
     isChatClient: (c) => c === LOCAL || attachments.isClient(c),
     chat: ((req: ChatRequest, c: number, k: string, signal: AbortSignal) => chatImpl(req, c, k, signal)) as never,
     memory: memory as never,
@@ -100,7 +101,7 @@ describe("attachments", () => {
     expect(t.delegateTasks.cancelMount).not.toHaveBeenCalled();
   });
 
-  it("expiry cancels only that client's work and runs its close catch-up", async () => {
+  it("expiry cancels only that client's work", async () => {
     const t = setup();
     t.sessions.attach(LOCAL, L);
     const { generation, clientId } = t.attachments.attach(SHELL_A, t.inbox().send);
@@ -111,10 +112,6 @@ describe("attachments", () => {
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
     expect(t.delegateTasks.cancelMount.mock.calls).toEqual([[R]]);
     expect(t.liveTasks.stopMount.mock.calls).toEqual([[R]]);
-    expect(t.memory.rememberOnClose).toHaveBeenCalledWith(
-      [{ role: "user", content: "I live in Camas", source: "typed", id: "u1" }, { role: "assistant", content: "ok" }],
-      { incognito: false, rejected: [], key: R },
-    );
     expect(() => t.sessions.key(clientId, R)).toThrow(/unknown chat session/);
     expect(t.sessions.key(LOCAL, L)).toBe(L); // the local window's chat is untouched
   });
@@ -153,7 +150,6 @@ describe("attachments", () => {
     t.sessions.attach(clientId, R);
     t.attachments.detach(generation);
     expect(t.delegateTasks.cancelMount.mock.calls).toEqual([[R]]);
-    expect(t.memory.rememberOnClose).not.toHaveBeenCalled(); // the shell sends its own catch-up before detaching
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledTimes(1);
     expect(() => t.attachments.heartbeat(generation)).toThrow(StaleAttachmentError);
@@ -170,7 +166,7 @@ describe("attachments", () => {
     t.push(R, "live", { sessionId: "s", type: "turn", result: "the answer" });
     for (let i = 0; i < REPLAY_LIMIT + 50; i++) t.push(R, "delegate", { taskId: "t2", type: "output", line: `${i}` });
     t.push(R, "live", { sessionId: "s", type: "ended", reason: "ended" });
-    t.push(R2, "memory", { saved: [] });
+    t.push(R2, "sprout", { saved: [] });
 
     const back = t.inbox();
     const g2 = t.attachments.attach(SHELL_A, back.send).generation;
@@ -189,8 +185,8 @@ describe("attachments", () => {
   it("local windows' pushes pass through unnumbered", () => {
     const t = setup();
     t.sessions.attach(LOCAL, L);
-    t.push(L, "memory", { saved: [] });
-    expect(t.local).toHaveBeenCalledWith(L, "memory", { saved: [] });
+    t.push(L, "sprout", { saved: [] });
+    expect(t.local).toHaveBeenCalledWith(L, "sprout", { saved: [] });
     t.sessions.releaseClient(LOCAL); // window close still releases at once
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledWith(L);
   });
@@ -316,4 +312,23 @@ describe("shellClientId", () => {
     expect(fresh).not.toBe(id);
     expect(readFileSync(file, "utf8").trim()).toBe(fresh);
   });
+});
+
+it("a room's push goes straight to the shell holding the chat, unnumbered and never replayed (#1885)", () => {
+  const { sessions, attachments, inbox } = setup();
+  const m = { type: "room" as const, chatId: L, incarnation: R2, rev: 1, ops: [] };
+  sessions.attach(LOCAL, L);
+  expect(attachments.room(L, m)).toBeUndefined(); // the local window's
+  const a = inbox();
+  const { generation, clientId } = ok(attachments.attach(SHELL_A, a.send));
+  sessions.attach(clientId, R);
+  expect(attachments.room(R, m)).toBe(true);
+  expect(a.msgs).toEqual([m]);
+  attachments.attach(SHELL_B, inbox().send); // displaces it
+  expect(attachments.room(R, m)).toBe(false);
+  const back = inbox();
+  const again = ok(attachments.attach(SHELL_A, back.send));
+  expect(again.generation).not.toBe(generation);
+  attachments.resume(again.generation, {});
+  expect(back.msgs).toEqual([]);
 });

@@ -106,6 +106,17 @@ describe("main conversation cutover (#999)", () => {
     expect(await runMainCutover(t.file, t.owners, t.deps, { inUse: () => open })).toBe("done");
   });
 
+  test("a Home kept open across it doesn't log its folded turns again (#1887)", async () => {
+    const t = setup();
+    saveDesktopChat(t.file, { id: HOME_THREAD_ID, title: "Home", itemsJson: JSON.stringify([{ kind: "user", id: "a", text: "before" }]) });
+    expect(await runMainCutover(t.file, t.owners, t.deps)).toBe("done");
+    const size = t.store.history(MAIN_CONVERSATION_ID).length;
+    t.store.append(MAIN_CONVERSATION_ID, { role: "user", content: "before" }, { surface: "desktop", turnKey: "desktop:a" });
+    expect(t.store.history(MAIN_CONVERSATION_ID)).toHaveLength(size);
+    t.store.append(MAIN_CONVERSATION_ID, { role: "user", content: "after" }, { surface: "desktop", turnKey: "desktop:b" });
+    expect(t.store.history(MAIN_CONVERSATION_ID)).toHaveLength(size + 1);
+  });
+
   test("a failed summary call writes nothing", async () => {
     const t = setup();
     t.dm("discord", "discord:dm1", "u1", [["user", "first", "2026-11-01T09:00:00Z"]]);

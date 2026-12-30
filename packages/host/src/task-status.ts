@@ -29,6 +29,8 @@ export interface TaskJob {
   count?: number;
   /** The desktop chat (mount id) that owns a delegate or live session — what its click opens. */
   mountId?: string;
+  /** That chat's thread id, once it has one: a click opens it even when the mount died with its window (#1887). */
+  chatId?: string;
   /** The Discord/Teams conversation a bot's live session runs in — its click opens that synced chat. */
   synced?: { surface: ChatopsBot; conversationId: string };
   /** A sprout run's own name, from the host's start event (`name` may be a todo's text) — what its
@@ -46,20 +48,33 @@ export const FINISHED_LINGER_MS = 10_000;
 export function createTaskStatus(
   send: (jobs: TaskJob[]) => void,
   timers: { set: typeof setTimeout; clear: typeof clearTimeout } = { set: setTimeout, clear: clearTimeout },
+  /** The thread a chat (mount) writes now; undefined = none yet, or off the record. */
+  chatOf: (mountId: string) => string | undefined = () => undefined,
 ) {
   const jobs = new Map<string, TaskJob>();
   const lingers = new Map<string, ReturnType<typeof setTimeout>>();
-  const push = (): void => send([...jobs.values()]);
+  /** Fills in the thread of jobs that don't have one yet; it stays after the mount is released. */
+  const tag = (): boolean => {
+    let changed = false;
+    for (const [id, j] of jobs) {
+      const chatId = j.mountId !== undefined && j.chatId === undefined ? chatOf(j.mountId) : undefined;
+      if (chatId !== undefined) { jobs.set(id, { ...j, chatId }); changed = true; }
+    }
+    return changed;
+  };
+  const push = (): void => { tag(); send([...jobs.values()]); };
 
   return {
     list: (): TaskJob[] => [...jobs.values()],
+    /** A chat got its thread (its first save): its bubbles learn it. */
+    tagChats(): void { if (tag()) send([...jobs.values()]); },
     /** Create (needs every field) or patch an existing job. A patch for an unknown id is dropped. */
     upsert(id: string, patch: Partial<Omit<TaskJob, "id">>): void {
       const cur = jobs.get(id);
       if (!cur && !(patch.kind && patch.name !== undefined)) return;
       const t = lingers.get(id);
       if (t !== undefined) { timers.clear(t); lingers.delete(id); } // a rerun revives it
-      jobs.set(id, { line: "", detail: "", startedAt: Date.now(), state: "running", ...cur, ...patch, id } as TaskJob);
+      jobs.set(id, { line: "", detail: "", startedAt: Date.now(), state: "running", ...cur, ...("mountId" in patch && patch.mountId !== cur?.mountId ? { chatId: undefined } : {}), ...patch, id } as TaskJob);
       push();
     },
     /** `sticky` (default: failed) keeps the bubble until dismiss(); otherwise it lingers briefly.

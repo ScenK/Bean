@@ -11,6 +11,8 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
  * on insert, on drain, at boot, when the soonest pending post expires and on a bounded poll; shown
  * while the count is above zero, removed at zero. A failed count leaves the bubble as it was. */
 export function createHomeBubble(deps: {
+  /** Runs before each count: with core-owned rooms, the pending posts go into Home (#1887). */
+  drain?: () => void;
   count: () => number;
   nextExpiry: () => string | undefined;
   /** The persona's name, re-read on every recount (#1001). */
@@ -19,6 +21,7 @@ export function createHomeBubble(deps: {
 }) {
   let expiry: ReturnType<typeof setTimeout> | undefined;
   const refresh = (): void => {
+    deps.drain?.();
     let count: number;
     let next: string | undefined;
     try {

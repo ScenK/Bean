@@ -334,7 +334,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `modelHistory` (every reserved row, any turn) and Home's `pendingTurns()` skip it, so `desktop:<rowId>` reaches the main log once, as
   Bean's own turn. Bean busy = the agents go at once, Bean's leg waits on `typedQueueRef` with
   `coRecipients` (no queued bubble; `beanQueued` = `Bean ⏳` on the row); a failed/stopped turn before it
-  strands it (`strandBeanLeg`: inline Try again, never back to the composer). A shared row's Try again
+  strands it (`strandBeanLeg`: a line saying so, without Try again since #1891; never back to the composer). A shared row's Try again
   retries only Bean on that row; Edit & resend prefills `beanOnlyDraft` (mentions escaped in the final
   context, so the result routes to Bean only) and refuses beside a non-empty draft (a merge could re-route).
   A held fan-out names no thread (`startThread` runs once it is prepared). A pending PDF beside Bean is
