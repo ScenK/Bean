@@ -4,7 +4,7 @@ import {
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type RoutineState, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard, type CoordinationCards, type SproutRunFacts,
-  DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
+  DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus, type SproutEnd, type SproutOutcome, type SproutWork,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
   savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
@@ -632,15 +632,9 @@ export type UnbindReply = BindingEnd | { failed: string };
  * thread's catalogued session — the desk's Continue live resumes it (handed over first while the bot runs it). */
 export type ReconnectReply = { linked: BoundView; session?: { agent: LiveCli; sessionId: string } } | { failed: string };
 
-/** A sprout run a desktop chat started (#921), as its card learns it: `status` absent = still
- * running; `text` = the finish line + the run's brief, fenced as data (dispatchContext) — the
- * result turn the chat loops back. Pushed (`sprout` mount push, with `mountId`) when the run's
- * dispatch is delivered, and listed with a restored thread (`sprouts`) for the cards it holds. */
-export interface SproutOutcome extends SproutWork { jobId: string; status?: DispatchStatus; text?: string }
-/** `open` = the work the run did, or the run when that is several; `asks` = one waits on something the run asked (#1795).
- * Absent = no run to open, or the core is older. */
-export interface SproutWork { open?: { work: string } | { run: { runId: string } }; asks?: true }
-export type SproutEvent = SproutWork & Required<Pick<SproutOutcome, "jobId" | "status" | "text">> & { mountId: string };
+export type { SproutOutcome, SproutWork };
+/** A run's end as pushed to the mount that started it. */
+export type SproutEvent = SproutEnd & { mountId: string; status: DispatchStatus };
 /** A run's admission, pushed the same way before its end (no `status`): a remote shell whose start
  * reply a dropped link lost learns the run's job id from it (#922). The chat ignores it. */
 export interface SproutStarted { mountId: string; jobId: string; name: string }
@@ -695,7 +689,7 @@ export type BoundPull = MainPull & { generation: string; hasMore?: boolean; rese
 export const cutoverLine = (name: string): string =>
   `Your Discord and Teams DMs are now part of this conversation — ${name} remembers them.`;
 
-/** A saved `post` item the shell's restore keeps (chat-thread.ts normalizeItem — keep in step): only
+/** A saved `post` item the shell's restore keeps (core chat-transcript.ts normalizeItem — keep in step): only
  * such an item may drain its post, so a drained post always comes back with the transcript. */
 function postShape(it: unknown): { postId: string } | undefined {
   const p = it as { kind?: unknown; id?: unknown; postId?: unknown; sprout?: unknown; at?: unknown; text?: unknown; postKind?: unknown } | null;

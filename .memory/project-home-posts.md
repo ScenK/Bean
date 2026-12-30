@@ -82,14 +82,14 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
   deletable, never drained into, never merged. They age out normally.
 - Drain = the save that holds the posts: the host reads the `post` items in the saved transcript
   (no id list from the shell; only items with every field the shell's restore keeps — host
-  `postShape` and chat-thread.ts `normalizeItem` stay in step) and drains those it handed **to that mount with that thread**, via
+  `postShape` and core chat-transcript.ts `normalizeItem` stay in step) and drains those it handed **to that mount with that thread**, via
   `saveDesktopChatDraining` (save + mark drained in one `BEGIN IMMEDIATE`). A failed save leaves them
   pending; the renderer appends by post id, so a re-hand never doubles. A shown Home appends main's
   current pending list, re-asked on every show, so a post that expired while it was hidden stays
   out. The host never appends to `items_json`.
-- Bounded on screen too: `boundLive` (chat-thread.ts) trims a mounted chat past `THREAD_ITEMS_MAX +
+- Bounded on screen too: `boundLive` (core chat-transcript.ts) trims a mounted chat past `THREAD_ITEMS_MAX +
   THREAD_LIVE_SLACK` back to the cap — never an unsettled card, an undrained post or the latest
-  summary. It runs from ChatSession's save effect as a **functional** `setItems`: a plain set from
+  summary. It runs from ChatSession's save effect through `dispatch` (the `trim` action), which publishes with a **functional** `setItems`: a plain set from
   the render's snapshot clobbered a reply queued meanwhile (the turn hung on "Spinning up").
 - Once a trim (save or live) drops anything, a `status` row with `TRIM_NOTICE` ("Older messages aren't
   kept here — Bean remembers what mattered.") leads the transcript, counted in the caps, kept through

@@ -69,6 +69,10 @@
       "types": "./dist/handoff.d.ts",
       "default": "./dist/handoff.js"
     },
+    "./chat-transcript": {
+      "types": "./dist/chat-transcript.d.ts",
+      "default": "./dist/chat-transcript.js"
+    },
     "./card-record": {
       "types": "./dist/card-record.d.ts",
       "default": "./dist/card-record.js"

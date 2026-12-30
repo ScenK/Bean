@@ -4,35 +4,13 @@ import {
   interruptedRunNotice, BEAN_GIT_IDENTITY, resumeRefusal, DelegateUnconfirmedError,
   isValidSessionId, isLiveSessionId, isLiveCli, recordDelegateSession, eraseDelegateInstructions, resumeCommand, shQuote, spawnEnv,
 } from "@bean/core";
-import type { CliModelSelection, CliName, LiveCli, ProposedDelegate, DelegateCallbacks, DelegateHandle, DelegateRequest, DelegateSpawnFn } from "@bean/core";
+import type { CliModelSelection, CliName, DelegateReceipt, DelegateUpdate, ProposedDelegate, DelegateCallbacks, DelegateHandle, DelegateRequest, DelegateSpawnFn } from "@bean/core";
 
-/** The started CLI session, for the delegate card's Copy chip: `label` is `claude · 3f2a…`,
- * `command` is `cd '<projectPath>' && claude --resume <id>`. Never put into chat text.
- * `sessionId` + `agent` are set only when the card may offer Continue live (a live CLI with its id
- * shape); the id is opaque to the renderer, which hands it back and main re-checks everything. */
-export interface DelegateReceipt { label: string; command: string; sessionId?: string; agent?: LiveCli }
+export type { DelegateReceipt };
 
 // `mountId` = the chat that started it (set by main), so the window routes it there even while
 // that chat is hidden.
-export type DelegateEvent = { mountId?: string } & (
-  // projectPath/instruction label the avatar's status bubble (task-status.ts); chat ignores them.
-  // `cli` = the agent it runs, for the chat's work (#1792); an older core omits it.
-  // `continued` = a cardless continuation's card (#1113): this push is replayed after a remote
-  // reconnect, so the chat gets the card (Stop, outcome) even when the chat reply carrying it was lost.
-  | { taskId: string; type: "started"; cli?: CliName; projectPath: string; instruction: string; continued?: ProposedDelegate }
-  | { taskId: string; type: "output"; line: string }
-  // `granted` = the chat's live task grant (chat-sessions) anchors this run's session: its card may
-  // say follow-ups continue it. `resumeRefused` = a cardless continuation couldn't resume — nothing ran.
-  // `images` = absolute paths of images the agent generated (codex/agy, #1408) — paths only; the
-  // renderer loads them through chatPreviewFile. An older shell ignores it.
-  | { taskId: string; type: "done"; result: string; receipt?: DelegateReceipt; granted?: true; images?: string[] }
-  // `final` = the agent's final message (trimmed; past HOST_DELEGATE_FINAL_MAX, its raw head+tail), for the outcome
-  // turn to judge (#1131); `originalLength` = its length before that clip (set only when clipped).
-  // `completionUnconfirmed` = claude answered but never exited and was stopped (DelegateUnconfirmedError):
-  // no automatic follow-up may run on it.
-  | { taskId: string; type: "failed"; message: string; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; completionUnconfirmed?: true; images?: string[] }
-  | { taskId: string; type: "cancelled"; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true }
-);
+export type DelegateEvent = { mountId?: string } & DelegateUpdate;
 
 /** Host-internal start options (chat-sessions) — never from the renderer's request. */
 export interface DelegateStartOpts {

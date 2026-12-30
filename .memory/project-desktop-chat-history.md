@@ -88,7 +88,7 @@ the host's cap) is refused in the bar. `onGroup` settles with the error message 
 failure keeps the mode, selection and name. Escape: the name input's moves focus to Cancel, then the
 nav's leaves the mode — both default-prevented so the overlay stays.
 
-**Normalizer — `renderer/components/chat/chat-thread.ts`, node-free, runs on every save and again on
+**Normalizer — core `chat-transcript.ts` (`@bean/core/chat-transcript`), node-free, runs on every save and again on
 restore.** Never mutates. Drops `working` items, `reply.session`/`tail`/`streaming` (a streaming reply
 gets the "— turn interrupted" footer), delegate `taskId`/`tail`, status `exiting`, and every image data
 URL (user/reply images → `[image attached]` appended to the text once; note-card images dropped). Pending
@@ -97,20 +97,48 @@ proposal/delegate/note/skill/todo/offer cards become `expired`, starting/running
 from the thread's dispatch rows at restore (#921, [project-sprout-dispatches](project-sprout-dispatches.md)). Delegate and live-status **receipts are kept** — Continue
 live resumes through the host's `findDelegateRun(…, "desktop")`, never through restored JSON. Each text is
 capped at 20k chars, the list at 500 items (oldest dropped — except the latest rolling `summary` item, see
-[project-desktop-chat-compaction](project-desktop-chat-compaction.md)), the JSON at 2 MB (renderer copy of
-`DESKTOP_CHAT_MAX_BYTES`). User/reply items carry `at` (ISO, #977; kept only when it parses) and a user
+[project-desktop-chat-compaction](project-desktop-chat-compaction.md)), the JSON at 2 MB
+(`DESKTOP_CHAT_MAX_BYTES`). User/reply items carry `at` (ISO, #977; kept only when it parses) and a user
 item the core's gap `marker` it went out under. **Time dividers** (`timeDividers`): above an item `at`
 3 h+ past the **newest** earlier `at` (a post lands later than its `at`), labelled with its absolute
 local time; no calendar-day rule, untimed (older) items never fire one; each post in a batch counts
 (later ones draw theirs inside the fold); `at` must be an ISO instant with a zone. A queued Bean turn
-(loopbacks) starts from an effect after the previous turn renders — `itemsRef` follows the render, so
-draining in `finally` sent history without that turn's reply/marker; the chat stays busy until that hand-off,
+(loopbacks) starts from an effect after the previous turn settled — draining in `finally`
+sent history without that turn's reply/marker; the chat stays busy until that hand-off,
 so a new send can't overtake it. ChatPanel wraps each row (+ divider) in a `Fragment` keyed by item id —
-unkeyed wrappers remount every kept row when a trim drops older ones. `restoreItems` remaps every id with `newId()` (a restored `item-3` would
+unkeyed wrappers remount every kept row when a trim drops older ones. `restoreItems` remaps every id with the caller's `nextId` (`newId` in the window; a restored `item-3` would
 collide with the new load's counter) and drops `source` from user turns, so restored turns are context
 only for memory extraction. A restored done delegate has no `taskId`, so no event can loop it back.
 
-**Guards while this moves to core (#1870, #1876).** `__test__/chat-transcript-golden.test.ts` freezes what the
+**Types and limits live in core (#1877):** `@bean/core/chat-transcript` (node-free) owns `ChatItem` and its parts, the
+routing helpers and the limits; host and app types extend its DTOs (`PlanStateEvent` = `PlanRunState` + ids), never the
+reverse. `shared/chat-types.ts` re-exports it and keeps the browser-only helpers. No local file path goes in it (`QueuedMessage.pdf`
+is name + size; the shell's `PinnedPdf` holds the path).
+
+**Pure steps live there too (#1878):** the normalizer, restore and trim, `chat-transcript-validators.ts` (quotes, reactions,
+image paths, report names) and `chat-transcript-cards.ts` (card, plan and delegate steps; `DelegateUpdate`/`PlanUpdate` are the
+host pushes without the chat). Core never mints an item id: every helper that needs one takes a required `nextId`. The app's
+`chat-thread.ts` and `chat-cards.ts` only default it to `newId` — import from them in the window, not from `chat-types.ts`'s re-export.
+The barrel's `threadTitle` is chatops' async one; the transcript's is on the subpath only.
+
+**One reducer (#1879):** `chat-transcript-reducer.ts`'s `reduceTranscript(state, action)` is pure: the caller mints ids and
+times (an action adding several rows derives `id.1`, `id.2`, …), a duplicate or stale action returns the same state, IO comes
+back as effects. `ChatSession`'s `dispatch` is its only caller and the only writer of the transcript (#1882;
+`chat-session-cap.test.ts` fails on any other `setItems` or `itemsRef.current =`): it moves `itemsRef` at once, publishes that
+same array and runs the effects once. `itemsRef` is therefore the truth, `items` its last render. New changes are actions.
+**Live and plan steps (#1882):** `live` / `plan` actions; the pure pieces are core's `chat-transcript-live.ts` (`LiveUpdate` =
+the host's `LiveEvent` without the chat). A live turn is two actions: `turnCommit` lands the reply (deduped by its `turnKey`),
+then `cursor`, only for a completed turn. Leg phases, drafts and sessions stay in the window's refs,
+and `shared()` reads them: a leg's acceptance changes the save without changing an item, so it calls `flushSoon()` (a no-op
+action renders nothing). A plan push older than its
+card (generation, or a plan id it moved on from) changes nothing.
+**The ref moves at once:** read what must not see a change (a Bean turn's history, its gap, Home's delta) *before* dispatching it —
+`sendMessage` dispatches `working` only after building the history, or the message would go out twice.
+**Run results loop back as effects (#1881):** `delegate` / `sprout` steps return `delegateLoopback` / `sproutLoopback` only on the
+move into a terminal state, so a replayed end sends nothing. The result turn's history therefore already shows its card settled.
+A restore holds them (`dispatch`'s second argument) until its baseline is taken and its late rows are in.
+
+**Guards while this moves to core (#1870, #1876).** Core's `__test__/chat-transcript.test.ts` golden freezes what the
 save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate
 behavior change runs `-u`. A new kind or state goes in `fixtures/chat-transcript-items.ts` too.
 `chat-session-cap.test.ts` caps `ChatSession.tsx`'s lines: lower it, never raise it. Status rows: `addStatus` = a

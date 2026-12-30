@@ -1,4 +1,4 @@
-import type { RunKey } from "@bean/core";
+import type { DashboardTarget, RunKey } from "@bean/core";
 
 export type Theme = "hearth" | "graphite";
 
@@ -51,8 +51,7 @@ export interface CoreListing {
 export type AvatarMode = "normal" | "hover" | "menu" | "drag";
 /** A run by its record's id, else by its sprout and the record's `startedAt`. */
 export type DashboardRunTarget = RunKey;
-/** What to open in the Dashboard: a work, or what a run worked on (#1795). */
-export type DashboardTarget = { work: string } | { run: DashboardRunTarget };
+export type { DashboardTarget };
 /** A run to show in its sprout's History (#1797). `noWork` = the Dashboard looked it up and it has none: said on the run. */
 export type SproutRunTarget = { run: DashboardRunTarget; noWork?: true };
 /** The Signals view of the Sprouts window (#1668), on one signal's key if named. */

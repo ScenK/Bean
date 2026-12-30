@@ -1,7 +1,6 @@
-import type { SproutEnd } from "../../src/renderer/components/chat/chat-thread.js";
-import type { ChatItem } from "../../src/renderer/shared/chat-types.js";
+import type { ChatItem, SproutEnd } from "../../src/chat-transcript.js";
 
-// The golden transcript's inputs (chat-transcript-golden.test.ts): every ChatItem kind in every state,
+// The golden transcript's inputs (chat-transcript.test.ts): every ChatItem kind in every state,
 // with the fields a save drops, caps or remaps. Ids are unique and fixed.
 
 type Kind = ChatItem["kind"];

@@ -16,7 +16,7 @@
 - **Shared chats:** cards and replies say only "Blocked — I'll give details in our DM"; `bot.ts` sends the key to
   the owner's DM itself when that sentence is used. Keep the sentence (`BLOCKED_IN_DM`) word for word.
 - **Desktop:** a connection lost after the tap is "unknown — check Signals", never offered again. Move a card's
-  state with `setCard`, which updates `itemsRef` at once; `setItems` alone lets a double click through twice.
+  state with the reducer's `card` steps (`claimCard` is true for one tap only); a bare `setItems` lets a double click through twice.
 - Pulse reads blocks over 24 h on its normal pass; a board write must never wake it.
 
 Related: [[convention-signals]], [[convention-sprout-coordination-ui]], [[convention-card-records-in-history]], [[convention-remote-attach]].

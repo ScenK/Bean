@@ -6,15 +6,9 @@
 import { imageFileUrl } from "@bean/core/agent-image-links";
 
 export { imageFileLinks, imageFileUrl, withImageLinks, withoutImageLinks } from "@bean/core/agent-image-links";
+export { validAgentImages } from "@bean/core/chat-transcript";
 
 export interface LoadedImage { path: string; dataUrl: string }
-
-/** Saved `agentImages`, validated on restore: absolute paths only, at most 4 (the core's own cap). */
-export function validAgentImages(v: unknown): { agentImages?: string[] } {
-  if (!Array.isArray(v)) return {};
-  const paths = v.filter((p): p is string => typeof p === "string" && p.startsWith("/") && p.length <= 4096 && !/\p{Cc}/u.test(p)).slice(0, 4);
-  return paths.length ? { agentImages: paths } : {};
-}
 
 /** Loads `paths` one at a time through chatPreviewFile; `onImage` gets each that came back as an
  * image. A failed, missing or too-large one is skipped — the reply keeps showing its file link. */

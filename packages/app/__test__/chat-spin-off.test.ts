@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { HOME_THREAD_ID as CORE_HOME_THREAD_ID } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { HOME_THREAD_ID, continuedTo, conversationKeys, normalizeForSave, restoreItems, withBootstrapSummary } from "../src/renderer/components/chat/chat-thread.js";
 import { TASK_BACKGROUND, chatTurns, handoffItems, keyedTurns, liveHandoff, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
@@ -51,10 +50,6 @@ describe("agent handoff", () => {
 });
 
 describe("task-link item", () => {
-  it("keeps the renderer's Home id in step with core's", () => {
-    expect(HOME_THREAD_ID).toBe(CORE_HOME_THREAD_ID);
-  });
-
   it("normalizes to known fields, caps the title, and drops a pointer to Home or a non-UUID", () => {
     const saved = normalizeForSave([
       { ...link, title: "x".repeat(150), extra: 1 } as ChatItem,
