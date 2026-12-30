@@ -628,8 +628,9 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     reloadClient: (sender: number): void => {
       for (const [mountId, s] of deps.mounts) {
         if (s !== sender) continue;
+        if (!roomMounts.has(mountId)) { release(mountId); continue; } // a private chat's too: the new page can't ask for it
         const view = views.get(mountId);
-        if (!view) { if (!roomMounts.has(mountId)) release(mountId); continue; }
+        if (!view) continue;
         views.delete(mountId);
         if (view.incarnation) deps.core.call("roomUnsubscribe", [{ chatId: view.chatId, incarnation: view.incarnation }, mountId]).catch(() => {});
       }
@@ -638,6 +639,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     onRoom: (m: RoomMessage, push: Pick<Push, "send">): void => {
       for (const [mountId, view] of [...views]) {
         if (view.chatId !== m.chatId) continue;
+        if ("ops" in m && m.ops.some((op) => op.op === "meta" && op.meta.notSaved)) roomMounts.delete(mountId); // went off the record
         if (m.type === "room") { push.send(mountId, IPC.roomChanged, m); continue; }
         views.delete(mountId);
         roomMounts.delete(mountId);

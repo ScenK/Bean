@@ -596,6 +596,13 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: M1 });
     remote.onRoom({ type: "roomDeleted", ...key, reason: "deleted", device: "Studio" }, { send });
     expect(send).toHaveBeenLastCalledWith(M1, IPC.roomDeleted, { ...key, reason: "deleted", device: "Studio" });
+    // Gone off the record while open: the new page can't ask for its mount, so its work stops with the old one.
+    await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: M1 });
+    remote.onRoom({ type: "room", ...key, rev: 3, ops: [{ op: "meta", meta: { ...meta, incognito: true, notSaved: true } }] } as never, { send });
+    call.mockClear();
+    remote.reloadClient(7);
+    expect(call.mock.calls).toEqual([["chatRelease", [M1]]]);
+    expect(mounts.size).toBe(0);
   });
 
   it("learns which thread a chat writes from the chats it views, never an off-the-record one, and keeps it after a release (#1887)", async () => {
