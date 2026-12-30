@@ -164,6 +164,12 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const settled = (id: string, outcome: CardOutcome): TranscriptAction => ({ type: "card", step: "settle", id, outcome });
   const offered = (id: string): TranscriptAction => ({ type: "card", step: "retry", id });
   const claim = (id: string): TranscriptAction => ({ type: "card", step: "claim", id });
+  /** Claims card `id` if it is a `kind` one nobody used yet. */
+  const claimOf = (room: ChatRoom, kind: "proposal" | "offer", id: string): boolean => {
+    if (!cardIn(room, kind, (it) => it.id === id)) return false;
+    const r = room.apply(claim(id));
+    return r.ok && r.changed;
+  };
   const refRoom = (ref: RoomRef | undefined): { room: ChatRoom; id: string } | undefined => {
     if (ref?.chatId === undefined || ref.cardId === undefined) return undefined;
     const room = rooms.open(ref.chatId);
@@ -402,19 +408,16 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     async chat(k: string, req: ChatRequest, run: (req: ChatRequest) => Promise<ConverseResult>): Promise<ConverseResult> {
       const room = enter(k, req.chatId, { title: req.message, incognito: req.incognito === true, ...(req.spinOff ? { spinOff: req.spinOff } : {}) });
       if (!room) return run(req);
+      const runId = req.source === "loopback" ? req.settledTask ?? req.jobId : undefined;
+      // Before the refusals below: a duplicate may come while the first is still answered. A new claim waits until its turn is in.
+      if (runId !== undefined && claims.has(`${room.chatId}:${runId}`)) return { reply: "", loopback: claimLoopback(room.chatId, runId) };
       if (room.state.items.some((it) => it.kind === "working")) throw new Error(`${deps.beanName()} is still answering in this chat.`);
       const turnId = req.turnId ?? newId();
       const row = room.state.items.find((it) => it.id === turnId);
       const shared = row !== undefined && (req.coRecipients?.length ?? 0) > 0 && !room.state.items.some((it) => it.kind === "reply" && it.target === `desktop:${turnId}:reply`);
       if (row && !shared) throw new Error("That message was already sent.");
-      const runId = req.source === "loopback" ? req.settledTask ?? req.jobId : undefined;
-      if (runId !== undefined) {
-        const got = claimLoopback(room.chatId, runId);
-        if (!got.claimed) return { reply: "", loopback: got };
-      }
       if (req.cardId !== undefined) { // a skill run's card
-        const r = room.apply(claim(req.cardId));
-        if (!r.ok || !r.changed) throw new Error("That card was already used.");
+        if (!claimOf(room, "proposal", req.cardId)) throw new Error("That card was already used.");
         status(room, "Running here…", "done");
       }
       const time = at();
@@ -433,6 +436,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         kind: "user", id: turnId, text: req.message, ...(req.display ? { display: req.display } : {}), source: req.source ?? "typed", at: time, ...(quote ? { quote } : {}),
         ...(req.images?.length ? { images: req.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}), ...pdf,
       } });
+      if (runId !== undefined) claimLoopback(room.chatId, runId);
       accepted(room);
       const op = room.startOp();
       const turn = {
@@ -584,10 +588,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         history = liveHandoff(before);
         l.chatId = room.chatId;
         l.batches = [{ ids: agentDelta(before, agent, undefined, new Set()).ids, consumed: false }];
-        if (req.cardId !== undefined) { // a hand-off offer's card
-          const r = room.apply(claim(req.cardId));
-          if (!r.ok || !r.changed) return { error: "That card was already used." };
-        }
+        if (req.cardId !== undefined && !claimOf(room, "offer", req.cardId)) return { error: "That card was already used." };
         if (!address(room, rowId, l, agent, row)) return { error: `${LIVE_AGENT_NAMES[agent]} already has that message.` };
       } catch (err) {
         return { error: errorText(err) };

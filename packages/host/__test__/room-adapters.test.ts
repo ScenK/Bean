@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult } from "@bean/core";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoom } from "../src/chat-rooms.js";
+import { createDelegateTasks } from "../src/delegate-tasks.js";
 import { REMOTE_OPS } from "../src/remote.js";
 import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
 
@@ -189,6 +190,16 @@ describe("cards", () => {
     await expect(adapters.chat(M, req("p", "t3", { source: "skill", cardId: id }), says("done"))).rejects.toThrow(/already used/);
   });
 
+  test("a skill run or an agent hand-off never claims another kind of card", async () => {
+    await turn({ proposedNote: { title: "Plan", body: "- a" } });
+    const cardId = card("note").id;
+    const run = vi.fn();
+    await expect(adapters.chat(M, req("p", "t2", { source: "skill", cardId }), run)).rejects.toThrow(/already used/);
+    expect(await adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, cardId }, run)).toHaveProperty("error");
+    expect(run).not.toHaveBeenCalled();
+    expect(card("note").state).toBe("pending");
+  });
+
   test("send, sprout draft and coordination cards are found by their host's own id", async () => {
     await turn({
       sendCard: { id: "p1", text: "yo", options: [] } as never, routineDraft: { id: "d1", name: "daily" } as never, coordinationCard: signal,
@@ -243,6 +254,19 @@ describe("a delegate run", () => {
     expect(room().activity).toEqual(IDLE);
   });
 
+  test("the real registry: a run refused inside its own spawn fails its card (OpenCode with browser tools)", async () => {
+    await propose();
+    const tasks = createDelegateTasks({
+      projectAllowed: async () => true, skillBrowser: async () => true, resolveCli: () => ({ cli: "opencode" }), newId: () => "k1", dir: join(file, ".."),
+      send: (e) => adapters.observe(M, "delegate", e),
+    });
+    const asked = { projectPath: "/p", prompt: "fix it", instruction: "fix", skillName: "web", mountId: M };
+    await start(() => tasks.start(asked));
+    expect(card("delegate")).toMatchObject({ state: "failed", taskId: "k1" });
+    expect(room().activity).toEqual(IDLE);
+    expect(tasks.hasMount(M)).toBe(false);
+  });
+
   test("cancelled, and a start that failed", async () => {
     await propose();
     await expect(start(async () => { throw new Error("no cli"); })).rejects.toThrow("no cli");
@@ -281,6 +305,21 @@ describe("loopback", () => {
     const M2 = "c0000000-0000-4000-8000-000000000002";
     expect((await adapters.chat(M2, outcome("t5", job), run)).loopback).toEqual({ claimed: true });
     expect((await adapters.chat(M2, outcome("t6", job), run)).loopback).toEqual({ claimed: false, duplicate: true });
+  });
+
+  test("a duplicate gets its answer while the first is still running, the same turn sent again too; a refused turn claims nothing", async () => {
+    const typed = deferred<ConverseResult>();
+    const one = adapters.chat(M, req("hi", "t1"), () => typed.promise);
+    const run = vi.fn(says("x"));
+    await expect(adapters.chat(M, outcome("t2"), run)).rejects.toThrow(/still answering/);
+    typed.resolve({ reply: "hello" });
+    await one;
+    const answer = deferred<ConverseResult>();
+    const first = adapters.chat(M, outcome("t2"), () => answer.promise);
+    for (const id of ["t2", "t3"]) expect(await adapters.chat(M, outcome(id), run)).toEqual({ reply: "", loopback: { claimed: false, duplicate: true } });
+    answer.resolve({ reply: "great" });
+    expect((await first).loopback).toEqual({ claimed: true });
+    expect(run).not.toHaveBeenCalled();
   });
 
   test("claims are per chat, and the oldest go first", () => {

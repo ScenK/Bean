@@ -190,10 +190,9 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       return fail(`${req.cli} is turned off in Settings${req.model ? ` or doesn't offer ${req.model}` : ""} — nothing was run.`);
     }
     recordRun(deps.dir, taskId, req.projectPath, process.pid);
-    // Set by onDone/onError if the delegate settles synchronously during spawn (e.g. an
-    // immediate failure) — before `tasks.set` below has run, so emit()'s terminal-release
-    // above finds no task yet and releases nothing; handled explicitly after `run()` returns.
-    let settled = false;
+    // What the run reports before run() returns (an immediate refusal): told once the task is registered, right after `started`.
+    let early: DelegateEvent[] | undefined = [];
+    const report = (e: DelegateEvent): void => { if (early) early.push(e); else emit(e); };
     // Set up before run(): its callbacks can fire synchronously.
     let receipt: { receipt?: DelegateReceipt } = {};
     let last: string | undefined; // the agent's latest prose: the fallback when core gives no final message
@@ -218,13 +217,12 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
         fileLinks: true, // desktop chat renders file:/// links as previews
       },
       {
-        onOutput: (line) => emit({ taskId, type: "output", line }),
+        onOutput: (line) => report({ taskId, type: "output", line }),
         onText: (text) => { last = text; },
-        onDone: (result, _sessionId, images) => { settled = true; emit({ taskId, type: "done", result, ...receipt, ...(images?.length ? { images } : {}) }); },
+        onDone: (result, _sessionId, images) => report({ taskId, type: "done", result, ...receipt, ...(images?.length ? { images } : {}) }),
         onError: (err, given, images) => {
-          settled = true;
           const refused = opts.resume !== undefined && err.message === resumeRefusal(choice.cli);
-          emit({
+          report({
             taskId, type: "failed", message: err.message, ...final(given), ...receipt, ...(refused ? { resumeRefused: true as const } : {}),
             ...(err instanceof DelegateUnconfirmedError ? { completionUnconfirmed: true as const } : {}),
             ...(images?.length ? { images } : {}),
@@ -251,10 +249,6 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       },
       spawnFn,
     );
-    if (settled) {
-      releaseRun(deps.dir, taskId);
-      return taskId;
-    }
     // The record was created against this process's own pid (nothing else to track before
     // the child existed); switch it to the child's real pid so a later interruptAll() can
     // leave it in place and boot cleanup tracks *that child*, not this (possibly
@@ -269,6 +263,9 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       ...(opts.onEnd ? { onEnd: opts.onEnd } : {}),
     });
     emit({ taskId, type: "started", cli: choice.cli, projectPath: req.projectPath, instruction: req.instruction, ...(opts.continued ? { continued: opts.continued } : {}) });
+    const held = early;
+    early = undefined;
+    for (const e of held) emit(e);
     return taskId;
   };
 
