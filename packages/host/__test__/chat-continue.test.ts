@@ -30,7 +30,8 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     cancelMount: vi.fn(),
     busy: (id: string) => busy.has(id),
   };
-  const liveTasks = { stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
+  const regranted = vi.fn();
+  const liveTasks = { stop: vi.fn(), stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
   const threads = buildChatThreadHandlers({
     blocksDelete: () => undefined,
     dbFile: "x", getDesktopChat: () => undefined, deleteDesktopChat: () => {},
@@ -38,7 +39,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     renameDesktopChatGroup: () => [], listDesktopChats: () => [],
   });
   const sessions = createChatSessions({
-    rooms: noRooms(),
+    rooms: noRooms({ regranted }),
     isChatClient: (c) => c === CLIENT,
     chat: (async (_req: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession, note?: string) => {
       offeredTo.push(active);
@@ -55,20 +56,22 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     now: () => clock,
   });
   sessions.attach(CLIENT, A);
+  /** Bean's turn in a chat, as the core runs it. */
+  const say = (req: ChatRequest, mount = A): Promise<ConverseResult> => sessions.runTurn(mount, req, new AbortController(), null);
   /** A confirmed card in chat A whose run reported SESSION and settled. */
   const confirm = async (mount = A, req: DelegateStartRequest = CARD): Promise<DelegateStartOpts> => {
-    await sessions.delegateStart(CLIENT, mount, req);
+    await sessions.runDelegate(mount, req);
     const { opts } = starts.at(-1)!;
     opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
     return opts;
   };
   return {
-    sessions, threads, starts, offeredTo, notes, busy, held, delegateTasks, liveTasks,
+    regranted, sessions, threads, starts, offeredTo, notes, busy, held, delegateTasks, liveTasks,
     answer: (r: ConverseResult) => { reply = r; },
     /** Holds the next model turns until the returned release. */
     hold: (): (() => void) => { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = undefined; open(); }; },
     tick: (ms: number) => { clock += ms; },
-    confirm,
+    confirm, say,
   };
 }
 
@@ -92,12 +95,12 @@ it("the off-the-record switch reaches both agent registries, never from Home (#1
 describe("desktop cardless continuation (#1113)", () => {
   it("a follow-up after a confirmed card resumes its session strictly, with no card", async () => {
     const t = setup();
-    expect(await t.sessions.chat(CLIENT, A, typed("hi"))).toEqual({ reply: "ok" });
+    expect(await t.say(typed("hi"))).toEqual({ reply: "ok" });
     expect(t.offeredTo.at(-1)).toBeUndefined(); // no grant yet: no `continue` offered
     const first = await t.confirm();
     expect(first.onEnd?.({ taskId: "task-1", type: "done", result: "fixed" })).toBe(true); // its card says so
     t.answer({ reply: "On it.", proposedDelegate: FOLLOW });
-    const res = await t.sessions.chat(CLIENT, A, typed());
+    const res = await t.say(typed());
     expect(t.offeredTo.at(-1)).toEqual({ cli: "claude", projectPath: "/p", lastInstruction: "fix the bug" });
     expect(res.proposedDelegate).toBeUndefined();
     expect(res.continuedDelegate).toEqual({
@@ -109,7 +112,7 @@ describe("desktop cardless continuation (#1113)", () => {
     expect(opts).toMatchObject({ resume: SESSION, browserAllowed: false, continued: res.continuedDelegate!.proposal });
     // The next turn offers the continued instruction as the session's last one.
     t.answer({ reply: "ok" });
-    await t.sessions.chat(CLIENT, A, typed());
+    await t.say(typed());
     expect(t.offeredTo.at(-1)?.lastInstruction).toBe("now add a test");
   });
 
@@ -117,16 +120,16 @@ describe("desktop cardless continuation (#1113)", () => {
     const t = setup();
     await t.confirm();
     t.answer({ reply: "", proposedDelegate: { ...FOLLOW, projectPath: "/other" } });
-    let res = await t.sessions.chat(CLIENT, A, typed());
+    let res = await t.say(typed());
     expect(res.proposedDelegate).toEqual({ projectPath: "/other", instruction: "now add a test", composedPrompt: "now add a test" });
     expect(res.delegateNotice).toBe(GRANT_MISMATCH_TEXT.project);
     t.answer({ reply: "", proposedDelegate: FOLLOW });
     t.busy.add(SESSION);
-    res = await t.sessions.chat(CLIENT, A, typed());
+    res = await t.say(typed());
     expect(res.delegateNotice).toBe(GRANT_MISMATCH_TEXT.busy);
     t.busy.clear();
     t.held.add(SESSION);
-    res = await t.sessions.chat(CLIENT, A, typed());
+    res = await t.say(typed());
     expect(res.delegateNotice).toBe(GRANT_MISMATCH_TEXT.busy);
     expect(t.starts).toHaveLength(1); // only the confirmed card ever ran
   });
@@ -201,29 +204,62 @@ describe("desktop cardless continuation (#1113)", () => {
     first.onEnd?.({ taskId: "task-1", type: "done", result: "" });
     t.tick(GRANT_IDLE_MS);
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    await t.sessions.chat(CLIENT, A, typed());
+    await t.say(typed());
     expect(t.offeredTo.at(-1)).toBeUndefined();
 
     await t.confirm();
-    t.sessions.revokeGrant(CLIENT, A);
-    await t.sessions.chat(CLIENT, A, typed());
+    t.sessions.revokeChatGrant(t.sessions.chatOf(A));
+    await t.say(typed());
     expect(t.offeredTo.at(-1)).toBeUndefined();
 
     await t.confirm();
-    await t.sessions.chat(CLIENT, A, typed());
+    await t.say(typed());
     const cont = t.starts.at(-1)!.opts;
     expect(cont.resume).toBe(SESSION);
     expect(cont.onEnd?.({ taskId: "task-4", type: "failed", message: "Couldn't resume", resumeRefused: true })).toBe(false);
-    const res = await t.sessions.chat(CLIENT, A, typed());
+    const res = await t.say(typed());
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(res.proposedDelegate?.continue).toBeUndefined(); // never offered → never honored
+  });
+
+  it("the granted card is named only once its session is known, and until 30 idle minutes, with word each time (#1925)", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      await t.sessions.runDelegate(A, { ...CARD, cardId: "card-1" });
+      expect(t.regranted).not.toHaveBeenCalled();
+      t.starts[0]!.opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
+      expect(t.regranted).toHaveBeenCalledOnce();
+      const chat = t.regranted.mock.calls[0]![0] as string;
+      expect(t.sessions.grantCardOf(chat)).toBe("card-1");
+      t.answer({ reply: "on it", proposedDelegate: FOLLOW });
+      await t.say(typed()); // a follow-up keeps the line on the card you confirmed
+      expect(t.sessions.grantCardOf(chat)).toBe("card-1");
+      t.regranted.mockClear();
+      t.tick(GRANT_IDLE_MS + 1);
+      vi.advanceTimersByTime(GRANT_IDLE_MS + 1);
+      expect(t.regranted).toHaveBeenCalledExactlyOnceWith(chat);
+      expect(t.sessions.grantCardOf(chat)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("End ends the chat's grant, also before the session had an id; a window cleaning up a session it doesn't want leaves it (#1925)", async () => {
+    const t = setup();
+    for (const [sessionId, end, left] of [["live-1", undefined, "c"], ["live-1", false, "c"], ["live-1", true, undefined], ["", true, undefined]] as const) {
+      await t.confirm(A, { ...CARD, cardId: "c" });
+      t.sessions.liveStop(CLIENT, A, sessionId, end);
+      expect(t.sessions.grantCardOf(t.regranted.mock.calls.at(-1)![0] as string)).toBe(left);
+      expect(t.liveTasks.stop).toHaveBeenLastCalledWith(expect.objectContaining({ mountId: A }), sessionId);
+    }
   });
 
   it("a loopback turn is never offered the session, and its `continue` is never honored", async () => {
     const t = setup();
     await t.confirm();
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    const res = await t.sessions.chat(CLIENT, A, { history: [], message: "[delegate result]", source: "loopback" });
+    const res = await t.say({ history: [], message: "[delegate result]", source: "loopback" });
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(res.proposedDelegate?.continue).toBeUndefined();
     expect(res.continuedDelegate).toBeUndefined();
@@ -234,7 +270,7 @@ describe("desktop cardless continuation (#1113)", () => {
     await t.confirm();
     t.answer({ reply: "", proposedDelegate: FOLLOW });
     const open = t.hold();
-    const turn = t.sessions.chat(CLIENT, A, typed());
+    const turn = t.say(typed());
     await t.confirm(); // replaces the grant (generation 2) before the turn's reply is handled
     open();
     const res = await turn;
@@ -245,7 +281,7 @@ describe("desktop cardless continuation (#1113)", () => {
     const t = setup();
     t.sessions.attach(CLIENT, B);
     await t.confirm(A);
-    await t.sessions.chat(CLIENT, B, typed());
+    await t.say(typed(), B);
     expect(t.offeredTo.at(-1)).toBeUndefined(); // chat B never confirmed a card
 
     t.answer({ reply: "", proposedDelegate: FOLLOW });
@@ -254,7 +290,7 @@ describe("desktop cardless continuation (#1113)", () => {
       t.sessions.release(CLIENT, A);
       return "task-late";
     });
-    const res = await t.sessions.chat(CLIENT, A, typed());
+    const res = await t.say(typed());
     expect(res.continuedDelegate?.taskId).toBe("task-late");
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledWith(A);
   });
@@ -274,7 +310,7 @@ describe("desktop automatic follow-up (#1132)", () => {
     await failedCard(t);
     t.tick(60_000);
     t.answer({ reply: "Finishing it.", proposedDelegate: FOLLOW });
-    const res = await t.sessions.chat(CLIENT, A, loopback("task-1"));
+    const res = await t.say(loopback("task-1"));
     expect(t.offeredTo.at(-1)).toEqual({ cli: "claude", projectPath: "/p", lastInstruction: "fix the bug" });
     expect(t.notes.at(-1)).toMatch(/follow-up 1 of 2/);
     expect(res.continuedDelegate?.proposal).toMatchObject({ followUp: 1, cli: "claude" });
@@ -282,7 +318,7 @@ describe("desktop automatic follow-up (#1132)", () => {
     // Its settle doesn't renew the grant: 30 minutes from the card's run, it has lapsed.
     t.starts.at(-1)!.opts.onEnd?.({ taskId: "task-2", type: "failed", message: "FAILED: lint" });
     t.tick(GRANT_IDLE_MS - 60_000);
-    await t.sessions.chat(CLIENT, A, loopback("task-2"));
+    await t.say(loopback("task-2"));
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(t.notes.at(-1)).toMatch(/No automatic follow-up/);
   });
@@ -291,19 +327,19 @@ describe("desktop automatic follow-up (#1132)", () => {
     const t = setup();
     await failedCard(t);
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    await t.sessions.chat(CLIENT, A, loopback()); // no id
-    await t.sessions.chat(CLIENT, A, loopback("task-9")); // never settled here
+    await t.say(loopback()); // no id
+    await t.say(loopback("task-9")); // never settled here
     expect(t.offeredTo).toEqual([undefined, undefined]);
     t.answer({ reply: "" });
-    await t.sessions.chat(CLIENT, A, loopback("task-1"));
+    await t.say(loopback("task-1"));
     expect(t.offeredTo.at(-1)).toBeDefined();
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    const res = await t.sessions.chat(CLIENT, A, loopback("task-1")); // reused
+    const res = await t.say(loopback("task-1")); // reused
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(res.continuedDelegate).toBeUndefined();
     const opts = await t.confirm();
     opts.onEnd?.({ taskId: "task-3", type: "cancelled" });
-    await t.sessions.chat(CLIENT, A, loopback("task-3"));
+    await t.say(loopback("task-3"));
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(t.starts).toHaveLength(2); // the two confirmed cards only
   });
@@ -313,7 +349,7 @@ describe("desktop automatic follow-up (#1132)", () => {
     const opts = await t.confirm();
     opts.onEnd?.({ taskId: "task-1", type: "failed", message: COMPLETION_UNCONFIRMED, final: "Done.", completionUnconfirmed: true });
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    const res = await t.sessions.chat(CLIENT, A, loopback("task-1"));
+    const res = await t.say(loopback("task-1"));
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(res.continuedDelegate).toBeUndefined();
     expect(t.starts).toHaveLength(1);
@@ -323,12 +359,12 @@ describe("desktop automatic follow-up (#1132)", () => {
     const t = setup();
     await failedCard(t, "FAILED: a");
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    await t.sessions.chat(CLIENT, A, loopback("task-1"));
+    await t.say(loopback("task-1"));
     t.starts.at(-1)!.opts.onEnd?.({ taskId: "task-2", type: "failed", message: "FAILED: b" });
-    const second = await t.sessions.chat(CLIENT, A, loopback("task-2"));
+    const second = await t.say(loopback("task-2"));
     expect(second.continuedDelegate?.proposal.followUp).toBe(2);
     t.starts.at(-1)!.opts.onEnd?.({ taskId: "task-3", type: "done", result: "partly" });
-    const third = await t.sessions.chat(CLIENT, A, loopback("task-3"));
+    const third = await t.say(loopback("task-3"));
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(t.notes.at(-1)).toMatch(/already followed up twice/);
     expect(third.continuedDelegate).toBeUndefined();
@@ -339,9 +375,9 @@ describe("desktop automatic follow-up (#1132)", () => {
     const t = setup();
     await failedCard(t, "FAILED: no access to the ledger");
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    await t.sessions.chat(CLIENT, A, loopback("task-1"));
+    await t.say(loopback("task-1"));
     t.starts.at(-1)!.opts.onEnd?.({ taskId: "task-2", type: "failed", message: "FAILED: no access to the ledger" });
-    await t.sessions.chat(CLIENT, A, loopback("task-2"));
+    await t.say(loopback("task-2"));
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(t.notes.at(-1)).toMatch(/same failure again/);
     expect(t.starts).toHaveLength(2);
@@ -351,21 +387,21 @@ describe("desktop automatic follow-up (#1132)", () => {
     const t = setup();
     await failedCard(t);
     t.answer({ reply: "" });
-    await t.sessions.chat(CLIENT, A, typed("wait")); // before Bean's outcome turn
+    await t.say(typed("wait")); // before Bean's outcome turn
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    await t.sessions.chat(CLIENT, A, loopback("task-1"));
+    await t.say(loopback("task-1"));
     expect(t.offeredTo.at(-1)).toBeUndefined();
 
     // During: a follow-up running when the user types can't be followed up again.
     const t2 = setup();
     await failedCard(t2);
     t2.answer({ reply: "", proposedDelegate: FOLLOW });
-    await t2.sessions.chat(CLIENT, A, loopback("task-1"));
+    await t2.say(loopback("task-1"));
     t2.answer({ reply: "" });
-    await t2.sessions.chat(CLIENT, A, typed("how's it going?"));
+    await t2.say(typed("how's it going?"));
     t2.starts.at(-1)!.opts.onEnd?.({ taskId: "task-2", type: "failed", message: "FAILED: b" });
     t2.answer({ reply: "", proposedDelegate: FOLLOW });
-    await t2.sessions.chat(CLIENT, A, loopback("task-2"));
+    await t2.say(loopback("task-2"));
     expect(t2.offeredTo.at(-1)).toBeUndefined();
     expect(t2.starts).toHaveLength(2);
   });
@@ -375,8 +411,8 @@ describe("desktop automatic follow-up (#1132)", () => {
     await failedCard(t);
     const release = t.hold();
     t.answer({ reply: "", proposedDelegate: FOLLOW });
-    const pending = t.sessions.chat(CLIENT, A, loopback("task-1"));
-    t.sessions.revokeGrant(CLIENT, A); // Dismiss while Bean answers the outcome
+    const pending = t.say(loopback("task-1"));
+    t.sessions.revokeChatGrant(t.sessions.chatOf(A)); // Dismiss while Bean answers the outcome
     release();
     const res = await pending;
     expect(res.proposedDelegate).toBeUndefined();
@@ -385,7 +421,7 @@ describe("desktop automatic follow-up (#1132)", () => {
     const t2 = setup();
     await failedCard(t2);
     t2.answer({ reply: "", proposedDelegate: { ...FOLLOW, skillName: "other" } });
-    const card = await t2.sessions.chat(CLIENT, A, loopback("task-1"));
+    const card = await t2.say(loopback("task-1"));
     expect(card.proposedDelegate).toMatchObject({ skillName: "other" });
     expect(card.proposedDelegate?.continue).toBeUndefined();
     expect(card.delegateNotice).toBe(GRANT_MISMATCH_TEXT.skill);

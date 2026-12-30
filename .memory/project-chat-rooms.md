@@ -38,7 +38,51 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
   `chat-transcript-history.ts`, shared with the renderer: never fork them.
 - **Bean's reply row is `<turnId>:reply`**, the key the host logged it by; any other id would put it on the main log a second time.
 - **Loopbacks are claimed once per `chatId:taskId|jobId`** for the host's lifetime (last 1000), not per room: eviction or a reload must not free one.
-- **A run can beat its own start's answer:** early delegate events and sprout ends are kept until the card knows its id.
+- **A run can beat its own start's answer:** early delegate events are kept until the card knows its id; a sprout end stays owed until then (#1927).
+
+**Bean's turns, run by the core (#1921)** in `room-turns.ts`: `roomSend` / `roomStop` / `roomQueue` / `roomDocument`. The desktop uses them since #1923
+(`bean-sends.ts`), and it is the only way in since #1928.
+
+- **Admission is one synchronous step**, card claim, dedupe entry and `AbortController` included. An `await` in `send` before `sent.set` would let a repeat run
+  twice, so the linked note is read inside the turn (`beanTurn`'s `own`), from `room.noteSlug`.
+- **The queue is memory only.** Only a turn that went well sends the next one; a failure, Stop or 🕶 switch marks the rest `unsent`; a closed update latch
+  only holds them (`resume`, #1922).
+  Its messages ride whole in every `meta`, so `send` refuses what would take them over `ROOM_PAGE_BYTES` as JSON.
+  `busy` and `hasInFlightTurn` skip `unsent` ones (else Try again, delete and Home's log wait forever); `held` counts them. Quitting leaves one count row.
+- **Bean's leg of a shared row is never `unsent`**: it is stranded, with Bean kept as a recipient, so Try again finds it and can't take the agents' row away.
+- **`turn.id` is the `clientMsgId`, `turn.rowId` the user row**; they differ only when Try again runs on a shared row.
+- **Only admissions are remembered, as a hash** (never bytes or a refusal). After the room closes, the row's own id refuses a repeat.
+- **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
+
+**Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
+(`roomSend.cardId`) and offers and plans, which still have calls of their own. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
+
+- **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
+  `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
+- **A card is offered again only when surely nothing happened.** A file written in place (a skill, the outbox) or a sprout saved switched off settles
+  `unknown`; a note is one transaction, so its failure is always a clean retry.
+- **A coordination card that changed gets a new row id**, so a late tap on the version another device still shows confirms nothing.
+- **`accepted` means claimed, not done**: the outcome is a room change, so a lost answer needs no handling in the window.
+- **A note's images are the room's own bytes**, taken only on `includeImages`; ids stored by a failed try are kept per card in memory, so a retry stores none twice.
+- **What is typed into a waiting note or skill card is kept with it** (`cardEdit`, `card-draft.tsx`), and the tap carries the text again. A card started
+  elsewhere shows the text that runs, with "Copy my edits" for what was typed here.
+- **A delegate's start is checked first (#1925), which waits**: `confirm` then runs again from the top with the answer, so the claim is still one synchronous
+  step on what is true by then. Don't claim on the first pass. The run starts only after the claim is saved.
+- **A `/skill` card is only its window's until it is accepted** (`local`, with `create` for a new chat): the core composes it from its own copy of the skill,
+  makes the chat and claims the card in one commit. A refusal makes no chat and has no cursor, and the card waits on with its edits.
+- **After a restart**: a delegate that was `starting` is `interrupted` with `completionUnconfirmed` (it may have run: no Run again). A last Bean turn nothing
+  answered gets "Bean didn't finish this" (`withUnfinishedTurn`) as its room opens, only in the process that owns the data dir: to another it may still run.
+
+**Run outcomes, told by the core (#1922)**: `apply`'s `delegateLoopback` / `sproutLoopback` effects, from a run's end or a reopened card
+(`opened`), reach one sink (`effects` in `room-adapters.ts`). No window sends one.
+
+- **The sink runs inside `apply`**: it only takes note; the turn starts later.
+- **The turn's row is `outcome:<runId>`.** The claim set forgets after 1000, the row in the chat doesn't: both are checked.
+- **Outcomes go before typed messages**, and a failed turn doesn't stop them. A read-only chat, one moved to Discord or one whose thread has
+  another owner (`ownerChanged`) keeps its outcomes owed until it is viewed, linked back or `unfrozen` (`wake`). Owed is memory only: a restart loses a delegate's, while a sprout's
+  comes again from its dispatch row (#1927).
+- **With no window the turn runs as `HOST_CLIENT` on the key `roomScope(chatId)`**, `typed` false. Code that maps a mount to a chat must resolve scopes too (`scopedChat`).
+- **Only the user's Stop tells Bean**: a cancel from closing, release or quit carries `teardown: true` and gives no outcome turn.
 
 **What comes from outside a chat (#1887)** goes in through `room-ingest.ts`: sprout posts, check-ins, reminders and the owner's DMs into Home, a linked
 Discord thread's rows into its chat.
@@ -86,14 +130,13 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 - **`chatThreadDelete`** asks `blocksDelete`: a chat with work under way is refused (`running`), one open somewhere asks first (`openOn`; `force` = the user
   said yes).
 - A reload that unsubscribes a private chat discards it. `openOn` names a shell by its `attach.device` ("a Mac"); one that sent none is "another device".
-- **A new chat's privacy rides its first request** (`incognito`, `notSaved` on `chat`, `liveStart`, `delegateStart`; `offRecord` on `chatStageImage`), since it has no
+- **A new chat's privacy rides its first request** (`incognito`, `notSaved` in `create` of `roomSend` / `roomCard`, and on `liveStart`; `offRecord` on `chatStageImage`), since it has no
   room to tell yet. `notSaved` = 🕶 was on and is off again: still never saved. A room that exists is told by `roomIntent`.
 
 **The desktop chat on a room (#1890):** `room-view.ts` holds the view, `ChatSession.tsx` draws it. App tests get a core from `__test__/room-bean.ts`,
 which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind its fake `ssh`.
 
-- **The renderer never changes `items` itself:** `stepTranscript` moves only its own queue, turns a user's action into a `roomIntent`, and keeps a run's
-  outcome turn (`delegateLoopback` / `sproutLoopback`), which it still sends until #1872. Everything else is the host's.
+- **The renderer never changes `items` itself:** `stepTranscript` only turns a user's action into a `roomIntent`. Everything else is the host's.
 - **What only this window shows** (`addLocalStatus`, a `/skill` card, a continued plan) lives in `local-rows.ts`: never in `items`, a save or
   Bean's history. A local card becomes the chat's when its start names it (`cardId`).
 - **A reload keeps the mount** (`chat.reloadClient`): the page's room views go, turns, runs and cards stay, and the page asks for the same mount again
@@ -102,14 +145,12 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
   A room that closes resets at its current rev, so `reset` is checked before "I have that rev".
 - **A refused first message leaves no chat**: the window drops its thread id (the draft parks behind + New task chat) and retries with the same id,
   since the host still has the mount in that chat.
-- **A send the connection took may have arrived.** Its words go back to the composer; a reconnect views the chat again (`rejoin`, also one only asked for,
-  never yet seen), and if the row is there they come out again (`lostRef`, `Refill.undo`). Never resend by itself.
+- **A send the connection took may have arrived.** It says "Checking…"; a reconnect views the chat again (`rejoin`, also one only asked for,
+  never yet seen), and only if it isn't there do the words go back to the composer ([convention-bean-queued-messages](convention-bean-queued-messages.md)).
 - **Only a request that makes the room names the chat** (`roomChat`). A bare `@agent` or a card this window offers doesn't, so such a chat still parks in
   the draft slot; what is handed back after you left goes there too (`park`), or into the draft that already holds it.
 - Image bytes never come over the wire: a window shows the ones it sent (`picture`), another or a reloaded one shows a count.
 - **A room trims itself** (`trimmed`) past `THREAD_ITEMS_MAX + THREAD_LIVE_SLACK`, never a Home post nobody has seen.
 - The main cutover (#999) folds Home's posts with a model call at boot: an e2e that counts model calls must allow it. The sidebar's dots come from
   pushes only (`room-list.ts`): put `newestConversationalId` in the listing if one missed while the window is closed matters.
-- **Accepted at the cutover:** End while a start is unresolved hands the words back but their row stays in the chat; Bean's leg stranded by a failed turn
-  is a plain line without Try again.
-- **For #1872:** a run that ends between a reload and the next view, or while its chat isn't open, gets no outcome turn from the renderer.
+- **Accepted at the cutover:** End while a start is unresolved hands the words back but their row stays in the chat.

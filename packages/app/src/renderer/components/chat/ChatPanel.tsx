@@ -17,6 +17,7 @@ import { PlanRail } from "./PlanCard.js";
 import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
+import { OFF_RECORD_TODO } from "@bean/core/sprout-trigger";
 import { effortLabel } from "@bean/core/models";
 import { isTextDocument, readTextDocument } from "@bean/core/text-document";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, DOC_NO_PATH, baseName, docFileGuard, formatSize, hasFolder, isDocument, hasPending, userTargets, imageFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
@@ -33,13 +34,14 @@ import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
-import type { BoundDelivery, RoomMeta } from "@bean/host";
-import { withoutText, type Refill } from "./chat-session-util.js";
+import type { BoundDelivery, RoomCard, RoomMeta } from "@bean/host";
+import type { UnsentActions } from "./bean-sends.js";
+import type { Refill } from "./chat-session-util.js";
 import { RoomNotices, UnknownRow } from "./RoomNotices.js";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
-import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
+import type { AvailableModel, CardEdit, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, RouteSuggestion, Skill } from "@bean/core";
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
@@ -156,6 +158,9 @@ export function ChatPanel({
   onShellStarting,
   terminalShortcut,
   items,
+  unsent,
+  onUnsent,
+  coreNotice,
   busy,
   canQueue = false,
   model,
@@ -181,27 +186,20 @@ export function ChatPanel({
   onStageImage,
   onConfirm,
   onCancel,
-  onNoteSave,
-  onNoteDismiss,
+  onCardConfirm,
+  onCardEdit,
+  onCardDismiss,
   onReact,
   reactBusy = NO_KEYS,
   reactFailed = NO_KEYS,
-  onSkillSave,
-  onSkillDismiss,
-  onTodoDispatch,
   onTodoDismiss,
-  onSproutTrigger,
-  onCoordination,
   onSproutDismiss,
-  onSendConfirm,
-  onSendDismiss,
-  onRoutineDraftSave,
-  onRoutineDraftDismiss,
   onOfferStart,
   onOfferDismiss,
   onDelegateConfirm,
   autoFocusDelegateId,
   onDelegateDismiss,
+  confirming,
   onDelegateCancelTask,
   grantCardId,
   runAgainCardId,
@@ -286,6 +284,11 @@ export function ChatPanel({
   onShellStarting?: (delta: number) => void;
   terminalShortcut: { current: ((s: TabShortcut) => void) | null };
   items: ChatItem[];
+  /** Lines under a message for Bean that wasn't sent (#1923), by row id. */
+  unsent?: ReadonlyMap<string, UnsentActions>;
+  onUnsent?: (rowId: string, what: "resend" | "edit" | "remove") => void;
+  /** Why Bean can't be asked at all from here: the draft stays. */
+  coreNotice?: string;
   busy: boolean;
   /** While `busy`, a Bean-bound send queues (#1435) instead of staying in the composer. */
   canQueue?: boolean;
@@ -331,30 +334,26 @@ export function ChatPanel({
   onStageImage: (img: ImageAttachment) => Promise<string>;
   onConfirm: (id: string, editedPrompt: string, run: RouteSuggestion) => void;
   onCancel: (id: string) => void;
-  onNoteSave: (id: string, edited: ProposedNote, asNew: boolean, images?: string[]) => void;
-  onNoteDismiss: (id: string) => void;
+  /** A card's tap, which the core runs (#1924). */
+  onCardConfirm: (id: string, options?: Partial<Pick<RoomCard, "do" | "edits" | "asNew" | "includeImages">>) => void;
+  /** What was typed so far into a waiting card. */
+  onCardEdit: (id: string, edits: CardEdit) => void;
+  onCardDismiss: (id: string) => void;
   /** A reaction on a Bean reply or Home post (#1287); absent = no bars. `reactBusy`/`reactFailed`:
    * `<item id>:<emoji>` keys of actions in flight / that didn't take. */
   onReact?: (id: string, r: ReactionName) => void;
   reactBusy?: ReadonlySet<string>;
   reactFailed?: ReadonlySet<string>;
-  onSkillSave: (id: string, edited: ProposedSkill) => void;
-  onSkillDismiss: (id: string) => void;
-  onTodoDispatch: (id: string, mode: "run" | "queue") => void;
   onTodoDismiss: (id: string) => void;
-  onSproutTrigger: (id: string) => void;
-  onCoordination: (id: string, confirm: boolean) => void;
   onSproutDismiss: (id: string) => void;
-  onSendConfirm: (id: string, optionId: string) => void;
-  onSendDismiss: (id: string) => void;
-  onRoutineDraftSave: (id: string) => void;
-  onRoutineDraftDismiss: (id: string) => void;
   onOfferStart: (id: string) => void;
   onOfferDismiss: (id: string) => void;
   onDelegateConfirm: (id: string, editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }) => void;
   /** The delegate card a `/` send just created — the only card that takes focus. */
   autoFocusDelegateId?: string;
   onDelegateDismiss: (id: string) => void;
+  /** Cards whose confirm the core hasn't answered yet. */
+  confirming?: ReadonlySet<string>;
   onDelegateCancelTask: (id: string) => void;
   /** The delegate card whose task grant is live: it says follow-ups continue its session. */
   grantCardId?: string;
@@ -494,8 +493,8 @@ export function ChatPanel({
     const s = caps.support(op);
     return s === "yes" ? undefined : s === "no" ? unsupportedCopy(caps) : "Waiting for the core…";
   };
-  // A core without the cards' ops also refuses the runs' extra `force` (#1673).
-  const canForce = caps.support("chatBoardConfirm") === "yes";
+  // Past a hold (#1673) is one of the ways a card is confirmed.
+  const canForce = caps.support("roomCard") === "yes";
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [linkMenu, setLinkMenu] = useState(false);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
@@ -891,13 +890,6 @@ export function ChatPanel({
   useEffect(() => {
     const el = inputRef.current;
     if (!refill || !el) return;
-    if (refill.undo) {
-      el.value = withoutText(el.value, refill.text);
-      setPendingImages((prev) => prev.filter((p) => !refill.images?.includes(p.attachment)));
-      setQuote((q) => (q === refill.quote ? undefined : q));
-      resizeInput();
-      return;
-    }
     el.value = el.value ? `${refill.text}\n${el.value}` : refill.text;
     setDraft(el.value);
     const back = (refill.images ?? []).map((a) => ({ attachment: a, dataUrl: `data:${a.mimeType};base64,${a.data}` }));
@@ -1379,6 +1371,17 @@ export function ChatPanel({
             ));
           }
           if (it.kind === "status") {
+            const act = unsent?.get(it.id);
+            if (act) {
+              return (
+                <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
+                  {it.text}
+                  {([["resend", "Send again"], ...(act.edit ? [["edit", "Edit"]] : []), ["remove", "Remove"]] as ["resend" | "edit" | "remove", string][]).map(([what, label]) => (
+                    <Fragment key={what}>{" · "}<button type="button" class="bean-status-action" disabled={offline} onClick={() => onUnsent?.(it.id, what)}>{label}</button></Fragment>
+                  ))}
+                </div>
+              );
+            }
             if (it.link) {
               const link = it.link;
               return (
@@ -1569,10 +1572,12 @@ export function ChatPanel({
                   note={it.note}
                   state={it.state}
                   linkedVersion={it.note.slug !== undefined && it.note.slug === linkedNote?.slug ? linkedNote.version : undefined}
-                  images={it.images}
-                  blocked={opBlocked("saveNote")}
-                  onSave={(edited, asNew, images) => onNoteSave(it.id, edited, asNew, images)}
-                  onDismiss={() => onNoteDismiss(it.id)}
+                  imageCount={it.images?.length ?? imageCount(it)}
+                  actedBy={it.actedBy}
+                  blocked={opBlocked("roomCard")}
+                  onEdit={(edited) => onCardEdit(it.id, { kind: "note", ...edited })}
+                  onSave={(edited, asNew, includeImages) => onCardConfirm(it.id, { edits: { kind: "note", ...edited }, ...(asNew ? { asNew } : {}), ...(includeImages ? { includeImages } : {}) })}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1584,9 +1589,11 @@ export function ChatPanel({
                   skill={it.skill}
                   skills={skills}
                   state={it.state}
-                  blocked={opBlocked("saveSkill")}
-                  onSave={(edited) => onSkillSave(it.id, edited)}
-                  onDismiss={() => onSkillDismiss(it.id)}
+                  actedBy={it.actedBy}
+                  blocked={opBlocked("roomCard")}
+                  onEdit={(edited) => onCardEdit(it.id, { kind: "skill", ...edited })}
+                  onSave={(edited) => onCardConfirm(it.id, { edits: { kind: "skill", ...edited } })}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1600,8 +1607,9 @@ export function ChatPanel({
                   {...(it.result ? { result: it.result } : {})}
                   {...(it.state === "done" ? { outcome: sproutOutcome(it), ...(it.open ? { open: it.open } : {}) } : {})}
                   canForce={canForce}
-                  onRun={() => onTodoDispatch(it.id, "run")}
-                  onQueue={() => onTodoDispatch(it.id, "queue")}
+                  blocked={opBlocked("roomCard") ?? (notSaved ? OFF_RECORD_TODO : undefined)}
+                  onRun={(force) => onCardConfirm(it.id, { do: force ? "force" : "confirm" })}
+                  onQueue={() => onCardConfirm(it.id, { do: "queue" })}
                   onDismiss={() => onTodoDismiss(it.id)}
                 />
               </CardRow>
@@ -1613,9 +1621,9 @@ export function ChatPanel({
                 <SendCard
                   card={it.card}
                   state={it.state}
-                  blocked={opBlocked("sendToDestination")}
-                  onSend={(optionId) => onSendConfirm(it.id, optionId)}
-                  onDismiss={() => onSendDismiss(it.id)}
+                  blocked={opBlocked("roomCard")}
+                  onSend={(optionId) => onCardConfirm(it.id, { edits: { kind: "send", pick: optionId } })}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1627,9 +1635,9 @@ export function ChatPanel({
                   card={it.card}
                   state={it.state}
                   {...(it.notice ? { notice: it.notice } : {})}
-                  blocked={opBlocked("chatBoardConfirm")}
-                  onConfirm={() => onCoordination(it.id, true)}
-                  onCancel={() => onCoordination(it.id, false)}
+                  blocked={opBlocked("roomCard")}
+                  onConfirm={() => onCardConfirm(it.id)}
+                  onCancel={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1640,9 +1648,9 @@ export function ChatPanel({
                 <RoutineDraftCard
                   card={it.card}
                   state={it.state}
-                  blocked={opBlocked("routineDraftSave")}
-                  onSave={() => onRoutineDraftSave(it.id)}
-                  onDismiss={() => onRoutineDraftDismiss(it.id)}
+                  blocked={opBlocked("roomCard")}
+                  onSave={() => onCardConfirm(it.id)}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1656,7 +1664,8 @@ export function ChatPanel({
                   result={it.result}
                   {...(it.state === "done" ? { outcome: sproutOutcome(it), ...(it.open ? { open: it.open } : {}) } : {})}
                   canForce={canForce}
-                  onTrigger={() => onSproutTrigger(it.id)}
+                  blocked={opBlocked("roomCard")}
+                  onTrigger={(force) => onCardConfirm(it.id, { do: force ? "force" : "confirm" })}
                   onDismiss={() => onSproutDismiss(it.id)}
                 />
               </CardRow>
@@ -1690,6 +1699,8 @@ export function ChatPanel({
               <DelegateCard
                 key={it.id}
                 item={it}
+                blocked={opBlocked("roomCard")}
+                confirming={confirming?.has(it.id)}
                 cliOptions={clis}
                 delegateCli={delegateCli}
                 modelOptions={runModels}
@@ -1703,6 +1714,7 @@ export function ChatPanel({
                 onDismiss={() => onDelegateDismiss(it.id)}
                 onCancelTask={() => onDelegateCancelTask(it.id)}
                 onPreview={setPreview}
+                notSaved={notSaved}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
                 onContinueLive={!continued && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}
@@ -1883,6 +1895,7 @@ export function ChatPanel({
           </div>
         ) : null}
         {legacyHint ? <div class="bean-status bean-status--info">{`Use @${legacyHint} — / is for skills now.`}</div> : null}
+        {coreNotice && !agentMode ? <div class="bean-status bean-status--error" role="status">{coreNotice}</div> : null}
         {imageError ? <div class="bean-status bean-status--error">{imageError}</div> : null}
         {busy && busyHintFor === (stopTarget?.key ?? "") ? <div class="bean-status bean-status--info">{beanName} is still answering — send the command once the reply is in.</div> : null}
         {pdf && !agentMode ? (

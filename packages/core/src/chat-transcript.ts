@@ -177,7 +177,7 @@ export type ChatItem =
       state: "pending" | "starting" | "running" | "done" | "failed" | "cancelled" | "dismissed" | "expired" | "interrupted";
       taskId?: string; tail: string[]; result?: string; error?: string;
       // A failed/cancelled run's recovered final reply (#1506) — `result` stays done-only. `completionUnconfirmed`:
-      // claude replied but never exited (#1505), so the work may be done — no Run again.
+      // claude replied but never exited (#1505), or Bean restarted as it was starting (#1925), so the work may be done — no Run again.
       final?: string; completionUnconfirmed?: true;
       // As a reply's (#1408): paths of images the agent generated (done/failed), `images` as each loads.
       agentImages?: string[]; images?: Array<{ path: string; dataUrl: string }>;
@@ -203,11 +203,11 @@ export type ChatItem =
   | { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "started" | "dismissed" | "expired" }
   // A propose_todo draft awaiting confirmation — todos are never queued silently. Run now / Queue
   // (#923) keep the dispatch's `jobId` (through saves): "running" = only this task is running,
-  // "queued" = waiting in line; either settles ("done", `result`) when its result is pushed here.
+  // "queued" = waiting in line; either settles ("done", `result`) when its result comes back.
   // "sending" = a tap in flight.
   | Acted & { kind: "todo"; id: string; todo: ProposedTodo; state: "pending" | "sending" | "queued" | "running" | "done" | "dismissed" | "expired"; jobId?: string; result?: string; open?: DashboardTarget }
   // "Run the X sprout": the run-vs-check action is frozen in `plan` (main decided it); a tap
-  // triggers exactly that. `result` = the outcome line once the tap settles. `jobId` = an admitted
+  // triggers exactly that. "sending" = a tap in flight. `result` = the outcome line once the tap settles. `jobId` = an admitted
   // run's dispatch (#921): kept through saves, so a restored card still learns how it ended.
   // `open` = what a settled run or task did, in the Dashboard (#1795).
   // `failed`: a check that errored or never answered (its history record says failed, not checked).
@@ -422,6 +422,8 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const state = it.state === "pending" ? "expired" : it.state === "starting" || it.state === "running" ? "interrupted" : it.state;
       return {
         ...rest, ...validAgentImages(agentImages), state, tail: [],
+        // Nobody knows whether it was spawned: it may have run, so it is never offered again (#1925).
+        ...(it.state === "starting" ? { completionUnconfirmed: true as const } : {}),
         ...(it.result !== undefined ? { result: cap(it.result) } : {}),
         ...(it.error !== undefined ? { error: cap(it.error) } : {}),
         ...(it.final !== undefined ? { final: cap(it.final) } : {}),
@@ -459,9 +461,9 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       return it.state === "pending" ? { ...it, state: "expired" } : it.state === "sending" ? { ...it, state: "unknown" } : it;
     case "sprout":
       // An admitted run keeps its job id and stays running: the restore settles it from main's record
-      // (settleRestoredSprouts). Anything else running (a check, a start never answered) can't say.
+      // (settleRestoredSprouts). A tap never answered can't say.
       return it.state === "pending" ? { ...it, state: "expired" }
-        : it.state === "sending" ? { ...it, state: "done", result: RUN_ONCE_UNKNOWN }
+        : it.state === "sending" ? { ...it, state: "done", result: it.plan.once ? RUN_ONCE_UNKNOWN : SPROUT_UNKNOWN }
         : it.state === "running" && !it.jobId ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
     case "status": {
       // The child is long gone; a restored turn has lost its images, so it offers no retry (nor a fan-out leg's: plain text after reload).
@@ -633,6 +635,16 @@ export function restoreItems(saved: unknown, nextId: NextId): ChatItem[] {
 }
 
 export type HydratedTranscript = { ok: true; items: ChatItem[] } | { ok: false; reason: "corrupt" };
+
+/** A saved chat whose last Bean turn has nothing that says how it went: Bean stopped in the middle of it (#1925). Only for the
+ * process that owns the chats: to any other the turn may still run. Said right after its message,
+ * or the skill card that was to send one. Rows that come by themselves (an agent's reply, a post, a pulled message) don't answer it. */
+export function withUnfinishedTurn(items: ChatItem[]): ChatItem[] {
+  const at = items.findLastIndex((it) => (it.kind === "user" && userTargets(it).includes("bean")) || (it.kind === "proposal" && it.state === "confirmed"));
+  const aside = (it: ChatItem): boolean => it.kind === "user" || (it.kind === "reply" && isLiveAgent(it.agent)) || it.kind === "post" || it.kind === "dm" || it.kind === "summary" || it.kind === "task-link";
+  if (at < 0 || !items.slice(at + 1).every(aside)) return items;
+  return items.toSpliced(at + 1, 0, { kind: "status", id: `${items[at]!.id}:unfinished`, text: "Bean didn't finish this", tone: "error" });
+}
 
 /** A saved transcript as a core-owned room opens it (#1884). Recovers each kind like restoreItems, but keeps valid ids
  * (only a malformed or repeated one gets `nextFallbackId`) and a user turn's `source`, so scroll anchors, quotes and

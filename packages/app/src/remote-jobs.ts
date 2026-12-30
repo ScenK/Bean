@@ -1,17 +1,18 @@
 import {
-  applyDelegateJob, applyLiveJob, createTaskStatus, LIVE_AGENT_NAMES,
-  type DelegateEvent, type LiveEvent, type TaskJob,
+  applyDelegateJob, applyLiveJob, createTaskStatus, LIVE_AGENT_NAMES, roomListChangeGuard,
+  type DelegateEvent, type LiveEvent, type RoomListChange, type TaskJob,
 } from "@bean/host";
 import type { CoreStatus } from "./channels.js";
 
 // A remote core's work on the avatar (#1440): the core sends no job feed, so the shell projects the
-// per-chat `delegate`/`live` pushes it already gets, plus its own in-flight Bean turns, onto a shell-side
+// per-chat `delegate`/`live` pushes it already gets, plus Bean's turn in each chat it shows (its room's `turn`, #1923), onto a shell-side
 // TaskStatus — the same bubbles and orb badge a local core shows. Home stays the polled count, kept apart
-// so a poll can neither overwrite nor bring back a work job. Dismissing is local: nothing goes back to
+// so a poll can neither overwrite nor bring back a work job. A chat whose window is gone gets no pushes, and its delegates run
+// on (#1926): one "Working…" bubble per chat, from its sidebar row's `activity.working`. Dismissing is local: nothing goes back to
 // the core (no new REMOTE_OPS).
 
 /** The core expires a dropped shell after this (attachments.ts `DISCONNECT_GRACE_MS`) without `ended`
- * frames — the shell's running bubbles for it would spin forever. */
+ * frames — the shell's running bubbles for it would spin forever. What still runs shows again on reattach (`seedRooms`). */
 export const REMOTE_STALE_MS = 30 * 60_000;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -56,17 +57,35 @@ export function createRemoteJobs(deps: {
   timers?: { set: typeof setTimeout; clear: typeof clearTimeout };
   /** The thread a chat (mount) writes, as far as this shell saw (remote-core.ts). */
   chatOf?: (mountId: string) => string | undefined;
+  /** Whether a chat window here has this chat: its own pushes make its bubbles. */
+  holds?: (chatId: string) => boolean;
 }) {
   const timers = deps.timers ?? { set: setTimeout, clear: clearTimeout };
   let home: TaskJob | undefined;
-  const list = (): TaskJob[] => [...(home ? [home] : []), ...work.list().map(generic)];
+  /** Chats where something runs on the core, and since when the ones whose window went meanwhile show a bubble. */
+  const working = new Set<string>();
+  const detached = new Map<string, number>();
+  const list = (): TaskJob[] => {
+    const jobs = work.list();
+    // A delegate or agent this shell hears from in that chat already says so.
+    const rooms = [...detached].filter(([chatId]) => !remoteWorking(jobs.filter((j) => j.chatId === chatId)));
+    return [...(home ? [home] : []), ...jobs.map(generic), ...rooms.map(([chatId, startedAt]): TaskJob => (
+      { id: `room:${chatId}`, kind: "delegate", name: "Chat", line: "Working…", detail: "", startedAt, state: "running", chatId }))];
+  };
   const work = createTaskStatus(() => deps.send(list()), timers, deps.chatOf);
   let stale: ReturnType<typeof setTimeout> | undefined;
-  /** Taken over, busy or mismatched: a turn that fails after the clear (its call fails on the drop)
-   * isn't a bubble to chase — the chat window says it, and the core is another machine's now. */
+  /** Taken over, busy or mismatched: no failure is a bubble to chase — the core is another machine's now. */
   let gone = false;
 
-  const clearWork = (): void => { for (const j of work.list()) work.dismiss(j.id); };
+  const clearWork = (): void => {
+    const shown = detached.size > 0;
+    working.clear();
+    detached.clear();
+    for (const j of work.list()) work.dismiss(j.id);
+    if (shown) deps.send(list());
+  };
+  const over = (chatId: string): boolean => { working.delete(chatId); return detached.delete(chatId); };
+  const detach = (chatId: string): boolean => !detached.has(chatId) && detached.set(chatId, Date.now()) !== undefined;
   /** A later event for a job this shell no longer shows (cleared by a sweep, then a Take back resumed
    * past its acked `started`): rebuilt with a generic label, so `output`/`turn` or a failure don't drop
    * on the floor. */
@@ -98,21 +117,50 @@ export function createRemoteJobs(deps: {
         applyLiveJob(work, e);
       }
     },
-    /** A Bean turn this shell sent: "Thinking…" while in flight; a failure leaves a sticky bubble on that chat. */
-    chatTurn(mountId: string): (error?: string) => void {
-      const id = `chat:${mountId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-      work.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId });
-      return (error) => {
-        work.dismiss(id);
-        // The error text stays in the chat (it can carry paths): the bubble, broadcast to every window, says where.
-        if (error && !gone) work.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: "Failed — details in the chat", mountId });
-      };
+    /** Bean's turn in a chat this shell shows, as its room says: "Thinking…" while one runs; a failure leaves a sticky bubble on that chat. */
+    beanTurn(mountId: string, turn: { id: string } | undefined, failed = false): void {
+      const id = `chat:${mountId}`;
+      const shown = work.list().some((j) => j.id === id);
+      if (!turn) { if (shown) work.dismiss(id); }
+      else if (!shown) work.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId });
+      // The error text stays in the chat (it can carry paths): the bubble, broadcast to every window, says where.
+      if (failed && !gone) work.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: "Failed — details in the chat", mountId });
     },
     dismiss: (id: unknown): void => { if (str(id)) work.dismiss(id); },
-    /** A chat released on the core (window closed, reloaded or crashed, or the chat discarded): its work
-     * stopped there, but the core sends no `ended` for a mount it no longer holds. Failures stay. */
+    /** A chat released on the core (window closed, reloaded or crashed, or the chat discarded): the core sends
+     * nothing more for a mount it no longer holds. Failures stay; what runs on there shows by its chat. */
     releaseMount(mountId: string): void {
+      const chatId = deps.chatOf?.(mountId);
+      const on = chatId !== undefined && working.has(chatId) && !deps.holds?.(chatId) && detach(chatId);
       for (const j of work.list()) if (j.mountId === mountId && j.state === "running") work.dismiss(j.id);
+      if (on) deps.send(list());
+    },
+    /** A chat's sidebar row changed on the core (`roomListChanged`). */
+    onRoomList(payload: unknown): void {
+      if (!roomListChangeGuard(payload)) return;
+      const e = payload as RoomListChange;
+      if (e.kind === "refresh") return;
+      const id = e.kind === "delete" ? e.id : e.row.id;
+      if (e.kind === "delete" || !e.row.activity.working) { if (over(id)) deps.send(list()); return; }
+      working.add(id);
+      if (!deps.holds?.(id) && detach(id)) deps.send(list());
+    },
+    /** Every chat as the core lists it on attach. A core that doesn't say what runs changes nothing. */
+    seedRooms(rows: unknown): void {
+      if (!Array.isArray(rows)) return;
+      const known = rows.filter((r) => isObj(r) && str(r.id) && isObj(r.activity)) as { id: string; activity: { working?: unknown } }[];
+      if (known.length === 0) return;
+      const on = new Set(known.flatMap((r) => (r.activity.working === true ? [r.id] : [])));
+      for (const id of [...working, ...detached.keys()]) if (!on.has(id)) over(id);
+      for (const id of on) {
+        working.add(id);
+        // One a window here has shows by its pushes, unless the sweep took its bubbles.
+        if (!deps.holds?.(id) || !work.list().some((j) => j.chatId === id && j.state === "running")) detach(id);
+      }
+      // A delegate that ended while this shell was away too long to be told. An off-the-record chat isn't listed: not known.
+      const idle = new Set(known.flatMap((r) => (on.has(r.id) ? [] : [r.id])));
+      for (const j of work.list()) if (j.kind === "delegate" && j.state === "running" && j.chatId !== undefined && idle.has(j.chatId)) work.dismiss(j.id);
+      deps.send(list());
     },
     /** The connection's state: a core this shell lost for good (taken over, busy, mismatch) clears every
      * work bubble at once; reconnecting clears them only if it's still down after the core's grace. */

@@ -9,7 +9,7 @@ import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { HOME_THREAD_ID } from "../src/renderer/components/chat/chat-thread.js";
 import { homeSeen, HOME_ACTIVE_MS } from "../src/renderer/components/chat/home-seen.js";
 import { followRoom, stepTranscript, type RoomView } from "../src/renderer/components/chat/room-view.js";
-import { withoutText } from "../src/renderer/components/chat/chat-session-util.js";
+import { LOCAL_CORE } from "./room-bean.js";
 import { patchThreads } from "../src/renderer/components/chat/room-list.js";
 import { leadOf, localRow, withLocalRows } from "../src/renderer/components/chat/local-rows.js";
 
@@ -44,17 +44,11 @@ describe("a room's changes", () => {
     expect(followRoom(v, { type: "room", reset: true, chatId: CHAT, incarnation: INC, rev: 3 }, item)).toBe("again");
   });
 
-  it("an action never changes the room's rows: it goes out as an intent, or only a run's outcome turn stays", () => {
-    const card = { kind: "note", id: "n1", state: "pending", note: { title: "t", body: "b" } } as unknown as ChatItem;
-    const run = { kind: "delegate", id: "d1", state: "done", taskId: "k1", tail: [], proposal: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } } as unknown as ChatItem;
-    const state = { items: [card, run], queue: [] };
-    const dismissed = stepTranscript(state, { type: "card", step: "dismiss", id: "n1" });
-    expect(dismissed.state.items).toBe(state.items);
+  it("an action never changes the room's rows: it goes out as an intent", () => {
+    const items = [{ kind: "note", id: "n1", state: "pending", note: { title: "t", body: "b" } } as unknown as ChatItem];
+    const dismissed = stepTranscript(items, { type: "card", step: "dismiss", id: "n1" });
+    expect(dismissed.items).toBe(items);
     expect(dismissed.intent).toEqual({ type: "cardDismiss", cardId: "n1" });
-    // The room had the end first; this window still sends the outcome turn (#1872).
-    const ended = stepTranscript(state, { type: "delegate", step: "event", event: { type: "done", taskId: "k1", result: "ok", code: 0 } as never } as never);
-    expect(ended.state.items).toBe(state.items);
-    expect(ended.effects?.map((e) => e.type)).toEqual(["delegateLoopback"]);
   });
 });
 
@@ -126,9 +120,21 @@ describe("a chat window on the core's rooms", () => {
     await click(row("other chat").querySelector(".bean-chat-sidebar-open"));
   };
 
+  /** A message the core gets; it answers where the room is then. */
+  type Sent = { chatId: string; clientMsgId: string; message: string; cardId?: string };
+  const ran = (chatId: string): unknown => ({ chatId, incarnation: INC, rev: rooms[chatId]?.rev ?? 1, state: "running" });
+  const told = (req: Sent): (typeof rooms)[string] => ({ items: [{ id: req.clientMsgId, kind: "user", text: req.message }, reply(`${req.clientMsgId}:reply`, "hello back")], meta: meta({ title: req.message }), rev: 1 });
+  const status = async (state: string): Promise<void> => {
+    await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state }); });
+    await flush();
+  };
+  const LOST = "Lost the connection to me@box.";
+  const said = (el: Element = shown()): string => el.textContent!;
+
   beforeEach(() => {
     rooms = { [CHAT]: { items: [reply("r1", "from the room")], meta: meta(), rev: 1 } };
     bean = {
+      ...LOCAL_CORE,
       getModel: vi.fn(async () => "m"), listProjects: vi.fn(async () => []), listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => ["claude"]), availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => [listing(CHAT, "other chat")]),
@@ -139,7 +145,7 @@ describe("a chat window on the core's rooms", () => {
         return { mode: "snapshot", chatId, incarnation: INC, rev: r.rev, meta: r.meta, items: r.items, totalCount: r.items.length, hasMoreBefore: false };
       }),
       roomIntent: vi.fn(async (r: { rev: number }) => ({ accepted: true, rev: r.rev })),
-      chat: vi.fn(async () => ({ reply: "ok", model: "m" })),
+      roomSend: vi.fn(async (r: Sent) => ran(r.chatId)), roomQueue: vi.fn(async () => ({ ok: true })), roomStop: vi.fn(async () => ({ ok: true })),
       homeMarkSeen: vi.fn(async () => ({ pending: 0 })),
       hideChat: vi.fn(), allowChatClose: vi.fn(), claimChatClose: vi.fn(async () => true),
     } as never;
@@ -175,137 +181,220 @@ describe("a chat window on the core's rooms", () => {
     composer().dispatchEvent(new Event("input", { bubbles: true }));
     await flush();
     expect(bean.roomSubscribe).not.toHaveBeenCalled();
-    bean.chat = vi.fn(async (req: { chatId: string; message: string; turnId: string }) => {
-      rooms[req.chatId] = { items: [{ id: req.turnId, kind: "user", text: req.message }, reply(`${req.turnId}:reply`, "hello back")], meta: meta({ title: req.message }), rev: 1 };
-      return { reply: "hello back", model: "m" };
-    }) as never;
+    bean.roomSend = vi.fn(async (req: Sent) => { rooms[req.chatId] = told(req); return ran(req.chatId); }) as never;
     await send("first words");
-    const sent = bean.chat!.mock.calls[0]![0] as { chatId: string; history: unknown[] };
+    const sent = bean.roomSend!.mock.calls[0]![0] as Sent;
     expect(sent.chatId).toMatch(/^[0-9a-f-]{36}$/);
     expect(bean.roomSubscribe!.mock.calls.at(-1)![0]).toBe(sent.chatId);
     expect(shown().textContent).toContain("hello back");
   });
 
-  it("a first message whose answer the connection took: the reconnect shows the chat, and only what never arrived stays to send", async () => {
-    const status = async (state: string): Promise<void> => {
-      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state }); });
-      await flush();
-    };
+  it("a first message whose answer the connection took says Checking…; the reconnect shows the chat, or gives back what never arrived", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     const load = bean.roomSubscribe!.getMockImplementation()!;
     let took = false;
-    bean.chat = vi.fn(async (req: { chatId: string; message: string; turnId: string }) => {
-      if (took) rooms[req.chatId] = { items: [{ id: req.turnId, kind: "user", text: req.message }, reply(`${req.turnId}:reply`, "hello back")], meta: meta({ title: req.message }), rev: 1 };
-      throw new Error("Lost the connection to me@box.");
+    bean.roomSend = vi.fn(async (req: Sent) => {
+      if (took) rooms[req.chatId] = told(req);
+      throw new Error(LOST);
     }) as never;
     const drop = async (): Promise<void> => {
-      bean.roomSubscribe!.mockImplementation(async () => { throw new Error("Lost the connection to me@box."); });
+      bean.roomSubscribe!.mockImplementation(async () => { throw new Error(LOST); });
       await send("first words");
       await status("reconnecting");
-      expect(composer().value).toBe("first words");
-      expect(shown().textContent).toContain("Lost the connection");
+      expect(composer().value).toBe("");
+      expect(said()).toContain("first words");
+      expect(said()).toContain("Checking…");
+      expect(said(shown().querySelector(".bean-chat-status")!)).toContain("error");
       bean.roomSubscribe!.mockImplementation(load);
       await status("attached");
+      expect(said()).not.toContain("Checking…");
+      expect(said(shown().querySelector(".bean-chat-status")!)).toContain("idle");
     };
     try {
       await drop();
       expect(composer().value).toBe("first words"); // the core never had it
       took = true;
       await drop();
-      expect(shown().textContent).toContain("hello back");
+      expect(said()).toContain("hello back");
       expect(composer().value).toBe("");
-      expect(shown().textContent!.split("Lost the connection").length).toBe(2); // the first try's line alone
+      const ids = bean.roomSend!.mock.calls.map((c) => (c[0] as Sent).clientMsgId);
+      expect(new Set(ids).size).toBe(2); // sent twice, by you both times, each its own message
     } finally {
       await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
     }
   });
 
-  it("the header's Error after a lost connection goes once that turn's reply is in the chat, and only then", async () => {
+  it("a message lost on its way that the core has waiting is a waiting one after the reconnect", async () => {
     await open();
-    const load = bean.roomSubscribe!.getMockImplementation()!;
-    const header = (): string => shown().querySelector(".bean-chat-status")!.textContent!;
-    const status = async (state: string): Promise<void> => {
-      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state }); });
-      await flush();
-    };
-    const user = (id: string, text: string): RoomChange => ({ op: "put", row: { id, kind: "user", text } });
-    const answer = (id: string): RoomChange => ({ op: "put", row: reply(`${id}:reply`, `answer to ${id}`) });
-    /** Sends, and the connection drops once the room has `then`; returns the turn's id. */
-    const lose = async (text: string, then: (id: string) => RoomChange[] = () => []): Promise<string> => {
-      let turn = "";
-      bean.chat = vi.fn(async (req: { message: string; turnId: string }) => {
-        turn = req.turnId;
-        await change(CHAT, [user(turn, req.message), ...then(turn)]);
-        throw new Error("Lost the connection to me@box.");
-      }) as never;
-      await send(text);
-      return turn;
-    };
-    const reconnect = async (missed: RoomChange[] = []): Promise<void> => {
-      bean.roomSubscribe!.mockImplementation(async () => { throw new Error("Lost the connection to me@box."); });
-      await status("reconnecting");
-      const r = rooms[CHAT]!;
-      for (const op of missed) if (op.op === "put") { r.items = [...r.items, op.row]; r.rev++; }
-      bean.roomSubscribe!.mockImplementation(load);
-      await status("attached");
-    };
     try {
-      const first = await lose("one");
-      expect(header()).toContain("error");
-      await reconnect([answer(first)]);
-      expect(shown().textContent).toContain(`answer to ${first}`);
-      expect(header()).toContain("idle");
-
-      await lose("two", (id) => [answer(id)]); // the reply was here before the call failed
-      expect(header()).toContain("idle");
-
-      const third = await lose("three");
-      await reconnect(); // no reply (yet)
-      expect(header()).toContain("error");
-      await lose("four"); // a newer message: the older turn's reply says nothing of it
-      await change(CHAT, [answer(third)]);
-      expect(header()).toContain("error");
-
-      const fifth = await lose("five");
-      await reconnect();
-      await change(CHAT, [answer(fifth)]); // still running at the reconnect
-      expect(header()).toContain("idle");
+      bean.roomSend = vi.fn(async (req: Sent) => {
+        rooms[CHAT]!.meta = meta({ turn: { id: "t0", rowId: "t0" }, queue: [{ id: req.clientMsgId, text: req.message }] });
+        rooms[CHAT]!.rev++;
+        throw new Error(LOST);
+      }) as never;
+      await send("later");
+      expect(said()).toContain("Checking…");
+      await status("reconnecting");
+      await status("attached");
+      expect(said()).not.toContain("Checking…");
+      expect(shown().querySelector(".bean-pending")!.textContent).toContain("later");
+      expect(composer().value).toBe("");
+      expect(bean.roomSend).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
     }
   });
 
-  it("taking a sent message out of the composer leaves the other words there", () => {
-    expect(withoutText("a\nb", "a\nb")).toBe("");
-    expect(withoutText("sent\nmine", "sent")).toBe("mine");
-    expect(withoutText("queued\nsent", "sent")).toBe("queued");
-    expect(withoutText("sent more", "sent")).toBe("sent more");
+  it("messages this page didn't send wait in every window; those not sent offer Send again, Edit and Remove", async () => {
+    rooms[CHAT]!.meta = meta({ queue: [{ id: "q1", text: "waits", unsent: true }, { id: "q2", text: "with a picture", imageCount: 1, unsent: true }] });
+    await open();
+    expect(composer().value).toBe(""); // another page's, or this one's before a reload: never pulled back by itself
+    expect(bean.roomQueue).not.toHaveBeenCalled();
+    const lines = (): string[] => [...shown().querySelectorAll(".bean-status")].map((e) => e.textContent!);
+    expect(lines()).toEqual(["Not sent · Send again · Edit · Remove", "Not sent · Send again · Remove"]); // the picture isn't here
+    await click(button("Send again", shown()));
+    expect(bean.roomQueue!.mock.calls).toEqual([[{ chatId: CHAT, id: "q1", do: "resend" }]]);
+    bean.roomQueue!.mockResolvedValueOnce({ refused: "Already started" });
+    await click(button("Edit", shown()));
+    expect(composer().value).toBe(""); // only once the core let it go
+    expect(said()).toContain("Already started");
+    await click(button("Edit", shown()));
+    expect(bean.roomQueue!.mock.calls.at(-1)).toEqual([{ chatId: CHAT, id: "q1", do: "cancel" }]);
+    expect(composer().value).toBe("waits");
+  });
+
+  it("Edit on a Not sent message whose answer the connection took: the words come back after the reconnect, once", async () => {
+    const waits = { id: "q1", text: "waits", unsent: true as const };
+    try {
+      for (const cancelled of [true, false]) { // whether the core got to it before the drop
+        rooms[CHAT]!.meta = meta({ queue: [waits] });
+        await open();
+        bean.roomQueue = vi.fn(async () => {
+          if (cancelled) { rooms[CHAT]!.meta = meta(); rooms[CHAT]!.rev++; }
+          throw new Error(LOST);
+        }) as never;
+        await click(button("Edit", shown()));
+        await status("reconnecting");
+        expect(composer().value).toBe("");
+        bean.roomQueue = vi.fn(async () => ({ ok: true })) as never;
+        await status("attached");
+        expect(composer().value).toBe("waits");
+        expect(bean.roomQueue).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+        await act(async () => { render(null, root); listeners.onCoreStatus!({ kind: "local" }); });
+      }
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
+  it("Stop on a message still attaching its document takes it back: it never goes out", async () => {
+    await open();
+    let attached!: (r: unknown) => void;
+    bean.roomDocument = vi.fn(() => new Promise((r) => { attached = r; })) as never;
+    await act(async () => {
+      const drop = new Event("drop", { bubbles: true, cancelable: true });
+      Object.assign(drop, { dataTransfer: { files: [new File(["%PDF-1.4\n%%EOF\n"], "plan.pdf", { type: "application/pdf" })], items: [], types: ["Files"], getData: () => "" } });
+      composer().dispatchEvent(drop);
+    });
+    await vi.waitFor(() => expect(bean.roomDocument).toHaveBeenCalled());
+    await send("read it");
+    for (let i = 0; i < 2; i++) await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await flush();
+    expect(bean.roomStop).not.toHaveBeenCalled();
+    expect(composer().value).toBe("read it");
+    await act(async () => { attached({ ok: true, document: { id: "d1", name: "plan.pdf", size: 10 } }); });
+    await flush();
+    expect(bean.roomSend).not.toHaveBeenCalled();
+    expect(composer().value).toBe("read it");
+  });
+
+  it("a card that comes after its turn is over still brings its skill's remembered model", async () => {
+    bean.getModelMemory = vi.fn(async () => undefined) as never;
+    rooms[CHAT]!.meta = meta({ turn: { id: "t1", rowId: "t1" } });
+    await open();
+    await change(CHAT, [{ op: "meta", meta: meta() }]);
+    await change(CHAT, [{ op: "put", row: { kind: "delegate", id: "d1", state: "pending", tail: [], proposal: { projectPath: "/p", instruction: "x", skillName: "deploy", composedPrompt: "x" } } as unknown as WireRow, afterId: "r1" }]);
+    expect(bean.getModelMemory!.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(["deploy", "effort:deploy"]));
+  });
+
+  it("a card another device confirmed first says which", async () => {
+    rooms[CHAT]!.items.push({ kind: "proposal", id: "p1", state: "pending", run: { skillName: "shop", composedPrompt: "buy", target: "chat" } } as unknown as WireRow);
+    await open();
+    bean.roomSend = vi.fn(async () => ({ refused: "That card was already used.", actedBy: "ios" })) as never;
+    await click(shown().querySelector(".bean-proposal .bean-btn, .bean-card-actions .bean-btn"));
+    expect(bean.roomSend!.mock.calls[0]![0]).toMatchObject({ chatId: CHAT, cardId: "p1", source: "skill" });
+    expect(said()).toContain("Confirmed on iPhone");
+    expect(composer().value).toBe("");
+  });
+
+  it("a delegate card another device started first says which, and the edits made here can be copied (#1925)", async () => {
+    const card = { kind: "delegate", id: "d1", state: "pending", tail: [], proposal: { projectPath: "", instruction: "fix it", composedPrompt: "fix the bug" } } as unknown as WireRow;
+    rooms[CHAT]!.items.push(card);
+    await open();
+    await click(button("Edit prompt", shown()));
+    const prompt = shown().querySelector<HTMLTextAreaElement>(".bean-delegate textarea")!;
+    prompt.value = "fix both";
+    await act(async () => { prompt.dispatchEvent(new Event("input", { bubbles: true })); });
+    bean.roomCard = vi.fn(async () => ({ accepted: false, reason: "That card was already used.", actedBy: "ios" })) as never;
+    await click(button("Delegate", shown()));
+    expect(bean.roomCard!.mock.calls[0]![0]).toMatchObject({ chatId: CHAT, cardId: "d1", edits: { kind: "delegate", prompt: "fix both", projectPath: "" } });
+    expect(bean.roomCard!.mock.calls[0]![0]).not.toHaveProperty("local");
+    expect(said()).toContain("Confirmed on iPhone");
+    await change(CHAT, [{ op: "put", row: { ...card, state: "running", taskId: "t1", actedBy: "ios" } as unknown as WireRow }]);
+    expect(said()).toContain("Already started on iPhone · Copy my edits");
+    // Its Cancel is the room's too.
+    await click(button("Cancel", shown()));
+    expect(bean.roomStop).toHaveBeenCalledWith({ chatId: CHAT, taskId: "t1" });
+  });
+
+  it("the task grant's line follows the room, on its card only (#1925)", async () => {
+    const line = "Follow-ups continue this session without asking";
+    for (const id of ["d1", "d2"]) rooms[CHAT]!.items.push({ kind: "delegate", id, state: "done", tail: [], result: "ok", taskId: id, proposal: { projectPath: "", instruction: "fix", composedPrompt: "fix" } } as unknown as WireRow);
+    await open();
+    expect(said()).not.toContain(line);
+    await change(CHAT, [{ op: "meta", meta: meta({ grantCardId: "d2" }) }]);
+    expect([...shown().querySelectorAll(".bean-delegate")].map((el) => el.textContent!.includes(line))).toEqual([false, true]);
+    await change(CHAT, [{ op: "meta", meta: meta() }]);
+    expect(said()).not.toContain(line);
+  });
+
+  it("an attached document stays through a reload without its path, and a restarted core says it is gone", async () => {
+    rooms[CHAT]!.meta = meta({ document: { id: "d1", name: "plan.pdf", size: 10 } });
+    await open();
+    expect(said(shown().querySelector(".bean-chat-pdf, .bean-chat-doc") ?? shown())).toContain("plan.pdf");
+    expect(button("Use path instead", shown())).toBeUndefined();
+    rooms[CHAT] = { ...rooms[CHAT]!, meta: meta(), rev: 1 };
+    const other = "33333333-3333-4333-8333-333333333333";
+    bean.roomSubscribe!.mockImplementation(async (chatId: string) => ({ mode: "snapshot", chatId, incarnation: other, rev: 1, meta: meta(), items: rooms[CHAT]!.items, totalCount: 1, hasMoreBefore: false }));
+    await act(async () => { listeners.onRoomChanged!({ type: "room", reset: true, chatId: CHAT, incarnation: other, rev: 1 }); });
+    await flush();
+    expect(said()).toContain("plan.pdf was unpinned because Bean restarted. Drop it again.");
   });
 
   it("a refused first message goes back to the composer, with the reason", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
-    bean.chat = vi.fn(async () => { throw new Error("Couldn't save this chat: disk full"); }) as never;
+    bean.roomSend = vi.fn(async () => ({ refused: "Couldn't save this chat: disk full" })) as never;
     await send("keep me");
     expect(composer().value).toBe("keep me");
     expect(shown().textContent).toContain("disk full");
     // There is no such chat: the draft waits behind + New task chat, and the next try is the same chat to the core.
-    const refused = (bean.chat!.mock.calls[0]![0] as { chatId: string }).chatId;
+    const refused = (bean.roomSend!.mock.calls[0]![0] as Sent).chatId;
     await click(row("other chat").querySelector(".bean-chat-sidebar-open"));
     expect(shown().textContent).toContain("from the room");
     expect(root.querySelector(".bean-chat-sidebar-new-preview")!.textContent).toBe("keep me");
     await click(root.querySelector(".bean-chat-sidebar-new"));
     expect(composer().value).toBe("keep me");
     await send("keep me");
-    expect((bean.chat!.mock.calls[1]![0] as { chatId: string }).chatId).toBe(refused);
+    expect((bean.roomSend!.mock.calls[1]![0] as Sent).chatId).toBe(refused);
   });
 
   it("a first message the core took and then couldn't save: the discarded room leaves the window, the draft stays", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
-    bean.chat = vi.fn(async (req: { chatId: string; message: string; turnId: string }) => {
-      rooms[req.chatId] = { items: [{ id: req.turnId, kind: "user", text: req.message }], meta: meta({ title: req.message }), rev: 1 };
+    bean.roomSend = vi.fn(async (req: Sent) => {
+      rooms[req.chatId] = { items: [{ id: req.clientMsgId, kind: "user", text: req.message }], meta: meta({ title: req.message }), rev: 1 };
       listeners.onRoomChanged!({ type: "room", chatId: req.chatId, incarnation: INC, rev: 1, reset: true }); // asked again: views it now
       await new Promise((r) => setTimeout(r, 5));
       delete rooms[req.chatId];
@@ -323,7 +412,7 @@ describe("a chat window on the core's rooms", () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     let refuse = (_: Error): void => {};
-    bean.chat = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
+    bean.roomSend = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
     await send("keep me");
     await click(row("other chat").querySelector(".bean-chat-sidebar-open"));
     await act(async () => { refuse(new Error("disk full")); });
@@ -375,7 +464,7 @@ describe("a chat window on the core's rooms", () => {
     it("a refused message joins the draft that already waits there", async () => {
       await start();
       let refuse = (_: Error): void => {};
-      bean.chat = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
+      bean.roomSend = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
       await send("refused words");
       await leave();
       await back();
@@ -398,7 +487,7 @@ describe("a chat window on the core's rooms", () => {
       expect(composer().value).toBe("half a thought");
     });
 
-    it("a /skill's card waits there too, and is offered again when its run is refused", async () => {
+    it("a /skill's card waits there too, and is offered again, with its edits, when its run is refused", async () => {
       await start();
       await send("/audit now");
       expect(shown().querySelector(".bean-delegate")).not.toBeNull();
@@ -406,16 +495,27 @@ describe("a chat window on the core's rooms", () => {
       expect(preview()).toBe("A card waiting for your answer");
       await back();
       expect(shown().querySelector(".bean-delegate")).not.toBeNull();
-      let refuse = (_: Error): void => {};
-      bean.delegateStart = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
+      let refuse = (_: object): void => {};
+      bean.roomCard = vi.fn(() => new Promise((r) => { refuse = r; })) as never;
+      await click(button("Edit prompt", shown()));
+      const prompt = (): HTMLTextAreaElement => shown().querySelector(".bean-delegate textarea")!;
+      prompt().value = "audit twice";
+      await act(async () => { prompt().dispatchEvent(new Event("input", { bubbles: true })); });
       await click(shown().querySelector(".bean-delegate .bean-card-actions .bean-btn"));
-      expect(bean.delegateStart).toHaveBeenCalled();
+      expect(bean.roomCard!.mock.calls).toEqual([[expect.objectContaining({
+        chatId: expect.any(String), do: "confirm", local: { skillName: "audit", rest: "now" }, create: {}, edits: expect.objectContaining({ kind: "delegate", prompt: "audit twice" }),
+      })]]);
+      // Not answered yet: it may be starting, so it can't be dismissed.
+      expect(button("Dismiss", shown())!.disabled).toBe(true);
       await leave();
-      await act(async () => { refuse(new Error("disk full")); });
+      await act(async () => { refuse({ accepted: false, reason: "claude is turned off in Settings — nothing was run." }); });
       await flush();
       await back();
-      expect(shown().textContent).toContain("disk full");
+      expect(shown().textContent).toContain("claude is turned off in Settings");
       expect(shown().querySelector(".bean-delegate .bean-card-actions .bean-btn")).not.toBeNull();
+      expect(prompt().value).toBe("audit twice");
+      await click(button("Dismiss", shown()));
+      expect(shown().querySelector(".bean-delegate")).toBeNull();
     });
   });
 
@@ -426,7 +526,7 @@ describe("a chat window on the core's rooms", () => {
     expect(shown().textContent).toContain("This card was already answered.");
     expect(rooms[CHAT]!.items.map((it) => it.id)).toEqual(["r1"]);
     await send("next");
-    expect(JSON.stringify(bean.chat!.mock.calls)).not.toContain("already answered");
+    expect(JSON.stringify(bean.roomSend!.mock.calls)).not.toContain("already answered");
   });
 
   it("(b) a chat that can't be read says so and takes nothing", async () => {
@@ -435,7 +535,7 @@ describe("a chat window on the core's rooms", () => {
     expect(shown().querySelector(".bean-chat-unreadable")!.textContent).toBe("This chat couldn't be read");
     expect(composer().readOnly).toBe(true);
     await send("hello?");
-    expect(bean.chat).not.toHaveBeenCalled();
+    expect(bean.roomSend).not.toHaveBeenCalled();
   });
 
   it("(c) a failed save stays on screen with Try again, and Cmd+W hides instead of closing until it lands", async () => {
@@ -584,5 +684,21 @@ describe("a chat window on the core's rooms", () => {
     document.body.appendChild(root);
     await open();
     expect((bean.roomSubscribe!.mock.calls.at(-1)![1] as { mountId: string }).mountId).toBe(mount);
+  });
+
+  it("a core that can't run Bean's turns says so once, up front, and keeps the words", async () => {
+    Object.assign(bean, {
+      coreStatus: vi.fn(async () => ({ kind: "remote", host: "me@box", state: "attached" })),
+      handshake: vi.fn(async () => ({ contract: 11, core: "1.0.0", platform: "linux", capabilities: [], ops: ["roomSubscribe"] })),
+    });
+    vi.resetModules(); // the core status and handshake are kept per module
+    const fresh = (await import("../src/renderer/components/chat/ChatWindow.js")).ChatWindow;
+    await act(async () => { render(h(fresh, {}), root); });
+    await flush();
+    await vi.waitFor(() => expect(said()).toContain("Update the core on me@box to chat with Bean from this version."));
+    await send("hello");
+    expect(bean.roomSend).not.toHaveBeenCalled();
+    expect(composer().value).toBe("hello");
+    expect(said().split("Update the core on me@box").length).toBe(2);
   });
 });

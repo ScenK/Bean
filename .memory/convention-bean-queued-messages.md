@@ -1,24 +1,20 @@
-# Messages typed while Bean answers queue outside the transcript's items (#1435)
+# Messages typed while Bean answers wait in the core (#1435, #1923)
 
-In Bean mode, Enter/Send while Bean's turn runs posts the message as a "Not read yet" bubble (the
-agent-mode `pending` look) and queues it in `TranscriptState.queue` (`bean` actions, #1880; `ChatSession` reads it as
-`typedQueueRef`). The document it was sent with stays in the window (`queuedPdfsRef`, by message id). It replaced #493's
-keep-the-draft rule; agent mode is unchanged.
+Enter/Send while Bean's turn runs posts the message as a "Not read yet" bubble. The core holds the queue (`room-turns.ts`, in
+memory; `RoomMeta.queue`), so every window shows it and a reload or a closed window doesn't lose it. The window's side is
+`bean-sends.ts` (`useBeanSends`). Agent mode is unchanged.
 
-- **Never in `items`.** Queued messages render as rows appended to ChatPanel's `items` prop only
-  (`queuedRow`), so no save, model history, main-log delta or handoff holds one before it is sent.
-  Don't move them into `items` "for simplicity" — every reader would then need a filter.
-- **Order:** internal turns (`queuedSendsRef`, delegate results) drain first; typed ones go out one
-  per settled turn, and only after a turn that succeeded (`lastTurnOkRef`). A failure, Stop or
-  unreachable core (at settle or at drain) returns them all to the composer through `refill`
-  (above the newer draft); one whose images/quote don't fit stays in the queue as `unsent` (a "Not
-  sent" bubble, still renderer-only, never drained) and comes back after the next composer send
-  (sent or queued). The drain reads the core status synchronously (`coreStatusNow()`, not a hook's
-  lagging copy) and lets go of `finally`'s busy hold when the queue emptied before it ran. A
-  Stop that loses the race to a finished reply counts as a Stop; toggling Off the record hands
-  queued messages back (they were typed under the other setting); a sent one keeps its bubble's id.
-- `/` commands and agent switches mid-turn are not queued: the draft stays with a hint keyed to the
-  running turn's stop key (derived, no reset effect). Cmd+W hides the window while anything is queued
-  (`shouldTuck` via `hasWork`, #1439) and its save never drops the queue; a reviewed close (core switch,
-  remote quit) and an incognito leave ask (`ChatTasks.queued`). `stopTasks` and a real close
-  (`closeOut(true)`) drop the queue before any await.
+- **Never in `items`.** Queued messages render as rows appended to ChatPanel's `items` prop only (`queuedRow`), so no save, model
+  history or handoff holds one before it is sent. The saved chat never has one either.
+- **Order and stops are the core's** ([project-chat-rooms](project-chat-rooms.md)): one per settled turn, only after one that went well; after a
+  failure, Stop or a 🕶 switch the rest are `unsent`.
+- **Only the page that sent a message pulls it back**, and only once `roomQueue … cancel` answered `ok`: it alone has the pictures, and words both in
+  the composer and in the queue would be sent twice. Whatever doesn't fit beside the draft (images, a second quote) waits as "Not sent" and comes
+  back after the next send. What is on its way back counts as taken (`fitting`), or two quotes land in one draft.
+- **Any other page** (reloaded, another device) shows `Not sent · Send again · Edit · Remove`; no Edit when the pictures aren't there.
+- **A send whose answer the connection took is "Checking…"** until the room is viewed again: there = the core has it, absent = back to the composer.
+  The same goes for a lost answer to Edit or a pull-back. Never resend by itself. Sent again by the user it is a new message with a new id (`crypto.randomUUID()`; the wire refuses `newId()`'s).
+- **A Stop before the core was asked** (a document or note link still on its way) takes the message back here; the core knows no such turn yet.
+- `/` commands and agent switches mid-turn are not queued: the draft stays with a hint keyed to the running turn (derived, no reset effect).
+- **Closing never drops a shared chat's queue.** Only a private chat's goes with it (and is asked about, `ChatTasks.queued`), and a confirmed
+  "Stop & switch" out of a chat cancels it. Cmd+W still hides the window while anything waits (`hasWork`, #1439).

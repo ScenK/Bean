@@ -4,7 +4,7 @@ import {
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type RoutineState, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard, type CoordinationCards, type SproutRunFacts,
-  HOME_THREAD_ID, DEFAULT_PERSONA, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatListing, type DesktopChatHit, type DispatchStatus, type SproutEnd, type SproutOutcome, type SproutWork,
+  HOME_THREAD_ID, DEFAULT_PERSONA, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatListing, type DesktopChatHit, type SproutOutcome, type SproutWork,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
   markTurnsLogged, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
   savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
@@ -12,7 +12,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
-import type { ClientId } from "./shell-ops.js";
+import { scopedChat, type ClientId } from "./shell-ops.js";
 import type { SyncedChatEvent } from "./bots.js";
 import type { ThreadDeleteReply } from "./contract.js";
 import { cancelReminderTool, setReminderTool } from "./action-tools.js";
@@ -573,12 +573,6 @@ export type UnbindReply = BindingEnd | { failed: string };
 export type ReconnectReply = { linked: BoundView; session?: { agent: LiveCli; sessionId: string } } | { failed: string };
 
 export type { SproutOutcome, SproutWork };
-/** A run's end as pushed to the mount that started it. */
-export type SproutEvent = SproutEnd & { mountId: string; status: DispatchStatus };
-/** A run's admission, pushed the same way before its end (no `status`): a remote shell whose start
- * reply a dropped link lost learns the run's job id from it (#922). The chat ignores it. */
-export interface SproutStarted { mountId: string; jobId: string; name: string }
-export type SproutPush = SproutEvent | SproutStarted;
 
 export interface ChatThreadHandlerDeps {
   getDesktopChat: (file: string, id: string) => DesktopChat | undefined;
@@ -718,12 +712,14 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     const e = endedOf(id, generation);
     return e && removeBinding(deps.dbFile, id, e.generation) ? e.end : undefined;
   };
-  const logOf = (key: string): ChatLog => {
-    const id = threads.get(key);
+  /** The thread a chat (mount), or a turn with no window (`roomScope`), works in. */
+  const threadIn = (key: string): string | undefined => threads.get(key) ?? scopedChat(key);
+  const logIn = (id: string | undefined): ChatLog => {
     if (id === undefined) return undefined;
     if (isHome(id)) return deps.mainLog?.() ? { kind: "home" } : undefined;
     return boundOf(id);
   };
+  const logOf = (key: string): ChatLog => logIn(threadIn(key));
   // Conversation → the binding generation whose thread mirror the bot last reported failed (#1578).
   // In memory: a restarted core forgets it until the next mirror fails again.
   const unreachable = new Map<string, string>();
@@ -866,13 +862,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     /** The open chat (mount key) that holds this thread, if any. */
     holderOf: holder,
     /** The thread this chat writes, once pinned. */
-    pinnedOf: (key: string): string | undefined => threads.get(key),
+    pinnedOf: threadIn,
     /** The thread this chat writes or, once released, wrote. Never an off-the-record chat's. */
-    threadOf: (key: string): string | undefined => written.get(key),
+    threadOf: (key: string): string | undefined => written.get(key) ?? scopedChat(key),
     /** Whether this chat (mount key) is Home on the main log (#997). Home-only behavior keys on this. */
-    isMain: (key: string): boolean => threads.get(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
+    isMain: (key: string): boolean => threadIn(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
     /** Which log this chat (mount key) runs on (#1576). */
     logOf,
+    /** The same for a running turn: it goes on after its window left the chat (#1923). */
+    turnLogOf: (key: string): ChatLog => logIn(threadIn(key) ?? written.get(key)),
     /** Unlink (#1580): ends this chat's binding under `generation` and hands back what the thread leaves it.
      * A stale generation (the chat moved on, or a `/new` ended it first) is refused. */
     unbind: (key: string, generation: unknown): UnbindReply => {
@@ -968,7 +966,6 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
         return o.kind === "user" ? [{ role: "user", content: o.text }] : o.kind === "reply" ? [{ role: "assistant", content: savedReplyText(o.text, o.agentImages) }] : [];
       }));
     },
-    exists: (id: string): boolean => deps.getDesktopChat(deps.dbFile, id) !== undefined,
     /** The chat mount is gone: its thread is free to delete or reopen. */
     release: (key: string): void => {
       threads.delete(key);

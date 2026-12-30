@@ -1,5 +1,5 @@
 import type { AvailableModel, CliName, DesktopChatListing, ImageAttachment, LiveCli, TaskContext } from "@bean/core";
-import type { BoundDelivery, DelegateEvent, LiveEvent, PlanStateEvent, RoomDeleted, RoomPush, SproutPush } from "@bean/host";
+import type { BoundDelivery, DelegateEvent, LiveEvent, PlanStateEvent, RoomDeleted, RoomPush } from "@bean/host";
 import type { ChatDrop } from "../../../channels.js";
 import type { InterruptedRunNotice } from "../../../ipc.js";
 import type { ChatQuote, PinnedPdf } from "../../shared/chat-types.js";
@@ -11,8 +11,9 @@ import type { TabShortcut } from "./TerminalPane.js";
 export interface LinkedThread { title: string; conversationId: string; delivery: BoundDelivery }
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
- * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. */
-export interface ChatTasks { delegates: number; live?: LiveCli[]; terminal?: string[]; queued?: number; plan?: true }
+ * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. `delegates` = the ones
+ * that end with the window: a saved chat's on a remote core run on there (#1926). `turn` (Bean is answering) and `queued` (messages for Bean) likewise. */
+export interface ChatTasks { delegates: number; live?: LiveCli[]; terminal?: string[]; queued?: number; plan?: true; turn?: true }
 
 /** A prompt pushed from outside the chat window: Notes' Continue in chat, a Dashboard ask, a Plan run. */
 export interface ChatPrompt { prompt: string; label: string; noteSlug?: string; here?: boolean }
@@ -30,8 +31,6 @@ export interface ChatDraft { text: string; images?: ImageAttachment[]; quote?: C
 export interface ChatSessionApi {
   mountId: string;
   delegateEvent: (e: DelegateEvent) => void;
-  /** A sprout run this chat started has ended. */
-  sproutEvent: (e: SproutPush) => void;
   liveEvent: (e: LiveEvent) => void;
   /** A plan in this chat moved (#1456). */
   planState: (e: PlanStateEvent) => void;
@@ -57,10 +56,10 @@ export interface ChatSessionApi {
   error: (text: string) => void;
   /** Its running delegates, live session and terminal command (the window-close count). */
   tasks: () => Promise<ChatTasks>;
-  /** Stop them (window close's Stop & close). */
+  /** Stop what `tasks` counts (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: waits for a link in flight. `dropQueued` = closing for real: messages still queued are dropped. */
-  closeOut: (dropQueued?: boolean) => Promise<void>;
+  /** Window close: waits for a link in flight. */
+  closeOut: () => Promise<void>;
   /** The core has saved what is on screen (or there is nothing to save). */
   saved: () => boolean;
   /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
