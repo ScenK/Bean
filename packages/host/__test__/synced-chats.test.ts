@@ -133,7 +133,7 @@ describe("chat.synced* (#1331): one guard path for a local window and a remote s
   function setup(withSynced = true) {
     const { h, deps } = handlers();
     const sessions = createChatSessions(fallback<Parameters<typeof createChatSessions>[0]>({
-      isChatClient: (c) => c === CHAT, ...(withSynced ? { synced: h } : { synced: undefined }),
+      isChatClient: (c) => c === CHAT, memory: { open: vi.fn() } as never, ...(withSynced ? { synced: h } : { synced: undefined }),
     }));
     sessions.attach(CHAT, A);
     return { sessions, deps };

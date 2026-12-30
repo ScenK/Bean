@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, saveDesktopChat, updatePulseState } from "@bean/core";
+import { getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
@@ -23,6 +23,7 @@ test("createHost boots on an empty data dir and its quit hooks tear it down", as
   try {
     expect(host.handlers.getConfig().paths.config).toBe(join(dir, "config.json"));
     expect(host.chatRooms).toBeUndefined(); // off until the cutover (#1891): the renderer saves chats
+    expect(host.rememberOnQuit).toBeUndefined(); // and sends each chat's memory itself
     const chats = host.handlers.chat;
     const A = "a0000000-0000-4000-8000-000000000001";
     chats.attach(2, A); // not the chat window
@@ -479,6 +480,32 @@ test("with rooms on, an open one survives the list's prune and is saved before t
     for (const fn of quit) fn();
   }
   expect(getDesktopChat(db, open)?.itemsJson).toContain("half");
+});
+
+test("rooms on: what a crash left unreviewed is read at boot, chats from before the upgrade aren't, and a quit is held for the rest (#1888)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [old, open] = ["b0000000-0000-4000-8000-000000000001", "b0000000-0000-4000-8000-000000000002"];
+  const itemsJson = JSON.stringify([{ kind: "user", id: "u1", text: "hi", source: "typed" }]);
+  saveDesktopChat(db, { id: old, title: "old", itemsJson });
+  createDesktopChat(db, { id: open, title: "open", itemsJson });
+  const failed = vi.spyOn(console, "error").mockImplementation(() => {});
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn() },
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    // No API key here: the review fails, and says which chat it was for.
+    const reviewed = (): unknown[] => failed.mock.calls.filter(([m]) => m === "memory episode failed:").map(([, id]) => id);
+    await vi.waitFor(() => expect(reviewed()).toEqual([open]));
+  } finally {
+    for (const fn of quit) fn();
+  }
+  await host.rememberOnQuit!();
+  failed.mockRestore();
 });
 
 test("rooms on: a chat window reads its chat's room, and sidebar changes are told (#1885)", async () => {

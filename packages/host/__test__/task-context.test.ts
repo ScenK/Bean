@@ -31,7 +31,7 @@ function setup(cutover: boolean) {
   const sessions = createChatSessions({
     isChatClient: (c) => c === CLIENT,
     chat: (async () => ({ reply: "ok" })) as never,
-    memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn() } as never,
+    memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn() } as never,
     threads,
     delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
     liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,

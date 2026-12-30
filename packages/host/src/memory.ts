@@ -47,6 +47,9 @@ export interface MemoryBatch { ids: string[]; at: string }
 
 /** A chat goes quiet for this long → its episode is written to memory (a close does it sooner). */
 export const EPISODE_IDLE_MS = 10 * 60_000;
+// ponytail: an env override rather than a Settings knob — the e2e suite shortens the wait, and
+// it is the one dial to turn if 10 minutes proves wrong in use.
+export const episodeIdleMs = (): number => (Number(process.env.BEAN_EPISODE_IDLE_MS) > 0 ? Number(process.env.BEAN_EPISODE_IDLE_MS) : EPISODE_IDLE_MS);
 
 /** A transcript turn; `id` = the renderer's turn id (typed turns), matched against the turns an
  * earlier episode of the same chat already covered. */
@@ -63,19 +66,9 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
   // remembered, so a turn that stated the fact earlier can't re-save it.
   type ChatWindowState = { turns: Set<string>; ids: string[]; forgotten: string[]; incognito: boolean; queue: Promise<unknown> };
   const windows = new Map<string, ChatWindowState>();
-  // Chats already closed/released: a reply that settles after close must not recreate their state
-  // (and lose the chip) — close catch-up already covered that turn under the close-time flag.
-  // ponytail: one UUID per chat mount per app run; mount ids are never re-attached.
-  const closed = new Set<string>();
-  const windowState = (key: string): ChatWindowState => {
-    let w = windows.get(key);
-    if (!w) windows.set(key, w = { turns: new Set(), ids: [], forgotten: [], incognito: false, queue: Promise.resolve() });
-    return w;
-  };
-  const close = (key: string): void => {
-    windows.delete(key);
-    closed.add(key);
-  };
+  // One state per opening (`open`), gone at its close or release: a reply that settles later finds none, so it
+  // can't bring the chat back without its chip, and a chat opened again starts afresh.
+  const close = (key: string): void => { windows.delete(key); };
   // Captures and close catch-ups still running: a quit waits for them (`settled`), or the facts die
   // with the process (#862).
   const inFlight = new Set<Promise<unknown>>();
@@ -109,24 +102,43 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
       ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
     }));
   };
-  const remember = async (transcript: ChatTurn[], extra: Memory[]): Promise<Memory[]> => {
-    const batch = await extract(transcript, extra);
-    if (batch.length === 0) return [];
-    const at = batch[0]!.createdAt;
+  /** Writes a batch as the live "Just remembered · Undo" one. False = `write` turned it down. */
+  const land = async (batch: Memory[], write: () => boolean | Promise<boolean>): Promise<boolean> => {
+    if (batch.length === 0) return write();
     // Pending before the insert lands, so a dream snapshot can never see these rows without
     // also seeing them as the live Undo batch it must leave alone.
     const prevBatch = lastBatch;
-    lastBatch = { ids: batch.map((m) => m.id), at };
+    lastBatch = { ids: batch.map((m) => m.id), at: batch[0]!.createdAt };
+    let landed = false;
     try {
-      await deps.appendMemories(deps.dbFile, batch);
-    } catch (err) {
-      lastBatch = prevBatch;
-      throw err;
+      landed = await write();
+    } finally {
+      if (!landed) lastBatch = prevBatch;
     }
-    deps.onMemoryBatch?.(pendingIds);
+    if (landed) deps.onMemoryBatch?.(pendingIds);
+    return landed;
+  };
+  const append = async (batch: Memory[]): Promise<boolean> => {
+    if (batch.length > 0) await deps.appendMemories(deps.dbFile, batch);
+    return true;
+  };
+  const remember = async (transcript: ChatTurn[], extra: Memory[]): Promise<Memory[]> => {
+    const batch = await extract(transcript, extra);
+    await land(batch, () => append(batch));
     return batch;
   };
   return {
+    /** A chat (mount) opened: its state starts here. */
+    open: (key: string): void => {
+      if (!windows.has(key)) windows.set(key, { turns: new Set(), ids: [], forgotten: [], incognito: false, queue: Promise.resolve() });
+    },
+    /** A core-owned room's episode (#1888). `commit` saves what it left (nothing, with autoMemory off: that episode is
+     * over, not kept for later) with the chat's cursor in one transaction; false = it wrote nothing. */
+    rememberEpisode: async (turns: ChatTurn[], known: string[], commit: (batch: Memory[]) => boolean): Promise<Memory[]> => {
+      const found = deps.autoMemory() ? await extract(turns, asKnown(known)) : [];
+      const batch = deps.autoMemory() ? found : []; // switched off meanwhile
+      return await land(batch, () => commit(batch)) ? batch : [];
+    },
     list: async (): Promise<Memory[]> => {
       const labels = deps.sourceLabels?.();
       return (await deps.loadMemories(deps.dbFile)).map((m) => {
@@ -144,9 +156,9 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
      * (an episode must not re-save a fact from the words that just forgot it). Returns whether
      * the chat should be watched for going quiet. */
     noteTurn: (key: string, req: ChatRequest, result: ConverseResult): boolean => {
-      if (req.source !== "typed" || req.incognito || !deps.autoMemory() || result.error || closed.has(key)) return false;
-      const w = windowState(key);
-      if (w.incognito) return false;
+      if (req.source !== "typed" || req.incognito || !deps.autoMemory() || result.error) return false;
+      const w = windows.get(key);
+      if (!w || w.incognito) return false;
       if (req.turnId && (result.remembered?.length || result.forgotten?.length)) w.turns.add(req.turnId);
       if (result.forgotten?.length) w.forgotten.push(...result.forgotten.map((m) => m.text));
       return true;
@@ -155,7 +167,7 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
      * open. The covered turns become context for the next episode and for the close catch-up. */
     rememberIdle: async (key: string, transcript: CloseTurn[]): Promise<Memory[]> => {
       const w = windows.get(key);
-      if (!w || closed.has(key)) return [];
+      if (!w) return [];
       // Re-checked before the model call and again before the insert: the chip can be switched
       // on while this episode waits or extracts.
       const offRecord = (): boolean => w.incognito || !deps.autoMemory();
@@ -165,20 +177,8 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
         const batch = await extract(uncovered(transcript, w), asKnown(w.forgotten));
         // Closed or released meanwhile: nothing is written here and nothing is marked covered — a close catch-up reviews these turns itself.
         if (offRecord() || windows.get(key) !== w) return [];
-        if (batch.length > 0) {
-          // Persona's "Just remembered · Undo" batch (#1214: no chat row any more), pending before
-          // the insert like the close batch; a failed insert restores the previous Undo.
-          const prevBatch = lastBatch;
-          lastBatch = { ids: batch.map((m) => m.id), at: batch[0]!.createdAt };
-          w.ids.push(...lastBatch.ids);
-          try {
-            await deps.appendMemories(deps.dbFile, batch);
-          } catch (err) {
-            lastBatch = prevBatch;
-            throw err;
-          }
-          deps.onMemoryBatch?.(pendingIds);
-        }
+        w.ids.push(...batch.map((m) => m.id));
+        await land(batch, () => append(batch));
         for (const id of ids) w.turns.add(id);
         return batch;
       });
@@ -188,11 +188,12 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
     },
     /** A chat's 🕶 chip changed — gates its episodes from now on. */
     setIncognito: (key: string, on: boolean): void => {
-      if (!closed.has(key)) windowState(key).incognito = on;
+      const w = windows.get(key);
+      if (w) w.incognito = on;
     },
     /** A chat's live 🕶 chip — also keeps its delegate instructions out of `delegate_runs`. A closed or
      * released chat reads on (its chip is gone with its state). */
-    isIncognito: (key: string): boolean => closed.has(key) || (windows.get(key)?.incognito ?? false),
+    isIncognito: (key: string): boolean => windows.get(key)?.incognito ?? true,
     /** The chat mount is gone without a close catch-up: drop its state; nothing more is written. */
     release: close,
     /** Chat close: the last episode — synthesize → append in the background, no review card.

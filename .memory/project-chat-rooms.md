@@ -56,3 +56,15 @@ Discord thread's rows into its chat.
 - **For #1890:** `homeMarkSeen` has no channel yet, and Unlink (`chatUnbind`) still hands the thread's context to the renderer, not the room.
 - **For #1891:** chats saved before the cutover have re-minted item ids, so Home's first room delta would log its old agent and card rows
   again. Count what is saved at the cutover as logged already.
+
+**A room's chat is remembered from its saved row (#1888)** by `memory-episodes.ts`, open or not: after 10 quiet minutes, when the core quits (5 s at
+most, `host.rememberOnQuit`), and at boot. The mount-keyed path in `memory.ts` skips a chat that is in a room.
+
+- **`desktop_chats.remembered_through`** = the last item reviewed. `''` = none yet (every chat a room creates); `NULL` = a chat from before rooms, never
+  backfilled. The save that lands a NULL chat's first new typed message sets it to the item before (`cursorForSave`), so a crash loses no episode.
+  The legacy `saveDesktopChat` leaves it NULL on purpose.
+- **Never hold a transaction over the model call.** `commitEpisode` moves the cursor by compare-and-set and inserts the memories in one transaction; a
+  lost race, a deleted chat or words typed meanwhile write nothing. The compare is the fence: it needs no scheduler lease, which is gone by quit time.
+- **A trimmed cursor item means all that is left is new**; a *removed* one (Edit & resend) doesn't, so `cursorForSave` moves the cursor to the item before.
+- With `autoMemory` off an episode still moves the cursor, so switching it on later doesn't review what was said meanwhile.
+- Lost against the legacy path: the "[reminder set …]" / "[seed planted …]" lines aren't in the room, so only the prompt rule keeps those out.

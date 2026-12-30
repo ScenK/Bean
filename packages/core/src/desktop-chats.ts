@@ -2,6 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID } from "./chat-transcript.js";
 import { openDb } from "./db.js";
 import { eraseInstructions } from "./delegate-runs.js";
+import type { Memory } from "./memory/memory.js";
+import { insertMemories } from "./memory/store.js";
 import { chatWorkSessions, detachChatWork, forgetChatWork } from "./work-store.js";
 
 export { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID };
@@ -52,30 +54,58 @@ function checkSave(chat: Pick<DesktopChatInput, "id" | "itemsJson">): void {
 }
 
 /** A new thread's first save, for a core-owned room: throws when the id already has a row, on a non-UUID id or an
- * oversized transcript. Returns the stored title and `updated_at`. */
+ * oversized transcript. Memory has reviewed none of it yet. Returns the stored title and `updated_at`. */
 export function createDesktopChat(file: string, chat: DesktopChatInput, now: Date = new Date()): { title: string; updatedAt: string } {
   checkSave(chat);
   const at = now.toISOString();
   const title = chat.title.trim().slice(0, DESKTOP_CHAT_TITLE_MAX);
   openDb(file)
-    .prepare("INSERT INTO desktop_chats (id, title, created_at, updated_at, items_json, note_slug) VALUES (?, ?, ?, ?, ?, ?)")
+    .prepare("INSERT INTO desktop_chats (id, title, created_at, updated_at, items_json, note_slug, remembered_through) VALUES (?, ?, ?, ?, ?, ?, '')")
     .run(chat.id, title, at, at, chat.itemsJson, chat.noteSlug ?? null);
   return { title, updatedAt: at };
 }
 
 /** Every later save of a room: never inserts, so a late one can't bring back a deleted or off-the-record chat
- * (`updated: false`). `title` is only renamed, never saved over; `touch` as in saveDesktopChat. Throws like it. */
+ * (`updated: false`). `title` is only renamed, never saved over; `touch` as in saveDesktopChat. `cursor` gives the
+ * memory cursor these items go with, from the stored one: run it in a transaction. Throws like saveDesktopChat. */
 export function updateDesktopChat(
   file: string, chat: { id: string; itemsJson: string; noteSlug: string | null }, now: Date = new Date(), touch = true,
+  cursor: (was: string | null) => string | null = (was) => was,
 ): { updated: boolean; title?: string; updatedAt?: string } {
   checkSave(chat);
-  const row = openDb(file)
+  const db = openDb(file);
+  const was = db.prepare("SELECT remembered_through AS cursor FROM desktop_chats WHERE id = ?").get(chat.id) as { cursor: string | null } | undefined;
+  if (!was) return { updated: false };
+  const row = db
     .prepare(
-      `UPDATE desktop_chats SET items_json = ?, note_slug = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END
+      `UPDATE desktop_chats SET items_json = ?, note_slug = ?, remembered_through = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END
        WHERE id = ? RETURNING title, updated_at`,
     )
-    .get(chat.itemsJson, chat.noteSlug, touch ? 1 : 0, now.toISOString(), chat.id);
+    .get(chat.itemsJson, chat.noteSlug, cursor(was.cursor), touch ? 1 : 0, now.toISOString(), chat.id);
   return row ? { updated: true, title: row.title as string, updatedAt: row.updated_at as string } : { updated: false };
+}
+
+/** The chats memory follows (#1888): every one with a cursor. */
+export const rememberableChats = (file: string): string[] =>
+  openDb(file).prepare("SELECT id FROM desktop_chats WHERE remembered_through IS NOT NULL ORDER BY updated_at DESC, id").all().map((r) => r.id as string);
+
+/** A chat's transcript and memory cursor; undefined when it is gone, or has none. */
+export function chatForMemory(file: string, id: string): { itemsJson: string; cursor: string } | undefined {
+  const row = openDb(file)
+    .prepare("SELECT items_json AS itemsJson, remembered_through AS cursor FROM desktop_chats WHERE id = ? AND remembered_through IS NOT NULL").get(id);
+  return row && { itemsJson: row.itemsJson as string, cursor: row.cursor as string };
+}
+
+/** Saves what an episode (the chat's items after `from`, up to `through`) left to remember and moves the cursor, both or
+ * neither. False = nothing written: the cursor isn't at `from` any more, or the chat is gone. */
+export function commitEpisode(file: string, e: { chatId: string; from: string; through: string; memories: readonly Memory[] }): boolean {
+  const db = openDb(file);
+  let moved = false;
+  inTransaction(db, () => {
+    moved = db.prepare("UPDATE desktop_chats SET remembered_through = ? WHERE id = ? AND remembered_through = ?").run(e.through, e.chatId, e.from).changes > 0;
+    if (moved) insertMemories(db, e.memories);
+  });
+  return moved;
 }
 
 /** Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only

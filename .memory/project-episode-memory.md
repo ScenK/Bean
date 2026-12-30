@@ -18,6 +18,7 @@ without asking.
   episode in flight). Covered turn ids ride later as context, so nothing is written twice.
   Channels and group chats: `ambient-capture.ts`, 10 min idle / 60 min max / an addressed turn.
   `BEAN_EPISODE_IDLE_MS` overrides the desktop wait (e2e uses it).
+  A core-owned room (off until #1891) has its own triggers and a saved cursor: [project-chat-rooms](project-chat-rooms.md).
 - **Chatops DMs: silent lull episodes (#1213)** (`chatops/dm-episodes.ts`): one buffer per
   (DM, speaker), 10 min idle / 60 min max, or `/new` (both branches, owner main included). No
   receipt line any more — it was the only reason DMs ran per turn (Teams' turn context dies when

@@ -45,6 +45,7 @@ import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
 import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
+import { createMemoryEpisodes } from "./memory-episodes.js";
 import { buildTranslate } from "./translate.js";
 import { buildGatherContext } from "./task-context.js";
 import { startMemoryDigest } from "./memory-digest.js";
@@ -223,6 +224,7 @@ export async function createHost(deps: HostDeps) {
   // the sprout scheduler) once the holder quits or its heartbeat expires. Lost = stop, relaunch.
   let schedulerLeaseHeld = false;
   let chatRooms: ChatRoomStore | undefined;
+  let episodes: ReturnType<typeof createMemoryEpisodes> | undefined;
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
   const lease = holdSchedulerLease({
@@ -252,7 +254,7 @@ export async function createHost(deps: HostDeps) {
   const roomShell = deps.chatRooms;
   if (roomShell) {
     chatRooms = new ChatRoomStore({
-      dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+      dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
       push: (mountId, m) => {
         const sent = attachments.room(mountId, m);
         if (sent === undefined) roomShell.push(mountId, m);
@@ -665,7 +667,10 @@ export async function createHost(deps: HostDeps) {
       .then((r) => { if (r === "changed") console.warn("bean: main conversation cutover deferred to the next boot: Home was in use or a history changed mid-fold"); })
       .catch((err: unknown) => console.error("bean: main conversation cutover failed", err));
   };
-  startScheduler = () => { void routines.start(); cutover(); };
+  const recoverEpisodes = (): void => {
+    episodes?.recover().catch((err: unknown) => console.error("bean: reading unreviewed chats failed", err));
+  };
+  startScheduler = () => { void routines.start(); cutover(); recoverEpisodes(); };
   stopScheduler = () => routineScheduler.stop();
   if (schedulerLeaseHeld) startScheduler();
   deps.onQuit(() => routineScheduler.stop());
@@ -708,6 +713,8 @@ export async function createHost(deps: HostDeps) {
     },
     onMemoryFailure: () => taskStatus.error("memory:error", { kind: "memory", name: "Memory", line: "Couldn't update memory" }),
   });
+  episodes = chatRooms && createMemoryEpisodes({ dbFile: db, remember: memory.rememberEpisode });
+  if (schedulerLeaseHeld) recoverEpisodes(); // else once the lease is won
 
   const sends = buildSendHandlers({
     dbFile: db, listDestinations: (file) => listDestinations(file), destinationLabel, matchDestination,
@@ -1323,6 +1330,8 @@ export async function createHost(deps: HostDeps) {
     attachments,
     schedulerLease,
     chatRooms,
+    /** The core quits, after its teardown: the last memory episodes, for a bounded time. Absent until the cutover (#1891). */
+    rememberOnQuit: episodes?.quit,
     bots,
     killChildren,
     coreUpdate: {

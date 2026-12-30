@@ -885,7 +885,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     const sessions = createChatSessions({
       isChatClient: (c) => c === CLIENT,
       chat: (async () => ({ reply: "ok" })) as never,
-      memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
+      memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
       threads,
       delegateTasks: { start: vi.fn(async () => "t"), cancelMount: vi.fn(), busy: () => false } as never,
       liveTasks: { start: vi.fn(async () => ({ error: "x" })), send: vi.fn(() => ({ error: "x" })), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(() => ({ error: "x" })), stopMount: vi.fn(), holds: () => false } as never,

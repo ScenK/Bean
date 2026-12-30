@@ -31,6 +31,7 @@ function memoryHandlersFor(over: Partial<Parameters<typeof buildMemoryHandlers>[
     projectsFile: "/b/projects.json",
     ...over,
   });
+  for (const chat of ["a", "b", "c", "d", "f1", "f2", "f3", "i1", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m9"]) handlers.open(chat);
   return { handlers, appended, deleted, batches, existing, failures: () => failures };
 }
 

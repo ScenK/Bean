@@ -18,7 +18,7 @@ import type { buildSendHandlers } from "./destinations.js";
 import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from "./live-tasks.js";
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
-import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
+import { episodeIdleMs, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
 import type { LiveRef, RoomAdapters, RoomRef } from "./room-adapters.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 
@@ -140,9 +140,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const transcripts = new Map<string, { turns: CloseTurn[]; typed: boolean }>();
   // Each chat's quiet timer (see `chat` below); a release or a close ends the watch.
   const idle = new Map<string, ReturnType<typeof setTimeout>>();
-  // ponytail: an env override rather than a Settings knob — the e2e suite shortens the wait, and
-  // it is the one dial to turn if 10 minutes proves wrong in use.
-  const idleMs = Number(process.env.BEAN_EPISODE_IDLE_MS) > 0 ? Number(process.env.BEAN_EPISODE_IDLE_MS) : EPISODE_IDLE_MS;
+  const idleMs = episodeIdleMs();
   const unwatch = (id: string): void => { clearTimeout(idle.get(id)); idle.delete(id); };
   // Sprout runs started here (#921): their thread → the chat that started it, so its result reaches
   // that chat even when the thread isn't pinned (not saved yet, or off the record). Dropped at release.
@@ -318,6 +316,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       end?.(result.error);
       // Stopped by the user: no error bubble, and nothing of this turn is captured as memory.
       if (result.stopped) return result;
+      if (deps.rooms?.inRoom(k)) return result; // remembered from its room (memory-episodes.ts)
       // An off-the-record exchange is never recorded: switching the chip back off must not
       // hand it to the next episode.
       if (!result.error && mounts.holder(k) !== undefined && !req.incognito && !deps.memory.isIncognito(k)) {
@@ -392,7 +391,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       return [...out];
     },
     attach: (client: ClientId, mountId: unknown): void => {
-      if (deps.isChatClient(client) && !mounts.attach(client, mountId)) console.error("chat attach refused");
+      if (!deps.isChatClient(client)) return;
+      if (mounts.attach(client, mountId)) deps.memory.open(mountId as string);
+      else console.error("chat attach refused");
     },
     release,
     /** A chat window is gone: release every chat it still had attached. */
@@ -612,6 +613,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = opts as { incognito?: unknown; rejected?: unknown; mountId?: unknown } | null;
       const k = tryKey(client, o?.mountId);
       if (k === undefined) return;
+      if (deps.rooms?.inRoom(k)) return; // its room's cursor covers it, open or not (#1888)
       const incognito = o?.incognito === true;
       const rejected = Array.isArray(o?.rejected) ? o.rejected.filter((t): t is string => typeof t === "string") : [];
       unwatch(k);

@@ -209,7 +209,7 @@ describe("chat sessions' react (#1286)", () => {
     const sessions = createChatSessions({
       isChatClient: (c) => c === CLIENT,
       chat: (async () => ({ reply: "ok" })) as never,
-      memory: { release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: (k: string, on: boolean) => { if (on) incognito.add(k); else incognito.delete(k); } } as never,
+      memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: (k: string, on: boolean) => { if (on) incognito.add(k); else incognito.delete(k); } } as never,
       threads: buildChatThreadHandlers({
         dbFile: file, saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
         starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],

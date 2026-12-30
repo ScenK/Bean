@@ -378,6 +378,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
 
   return {
     claimLoopback,
+    /** Whether `k`'s chat is a core-owned room (its memory is written from there, #1888). */
+    inRoom: (k: string): boolean => chats.has(k) || rooms.viewedBy(k) !== undefined,
     /** A chat window's chat is gone. What still runs keeps its own way to the room. */
     release: (k: string): void => {
       chats.delete(k);

@@ -135,7 +135,10 @@ app.whenReady().then(async () => {
     // `remote`/`host` first: both are set only after componentWindows exists, so a boot that fails
     // before then still quits (no TDZ throw here).
     const chat = (remote || host) && !quitReviewed ? componentWindows.get("chat") : undefined;
-    if (chat && !chat.isDestroyed()) {
+    const chatOpen = chat !== undefined && !chat.isDestroyed();
+    // Core-owned rooms (#1888) have their own last episodes, chat window or not.
+    const rememberOnQuit = remote || quitReviewed ? undefined : host?.rememberOnQuit;
+    if (chatOpen || rememberOnQuit) {
       e.preventDefault();
       if (remote) {
         let settled = false;
@@ -154,9 +157,9 @@ app.whenReady().then(async () => {
         return;
       }
       quitReviewed = quitClosing = true;
-      const closed = new Promise<void>((r) => closeChatThen("quit", r));
+      const closed = chatOpen ? new Promise<void>((r) => closeChatThen("quit", r)) : Promise.resolve(); // teardown runs before its `then`
       const deadline = new Promise<void>((r) => setTimeout(r, QUIT_MEMORY_WAIT_MS));
-      void Promise.race([closed.then(() => host?.handlers.memory.settled()), deadline]).then(() => app.quit());
+      void Promise.race([closed.then(() => Promise.all([host?.handlers.memory.settled(), rememberOnQuit?.()])), deadline]).then(() => app.quit());
       return;
     }
     quitting = true;

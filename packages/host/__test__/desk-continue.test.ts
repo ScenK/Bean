@@ -136,7 +136,7 @@ describe("chat.deskContinue (#1330): the host's guards, for a local window and a
     const sessions = createChatSessions({
       isChatClient: (c) => c === CLIENT,
       chat: (async () => ({ reply: "ok" })) as never,
-      memory: { release: vi.fn(), isIncognito: (k: string) => offRecord.has(k) } as never,
+      memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => offRecord.has(k) } as never,
       threads,
       delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
       liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
@@ -367,7 +367,7 @@ describe("unlink receipt (#1587)", () => {
     const sessions = createChatSessions({
       isChatClient: (c) => c === 1,
       chat: (async () => ({ reply: "ok" })) as never,
-      memory: { release: vi.fn(), isIncognito: () => false } as never,
+      memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false } as never,
       threads,
       delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
       liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn(), sweepBound: () => { order.push("sweep"); } } as never,

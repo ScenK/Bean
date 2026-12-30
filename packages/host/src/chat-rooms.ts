@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
-  activePlan, conversationKeys, createDesktopChat, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  holdsWork, HOME_THREAD_ID, hydrateTranscript, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, updateDesktopChat, withSchedulerLease,
-  type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, updateDesktopChat, withSchedulerLease,
+  type ChatItem, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import {
   argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
@@ -46,6 +46,8 @@ export interface ChatRoomDeps {
   homeName?: () => string;
   /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
   opened?: (room: ChatRoom) => void;
+  /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
+  talked?: (chatId: string, typed: boolean) => void;
 }
 
 /** What a room tells its store. */
@@ -86,7 +88,7 @@ export class ChatRoom {
   closed = false;
   stored: boolean;
   private savedJson: string;
-  private savedKeys: Set<string>;
+  private savedItems: readonly ChatItem[];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly ops = new Set<string>();
   private liveOpen = false;
@@ -113,7 +115,7 @@ export class ChatRoom {
     // The baseline is what opening shows, recovered cards included: only a real change makes a write.
     const saved = normalizeForSave(init.state.items);
     this.savedJson = JSON.stringify(saved);
-    this.savedKeys = conversationKeys(saved);
+    this.savedItems = saved;
     this.shown = { items: this.state.items, meta: JSON.stringify(this.meta), listed: this.listed };
   }
 
@@ -333,12 +335,13 @@ export class ChatRoom {
       const itemsJson = JSON.stringify(items);
       const changed = itemsJson !== this.savedJson;
       if (changed || also) {
-        const keys = conversationKeys(items);
-        const touch = [...keys].some((k) => !this.savedKeys.has(k)); // only conversation moves a chat up the sidebar
+        const before = this.savedItems;
+        const savedKeys = conversationKeys(before);
+        const touch = [...conversationKeys(items)].some((k) => !savedKeys.has(k)); // only conversation moves a chat up the sidebar
         const chat = { id: this.chatId, title: this.title, itemsJson, noteSlug: this.noteSlug };
         const write = withSchedulerLease(dbFile, leaseHolder(), () => {
           const row = !changed ? undefined
-            : this.stored ? updateDesktopChat(dbFile, chat, at, touch) : { updated: true, ...createDesktopChat(dbFile, chat, at) };
+            : this.stored ? updateDesktopChat(dbFile, chat, at, touch, (was) => cursorForSave(was, before, items)) : { updated: true, ...createDesktopChat(dbFile, chat, at) };
           if (row?.updated !== false) also?.();
           return row;
         });
@@ -356,7 +359,9 @@ export class ChatRoom {
           this.title = write.value.title ?? this.title;
           this.updatedAt = write.value.updatedAt;
           this.savedJson = itemsJson;
-          this.savedKeys = keys;
+          this.savedItems = items;
+          const had = new Set(before.map((it) => it.id));
+          if (touch) this.deps.talked?.(this.chatId, items.some((it) => !had.has(it.id) && isTypedItem(it)));
         }
       }
       this.dirty = false;

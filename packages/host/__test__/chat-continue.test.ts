@@ -43,7 +43,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
       await gate;
       return structuredClone(reply);
     }) as never,
-    memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
+    memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
     threads,
     delegateTasks,
     liveTasks,
@@ -398,7 +398,7 @@ describe("idle memory transcript (#1507)", () => {
       const sessions = createChatSessions({
         isChatClient: (c) => c === CLIENT,
         chat: (async () => ({ reply: "ok" })) as never,
-        memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => true, rememberIdle } as never,
+        memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => true, rememberIdle } as never,
         threads: buildChatThreadHandlers({
           dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
           starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
