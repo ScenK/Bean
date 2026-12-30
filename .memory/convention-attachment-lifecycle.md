@@ -24,6 +24,9 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   constant from `LIVE_SESSION_IDLE_MS`). Expiry runs `expireClient`: a host-side close catch-up from the
   turns the host saw (incognito → nothing), then release (stops only that client's live agents and plans; its off-the-record chats end with their delegates). `detach` is
   the deliberate quit: release now, the shell sends its own catch-up first. Routines/bots never depend on a shell.
+- **An old mount never locks a chat (#1938).** A remote shell's mount shares its thread pin (`shares`): after a takeover,
+  or a crash and relaunch on the same install, a new mount works in the chat at once. The old mount keeps its pin and work until its own
+  grace or quit — don't release it or move its pin — so a thread can have several `holdersOf`. Local mounts still refuse a second one.
 - **Replay.** A remote chat's pushes get a per-mount `seq` and sit in a buffer bounded by `REPLAY_LIMIT`
   — only `output` lines are evicted; everything else (a delegate's result, a live `turn`'s answer, prose,
   receipts, ends) survives until acked. Don't narrow that to "terminal events": a live answer rides on

@@ -34,7 +34,7 @@ const make = (): RoomAdapters => {
   let n = 0;
   return createRoomAdapters({
     redeliver, rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
-    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holderOf: () => undefined, logged: vi.fn() } as never,
+    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holdersOf: () => [], logged: vi.fn() } as never,
     setIncognito: (_k, on) => { offRecord = on; },
     runner: { run: (_k, sent) => run(sent), refuse: () => undefined, cancelTask: vi.fn() },
     cards: { delegateRefusal: async () => undefined, delegate: () => act(), sproutRun: () => act(), todo: () => act() } as never,

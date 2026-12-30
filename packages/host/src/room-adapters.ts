@@ -39,7 +39,7 @@ export interface LiveRef extends RoomRef, OffRecord {
 
 export interface RoomAdapterDeps {
   rooms: ChatRoomStore;
-  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "bind" | "offRecord" | "logOf" | "holderOf" | "logged">;
+  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "bind" | "offRecord" | "logOf" | "holdersOf" | "logged">;
   isIncognito: (mountId: string) => boolean;
   /** Switches a mount's own 🕶: what runs in it follows. On also means its chat is never saved again. */
   setIncognito: (mountId: string, on: boolean) => void;
@@ -577,8 +577,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const room = rooms.viewedBy(k) ?? roomOf(k);
       if (!room || !rooms.allows(room, k)) return ROOM_GONE;
       if (on === room.incognito && !(on && room.saveError !== undefined)) return undefined;
-      const holder = threads.holderOf(room.chatId);
-      const mounts = new Set([...room.viewerIds(), ...[...chats].flatMap(([m, id]) => (id === room.chatId ? [m] : [])), ...(holder === undefined ? [] : [holder]), k]);
+      const mounts = new Set([...room.viewerIds(), ...[...chats].flatMap(([m, id]) => (id === room.chatId ? [m] : [])), ...threads.holdersOf(room.chatId), k]);
       if (!on) {
         turns.unsend(room); // typed under the other setting
         room.incognito = false;

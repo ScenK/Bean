@@ -847,6 +847,7 @@ export async function createHost(deps: HostDeps) {
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
     deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); chatRooms.deleted(id); },
     blocksDelete: chatRooms.blocksDelete.bind(chatRooms),
+    shares: (k) => { const c = sessions.holder(k); return c !== undefined && attachments.isClient(c); },
     listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms.activeIds()); liveTasks.sweepBound(); return list.map((t) => ({ ...t, activity: chatRooms.activityOf(t.id) })); }, // a shell that attaches shows what runs (#1926)
     mainLog,
     mirror: homeMirror,
@@ -1300,7 +1301,9 @@ export async function createHost(deps: HostDeps) {
             if (moved) return { refused: moved === "resuming" ? "busy" : moved === "unreachable" ? "no-session" : moved };
             r = { action: "resume", cliId: held };
           }
-          const k = threads.holderOf(b.desktopId);
+          // Not one a shell that is gone left behind (#1938), if there is another.
+          const open = threads.holdersOf(b.desktopId);
+          const k = open.findLast(attachments.connected) ?? open.at(-1);
           const clientId = k === undefined ? undefined : sessions.holder(k);
           return liveTasks.boundStart(b, k !== undefined && clientId !== undefined ? { clientId, mountId: k } : undefined, r);
         },
