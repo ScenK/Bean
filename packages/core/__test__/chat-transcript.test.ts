@@ -705,3 +705,11 @@ it("the newest message and time skip a reply still streaming and rows without on
   expect(core.newestAt(items)).toBe("2026-12-01T08:00:00.000Z");
   expect(core.newestAt(items.slice(1))).toBeUndefined();
 });
+
+it("boundDisplay keeps a dash in a card's name and stays linear on a long run of them", () => {
+  const card: ChatItem = { kind: "note", id: "n", note: { title: "T", body: "B" }, state: "saved" };
+  expect(core.boundDisplay(card, '[card: sprout "a — b" — finished]')).toBe('✅ sprout "a — b" (at the desk)');
+  const t = performance.now();
+  expect(core.boundDisplay(card, "[card: a — " + "\\ — \\".repeat(32_000))).toBeUndefined();
+  expect(performance.now() - t).toBeLessThan(500);
+});
