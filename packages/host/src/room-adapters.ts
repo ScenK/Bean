@@ -299,7 +299,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     const bean = userTargets(it).includes("bean");
     const all = userTargets(it).every((a) => a === agent);
     room.apply({ type: "live", step: "legRefused", row: rowId, agent, bean, all, note: {
-      id: newId(), tone: "error", text: `${LIVE_AGENT_NAMES[agent]} didn't get this: ${why.trim().replace(/[.\s]+$/, "") || "no details"}`,
+      id: newId(), tone: "error", text: `${LIVE_AGENT_NAMES[agent]} didn't get this: ${why.trim().replace(/(?<![.\s])[.\s]+$/, "") || "no details"}`,
       ...(all ? {} : { deliveryRetry: { rowId, agent } }),
     } });
     // Nothing was ever said here: not a chat.

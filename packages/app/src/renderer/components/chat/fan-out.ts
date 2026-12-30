@@ -99,7 +99,7 @@ export function projectFan(it: ChatItem, legs: Legs | undefined): ChatItem[] {
 
 /** A refused leg's status line. */
 export function refusalText(agent: LiveCli, reason: string): string {
-  const why = reason.trim().replace(/[.\s]+$/, "") || "no details";
+  const why = reason.trim().replace(/(?<![.\s])[.\s]+$/, "") || "no details";
   return `${AGENT_NAMES[agent]} didn't get this: ${why}`;
 }
 
