@@ -213,6 +213,8 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     let room: ChatRoom | undefined;
     try { room = deps.enter(k, chatId, { title: req.display ?? req.message, ...create }); } catch (err) { return { refused: errorText(err) }; }
     if (!room) return { refused: ROOM_GONE };
+    // Its agents' send made the chat first, and that one names no note.
+    if (create?.noteSlug && row && room.noteSlug === null && items.every((it) => it.kind !== "user" || it === row)) room.setNote(create.noteSlug);
     const s = turnsOf(room);
     if (doc && !s.doc) pin(room, s, doc);
     if (card) {

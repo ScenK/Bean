@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { claimSchedulerLease, getDesktopChat, ownsSchedulerLease, retryRow, type ChatItem, type ChatRequest, type ConverseResult, type DeviceKind } from "@bean/core";
+import { claimSchedulerLease, deleteDesktopChat, getDesktopChat, ownsSchedulerLease, retryRow, type ChatItem, type ChatRequest, type ConverseResult, type DeviceKind } from "@bean/core";
 import { ChatRoom, ChatRoomStore } from "../src/chat-rooms.js";
 import { argsOk, roomMetaGuard, type RoomSend, type RoomSendReply } from "../src/contract.js";
 import { createHost } from "../src/host.js";
@@ -78,6 +78,30 @@ test("a first message starts the chat with its note; without `create` an unknown
   say("again");
   expect(runs[1]!.noteSlug).toBe("other");
   expect(runs[1]!.req.history.map((t) => t.content)).toEqual(["hi", "ok"]);
+});
+
+test("a first message to Bean and an agent links its note whichever arrives first; a chat already going keeps its own", async () => {
+  const live = (id: string) => adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, userRowId: id }, async () => ({ error: "no" }));
+  const bean = (id: string) => say("look", { clientMsgId: id, coRecipients: ["claude"], create: { noteSlug: "trip" } });
+  for (const order of [[live, bean], [bean, live]]) {
+    const id = uuid();
+    for (const go of order) void go(id);
+    await flush();
+    expect(runs.at(-1)).toMatchObject({ noteSlug: "trip", req: { turnId: id } });
+    expect(getDesktopChat(file, A)).toMatchObject({ noteSlug: "trip" });
+    expect(items().filter((it) => it.kind === "user")).toHaveLength(1);
+    await answer();
+    for (const own of ["other", null]) {
+      room().setNote(own);
+      const next = uuid();
+      void live(next);
+      expect(bean(next)).toMatchObject({ state: "running" });
+      expect(runs.at(-1)!.noteSlug).toBe(own);
+      await answer();
+    }
+    adapters.release(M);
+    deleteDesktopChat(file, A);
+  }
 });
 
 test("messages sent while Bean answers go one by one, in order; the queue is never saved", async () => {
