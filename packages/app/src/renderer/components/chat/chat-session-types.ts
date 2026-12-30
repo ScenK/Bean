@@ -12,8 +12,8 @@ import type { TabShortcut } from "./TerminalPane.js";
 export interface LinkedThread { title: string; conversationId: string; delivery: BoundDelivery }
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
- * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. `delegates` = the ones
- * that end with the window: a saved chat's on a remote core run on there (#1926). `turn` (Bean is answering) and `queued` (messages for Bean) likewise. */
+ * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. The rest is an
+ * off-the-record chat's only: a saved chat's work runs on in the core (#1951). `turn` = Bean is answering, `queued` = messages for Bean. */
 export interface ChatTasks { delegates: number; live?: LiveCli[]; terminal?: string[]; queued?: number; plan?: true; turn?: true }
 
 /** A prompt pushed from outside the chat window: Notes' Continue in chat, a Dashboard ask, a Plan run. */
@@ -52,7 +52,7 @@ export interface ChatSessionApi {
   switching: () => boolean;
   /** An error row in this chat (a failed sidebar delete). */
   error: (text: string) => void;
-  /** Its running delegates, live session and terminal command (the window-close count). */
+  /** What a window close stops: its terminal commands, and an off-the-record chat's work. */
   tasks: () => Promise<ChatTasks>;
   /** Stop what `tasks` counts (window close's Stop & close). */
   stopTasks: () => Promise<void>;
@@ -60,8 +60,8 @@ export interface ChatSessionApi {
   closeOut: () => Promise<void>;
   /** The core has saved what is on screen (or there is nothing to save). */
   saved: () => boolean;
-  /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
-   * record), a card waiting on you, or a terminal still starting. */
+  /** Cmd+W hides the window instead of closing it: closing would lose something only this window has — an unsent
+   * draft or message, a terminal, an off-the-record chat. */
   shouldTuck: () => boolean;
   /** A switch elsewhere: a hidden chat with nothing running evicts itself (onEvicted). */
   sweep: () => void;
@@ -94,7 +94,7 @@ export interface ChatSessionProps {
   prompt?: ChatPrompt;
   /** The shell's registry: this chat puts its api here on each render, removed at unmount. */
   sessions: Map<string, ChatSessionApi>;
-  /** Mounted but not shown — it has work in flight (#517). */
+  /** Mounted but not shown — it holds something only this window has (#517). */
   hidden: boolean;
   /** Home posts are pending (#961): a shown Home offers them on the jump-down pill. */
   homePending?: boolean;
@@ -113,7 +113,7 @@ export interface ChatSessionProps {
   onTerminal: (alive: boolean) => void;
   /** A reply or live turn landed while hidden (the sidebar dot). */
   onUnread: () => void;
-  /** This shown chat is leaving for the pick: `keep` = it stays mounted, hidden (work in flight);
+  /** This shown chat is leaving for the pick: `keep` = it stays mounted, hidden;
    * otherwise the shell unmounts it. */
   onSwitch: (target: string, keep: boolean) => void;
   /** A hidden chat evicted itself (sweep): the shell unmounts it. */

@@ -36,7 +36,7 @@ export interface ChatSessionsDeps {
     busy: (sessionId: string) => boolean;
     forgetMount?: (mountId: string) => void;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetChat" | "stopChat" | "dropChat" | "projectOf">>;
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "releaseMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetChat" | "stopChat" | "dropChat" | "projectOf">>;
   /** Config/secret file paths that `previewFile` must never read. */
   secretPaths?: readonly string[];
   push: HostPush;
@@ -124,7 +124,7 @@ interface SettledRun { chat: string; generation: number; failure?: string; epoch
  * and is refused unless that client is the chat window and the mount is attached to it. A release
  * drops the mount's thread pin/latch, memory state, live session and `onRelease` state; what goes by the chat's own id
  * stays while its room is open, and Bean's turn and delegates run on there. An off-the-record chat ends with its last window. */
-const PLAN_CHAT_CLOSED = "This chat closed on the core, and its plan with it — reopen the chat from the sidebar.";
+const NOT_ATTACHED = "This window lost its place in the chat. Reopen the chat from the sidebar.";
 
 export function createChatSessions(deps: ChatSessionsDeps) {
   const mounts = buildChatMounts();
@@ -217,6 +217,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     dropAllowed(c);
     epochs.delete(c);
     deps.liveTasks.dropChat?.(c);
+    deps.plans?.release(c); // one that is still on holds the room, so only an ended one goes here, or the chat itself is over
     for (const [thread, by] of sproutThreads) if (by === c) sproutThreads.delete(thread);
   };
   /** `chatId` only for a real chat: a mount in none has no work to go on. */
@@ -266,15 +267,14 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     delete result.proposedDelegate;
     result.continuedDelegate = { taskId, proposal };
   };
-  /** The live agents and plans of a window's chat stop with the window. Bean's own turn (#1923) and the chat's delegates (#1926)
-   * don't: they answer to the chat's room. */
-  const stopWork = (id: string, c: string): void => {
+  /** What a window had of its chat. The chat's work goes on without it: Bean's turn (#1923), delegates (#1926), live agents and plans (#1951)
+   * answer to its room. */
+  const leave = (id: string): void => {
     deps.memory.release(id);
-    // Before the thread pin goes: a linked chat's sessions are detached, not stopped (#1582).
-    deps.liveTasks.stopMount(id);
+    // Before the thread pin goes: a linked chat's sessions are detached under its link (#1582).
+    deps.liveTasks.releaseMount(id);
     deps.threads.release(id);
     deps.delegateTasks.cancelMount(id);
-    if (deps.plans && deps.threads.holdersOf(c).length === 0) deps.plans.release(c); // until #1951: a plan ends with its chat's last window
     deps.deskLink?.release(id);
   };
   const letGo = (id: string, c: string): void => {
@@ -283,7 +283,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   /** A window left a chat that goes on without it: its waiting cards and its task grant stay while its room is open. */
   const leaveView = (id: string, c: string): void => {
-    stopWork(id, c);
+    leave(id);
     letGo(id, c);
     if (inUse(c)) return;
     dropChat(c);
@@ -292,8 +292,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   /** The last window left an off-the-record chat: nothing of it stays (its room goes with its last viewer). */
   const endPrivate = (id: string, c: string): void => {
     beanTurns.get(id)?.abort();
-    stopWork(id, c);
     deps.liveTasks.stopChat?.(c);
+    leave(id);
     letGo(id, c);
     dropChat(c);
     dropStaged(id);
@@ -302,9 +302,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     if (typeof mountId !== "string" || mounts.holder(mountId) !== client) return;
     // Before the mount goes: whose chat it is, is told by its shell.
     const c = chatOf(mountId);
-    const leave = deps.rooms.endsWith(mountId) ? endPrivate : leaveView;
+    const end = deps.rooms.endsWith(mountId) ? endPrivate : leaveView;
     mounts.release(client, mountId);
-    leave(mountId, c);
+    end(mountId, c);
     if (c !== ownKey(mountId)) dropChat(ownKey(mountId)); // what it held before it was in a chat
   };
   // The user acted in this chat themselves: a running plan pauses (#1455).
@@ -445,9 +445,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     chatOf,
     /** The chat went off the record: what its cards allowed or waited for goes. */
     dropAllowed,
-    /** A chat's room closed. A window may still work in it (a reload), unless the chat is `gone`: then its delegates stop too. */
+    /** A chat's room closed. A window may still work in it (a reload), unless the chat is `gone`: then its delegates and agents stop too. */
     chatClosed: (c: string, gone: boolean): void => {
-      if (gone) deps.delegateTasks.cancelChat(c);
+      if (gone) {
+        deps.delegateTasks.cancelChat(c);
+        deps.liveTasks.stopChat?.(c);
+      }
       if (gone || !inUse(c)) dropChat(c);
     },
     release,
@@ -464,13 +467,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** The client a chat is attached to now (never a released one). */
     holder: mounts.holder,
     ofClient: mounts.ofClient,
-    /** The last connected shell in this mount's chat dropped: the chat's plan pauses. Bean's turn goes on, its reply is in the chat's room (#1923). */
-    disconnected: (mountId: string): void => { deps.plans?.disconnected(chatOf(mountId)); },
     /** Bean's own turn is running in this chat. */
     hasBeanTurn: (mountId: string): boolean => beanTurns.has(mountId),
     /** A plan in this chat is deliberating, running a command or writing its note. */
     hasPlanWork: (mountId: string): boolean => deps.plans?.isWorking(chatOf(mountId)) ?? false,
-    /** A lost shell's grace ran out: each chat is released (live sessions stopped, delegates only in an off-the-record chat). */
+    /** A lost shell's grace ran out: each chat is released (only an off-the-record one's work stops). */
     expireClient: (client: ClientId): void => {
       for (const id of mounts.ofClient(client)) release(client, id);
     },
@@ -626,7 +627,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       deps.rooms.relay.stopped(o.chatId);
       return true;
     },
-    /** A linked chat's mount takes back its detached sessions (#1582) and learns every open one it holds. */
+    /** A mount takes back its chat's detached sessions (#1582, #1951) and learns every open one it holds. */
     liveBoundAttach: (client: ClientId, mountId: unknown): LiveBoundSnapshot => {
       const o = liveOwner(client, mountId);
       return o && deps.liveTasks.attachBound ? deps.liveTasks.attachBound(o) : { sessions: [] };
@@ -698,9 +699,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note / Continue an expired one on this chat's plan. */
     planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {
-      // A chat released here (its shell's grace ran out) took its plan with it: the card is over (#1456).
+      // A chat released here (its shell's grace ran out): the plan may still run.
       const k = tryKey(client, mountId);
-      if (k === undefined) return Promise.resolve({ error: PLAN_CHAT_CLOSED, gone: true });
+      if (k === undefined) return Promise.resolve({ error: NOT_ATTACHED });
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore" || action === "continueExpired" ? deps.refuseStart?.() : undefined;
       if (refused) return Promise.resolve({ error: refused });
@@ -711,7 +712,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** Give the step whose agent failed to another agent (#1849). */
     planReassign: (client: ClientId, mountId: unknown, planId: unknown, stepId: unknown, cli: unknown, generation: unknown): Promise<PlanAnswer> => {
       const k = tryKey(client, mountId);
-      if (k === undefined) return Promise.resolve({ error: PLAN_CHAT_CLOSED, gone: true });
+      if (k === undefined) return Promise.resolve({ error: NOT_ATTACHED });
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = deps.refuseStart?.();
       if (refused) return Promise.resolve({ error: refused });

@@ -200,7 +200,7 @@ describe("ChatWindow switches chats in place", () => {
     expect(root.querySelectorAll(".bean-bubble")).toHaveLength(0);
   });
 
-  it("a delegate keeps running in a chat switched away from: its summary lands there, the row spins then dots", async () => {
+  it("a delegate runs on in a saved chat switched away from: the window lets go of it, the row spins then dots, its summary is there on return", async () => {
     bean.delegateStart = vi.fn(async () => "task1");
     bean.chat!.mockResolvedValueOnce(delegateReply);
     await act(async () => { render(h(ChatWindow, {}), root); });
@@ -211,26 +211,23 @@ describe("ChatWindow switches chats in place", () => {
     expect(bean.delegateStart).toHaveBeenCalledWith(expect.anything(), first);
 
     await clickEl(otherRow());
-    expect(calls).toEqual([`attach ${first}`, `attach ${mounts("chatAttach")[1]}`]); // A neither remembered nor released
+    expect(calls).toEqual([`attach ${first}`, `release ${first}`, `attach ${mounts("chatAttach")[1]}`]);
     expect(shownChat().textContent).toContain("restored reply");
     expect(rowOf("hello there")!.querySelector(".bean-chat-sidebar-spinner")).not.toBeNull();
 
-    // Tagged for A while B is shown: the loopback runs in A at once.
+    // It ends while B is shown: its outcome turn runs in A at once, with no window on it.
     bean.chat!.mockResolvedValueOnce({ reply: "the audit found nothing", model: "m" });
     await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "clean", mountId: first }); });
     await flush();
     // It names its settled task: the host's only key to an automatic follow-up (#1132).
-    expect(bean.chat!.mock.calls.at(-1)).toEqual([expect.objectContaining({ source: "loopback", settledTask: "task1" }), first]);
+    expect(bean.chat!.mock.calls.at(-1)![0]).toMatchObject({ source: "loopback", settledTask: "task1" });
     expect(shownChat().textContent).not.toContain("the audit found nothing");
     expect(rowOf("hello there")!.querySelector(".bean-chat-sidebar-spinner")).toBeNull();
     expect(rowOf("hello there")!.querySelector(".bean-chat-sidebar-dot")).not.toBeNull();
 
-    // Back to A: shown as it is (no restore), dot cleared; B was idle, so it was evicted.
     await clickEl(openRow("hello there"));
-    expect(bean.savedChat).toHaveBeenCalledTimes(1);
     expect(shownChat().textContent).toContain("the audit found nothing");
     expect(root.querySelector(".bean-chat-sidebar-dot")).toBeNull();
-    expect(bean.chatRelease!.mock.calls.map((c) => c[0])).toEqual([mounts("chatAttach")[1]]);
   });
 
   it("a set-time sprout card schedules its frozen time once and never runs now; a refusal or a lost answer isn't offered again (#1762)", async () => {
@@ -259,7 +256,7 @@ describe("ChatWindow switches chats in place", () => {
     expect(bean.chatSproutRun).not.toHaveBeenCalled();
   });
 
-  it("a sprout card answers at admission; the chat stays mounted and the result turn lands there, after a busy turn (#921)", async () => {
+  it("a sprout card answers at admission; it runs on without the window, and the result turn lands there, after a busy turn (#921)", async () => {
     const plan = { routine: "digest", action: "run", actionLine: "Runs its steps once now", resultsTo: "a note", paused: false, queuesNew: false };
     bean.chatSproutRun = vi.fn(async () => ({ jobId: "job1" }));
     bean.chat!.mockResolvedValueOnce({ reply: "want me to?", model: "m", sproutRun: plan });
@@ -275,7 +272,7 @@ describe("ChatWindow switches chats in place", () => {
     expect(running()).toBe("Running"); // answered; still running, no Stop
 
     await clickEl(otherRow());
-    expect(bean.chatRelease).not.toHaveBeenCalled(); // a running sprout is work: kept mounted
+    expect(bean.chatRelease).toHaveBeenCalledWith(first); // the core goes on with it
     expect(rowOf("run digest")!.querySelector(".bean-chat-sidebar-spinner")).not.toBeNull();
 
     // Back in A, a Bean turn is running when the result arrives: it runs after that turn.
@@ -289,7 +286,7 @@ describe("ChatWindow switches chats in place", () => {
     bean.chat!.mockResolvedValueOnce({ reply: "the digest went out", model: "m" });
     await act(async () => { reply({ reply: "sure", model: "m" }); });
     await flush();
-    expect(bean.chat!.mock.calls.at(-1)).toEqual([expect.objectContaining({ source: "loopback", message: expect.stringContaining('[sprout result for "digest"]: digest finished ✓') }), first]);
+    expect(bean.chat!.mock.calls.at(-1)).toEqual([expect.objectContaining({ source: "loopback", message: expect.stringContaining('[sprout result for "digest"]: digest finished ✓') }), mounts("chatAttach").at(-1)]);
     expect(shownChat().textContent).toContain("the digest went out");
     expect(shownChat().textContent).toContain("Finished");
     // A repeated push loops nothing back again.
@@ -359,7 +356,7 @@ describe("ChatWindow switches chats in place", () => {
     expect(kept.isConnected).toBe(true);
   });
 
-  it("a hidden chat that went idle is evicted at the next switch", async () => {
+  it("a chat left while Bean answers is let go: the late answer lands in it, unread", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     const first = mounts("chatAttach")[0]!;
@@ -367,15 +364,12 @@ describe("ChatWindow switches chats in place", () => {
     let reply: (r: unknown) => void = () => {};
     bean.chat!.mockImplementationOnce(() => new Promise((r) => { reply = r; }));
     await send("and then");
-    await clickEl(otherRow()); // a reply in flight: kept
-    expect(bean.chatRelease).not.toHaveBeenCalled();
+    await clickEl(otherRow()); // the core has the message
+    expect(calls).toContain(`release ${first}`);
     await act(async () => { reply({ reply: "late answer", model: "m" }); });
     await flush();
     expect(rowOf("hello there")!.querySelector(".bean-chat-sidebar-dot")).not.toBeNull();
-    await clickEl(root.querySelector(".bean-chat-sidebar-new"));
-    expect(calls).toContain(`release ${first}`);
     expect(root.querySelectorAll(".bean-chat")).toHaveLength(1);
-    expect(rowOf("hello there")!.querySelector(".bean-chat-sidebar-dot")).not.toBeNull(); // unread outlives eviction
   });
 
   it("leaving an off-the-record chat with a running task asks first; Stop & switch stops it and discards the chat", async () => {
@@ -401,7 +395,7 @@ describe("ChatWindow switches chats in place", () => {
     expect(root.querySelectorAll(".bean-chat")).toHaveLength(1);
   });
 
-  it("an open agent session marks its row (spinner only mid-turn); an avatar bubble brings the hidden chat back", async () => {
+  it("an open agent session marks its row (spinner only mid-turn); an avatar bubble brings the chat back", async () => {
     bean.liveStart = vi.fn(async () => ({ sessionId: "s1", handedOver: 0 }));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
@@ -424,7 +418,7 @@ describe("ChatWindow switches chats in place", () => {
 
     await clickEl(otherRow());
     expect(shownChat().textContent).toContain("restored reply");
-    expect(row().classList.contains("bean-chat-sidebar-row--live")).toBe(true); // hidden, still open
+    expect(row().classList.contains("bean-chat-sidebar-row--live")).toBe(true); // left, still open
     await act(async () => { listeners.onShowChatMount!(first); });
     await flush();
     expect(shownChat().textContent).toContain("done X");
@@ -433,6 +427,7 @@ describe("ChatWindow switches chats in place", () => {
     // Session over, chat left (idle, so evicted): a lingering bubble still reopens its thread.
     await act(async () => { listeners.onLiveEvent!({ sessionId: "s1", agent: "claude", mountId: first, seq: 4, type: "ended", reason: "stopped" }); });
     await flush();
+
     expect(row().classList.contains("bean-chat-sidebar-row--live")).toBe(false);
     await clickEl(otherRow());
     expect(bean.chatRelease).toHaveBeenCalledWith(first);
@@ -442,7 +437,7 @@ describe("ChatWindow switches chats in place", () => {
     expect(shownChat().textContent).toContain("done X");
   });
 
-  it("closing the window counts tasks across chats and stops them all", async () => {
+  it("closing the window counts and stops an off-the-record chat's task; a saved chat's run on (#1951)", async () => {
     let n = 0;
     bean.delegateStart = vi.fn(async () => `task${++n}`);
     bean.delegateCancel = vi.fn();
@@ -455,21 +450,22 @@ describe("ChatWindow switches chats in place", () => {
     bean.chat!.mockResolvedValueOnce(delegateReply);
     await send("audit this one too");
     await clickEl(button("Delegate", shownChat()));
+    await clickEl(button("Off the record", shownChat()));
 
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
-    expect(root.textContent).toContain("Closing stops 2 tasks in 2 chats.");
+    expect(root.textContent).toContain("A delegated task is still running — closing will stop it.");
     expect(bean.allowChatClose).not.toHaveBeenCalled();
     await clickEl(button("Stop & close"));
-    expect(bean.delegateCancel!.mock.calls.map((c) => c[0]).sort()).toEqual(["task1", "task2"]);
+    expect(bean.delegateCancel!.mock.calls.map((c) => c[0])).toEqual(["task2"]);
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
   });
 
   // A saved chat with a delegate and an agent, and an off-the-record one with a delegate.
   it.each([
-    { core: { kind: "local" }, title: "Closing stops 3 tasks in 2 chats.", cancelled: ["task1", "task2"] },
-    { core: { kind: "remote", host: "me@box", state: "attached" }, title: "Closing stops 2 tasks in 2 chats. Bean's other work continues on me@box.", cancelled: ["task2"] },
-  ])("closing on a $core.kind core counts and stops only what ends with the window (#1926)", async ({ core, title, cancelled }) => {
+    { core: { kind: "local" }, title: "A delegated task is still running — closing will stop it." },
+    { core: { kind: "remote", host: "me@box", state: "attached" }, title: "A delegated task is still running — closing will stop it. Bean's other work continues on me@box." },
+  ])("closing on a $core.kind core counts and stops only what ends with the window (#1951)", async ({ core, title }) => {
     let n = 0;
     bean.coreStatus = vi.fn(async () => core);
     bean.delegateStart = vi.fn(async () => `task${++n}`);
@@ -494,15 +490,15 @@ describe("ChatWindow switches chats in place", () => {
     await flush();
     expect(root.querySelector(".bean-memory-review")!.textContent).toContain(title);
     await clickEl(button("Stop & close"));
-    expect(bean.delegateCancel!.mock.calls.map((c) => c[0]).sort()).toEqual(cancelled);
-    expect(bean.liveStop!.mock.calls.map((c) => c[0])).toEqual(["s1"]);
+    expect(bean.delegateCancel!.mock.calls.map((c) => c[0]).sort()).toEqual(["task2"]);
+    expect(bean.liveStop).not.toHaveBeenCalled();
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
   });
 
   it.each([
-    { core: { kind: "local" }, asks: true },
-    { core: { kind: "remote", host: "me@box", state: "attached" }, asks: false },
-  ])("Bean answering in a saved chat: closing on a $core.kind core asks first = $asks (#1926)", async ({ core, asks }) => {
+    { core: { kind: "local" } },
+    { core: { kind: "remote", host: "me@box", state: "attached" } },
+  ])("Bean answering in a saved chat: closing on a $core.kind core asks nothing (#1951)", async ({ core }) => {
     bean.coreStatus = vi.fn(async () => core);
     bean.chat = vi.fn(() => new Promise(() => {}));
     vi.resetModules();
@@ -512,7 +508,84 @@ describe("ChatWindow switches chats in place", () => {
     await send("hello there");
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
-    expect(root.textContent!.includes("Bean is still answering in this chat")).toBe(asks);
-    expect(bean.allowChatClose).toHaveBeenCalledTimes(asks ? 0 : 1);
+    expect(root.querySelector(".bean-memory-review")).toBeNull();
+    expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
+  });
+
+  // #1951: the work of a saved chat goes on while no window is open.
+  describe("a window opened after a close", () => {
+    const row = (activity: object) => ({ id: OTHER, title: "other chat", updatedAt: new Date().toISOString(), agents: [], starred: false, activity: { working: false, live: false, awaiting: false, ...activity } });
+    const reopen = async (activity: object): Promise<void> => {
+      bean.chatThreadList!.mockResolvedValue([row(activity)]);
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await clickEl(otherRow());
+      render(null, root);
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+    };
+    const shows = (): boolean => root.querySelector(".bean-chat-sidebar-row--active")?.textContent?.includes("other chat") ?? false;
+
+    it.each([[{ working: true }, true], [{ live: true }, true], [{ awaiting: true }, true], [{}, false]])("with %o in the chat it showed last: back on it = %s", async (activity, back) => {
+      await reopen(activity);
+      expect(shows()).toBe(back);
+      if (back) await flush();
+      expect(shownChat().textContent!.includes("restored reply")).toBe(back);
+    });
+
+    it("opened with no place in mind (the Chat tile, the shortcut): that chat while it works, else Home", async () => {
+      const home = (): boolean => root.querySelector(".bean-chat-sidebar-home--active") !== null;
+      bean.getPendingChatHome = vi.fn(async () => "default");
+      await reopen({ live: true });
+      expect([shows(), home()]).toEqual([true, false]);
+      render(null, root);
+      await reopen({});
+      expect([shows(), home()]).toEqual([false, true]);
+      render(null, root);
+      localStorage.clear();
+      bean.chatThreadList = vi.fn(() => new Promise(() => {})); // nothing to go back to: Home at once
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      expect(home()).toBe(true);
+    });
+
+    it("stays where it was sent: a pushed prompt, a drop, Home or a chat's bubble", async () => {
+      for (const pending of [
+        { getPendingChatPrompt: async () => ({ prompt: "pick up the note", label: "Continue: n" }) },
+        { getPendingDroppedUrl: async () => "https://example.com/a" },
+        { getPendingChatHome: async () => true },
+        { getPendingChatSynced: async () => ({ surface: "discord", conversationId: "c1" }) },
+      ]) {
+        const was = { ...bean };
+        for (const [k, v] of Object.entries(pending)) bean[k] = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(v as never).mockResolvedValue(undefined);
+        await reopen({ live: true });
+        expect(shows(), Object.keys(pending)[0]).toBe(false);
+        render(null, root);
+        for (const k of Object.keys(pending)) if (k in was) bean[k] = was[k]!; else delete bean[k];
+      }
+    });
+
+    it("a new chat on screen at the close leaves none to go back to; nor is typed text left behind", async () => {
+      bean.chatThreadList!.mockResolvedValue([row({ live: true })]);
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await clickEl(otherRow());
+      await clickEl(root.querySelector(".bean-chat-sidebar-new"));
+      render(null, root);
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      expect(shows()).toBe(false);
+
+      await clickEl(otherRow());
+      render(null, root);
+      let list: (v: unknown) => void = () => {};
+      bean.chatThreadList!.mockImplementationOnce(() => new Promise((r) => { list = r; }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      (shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value = "half a thought";
+      await act(async () => { list([row({ live: true })]); });
+      await flush();
+      expect(shows()).toBe(false);
+    });
   });
 });

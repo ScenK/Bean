@@ -145,10 +145,10 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}, live
   const { handlers, seed, row } = setup();
   const chat = { id: 1, isDestroyed: () => false, send: vi.fn() }, other = { id: 2, isDestroyed: () => false, send: vi.fn() };
   const delegateTasks = { start: vi.fn(async () => "t1"), cancel: vi.fn(), cancelMount: vi.fn() };
-  // stopMount records the thread its chat still pins: a linked chat's binding is read there (#1582).
+  // releaseMount records the thread its chat still pins: a linked chat's binding is read there (#1582).
   const liveTasks = {
     start: vi.fn(async () => ({ sessionId: "s1", handedOver: 0 })), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(() => true), resume: vi.fn(),
-    stopMount: vi.fn((k: string) => handlers.pinnedOf(k)), projectOf: vi.fn((): string | undefined => undefined),
+    releaseMount: vi.fn((k: string) => handlers.pinnedOf(k)), projectOf: vi.fn((): string | undefined => undefined),
     attachBound: vi.fn((): LiveBoundSnapshot => ({ sessions: [] })),
     selectBound: vi.fn(() => ({ threadAgent: { sessionId: "s1", cli: "claude" as const } })),
   };
@@ -331,8 +331,8 @@ describe("chat thread IPC", () => {
     emit(IPC.chatRelease, chat, A);
     emit(IPC.chatRelease, chat, A);
     expect(delegateTasks.cancelMount.mock.calls).toEqual([[A]]);
-    expect(liveTasks.stopMount.mock.calls).toEqual([[A]]);
-    expect(liveTasks.stopMount.mock.results[0]!.value).toBe(ID);
+    expect(liveTasks.releaseMount.mock.calls).toEqual([[A]]);
+    expect(liveTasks.releaseMount.mock.results[0]!.value).toBe(ID);
     emit(IPC.chatAttach, chat, A);
     expect(() => invoke(IPC.chatThreadGet, chat, ID, A)).toThrow(/unknown chat session/);
     // The window closing releases the rest — B's thread may then be deleted.
@@ -342,7 +342,7 @@ describe("chat thread IPC", () => {
     expect(row(OTHER)).toBeUndefined();
   });
 
-  it("#1582: a lost shell's grace expiry detaches a linked chat's session; a fresh mount of its thread takes it back, an unlinked chat's stops", async () => {
+  it("#1582: a lost shell's grace expiry detaches the chats' sessions, linked or not (#1951); a fresh mount of the thread takes one back", async () => {
     const stops: string[] = [];
     let n = 0;
     const { seed, chat, invoke, emit, expireClient } = ipcHarness({}, (threads) => createLiveTasks({
@@ -362,7 +362,7 @@ describe("chat thread IPC", () => {
     expect(await invoke(IPC.liveStart, chat, { agent: "claude", projectPath: "", ask: "linked" }, A)).toMatchObject({ sessionId: "s1" });
     expect(await invoke(IPC.liveStart, chat, { agent: "claude", projectPath: "", ask: "plain" }, B)).toMatchObject({ sessionId: "s2" });
     expireClient(chat.id);
-    expect(stops).toEqual([expect.stringContaining("plain")]); // the linked one runs on
+    expect(stops).toEqual([]);
     // The shell's old mount id is gone for good: re-attaching it is refused, its thread can't be read there.
     emit(IPC.chatAttach, chat, A);
     expect(() => invoke(IPC.chatThreadGet, chat, ID, A)).toThrow(/unknown chat session/);

@@ -530,6 +530,9 @@ export class ChatRoom {
   }
 }
 
+/** What to call the computer this core runs on. */
+export const coreName = (): string => hostname().replace(/\.local$/, "");
+
 export class ChatRoomStore {
   private readonly rooms = new Map<string, ChatRoom>();
   /** Terminal, like the host's own loss: the lease row can still name this process when its renewals kept failing. */
@@ -557,6 +560,11 @@ export class ChatRoomStore {
     return room.owner === undefined || room.owner === shell;
   }
 
+  /** Whether an off-the-record chat is open: it ends with its last window. */
+  hasPrivate(): boolean {
+    return [...this.rooms.values()].some((r) => r.ephemeral);
+  }
+
   /** What `mountId`'s shell runs on, when it said. */
   deviceOf(mountId: string): DeviceKind | undefined {
     return this.deps.deviceOf?.(this.shellOf(mountId));
@@ -564,7 +572,7 @@ export class ChatRoomStore {
 
   /** What to call a chat window's device. */
   private device(shell: string): string {
-    if (shell === LOCAL_SHELL) return hostname().replace(/\.local$/, "");
+    if (shell === LOCAL_SHELL) return coreName();
     const kind = this.deps.deviceOf?.(shell);
     return kind ? DEVICE_NAMES[kind] : "another device";
   }
@@ -817,11 +825,13 @@ export class ChatRoomStore {
     }
   }
 
-  /** This process lost the scheduler lease, for good: every room, open now or later, is read-only and keeps what it shows. */
+  /** This process lost the scheduler lease, for good: every room, open now or later, is read-only and keeps what it shows. What still ran
+   * was stopped, and no answer of it gets in any more: it shows as a chat opened again would. */
   leaseLost(): void {
     this.lost = true;
     for (const room of this.rooms.values()) {
       room.readOnly = true;
+      room.state = { ...room.state, items: normalizeForSave(room.state.items) };
       room.publish();
     }
   }

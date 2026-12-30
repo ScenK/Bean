@@ -727,7 +727,7 @@ describe("a chat window on the core's rooms", () => {
     };
     const chip = (): string => shown().querySelector(".bean-agent-chip")!.textContent!;
 
-    it("a reloaded page still holds its own idle session: leaving asks first (#1945)", async () => {
+    it("a reloaded page holds nothing up over its own idle session: it runs on in the core (#1951)", async () => {
       rooms[CHAT]!.meta = meta({ live: [{ ...claude, state: "open" }], project: pinned });
       await open();
       const { mountId } = bean.roomSubscribe!.mock.calls.at(-1)![1] as { mountId: string };
@@ -735,8 +735,8 @@ describe("a chat window on the core's rooms", () => {
       await reload();
       await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
       await flush();
-      expect(root.textContent).toContain("still running");
-      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(root.textContent).not.toContain("still running");
+      expect(bean.allowChatClose).toHaveBeenCalledWith(1);
     });
 
     it("a reload talks to the same agent while it runs, on its own model; else to Bean, and never over what you typed (#1945)", async () => {

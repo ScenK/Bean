@@ -342,9 +342,9 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   getPendingDroppedUrl: () => ChatDrop | undefined;
   getPendingDashboardTarget: () => DashboardTarget | undefined;
   getPendingSproutsTarget: () => SproutsTarget | undefined;
-  /** The chat window on Home (#961), and whether a mounting one should start there. */
+  /** The chat window on Home (#961), and whether a mounting one should start there ("default" = unless the chat it showed last still works). */
   openChatHome: () => void;
-  getPendingChatHome: () => boolean;
+  getPendingChatHome: () => boolean | "default";
   runInChat: (payload: ChatPromptPayload) => void;
   getPendingChatPrompt: () => ChatPromptPayload | undefined;
   getPendingInterruptedRunNotices: () => InterruptedRunNotice[] | undefined;

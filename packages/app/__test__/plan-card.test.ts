@@ -58,6 +58,7 @@ describe("PlanCard (#1456)", () => {
     expect(root.textContent).toContain("asks before it runs");
     expect(root.textContent).toContain('Save new note "Parser run"');
     expect(root.textContent).toContain("permissions bypassed");
+    expect(root.textContent).toContain("Keeps running if you close this window. Waits up to 24 hours at each approval.");
     expect(buttons(root)).toEqual(["Start", "Cancel"]);
     expect(root.querySelector("[role=status]")).toBeNull();
   });

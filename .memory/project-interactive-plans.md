@@ -53,15 +53,15 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   send. Commands: exit code = pass/fail; timeout/abort/spawn error = pause, no round spent. Any user
   action in the chat (typed/skill turn, live start/send/stop/interrupt/resume, delegate) = `steer` →
   paused; a Pause lets a running command finish, Stop/release/handover kill it, and Resume/Skip/approve
-  chain after the old loop (process group gone first). A shell drop (`disconnected`) pauses. Notices are
+  chain after the old loop (process group gone first). A shell drop or a closed window changes nothing (#1951). Notices are
   the `plan` push (`cause` user/system) — never `deps.notification`/owner DMs. Note finale =
   `summarizePlanNote` then host `saveNote` (always new), Undo = `archiveNote(…, expectedVersion)`.
   `touchPlan` after each await: a long running step isn't idle. Every control is one
   `roomPlan` op (below); Save as Sprout is create-only (`createRoutine`).
 - **By chat, not window (#1948).** `ownerOf(chatId)` names a connected window for a new agent session, or nobody (`clientId: -1`,
   `mountId: ""`); privacy is the room's `ephemeral` (`saved`), never a mount's. The host's `push` tells the room once (`observePlan`),
-  then every window in the chat, then the local shell (`onPlan`). Until #1951 a plan still ends with its chat's last window and pauses when
-  the last connected one drops: its agents would die under it. The cap and Discord's own session pause a step without `agentFailed`
+  then every window in the chat, then the local shell (`onPlan`). A plan ends with its chat or a lost scheduler lease (`releaseAll`), never with
+  a window (#1951). The cap and Discord's own session pause a step without `agentFailed`
   (`LiveRefusalCode`): another agent would be refused as well.
 - **Waiting isn't working (#1948).** `executingPlan` (starting, a step running, a paused step's command or the note still finishing) is
   `activity.working`: spinner, "Working…", keep-awake. A `waitingPlan` is `activity.plan` + `awaiting`; `activePlan` covers both and still
@@ -88,8 +88,7 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   `@agent` message goes to it (and steers). A settled command rides the next push once as `command`
   (4000-char tail). Desktop notifications are the shell's (`plan-notices.ts`, main.ts), with no window on the chat too (#1948): from
   `onPlan` locally, from the sidebar row's `activity.planNotice` on a remote core (plus the pushes its windows get). Fixed wording with the step
-  and when it ends, once per (plan, generation, step, state), a click opens the chat by its id, only `cause: "system"` — so `disconnected()` pauses
-  with `cause: "user"` (the dropped shell sees it in the replay, no notice).
+  and when it ends, once per (plan, generation, step, state), a click opens the chat by its id, only `cause: "system"` — so the user's own pause makes no notice.
 - **Round-1 review (#1456):** `status` moves nothing — it re-pushes the state, and `gone` (no grant for that plan: core restart,
   release) marks the card interrupted. Save as Sprout discloses that push approvals are dropped.
 - **Round-2 review (#1456):** Stop interrupts the agent turn the plan dispatched (`live.interrupt`, exact turn) —

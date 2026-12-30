@@ -124,7 +124,7 @@ declare global {
       translate(text: string): Promise<string>;
       onChatShowHome(cb: () => void): void;
       /** Whether this (just opened) chat window should start on Home; consumed by the call. */
-      getPendingChatHome(): Promise<boolean>;
+      getPendingChatHome(): Promise<boolean | "default">;
       /** Open the chat window on a Discord/Teams synced chat (a bot live session bubble's click), or on a saved
        * `desktop` chat by its id (a work's Open chat). */
       openChatSynced(surface: "discord" | "teams" | "desktop", conversationId: string): void;

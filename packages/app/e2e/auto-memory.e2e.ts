@@ -150,7 +150,7 @@ test("forget: a Forgot receipt row whose Undo brings the memory back in Persona"
 // #862: text typed to a live agent is only remembered at close — quitting (local core) must still run the
 // chat's close catch-up and let it land before the process exits. The quit teardown must still SIGKILL
 // the agent's tree first: closing the chat drops the session, and a tool in its own process group
-// would then be orphaned.
+// would then be orphaned. #1951: the same with the chat window closed before the quit, the agent still running.
 const isAlive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
@@ -189,7 +189,11 @@ test("quit: an agent-mode chat's close catch-up is saved before a local core exi
     await expect.poll(() => readFile(join(home.homeDir, "tool.pid"), "utf8").catch(() => ""), { timeout: 15_000 }).toMatch(/^\d+$/);
     toolPid = Number(await readFile(join(home.homeDir, "tool.pid"), "utf8"));
     expect(isAlive(toolPid)).toBe(true);
-    await app.close(); // app.quit(): no Keep/Stop card on a local core, waits for the save
+    const closed = chat.waitForEvent("close");
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });
+    await closed;
+    expect(isAlive(toolPid)).toBe(true);
+    await app.close(); // app.quit(): waits for the save
     const saved = await loadMemories(dbFile(join(home.homeDir, ".bean")));
     expect(saved.map((m) => m.text)).toContain("Staging database is pg-seven");
     await expect.poll(() => isAlive(toolPid!), { timeout: 5_000 }).toBe(false);

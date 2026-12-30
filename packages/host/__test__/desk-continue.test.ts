@@ -142,7 +142,7 @@ describe("chat.deskContinue (#1330): the host's guards, for a local window and a
       memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => offRecord.has(k) } as never,
       threads,
       delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
-      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
+      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), releaseMount: vi.fn() } as never,
       push: vi.fn(),
       ...(opts.withHandler === false ? {} : { deskContinue }),
     });
@@ -408,7 +408,7 @@ describe("unlink receipt (#1587)", () => {
       memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false } as never,
       threads,
       delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
-      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn(), sweepBound: () => { order.push("sweep"); } } as never,
+      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), releaseMount: vi.fn(), sweepBound: () => { order.push("sweep"); } } as never,
       push: vi.fn(),
       onUnlinked,
     });

@@ -146,7 +146,7 @@ can hold several chats. Every per-chat request (chat, thread get/pending, delega
 window and that mount is attached to it; pushes carry it back
 (the renderer drops other mounts'). Release (or the window's `closed` → `releaseChatSender`) drops
 the mount's thread pin/latch and memory state and cancels its delegates (`cancelMount`); a released
-id is never re-attachable (release also `stopMount`s its live session). Live sessions are per chat (#517).
+id is never re-attachable (release detaches its live session, #1951). Live sessions are per chat (#517).
 
 **Host — `buildChatThreadHandlers` (`host/src/chat.ts`)** pins a mount to its thread, resolves its model log and binding. Sender must be the chat
 window (`isChatSender`), the id a UUID. Off the record, deleting and saving are the room's (#1889). A chat that's gone (deleted/pruned) opens as an
@@ -180,7 +180,7 @@ one is evicted (re-shown meanwhile = stays).
 a running task the Keep/Stop card asks first ("Leaving discards this chat and stops its task.").
 **Window close** = one shell card over every chat's `tasks()` (`closeCard`: single-chat wording, else
 "Closing stops N tasks in M chats."); Stop & close `stopTasks` everywhere, then every chat `closeOut`s
-before `allowChatClose`; main's `closed` stops live agents, plans and terminals; Bean's turns and their queue (#1923) and saved chats' delegates (#1926) go on in the room. On a local core the card counts them all (its switch ends them); a remote one keeps a saved chat's running, so they aren't counted. Sidebar: a spinner
+before `allowChatClose`; main's `closed` stops terminals and off-the-record chats; a saved chat's turns, delegates, agents and plans go on in the room (#1951), and `tasks()`/`stopTasks()` leave them alone. On a local core the card counts them all (its switch ends them); a remote one keeps a saved chat's running, so they aren't counted. Sidebar: a spinner
 while a chat has work (`onWorking`, per mount → its thread; a live session counts only mid-turn), a
 glowing green left bar while an agent session is open (`onLive`, `.bean-chat-sidebar-row--live`) — bar
 without spinner = waiting for you; an unread dot when a reply or live turn

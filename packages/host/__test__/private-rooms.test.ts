@@ -125,21 +125,23 @@ test("a remote shell that drops finds its private chat again inside the grace, a
   await say("psst", { incognito: true }, remote.client, R);
   view(A, remote.client, R);
   const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const stopChat = vi.spyOn(host.liveTasks, "stopChat");
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS - 1);
   expect(shell().client).toBe(remote.client);
   expect(view(A, remote.client, R)).toMatchObject({ mode: "snapshot", totalCount: 2 });
-  expect(cancelChat).not.toHaveBeenCalled();
+  for (const stop of [cancelChat, stopChat]) expect(stop).not.toHaveBeenCalled();
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.chatRooms!.peek(A)).toBeUndefined();
-  expect(cancelChat).toHaveBeenCalledWith(A); // its delegates end with it
+  for (const stop of [cancelChat, stopChat]) expect(stop).toHaveBeenCalledWith(A); // its delegates and agents end with it
 });
 
-test("a saved chat's delegate runs on past a lost shell's grace, and the chat list says so (#1926)", async () => {
+test("a saved chat's delegate and agents run on past a lost shell's grace, and the chat list says so (#1926, #1951)", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   saved();
   const remote = shell();
   view(A, remote.client, R);
   const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const stopChat = vi.spyOn(host.liveTasks, "stopChat");
   const room = host.chatRooms!.peek(A)!;
   room.apply({ type: "delegate", step: "propose", id: "d1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } });
   room.apply({ type: "delegate", step: "starting", id: "d1", prompt: "fix", choice: { projectPath: "/p" } });
@@ -148,7 +150,7 @@ test("a saved chat's delegate runs on past a lost shell's grace, and the chat li
   expect(working()).toEqual([true]);
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.handlers.chat.holder(R)).toBeUndefined();
-  expect(cancelChat).not.toHaveBeenCalled();
+  for (const stop of [cancelChat, stopChat]) expect(stop).not.toHaveBeenCalled();
   expect(working()).toEqual([true]);
   host.chatRooms!.peek(A)!.apply({ type: "delegate", step: "event", id: "e", event: { taskId: "t1", type: "done", result: "ok" } });
   expect(working()).toEqual([false]);

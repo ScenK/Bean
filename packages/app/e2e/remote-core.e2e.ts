@@ -419,7 +419,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
     await bar.getByRole("button", { name: "Take back" }).click();
     await expect(bar).toContainText("Another machine has work running on this core (last active at ");
-    await expect(bar).toContainText("taking over stops its live agents and plans after 30 min.");
+    await expect(bar).not.toContainText("stops its live agents");
     await expect(composer).toHaveAttribute("readonly", "");
     await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
     expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
@@ -724,8 +724,8 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await expect(avatar.locator(".bean-orb-badge")).toBeVisible();
     await expect(avatar.locator('.bean-bubble[data-id="t1"]')).toContainText("api");
     await expect(avatar.locator(".bean-bubble-stack")).not.toContainText("secret");
-    // Back on Home: the close tucks the window (the task chat's delegate runs, #1439), and the bubble
-    // brings it back on the task chat.
+    // Back on Home, a draft left in the task chat: the close tucks the window, and the bubble brings it back on that chat.
+    await shown.locator(".bean-input--composer").fill("half a thought");
     await chat.locator(".bean-chat-sidebar-home").click();
     await expect(chat.locator(".bean-chat-sidebar-home")).toHaveClass(/bean-chat-sidebar-home--active/);
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });

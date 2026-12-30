@@ -515,14 +515,14 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     return undefined;
   };
 
-  const release = (k: string): void => {
+  const release = (k: string, why = "The chat closed."): void => {
     cancelAdmission(k);
     const e = entries.get(k);
     if (!e) return;
-    invalidate(k, e, "release", "system", "The chat closed.");
+    invalidate(k, e, "release", "system", why);
     e.cmd?.abort();
     e.think.abort();
-    if (cancelFinale(e, "user", "The note wasn't written — the chat closed.")) { // all its steps ran, but its last push still waited for the note
+    if (cancelFinale(e, "user", `The note wasn't written. ${why}`)) { // all its steps ran, but its last push still waited for the note
       e.active = undefined;
       emit(k, e);
     }
@@ -773,17 +773,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "cancel", "user", reason);
     },
 
-    /** The last connected window in the chat dropped or was displaced: no new dispatch until the user resumes. */
-    disconnected(k: string): void {
-      cancelAdmission(k);
-      const e = entries.get(k);
-      // Cause "user": no desktop notice (#1456) — the shell that would raise it is the one that left; it
-      // sees the pause in the replay when it's back.
-      if (!e || cancelFinale(e, "user", "The note wasn't written — the connection to this chat dropped.")) return;
-      expire(k, e);
-      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", "Paused — the connection to this chat dropped.");
-    },
-
     /** Continue in Discord is in flight for this chat: no plan starts (a pending one is cancelled) until
      * the returned thaw. */
     freeze(k: string): () => void {
@@ -820,11 +809,12 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (e) withdraw(k, e);
     },
 
-    /** The chat's last window left (closed, evicted, its shell's grace ran out): the plan ends with it (until #1951). */
+    /** The chat is over (deleted, or an off-the-record one that was left), or nothing holds it any more. A window leaving ends no plan (#1951). */
     release,
 
-    /** Bean quits: called before its child processes are killed, or a killed command's exit code would go on record as a failed step. */
-    releaseAll(): void { for (const k of [...entries.keys()]) release(k); },
+    /** Bean quits, or lost its scheduler lease: called before its child processes are killed, or a killed command's exit code would go on
+     * record as a failed step. */
+    releaseAll(why: string): void { for (const k of new Set([...entries.keys(), ...admitting.keys()])) release(k, why); },
 
     /** Deliberating, running a command, or writing the note — counts as work for a remote takeover. */
     isWorking,

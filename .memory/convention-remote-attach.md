@@ -84,6 +84,6 @@
   their confirm off. Its guard is `exact`, and `actedBy` comes from the attachment, never the request.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
-- **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace
+- **A socket close is not a detach:** the heartbeat watchdog disconnects and the mounts get the grace; shared work goes on without it (#1951)
   ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
 - A live socket isn't replaced (a second core on the same dir runs without one); a stale one is.

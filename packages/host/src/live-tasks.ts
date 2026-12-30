@@ -223,7 +223,7 @@ export interface LiveTasksDeps {
   dir: string;
   resolvedPath?: string;
   /** The chat's active binding (#1582), read when a window lets go of its sessions:
-   * a bound chat's are detached instead of stopped. Absent = every release stops them. */
+   * a bound chat's stay with the binding while detached. */
   boundOf?: (chatId: string) => LiveBinding | undefined;
   /** Whether `b` is still its chat's active binding — a detached session whose binding ended stops. */
   bindingActive?: (b: LiveBinding) => boolean;
@@ -246,9 +246,9 @@ interface Session {
   /** The chat that owns it, for good. */
   chatId: string;
   clientId: ClientId;
-  /** "" = detached (#1582): its window let go of it and it lives on under `bound`; only its chat's room hears it. */
+  /** "" = detached: its window let go of it and it runs on with its chat (#1951); only the chat's room hears it. */
   mountId: string;
-  /** Set while detached: the binding it belongs to, which a returning mount must match to attach it. */
+  /** Set while detached from a linked chat (#1582): the binding it belongs to, which a returning mount must match to attach it. */
   bound?: LiveBinding;
   agent: LiveCli;
   /** The authorized path as projectAllowed matched it — what records, events and receipts carry. */
@@ -351,8 +351,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   // ponytail: in memory — a host restart forgets it (`continue` then says there's nothing to resume).
   const lastEnded = new Map<string, { generation: string; cliId: string }>();
 
-  /** The binding a session belongs to now: its chat's while held, the one it was detached under otherwise. */
-  const bindingOf = (s: Session): LiveBinding | undefined => (s.mountId ? deps.boundOf?.(s.chatId) : s.bound);
+  /** The binding a session belongs to now: the one it was detached under, else its chat's. */
+  const bindingOf = (s: Session): LiveBinding | undefined => s.bound ?? deps.boundOf?.(s.chatId);
   // A history write must never break the session's event flow.
   const logBound = (s: Session, key: string, content: string): void => {
     const b = bindingOf(s);
@@ -524,14 +524,15 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     s.handle?.stop(); // ended() fires from onExit once the process is gone
   };
 
-  // Its window let go of it (a release, a window close, a lost shell's grace): a linked chat's session is
-  // detached and runs on (#1582); any other stops.
+  // Its window let go of it (a release, a window close, a lost shell's grace): it runs on, detached (#1951). One
+  // started in no chat has nowhere to come back to: it stops.
   const letGo = (sessionId: string, s: Session): void => {
-    const b = s.stopping ? undefined : deps.boundOf?.(s.chatId);
-    if (!b) { stopSession(s); return; }
-    s.bound = b;
+    if (s.stopping || s.chatId.startsWith(NO_CHAT)) { stopSession(s); return; }
+    const b = deps.boundOf?.(s.chatId);
+    if (b) s.bound = b;
     s.mountId = "";
-    deps.onDetached?.(sessionId, s.agent, b);
+    deps.onChange?.(s.chatId);
+    if (b) deps.onDetached?.(sessionId, s.agent, b);
   };
 
   // A send the engine took (its origin already queued): busy now, Discord told it's running.
@@ -880,7 +881,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** The chat's sessions as its room shows them (`RoomMeta.live`), one that still starts included. `b` = its Discord link now. */
     liveOf(chatId: string, b?: LiveBinding): LiveView[] {
       const mine = inChat(chatId);
-      const steers = b && steeredOf(b, mine.filter(([, s]) => !s.stopping && (s.mountId !== "" || sameBinding(s.bound, b))));
+      const steers = b && steeredOf(b, mine.filter(([, s]) => !s.stopping && (!s.bound || sameBinding(s.bound, b))));
       return mine.map(([sessionId, s]) => ({
         agent: s.agent, sessionId, ...(s.allowed ? { project: isScratch(s) ? "" : s.projectPath } : {}), turns: s.turns,
         state: s.stopping || s.interrupting ? "stopping" : !s.handle ? "starting" : s.busy || s.queued ? "busy" : "open", // never `unread`: it could hold Stop up (#725)
@@ -898,14 +899,19 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       };
     }),
 
-    /** A window left the chat: the sessions it held go with it — a linked chat's are detached. */
-    stopMount(mountId: string): void {
+    /** A window left the chat: the sessions it held run on without it. */
+    releaseMount(mountId: string): void {
       for (const [id, s] of sessions) if (s.mountId === mountId) letGo(id, s);
     },
 
-    /** An off-the-record chat is over: every session in it stops, whichever window holds it. */
+    /** The chat is over (an off-the-record one that was left, or deleted): every session in it stops, whichever window holds it. */
     stopChat(chatId: string): void {
       for (const [, s] of inChat(chatId)) if (!s.stopping) stopSession(s);
+    },
+
+    /** This Bean may not run anything any more (its scheduler lease is lost): every session stops, one still starting included. */
+    stopAll(): void {
+      for (const s of sessions.values()) if (!s.stopping) stopSession(s);
     },
 
     /** Nothing holds the chat any more. */
@@ -926,17 +932,16 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       eraseDelegateInstructions(dbFile(deps.dir), [...ids]);
     },
 
-    /** liveBoundAttach (#1582): a mount of a linked chat takes back the sessions detached under its binding, then
+    /** liveBoundAttach (#1582): a mount takes back the chat's detached sessions (a linked chat's: under its binding), then
      * answers every open session of the chat. */
     attachBound(owner: LiveOwner): LiveBoundSnapshot {
       const b = deps.boundOf?.(owner.chatId);
-      if (b) {
-        for (const s of sessions.values()) {
-          if (s.mountId !== "" || s.stopping || !sameBinding(s.bound, b)) continue;
-          s.clientId = owner.clientId;
-          s.mountId = owner.mountId;
-          delete s.bound;
-        }
+      for (const [, s] of inChat(owner.chatId)) {
+        if (s.mountId !== "" || s.stopping || (s.bound && !(b && sameBinding(s.bound, b)))) continue;
+        s.clientId = owner.clientId;
+        s.mountId = owner.mountId;
+        delete s.bound;
+        deps.onChange?.(s.chatId);
       }
       const list = [...sessions].filter(([, s]) => owns(s, owner) && !s.stopping && s.allowed).map(([sessionId, s]) => { // before that, only its room tells of it
         const cliId = s.cliId ?? s.resumeId;
@@ -1080,11 +1085,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
      * starting. An idle open session isn't work. */
     hasWorkingClient: (clientId: ClientId, chats: readonly string[]): boolean =>
       [...sessions.values()].some((s) => ((s.mountId !== "" && s.clientId === clientId) || chats.includes(s.chatId)) && !s.stopping && (s.busy === true || s.queued || !s.handle)),
-
-    /** The chat window closed: no agent runs on without its chat — but a linked chat's (#1582). */
-    stopClient(clientId: ClientId): void {
-      for (const [id, s] of sessions) if (s.clientId === clientId && s.mountId !== "") letGo(id, s);
-    },
 
     /** before-quit: SIGKILL every session's process tree now — stop()'s 5s escalation would never
      * fire on an exiting process. Records stay for the next boot's silent sweepDeadRuns. */

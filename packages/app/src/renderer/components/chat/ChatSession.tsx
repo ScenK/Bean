@@ -27,7 +27,7 @@ import { ContinueDiscord } from "./ContinueDiscord.js";
 import { didOn, endedAgents, planAsk, PlanBar, PlanCard, withProgress, type PlanAction } from "./PlanCard.js";
 import {
   activePlan, continueRefusal, executingPlan, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  offeredPlan, planAgain, railPlan, retryRow, runAgainCardId, waitingPlan,
+  planAgain, railPlan, retryRow, runAgainCardId, waitingPlan,
   type PlanItem,
 } from "./chat-cards.js";
 export * from "./chat-cards.js";
@@ -54,7 +54,6 @@ import { dataUrlToAttachment } from "../../shared/note-images.js";
 import type {
   CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, RouteSuggestion, Skill, WorkRow,
 } from "@bean/core";
-import { useCoreStatus } from "../../shared/core-status.js";
 import type { DelegateEvent, DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta, RoomPlanDo } from "@bean/host";
 
 /** One chat inside the chat window. A switch evicts an idle one —
@@ -269,12 +268,9 @@ export function ChatSession({
   // Merges multiple hand-backs in the same render tick before ChatPanel consumes `refill`.
   const pendingRefillRef = useRef<Refill | undefined>(undefined);
   useEffect(() => { pendingRefillRef.current = undefined; park(); }, [refill]); // the composer has it by now
-  // The sessions a close or eviction would end: none in a linked chat — they run on, on the host (#1582) — nor another window's.
-  const heldLives = (): LiveState[] => (bindingRef.current ? [] : openLives().filter((l) => (l.mountId ?? mountId) === mountId));
   // Agents whose next session isn't their last one reopened: you picked a model or effort, or the last one can't be. Until one is open.
   const freshRef = useRef(new Set<LiveCli>());
   const caps = useCapabilities();
-  const coreStatus = useCoreStatus();
   const beanName = usePersonaName();
   const beanNameRef = useRef(beanName);
   beanNameRef.current = beanName;
@@ -1292,37 +1288,37 @@ export function ChatSession({
     if (e.type !== "output") readWorkRef.current();
   };
 
-  // Anything that keeps this chat mounted when it's switched away from: a Bean request in flight or
-  // queued, a delegate starting or running, a live session, or a shell (a dev server
-  // never finishes — release would kill it).
+  // Anything that keeps this chat mounted when it's switched away from: what only this window has — a message the
+  // core hasn't taken, a shell (a dev server never finishes — release would kill it) — and an off-the-record
+  // chat's work. A saved chat's agents, plan, delegates and turns run on in the core (#1951).
   // A Continue in Discord request awaiting the bot's ack: the chat stays mounted and a close waits
   // for it, so a thread the bot opens always gets its pointer saved here.
+  // Edits in a card that still waits live only here until it is confirmed.
+  const cardEditedRef = useRef(false);
   const continuingRef = useRef<Promise<unknown> | undefined>(undefined);
   // An unsent draft counts too (#1197): kept mounted, it comes back with its text, attachments and
   // agent pick — a saved thread's through its sidebar row, an unsaved chat's only while it holds the
-  // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to. A card
-  // still waiting for your answer is held too (#1402: eviction would expire it), but only once its
-  // thread has a sidebar row to come back through.
+  // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to.
   const hasWork = (): boolean => (!unsavableRef.current && threadRef.current !== undefined && hasDraft()) || (holdsSlot() && waiting())
-    || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
     || hasPendingCard(localRef.current.map((l) => l.row))
-    || bean.busy() || bean.waiting() || agentSends.pending() || heldLives().length > 0
-    || continuingRef.current !== undefined
-    || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, confirmingRef.current.size)
-    || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined || offeredPlan(itemsRef.current) !== undefined;
+    || bean.unaccepted() || agentSends.pending() || continuingRef.current !== undefined || confirmingRef.current.size > 0
+    || shellRef.current > 0 || spinsRef.current > 0 || (cardEditedRef.current && hasPendingCard(itemsRef.current))
+    || (unsavableRef.current && (bean.busy() || bean.waiting() || openLives().length > 0 || hasActiveDelegates(itemsRef.current, 0)
+      || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined));
   /** Delegates that run, or were just told to. */
   const activeDelegates = (): Extract<ChatItem, { kind: "delegate" }>[] => withLocalRows(itemsRef.current, localRef.current).filter((it): it is Extract<ChatItem, { kind: "delegate" }> =>
     it.kind === "delegate" && (it.state === "starting" || it.state === "running" || confirmingRef.current.has(it.id)));
-  /** This window only detaches from a remote core: a saved chat's delegates and Bean's turns run on there without it (#1926). */
-  const workStays = (): boolean => coreStatus.kind === "remote" && !unsavableRef.current;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
+    const shells = terminal.length > 0 ? { terminal } : {};
+    if (!unsavableRef.current) return { delegates: 0, ...shells };
+    const open = openLives();
     return {
-      delegates: workStays() ? 0 : activeDelegates().length,
-      ...(heldLives().length > 0 ? { live: heldLives().map((l) => l.agent) } : {}),
-      ...(terminal.length > 0 ? { terminal } : {}),
-      ...(!workStays() && bean.turn() ? { turn: true as const } : {}),
-      ...(!workStays() && roomMetaRef.current?.queue?.length ? { queued: roomMetaRef.current.queue.length } : {}),
+      delegates: activeDelegates().length,
+      ...(open.length > 0 ? { live: open.map((l) => l.agent) } : {}),
+      ...shells,
+      ...(bean.turn() ? { turn: true as const } : {}),
+      ...(roomMetaRef.current?.queue?.length ? { queued: roomMetaRef.current.queue.length } : {}),
       ...(activePlan(itemsRef.current) ? { plan: true as const } : {}),
     };
   };
@@ -1429,8 +1425,8 @@ export function ChatSession({
     return !hasWork();
   };
 
-  /** The core holds everything on screen. */
-  const isSaved = (): boolean => !roomMetaRef.current || roomMetaRef.current.unreadable || (!roomMetaRef.current.dirty && roomMetaRef.current.saveError === undefined);
+  /** The core can save what is on screen. A change it is still writing is no reason to stay: it keeps the chat until that lands. */
+  const isSaved = (): boolean => !roomMetaRef.current || roomMetaRef.current.unreadable || roomMetaRef.current.saveError === undefined;
 
   // Off the record: leaving discards the chat (the unmount's chatRelease).
   const discard = (target: string): void => {
@@ -1503,19 +1499,19 @@ export function ChatSession({
     if (evictable()) onEvicted();
   };
 
-  /** `left` = you chose to leave this chat for good. Otherwise a saved chat's messages wait in a remote core; a local one ends with this window's review. */
-  const stopTasks = async (left = false): Promise<void> => {
-    if (left || !workStays()) await bean.cancelAll();
-    await Promise.allSettled(confirmingRef.current.values());
-    // One still starting has no id to stop by: the chat's release stops it.
-    if (left || !workStays()) for (const it of activeDelegates()) cancelDelegateTask(it.id);
-    // A plan ends with its chat's release too; Stop now waits for its command to be reaped (#1456).
-    const p = activePlan(itemsRef.current);
-    if (p && !planBlocked) await controlPlan(p.id, "stop");
-    // The session dies with its chat anyway (main's stopMount/stopOwner); stopping now is just
-    // sooner, and leaves its Continue live row in the transcript. A linked chat's runs on (#1582).
-    endAll(heldLives());
-    // Likewise every tab's shell (release stops them): resolves once they and their jobs are gone.
+  /** Stops what ends with this window: an off-the-record chat's work, and every shell. A saved chat's work is the core's (#1951). */
+  const stopTasks = async (): Promise<void> => {
+    if (unsavableRef.current) {
+      await bean.cancelAll();
+      await Promise.allSettled(confirmingRef.current.values());
+      // One still starting has no id to stop by: the chat's release stops it.
+      for (const it of activeDelegates()) cancelDelegateTask(it.id);
+      // A plan ends with its chat's release too; Stop now waits for its command to be reaped (#1456).
+      const p = activePlan(itemsRef.current);
+      if (p && !planBlocked) await controlPlan(p.id, "stop");
+      endAll(openLives());
+    }
+    // Every tab's shell (release stops them): resolves once they and their jobs are gone.
     if (shellRef.current > 0) await window.bean.terminalStop(mountId).catch(() => undefined);
   };
 
@@ -1543,10 +1539,10 @@ export function ChatSession({
     switching: () => leavingRef.current,
     error: (text) => addLocalStatus(text, "error"),
     tasks,
-    stopTasks: () => stopTasks(),
+    stopTasks,
     closeOut,
     saved: isSaved,
-    shouldTuck: () => hasWork() || hasDraft() || hasPendingCard([...itemsRef.current, ...localRef.current.map((l) => l.row)]) || startingShellsRef.current > 0,
+    shouldTuck: () => hasWork() || hasDraft() || startingShellsRef.current > 0 || (unsavableRef.current && itemsRef.current.length > 0),
     sweep,
     toggleTerminal,
     terminalShortcut: (sc) => terminalShortcutRef.current?.(sc),
@@ -1558,7 +1554,7 @@ export function ChatSession({
   useLayoutEffect(() => () => { goneRef.current = true; room.leave(); sessions.delete(mountId); }, []);
 
   // Continue in Discord: a chat links to the thread and stays here (#1579), an agent chat too — its session
-  // keeps running on this Mac and the thread steers it (#1587).
+  // keeps running in the core and the thread steers it (#1587).
   const continued = continuedTo(items);
   // The core reads what goes along from the chat's room (#1944): an older one would link an empty thread.
   const oldLink = outdatedCore ?? (caps.support("roomLive") === "no" ? caps.host : undefined);
@@ -1666,7 +1662,7 @@ export function ChatSession({
   const stopAndDiscard = async (): Promise<void> => {
     const switchTo = leaveFlow?.switchTo;
     if (switchTo === undefined) return;
-    await stopTasks(true);
+    await stopTasks();
     discard(switchTo);
   };
 
@@ -1833,6 +1829,7 @@ export function ChatSession({
         terminalProject={project.threadRef.current}
         onReopen={expired && threadRef.current ? () => onSwitch(threadRef.current!.id, false) : undefined}
         onLinkAction={() => void linkAgain()}
+        onCardInput={() => { cardEditedRef.current = true; }}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}
         initialQuote={spinOff?.quote}
         onOpenTask={onOpenThread}

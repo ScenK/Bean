@@ -106,7 +106,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   };
   const live = (k: string, e: any, picks: { model?: string; effort?: string } = {}): void => {
     if (e.type === "started" && lives.has(e.sessionId)) return;
-    const chatId = adapters.chatOf(k);
+    const chatId = lives.get(e.sessionId)?.chatId ?? adapters.chatOf(k); // its window may have left
     if (e.type === "started") lives.set(e.sessionId, { chatId, view: { agent: e.agent, sessionId: e.sessionId, project: e.scratch ? "" : e.projectPath ?? "", state: "open", turns: 0, mountId: k, ...picks } });
     if (e.type === "started") adapters.syncLives(chatId);
     const view = lives.get(e.sessionId)?.view;

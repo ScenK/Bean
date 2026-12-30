@@ -346,6 +346,8 @@ export function useBeanSends(on: {
       return documentId === undefined ? {} : { documentId };
     },
     send, stop, takeBack, rows, act, cancelAll, left, turn, busy,
+    /** Something typed here isn't with the core yet: it would go with the window. */
+    unaccepted: (): boolean => [...mine.values()].some((m) => m.state !== "sent"),
     /** Something here still has to go, or come back. */
     waiting: (): boolean => mine.size > 0 || queue().length > 0,
     checking: (): boolean => [...mine.values()].some((m) => m.state === "checking"),

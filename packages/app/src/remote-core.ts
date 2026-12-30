@@ -12,7 +12,7 @@ import type { Push } from "./push.js";
 // calls and the core's pushes as length-prefixed JSON frames (@bean/host remote.ts). The core is the
 // gate (default-deny REMOTE_OPS, generation checks); this side only keeps the connection: attach →
 // resume past its acks → heartbeat every 10 s. A lost connection retries with backoff (the core keeps
-// the chats' live agents for its 30-minute grace and replays what was missed); a takeover, a `busy` core
+// the chats for its 30-minute grace, and their work past it, and replays what was missed); a takeover, a `busy` core
 // (another machine is using it) or a contract version mismatch stops for good until the user acts.
 // Every attach is a safe one (`ifFree: true`: the core refuses if the other machine is in use) except
 // the one right after Take over, which names the `busy` generation the user saw — once, so a retry
@@ -502,7 +502,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   onBeanTurn?: (mountId: string, turn: { id: string } | undefined, failed?: boolean) => void;
   /** A bubble's dismiss: local only — the core has no job list for this shell. */
   dismissTask?: (id: unknown) => void;
-  /** A chat this shell held was released (its live agents stop on the core; its delegates run on). */
+  /** A chat this shell held was released (its work runs on there, but an off-the-record chat's). */
   onRelease?: (mountId: string) => void;
 }) {
   const ipc = guardIpc(electronIpc, []);
@@ -523,9 +523,10 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     if (typeof mountId === "string" && deps.mounts.has(mountId)) chats.set(mountId, ref.chatId);
   };
   // mount id → the core-owned chat it views (#1890): room messages name only the chat. `incarnation` = once the core answered.
-  type View = Partial<RoomKey> & { chatId: string; turn?: RoomMeta["turn"] };
+  type View = Partial<RoomKey> & { chatId: string; turn?: RoomMeta["turn"]; notSaved?: boolean };
   const views = new Map<string, View>();
   const showTurn = (mountId: string, view: View, meta: Partial<RoomMeta>): void => {
+    if (meta.notSaved !== undefined) view.notSaved = meta.notSaved;
     if (meta.turn) view.turn = meta.turn; // kept once it is over: its failure is told after it
     deps.onBeanTurn?.(mountId, meta.turn);
   };
@@ -620,6 +621,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   return {
     /** The thread a chat (mount) writes, or wrote, once a load or save told this shell. */
     threadOf: (mountId: string): string | undefined => threads.get(mountId),
+    /** Whether an off-the-record chat is open here. */
+    hasPrivate: (): boolean => [...views.values()].some((v) => v.notSaved === true),
     /** Whether a chat window here has this chat. */
     holds: (chatId: string): boolean => [...chats.values()].includes(chatId),
     /** After every (re)attach: the core keeps a reconnecting shell's chats, but a chat opened while it was
@@ -629,7 +632,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         deps.core.call("chatAttach", [mountId]).catch(() => {});
       }
     },
-    /** A chat window closed: release its chats on the core (their live agents stop), like a local window close. */
+    /** A chat window closed: release its chats on the core (their work runs on, but an off-the-record chat's), like a local window close. */
     releaseClient: (sender: number): void => {
       for (const [mountId, s] of deps.mounts) {
         if (s !== sender) continue;

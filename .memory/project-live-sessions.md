@@ -269,8 +269,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   Discord/multi-user shapes). Registry is keyed by **session id**; "one session **per CLI** per chat"
   (#1451) is only a check in `start()`/`resume()` (`refusal(owner, cli, project)`). **The chat owns a session (#1943)**: `LiveOwner` =
   `chatId` (`chatOf`: the chat's id, `mount:<id>` for a mount in none) + the holder (`clientId` + `mountId`, #517; IPC refuses an
-  unattached mount). Any window of the chat may send, stop or interrupt; only the holder gets `live` pushes, and its leaving (`stopMount` /
-  `stopClient`) still ends the session (until #1951). Every window shows the sessions from `RoomMeta.live` (`liveOf`: id from the start's first
+  unattached mount). Any window of the chat may send, stop or interrupt; only the holder gets `live` pushes, and its leaving (`releaseMount`)
+  detaches the session (`mountId: ""`), the next window to view the room taking it (#1951). A chat that's over (deleted, or off the record with its last window gone) and a lost scheduler lease (`stopAll`) end its sessions, starting ones too. Every window shows the sessions from `RoomMeta.live` (`liveOf`: id from the start's first
   moment, state, turns, model, effort, holder's `mountId`) through `livesOf` (`live-meta.ts`), and keeps nothing of its own about them (#1947): no `live`
   push reaches a chat window. A session whose `mountId` is another window's isn't close work here; End shows "Stopping…" until the room drops it. **Project pin**: every
   open (non-stopping) session of a chat runs in one project — compared by `canonicalPath`
@@ -285,9 +285,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   Continue in Discord hand-over and its `HANDOVER_FREEZE` are gone since #1587: agent chats link.)
   A synchronous spawn failure (a NUL byte in a turn's argv) ends
   the session through `onExit` (`turn-live-session` catches it — never a throw out of `send()` or a
-  queued turn's `close`); the host answers that send/start with an error. Events carry `mountId` so a hidden chat still gets them; release `stopMount`s, window
-  `closed` `stopOwner`s (by sender). The pending entry is registered **before** awaiting the project
-  check, so a window close mid-startup (`stopOwner`) means the child is never spawned.
+  queued turn's `close`); the host answers that send/start with an error. Events carry `mountId` so a hidden chat still gets them; release and window
+  `closed` only detach. The pending entry is registered **before** awaiting the project
+  check, so a chat ended mid-startup means the child is never spawned.
 - **`roomLive` (#1944, host `room-live.ts`)** is every control on a chat's sessions: End / End all, Stop, Continue live, Steer from Discord,
   and a message to the bot's session. What changed comes back in `RoomMeta.live`, not in the answer.
   - `end` names the sessions the window saw, never "all": a late End must not end a newer one. It ends the delegate grant too (`[]` = only that).
@@ -484,12 +484,12 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (`LiveReceipt`, kept on `LiveState`). The ended/failed row, and End/switch/close's row, carry it as
   a `status` receipt → Continue live; End's row is `exiting` (button disabled) until that session's
   `ended` event. `LiveEvent.sessionId` stays Bean's own id.
-- **Binding-owned sessions (#1582)**: a linked chat's (`conversation_bindings`) sessions outlive its window. No
+- **Binding-owned sessions (#1582)**: a linked chat's (`conversation_bindings`) sessions outlive its window, as every saved chat's do since #1951. No
   separate owner type: `LiveOwner` stays the *holder* mount. Whether a session is bound is decided when its chat
-  lets go of it (`stopMount` / `stopClient` → `letGo`, reading `boundOf(chatId)` = the chat's active, same-owner
+  lets go of it (`releaseMount` → `letGo`, reading `boundOf(chatId)` = the chat's active, same-owner
   binding — so a chat linked mid-session is promoted in place and an unlinked one simply keeps its sessions):
   bound → **detached** (`mountId: ""`, `bound` = desktopId + generation; events still go to task status and the chat's room but are
-  pushed to no window); else stopped. `chat-sessions` release calls `stopMount` **before**
+  pushed to no window); else detached with no `bound`. `chat-sessions` release calls `releaseMount` **before**
   `threads.release` (the binding is read through the thread pin). `liveBoundAttach(mountId)` (new op, advertised
   in `ops`) re-points matching detached sessions to the returning mount and answers the chat's open sessions; since #1945 the host does it itself when a mount views the chat's room, and only an older app calls it.
   A remote shell back after its grace expired holds mount ids the core released for good (`buildChatMounts`
@@ -499,8 +499,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   then attaches. `sweepBound()` stops detached
   sessions whose binding is no longer active — host calls it on `/new` (`onBindingEnded`), Unlink, sidebar
   delete and the list's retention prune. Cap, idle timeout, before-quit kill and the
-  boot sweep are unchanged. Renderer: a linked chat's sessions aren't close/evict work (`heldLives`) and
-  Stop & close skips `endAll`. Output while detached isn't replayed — its finals reach the desk through the log (#1583, below).
+  boot sweep are unchanged. Renderer: a saved chat's sessions aren't close/evict work; only a private chat's are. Output while detached isn't replayed — its finals reach the desk through the log (#1583, below).
 - **Bound session history + thread agent (#1583)**: live-tasks' `logBound` dep (host → `threads.appendLive`, re-checked
   generation + owner) appends a bound session's every non-blank final as `[Claude Code] …` (core `liveFinalTurn`) under
   `live:<Bean session id>:<n>` (`n` = its `turn` count) and its ended/failed end under `live:<id>:end` — held or

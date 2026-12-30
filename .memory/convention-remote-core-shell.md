@@ -35,8 +35,8 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   dot and adds a tooltip note — no popup.
 - **Switch and quit go through the chat's Keep/Stop card** (`closeChatThen`; "Keep working" sends
   `chatCloseKept` to call it off; `coreSwitch` resolves `kept` so the Cores panel re-enables), then
-  relaunch / detach. A remote quit is a deliberate `detach`: the card counts only what ends with it (live agents, plans, terminals, private
-  chats' work) — a saved chat's delegates and Bean's turns are neither counted nor stopped, and `closeCard` says they continue on the host (#1926).
+  relaunch / detach. A remote quit is a deliberate `detach`: the card counts only what ends with it (terminals, private
+  chats' work) — a saved chat's agents, plans, delegates and Bean's turns are neither counted nor stopped, and `closeCard` says they continue on the host (#1926, #1951).
 - Keep-awake follows the remote job list (`remoteWorking`): a running delegate or a live session in a
   turn holds it, one idle at "Waiting for you" doesn't; whatever clears a bubble (sweep, release,
   takeover) releases it — no second running set to drift.
@@ -48,7 +48,7 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `revoked`/`busy`/`mismatch`
   clear the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
   A chat no window here `holds` gets no pushes: one generic `room:<chatId>` bubble while its `roomListChanged` row says
-  `activity.working` (#1926), seeded on every attach from `chatThreadList` (only if the core `supports` it: every call main makes itself needs that gate; rows carry `activity`; an older core's don't, and seed nothing).
+  `activity.working` (#1926), seeded on every attach from `chatThreadList` (only if the core `supports` it: every call main makes itself needs that gate; rows carry `activity`; an older core's don't, and seed nothing). So does a chat switched away from (#1951: shared work no longer keeps it mounted); an idle agent there shows only in the sidebar.
   Chat-window ops (`CHAT_WINDOW_OPS`) are refused from any other window (`isChatClient`).
 - A remote quit waits on the chat's Keep/Stop card only while it's up (`chatClose.reviewing()`, ended the
   moment Stop & close is clicked — `chatCloseStopping`, before the stop that can hang); otherwise it goes ahead `QUIT_MEMORY_WAIT_MS` after the card was last up (a hung
