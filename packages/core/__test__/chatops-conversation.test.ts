@@ -104,9 +104,11 @@ test("a throwing onChange doesn't fail the write", () => {
 const owner = [{ surface: "discord" as const, ownerId: "u1" }];
 
 test("clear (/new) of a catalogued conversation archives its turns and drops sessions and the live binding", () => {
+  // Listing prunes archives by age, so it reads the same pinned clock.
+  const now = new Date("2026-10-01T00:00:00.000Z");
   const changed: string[] = [];
   const s = new ConversationStore(file, { onChange: (id) => changed.push(id) });
-  const catalog = new ConversationCatalog(file, "discord", () => new Date("2026-10-01T00:00:00.000Z"));
+  const catalog = new ConversationCatalog(file, "discord", () => now);
   s.append("c1", { role: "user", content: "a" });
   s.append("c1", { role: "assistant", content: "b" });
   s.setThreadSession("c1", "claude", "sess-d");
@@ -118,7 +120,7 @@ test("clear (/new) of a catalogued conversation archives its turns and drops ses
   expect(s.history("c1")).toEqual([]);
   expect(s.history(archiveId!)).toEqual([{ role: "user", content: "a" }, { role: "assistant", content: "b" }]);
   expect(s.threadSession("c1", "claude")).toBeUndefined();
-  const rows = listChatopsConversations(file, owner);
+  const rows = listChatopsConversations(file, owner, now);
   expect(rows).toHaveLength(2);
   const [fresh, archive] = rows;
   expect(fresh).toMatchObject({ conversationId: "c1", title: "bugs" });
