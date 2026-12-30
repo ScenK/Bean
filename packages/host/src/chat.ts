@@ -689,7 +689,7 @@ export type BoundPull = MainPull & { generation: string; hasMore?: boolean; rese
 export const cutoverLine = (name: string): string =>
   `Your Discord and Teams DMs are now part of this conversation — ${name} remembers them.`;
 
-/** A saved `post` item the shell's restore keeps (chat-thread.ts normalizeItem — keep in step): only
+/** A saved `post` item the shell's restore keeps (core chat-transcript.ts normalizeItem — keep in step): only
  * such an item may drain its post, so a drained post always comes back with the transcript. */
 function postShape(it: unknown): { postId: string } | undefined {
   const p = it as { kind?: unknown; id?: unknown; postId?: unknown; sprout?: unknown; at?: unknown; text?: unknown; postKind?: unknown } | null;

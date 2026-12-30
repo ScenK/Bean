@@ -6,19 +6,10 @@ import { cardHead, cardStatus, type CardTone } from "./CardBubble.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import type { ChatItem } from "../../shared/chat-types.js";
-
-type PlanItem = Extract<ChatItem, { kind: "plan" }>;
-type PlanRun = NonNullable<PlanItem["run"]>;
+import { planEnded, planOffered, type PlanItem } from "./chat-cards.js";
 
 // Renderer copy of core's DEFAULT_GATE_ROUNDS (routine-graph.ts) — the renderer imports core types only.
 const GATE_ROUNDS = 3;
-const ENDED: ReadonlySet<PlanRun["state"]> = new Set(["done", "stopped", "failed", "interrupted"]);
-
-export const planEnded = (it: PlanItem): boolean =>
-  it.state !== "pending" && it.state !== "starting" && (it.state !== "started" || !it.run || ENDED.has(it.run.state));
-
-/** An expired plan its card can still pick up (#1643). */
-export const planOffered = (it: PlanItem): boolean => it.planId !== undefined && it.run?.continuable === true;
 
 /** The card with where its plan really ended (#1793): a chat that lost the plan (a restart) saved an older state. */
 export function withProgress(it: PlanItem, p: PlanProgress | undefined): PlanItem {
@@ -276,7 +267,7 @@ export function PlanBar({ item, agents, onReassign, onControl }: {
     else if (cancelled.current) bar.current?.querySelector<HTMLElement>(".bean-chip-menu-trigger")?.focus();
     cancelled.current = false;
   }, [asked]);
-  if (!run || item.planId === undefined || ENDED.has(run.state)) return null;
+  if (!run || item.planId === undefined || isPlanStateOver(run.state)) return null;
   const where = `Step ${at + 1} of ${item.plan.steps.length}`;
   const btn = (label: string, action: Parameters<typeof onControl>[0]) => (
     <button type="button" class="bean-status-action" onClick={() => onControl(action)}>{label}</button>

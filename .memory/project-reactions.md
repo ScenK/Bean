@@ -60,7 +60,7 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   `desktop:<turn id>:reply` (set when the reply lands — the item's own id is remapped on restore, so never use it);
   older replies without `target`, live-agent turns and streaming replies get no bar. A Home post reacts by `post:<postId>`;
   ✅ shows only when the post carries `seed` (`listPendingHomePosts` joins its desktop `bean_messages` binding).
-  `reactions` on the item = kept picks (saved; `chat-thread.ts` validates). 👍❤️👎 toggle locally first (a rejected
+  `reactions` on the item = kept picks (saved; core `chat-transcript-validators.ts` validates). 👍❤️👎 toggle locally first (a rejected
   call puts it back); 🌱✅ keep a pill only when the core answers `done` or `replay`. Pills hide with `opacity: 0`.
   ⏰ (#1345) shows only on a `postKind: "reminder"` post (no 👍❤️👎 there — core takes no feedback on a
   reminder binding); the host wires `remindersFile` and lets ⏰/✅ through off the record (neither writes history).

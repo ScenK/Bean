@@ -1,23 +1,24 @@
 import type { AvailableModel, CliName, KeyedTurn, LiveCli, Project } from "@bean/core";
 import { normalizeModelSelection, pickEffort } from "@bean/core/models";
-import type { HandoffItem, LiveEvent } from "@bean/host";
+import type { HandoffItem } from "@bean/host";
 import type { CloseTurn } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { agentQuoted, quoteBlock } from "./quote.js";
-import { newId, userLiveFor, userTargets, withoutPending, type AgentCursor, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
+import { newId, userLiveFor, userTargets, type AgentCursor, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
 import { cardRecord, COORDINATION_WORDS, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
+import * as core from "@bean/core/chat-transcript";
+import { boundRow, deltaCandidate, isLiveAgent, LIVE_AGENTS } from "@bean/core/chat-transcript";
+import { activePlan } from "./chat-cards.js";
 import { IMAGE_PLACEHOLDER, isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
 
 // Agent mode's pure pieces — the shared history mapper and the live-event reducer —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
 
-// Renderer copy of core's LIVE_CLIS (node-free bundle rule: types only from the barrel).
-export const LIVE_AGENTS: readonly LiveCli[] = ["claude", "codex", "opencode", "agy"];
-export const isLiveAgent = (a: unknown): a is LiveCli => LIVE_AGENTS.includes(a as LiveCli);
+export { commitCursor, cursorOf, commitTurn, isLiveAgent, LIVE_AGENTS, TAIL_LINES, turnFooter } from "@bean/core/chat-transcript";
 
 /** The opening handoff's item cap — for the placeholder's count. */
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
@@ -27,7 +28,6 @@ export const CARRY_ITEMS = 60;
 export const AGENT_FINAL_CHARS = 16_000;
 /** An agent's final as memory extraction's (non-citable) context. */
 const MEMORY_FINAL_CHARS = 1000;
-export const TAIL_LINES = 30;
 /** Heads a spun-off task chat's gathered context in an agent handoff (#1329). */
 export const TASK_BACKGROUND = "(Background Bean gathered from my main chat when this task chat opened — context only, not a request.)";
 
@@ -233,23 +233,6 @@ export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rej
   return { sessionId, exiting: it.kind === "status" && it.exiting !== undefined, ...(project !== undefined ? { project } : {}) };
 }
 
-// Catch-up cursors (#1452). A chat message an agent is caught up on: a completed handoff item that isn't
-// its own (a message to it, its reply). Home posts, owner-DM rows, summaries, cards and status rows never are
-// — but a linked chat's pulled Discord rows are (#1583), bar this agent's own finals.
-const deltaCandidate = (it: ChatItem, agent: LiveCli): boolean =>
-  it.kind === "user" ? !userTargets(it).includes(agent)
-  : it.kind === "dm" ? boundRow(it) && it.agent !== agent
-  : it.kind === "reply" && !it.streaming && it.agent !== agent;
-/** A linked chat's pulled Discord row someone said (#1577: bound rows carry `gen`; Home's DM rows don't). */
-const boundRow = (it: Extract<ChatItem, { kind: "dm" }>): boolean => it.gen !== undefined && it.role !== "status";
-// Another speaker's bubble still streaming: it completes in place later, so a cursor can't pass it.
-const stillComing = (it: ChatItem, agent: LiveCli): boolean => it.kind === "reply" && it.streaming === true && it.agent !== agent;
-
-/** A session's cursor: the one on its agent's newest reply that belongs to that CLI session — another
- * session of the same CLI (a different receipt) never stands in for it. */
-export const cursorOf = (items: readonly ChatItem[], agent: LiveCli, session: string | undefined): AgentCursor | undefined =>
-  items.findLast((it): it is Extract<ChatItem, { kind: "reply" }> => it.kind === "reply" && it.agent === agent && it.cursor !== undefined && it.cursor.session === session)?.cursor;
-
 /** What `agent` hasn't been handed yet, oldest first: completed messages past its cursor's anchor not
  * already seen, nor in flight (`skip`: sent with a turn that hasn't completed). `lost` = the anchor was
  * trimmed or compacted away, so this is a recap from the oldest kept item (buildDelta bounds it). */
@@ -259,33 +242,6 @@ export function agentDelta(items: readonly ChatItem[], agent: LiveCli, cursor: A
   const seen = new Set(cursor?.seen);
   const picked = items.slice(at + 1).filter((it) => deltaCandidate(it, agent) && !seen.has(it.id) && !skip.has(it.id));
   return { ids: picked.map((it) => it.id), items: handoffItems(picked), lost: cursor?.anchor !== undefined && at < 0 };
-}
-
-/** The cursor once a turn that carried `ids` completed: the anchor moves past every item that is seen
- * or isn't news to this agent, stopping at the first unseen message or a bubble still streaming; seen
- * ids past it stay listed. */
-export function commitCursor(items: readonly ChatItem[], agent: LiveCli, cursor: AgentCursor | undefined, ids: Iterable<string>, session?: string): AgentCursor {
-  const seen = new Set([...(cursor?.seen ?? []), ...ids]);
-  // A lost anchor starts over from the oldest kept item (the recap just covered it).
-  let at = cursor?.anchor === undefined ? -1 : items.findIndex((it) => it.id === cursor.anchor);
-  while (at + 1 < items.length) {
-    const it = items[at + 1]!;
-    if (!seen.has(it.id) && (deltaCandidate(it, agent) || stillComing(it, agent))) break;
-    at++;
-  }
-  const after = new Set(items.slice(at + 1).map((it) => it.id));
-  const rest = [...seen].filter((id) => after.has(id));
-  return { ...(session ? { session } : {}), ...(at >= 0 ? { anchor: items[at]!.id } : {}), ...(rest.length ? { seen: rest } : {}) };
-}
-
-/** A successful `turn` of session `sessionId` (Bean's id; `cli` = its CLI session, the receipt): its
- * completed reply carries that session's cursor with `ids` (what that turn was handed) committed.
- * Interrupted or failed turns never get here. */
-export function commitTurn(items: ChatItem[], sessionId: string, agent: LiveCli, ids: Iterable<string>, cli?: string): ChatItem[] {
-  const at = items.findLastIndex((it) => it.kind === "reply" && it.session === sessionId && !it.streaming);
-  if (at < 0) return items;
-  const cursor = commitCursor(items, agent, cursorOf(items, agent, cli), ids, cli);
-  return items.map((it, i) => (i === at && it.kind === "reply" ? { ...it, cursor } : it));
 }
 
 /** `text` led by who it was sent to when that isn't just Bean: `[to Codex] …`, `[to Claude Code, Codex] …`
@@ -356,14 +312,8 @@ export function modelHistory(items: ChatItem[]): { summary?: string; turns: Clos
   return { ...(s?.kind === "summary" ? { summary: s.text } : {}), turns, owners };
 }
 
-/** A reply's new summary (covering the request's first `covers` turns) as a hidden item right after
- * the last item it covers; unchanged when there is none or that item is gone. */
-export function placeSummary(items: ChatItem[], owners: readonly string[], summary: { text: string; covers: number } | undefined): ChatItem[] {
-  const owner = summary && Number.isInteger(summary.covers) && summary.covers > 0 ? owners[summary.covers - 1] : undefined;
-  const at = owner === undefined ? -1 : items.findIndex((it) => it.id === owner);
-  if (at < 0 || !summary?.text) return items;
-  return [...items.slice(0, at + 1), { kind: "summary", id: newId(), text: summary.text }, ...items.slice(at + 1)];
-}
+export const placeSummary = (items: ChatItem[], owners: readonly string[], summary: { text: string; covers: number } | undefined): ChatItem[] =>
+  core.placeSummary(items, owners, summary, newId);
 
 export { postTurn };
 
@@ -561,85 +511,21 @@ export function withImagePaths(text: string, labels: ImageLabels): string {
   return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
 }
 
-export function turnFooter(t: { durationMs?: number; costUsd?: number; failed?: string; interrupted?: true }): string {
-  // Ahead of failed: a stopped turn is the user's doing, not a failure.
-  if (t.interrupted) return "— turn interrupted";
-  if (t.failed) return `— turn failed: ${t.failed}`;
-  const parts = [
-    ...(t.durationMs !== undefined ? [`${(t.durationMs / 1000).toFixed(1)}s`] : []),
-    ...(t.costUsd !== undefined ? [`$${t.costUsd.toFixed(2)}`] : []),
-  ];
-  return parts.length ? `— turn done (${parts.join(", ")})` : "— turn done";
-}
+// Core's live steps, with this window's ids and clock by default.
+export const ensureStreaming = (items: ChatItem[], session: string, agent: LiveCli, id: string): ChatItem[] =>
+  core.ensureStreaming(items, session, agent, id, new Date().toISOString());
+export const consumeLive = (items: ChatItem[], session: string, key: string, agent: LiveCli, count: number, id: string): ChatItem[] =>
+  core.consumeLive(items, session, key, agent, count, id, new Date().toISOString());
+export const applyLiveEvent = (items: ChatItem[], e: core.LiveUpdate, nextId = newId): ChatItem[] =>
+  core.applyLiveEvent(items, e, nextId, new Date().toISOString());
 
-/** A streaming bubble for the session, unless one is already open (a queued message joins it). */
-export function ensureStreaming(items: ChatItem[], session: string, agent: LiveCli, id: string): ChatItem[] {
-  if (items.some((it) => it.kind === "reply" && it.session === session && it.streaming)) return items;
-  return [...items, { kind: "reply", id, text: "", agent, session, tail: [], streaming: true, at: new Date().toISOString() }];
-}
+// Transcript handed to rememberOnClose — see chatTurns (typed agent steering is citable; agent finals are context).
+// Nothing typed since this window loaded = nothing new to remember (a restored chat's turns were
+// covered when it first closed), so no extraction call at all. Only the items after the latest
+// rolling summary (#975), so an episode's cost stays bounded.
+export const closeTranscript = (items: ChatItem[], typedSinceLoad: boolean): CloseTurn[] =>
+  typedSinceLoad ? chatTurns(sinceSummary(items), { memory: true }) : [];
 
-/** The agent picked up `count` messages sent to session `key` (#746): their oldest `count` pending
- * rows clear. If the session's open bubble sits above the newest cleared row, it closes there — kept
- * without a footer when it has content, dropped when empty — and the Working bubble reopens below,
- * so the agent's output after pickup reads under the message it answers. Clears nothing = no change. */
-export function consumeLive(items: ChatItem[], session: string, key: string, agent: LiveCli, count: number, id: string): ChatItem[] {
-  const cleared = items.flatMap((it, i) => (it.kind === "user" && it.pending?.[agent] === key ? [i] : [])).slice(0, Math.max(0, count));
-  const newest = cleared.at(-1);
-  if (newest === undefined) return items;
-  const open = items.findLastIndex((it) => it.kind === "reply" && it.session === session && it.streaming);
-  const next = items.flatMap((it, i): ChatItem[] => {
-    if (it.kind === "user" && cleared.includes(i)) return [withoutPending(it, agent)];
-    if (i === open && open < newest && it.kind === "reply") return it.display || it.tail?.length ? [{ ...it, streaming: false }] : [];
-    return [it];
-  });
-  return ensureStreaming(next, session, agent, id);
-}
-
-/** Fold a live event into the transcript. Rows about the session (handoff, end, failure) are the
- * caller's: this only touches the session's own bubbles, so a late event from an ended session
- * still closes its bubble without speaking for the current mode. */
-export function applyLiveEvent(items: ChatItem[], e: LiveEvent, newId: () => string): ChatItem[] {
-  const open = items.findLastIndex((it) => it.kind === "reply" && it.session === e.sessionId && it.streaming);
-  const patch = (fn: (it: Extract<ChatItem, { kind: "reply" }>) => ChatItem): ChatItem[] =>
-    items.map((it, i) => (i === open && it.kind === "reply" ? fn(it) : it));
-  if (e.type === "started") return ensureStreaming(items, e.sessionId, e.agent, newId());
-  // consumed is the caller's (consumeLive): only it knows which rows belong to the session.
-  if (e.type === "session" || e.type === "turn-start" || e.type === "consumed") return items;
-  // The agent's messages show as `display`; `text` stays the turn's final result, so history
-  // (chatTurns) and saved chats never lose the answer behind long progress prose.
-  if (e.type === "text") {
-    if (open < 0) return [...items, { kind: "reply", id: newId(), text: "", display: e.text, agent: e.agent, session: e.sessionId, tail: [], streaming: true, at: new Date().toISOString() }];
-    return patch((it) => ({ ...it, display: it.display ? `${it.display}\n\n${e.text}` : e.text }));
-  }
-  if (e.type === "output") {
-    // Prose arrives as `text` events; the collapsed steps keep only the `▸ tool` parts.
-    const tools = e.line.split(" · ").filter((part) => part.startsWith("▸ "));
-    if (!tools.length) return items;
-    if (open < 0) return [...items, { kind: "reply", id: newId(), text: "", agent: e.agent, session: e.sessionId, tail: tools.slice(-TAIL_LINES), stepCount: tools.length, streaming: true, at: new Date().toISOString() }];
-    return patch((it) => ({
-      ...it,
-      tail: [...(it.tail ?? []), ...tools].slice(-TAIL_LINES),
-      stepCount: (it.stepCount ?? it.tail?.length ?? 0) + tools.length,
-    }));
-  }
-  if (e.type === "turn") {
-    const done = { text: e.result, footer: turnFooter(e), streaming: false, ...(e.images?.length ? { agentImages: e.images } : {}), ...(e.key ? { turnKey: e.key } : {}) };
-    if (open < 0) return [...items, { kind: "reply", id: newId(), agent: e.agent, session: e.sessionId, tail: [], ...done, at: new Date().toISOString() }];
-    // The final answer is usually the last streamed message already — don't show it twice.
-    // agy's `result.response` joins every agent_response step with `\n` while `display` joined
-    // them with `\n\n`, so compare normalized lines as well as the raw suffix.
-    return patch((it) => {
-      if (!it.display) return { ...it, ...done };
-      const trimmed = e.result.trim();
-      const norm = (s: string): string => s.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).join("\n");
-      const alreadyShown = it.display.endsWith(trimmed) || (trimmed !== "" && norm(it.display).endsWith(norm(trimmed)));
-      return { ...it, ...done, display: alreadyShown ? it.display : `${it.display}\n\n${e.result}` };
-    });
-  }
-  // ended: no turn is coming for an open bubble, and the child is gone — Continue live may run.
-  return items.map((it) => {
-    if (it.kind === "reply" && it.session === e.sessionId && it.streaming) return { ...it, streaming: false, footer: "— turn interrupted" };
-    if (it.kind === "status" && it.exiting === e.sessionId) { const { exiting: _, ...rest } = it; return rest; }
-    return it;
-  });
-}
+/** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
+export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>
+  activePlan(items) ? {} : lastExchange(items, agent);

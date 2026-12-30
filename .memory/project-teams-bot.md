@@ -119,7 +119,7 @@ Bean has two chat adapters over one shared brain:
   `listDestinations`, and serializes per mount — one path for a local window and a remote shell. A
   remote shell gets `chatopsStatus`/`destinationsList` and the core's bot start/stop as an attachment
   `event` frame; an older core refusing `chatopsStatus` shows "Update the core on <host>…". An older core (no `deskContinueLink`) still moves the chat: on
-  ok/partial the chat saves a `{ kind: "continued" }` pointer (kept by `chat-thread.ts`) and switches to
+  ok/partial the chat saves a `{ kind: "continued" }` pointer (kept by core `chat-transcript.ts`) and switches to
   the thread's synced view; a chat holding one is read-only (Open thread, no composer, no Continue live,
   pending cards expired); its agent sessions must be idle first. A pending request counts as the chat's work: it
   stays mounted and a window close awaits the ack, so the pointer is never lost.

@@ -1,5 +1,7 @@
 import type { ChatItem, ReactionName } from "../../shared/chat-types.js";
 
+export { validReactions, withReaction } from "@bean/core/chat-transcript";
+
 // Desktop reactions (#1287): which emoji a Bean reply or Home post offers, what `chatReact` gets,
 // and how the item keeps the owner's picks. Pure and node-free (tests without a DOM).
 
@@ -12,18 +14,9 @@ export const REACTION_LABEL: Record<ReactionName, string> = {
 };
 /** 👍❤️👎: inert toggles, a second click takes the pick back. The rest are one-shot actions. */
 export const FEEDBACK: readonly ReactionName[] = ["thumbs_up", "heart", "thumbs_down"];
-/** The host refuses a longer excerpt (core HOME_POST_MAX_CHARS, = chat-thread's TEXT_MAX). */
+/** The host refuses a longer excerpt (core HOME_POST_MAX_CHARS, = chat-transcript's THREAD_TEXT_MAX). */
 const TEXT_MAX = 20_000;
 export const isFeedback = (r: ReactionName): boolean => FEEDBACK.includes(r);
-
-/** Kept picks from a saved item: known names only, deduped; undefined when none. */
-export function validReactions(raw: unknown): ReactionName[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const ok = [...new Set(raw.filter((r): r is ReactionName => typeof r === "string" && Object.hasOwn(REACTION_GLYPH, r)))];
-  return ok.length ? ok : undefined;
-}
-
-type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" } | { kind: "dm" }>;
 
 /** What a reaction on `it` reaches the core as: a Home post by its post key, Bean's reply by its
  * main-log turn key (`target`, set as the reply lands), Bean's DM reply by its log seq (#1309; the core
@@ -48,14 +41,6 @@ export function offeredReactions(it: ChatItem, incognito: boolean): ReactionName
     ...(it.kind === "post" && it.postKind === "pulse" && it.seed ? (["check"] as const) : []),
     ...(reminder ? (["alarm"] as const) : []),
   ];
-}
-
-/** `it` with `r` picked (`on`) or taken back. */
-export function withReaction<T extends Reactable>(it: T, r: ReactionName, on: boolean): T {
-  const rest = (it.reactions ?? []).filter((x) => x !== r);
-  const next = on ? [...rest, r] : rest;
-  const { reactions: _r, ...base } = it;
-  return (next.length ? { ...base, reactions: next } : base) as T;
 }
 
 /** Whether the core's answer means an action took (or already had, `replay`): its pill stays. */

@@ -93,6 +93,8 @@ export * from "./chatops/compact.js";
 export * from "./translate.js";
 export * from "./task-context.js";
 export * from "./chatops/thread-title.js";
+// chat-transcript has its own `threadTitle` (a saved chat's first line): only from its subpath.
+export { threadTitle } from "./chatops/thread-title.js";
 export * from "./chatops/open-cards.js";
 export * from "./chatops/proposals.js";
 export * from "./chatops/note-proposals.js";
