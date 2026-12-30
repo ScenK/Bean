@@ -66,6 +66,8 @@ export interface HandshakeExtra {
   handoffCheck?: boolean;
   /** Whether a `workList` row says which run it is about and how it got stuck (`leg`, `stuck`, #1786); absent = an older core. */
   workRows?: boolean;
+  /** `liveStop` takes the user's End (#1925). An older core refuses the argument, one that has `roomCard` too. */
+  liveEnd?: boolean;
 }
 
 export interface Handshake extends HandshakeExtra {
@@ -88,6 +90,7 @@ export const buildHandshake = (core: string, platform: string, capabilities: Cap
   ...(extra.textDocuments !== undefined ? { textDocuments: extra.textDocuments } : {}),
   ...(extra.handoffCheck !== undefined ? { handoffCheck: extra.handoffCheck } : {}),
   ...(extra.workRows !== undefined ? { workRows: extra.workRows } : {}),
+  ...(extra.liveEnd !== undefined ? { liveEnd: extra.liveEnd } : {}),
 });
 
 /** A wire list of short names: an array of at most `max` strings of 1–64 chars, deduplicated; else undefined. */
@@ -149,7 +152,8 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
     || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")
     || (v.textDocuments !== undefined && typeof v.textDocuments !== "boolean")
     || (v.handoffCheck !== undefined && typeof v.handoffCheck !== "boolean")
-    || (v.workRows !== undefined && typeof v.workRows !== "boolean")) {
+    || (v.workRows !== undefined && typeof v.workRows !== "boolean")
+    || (v.liveEnd !== undefined && typeof v.liveEnd !== "boolean")) {
     return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   }
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
@@ -162,6 +166,7 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
         ...(v.textDocuments !== undefined ? { textDocuments: v.textDocuments as boolean } : {}),
         ...(v.handoffCheck !== undefined ? { handoffCheck: v.handoffCheck as boolean } : {}),
         ...(v.workRows !== undefined ? { workRows: v.workRows as boolean } : {}),
+        ...(v.liveEnd !== undefined ? { liveEnd: v.liveEnd as boolean } : {}),
       }),
       contract: agreed.contract, minContract: core.min, maxContract: core.max,
     },

@@ -42,7 +42,7 @@ declare global {
       liveStart(req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult>;
       /** Undefined = sent; otherwise why it wasn't (e.g. the next-turn queue is full). */
       liveSend(sessionId: string, text: string, mountId: string, delta?: HandoffItem[], ref?: LiveRef): Promise<LiveSendResult>;
-      /** `end` = the user's End (sessionId "" = it had none yet): the chat's delegate task ends too. Only for a core with `roomCard`. */
+      /** `end` = the user's End (sessionId "" = it had none yet): the chat's delegate task ends too. Only for a core that announces `liveEnd`. */
       liveStop(sessionId: string, mountId: string, end?: true): void;
       /** Stop the running turn, keep the session. `turns` = the `turn` events this chat has seen, so a
        * press that lands after that turn already ended is dropped. False = nothing was stopped. */

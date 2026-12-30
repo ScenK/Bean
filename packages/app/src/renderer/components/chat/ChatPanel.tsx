@@ -200,6 +200,7 @@ export function ChatPanel({
   onDelegateConfirm,
   autoFocusDelegateId,
   onDelegateDismiss,
+  confirming,
   onDelegateCancelTask,
   grantCardId,
   runAgainCardId,
@@ -354,6 +355,8 @@ export function ChatPanel({
   /** The delegate card a `/` send just created — the only card that takes focus. */
   autoFocusDelegateId?: string;
   onDelegateDismiss: (id: string) => void;
+  /** Cards whose confirm the core hasn't answered yet. */
+  confirming?: ReadonlySet<string>;
   onDelegateCancelTask: (id: string) => void;
   /** The delegate card whose task grant is live: it says follow-ups continue its session. */
   grantCardId?: string;
@@ -1698,6 +1701,7 @@ export function ChatPanel({
                 key={it.id}
                 item={it}
                 blocked={opBlocked("roomCard")}
+                confirming={confirming?.has(it.id)}
                 cliOptions={clis}
                 delegateCli={delegateCli}
                 modelOptions={runModels}

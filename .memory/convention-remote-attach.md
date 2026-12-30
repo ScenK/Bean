@@ -26,7 +26,7 @@
   An app from before ranges (≤ 3.261228.3: `attach` with no `minContract`/`maxContract`) prints its own "Update the older one" unless the refusal's
   handshake names *its* version, so that one `error` frame carries a substitute handshake and `PRE_RANGE_REFUSAL` (#1914); never send it in `attached`.
 - **Additive discovery (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
-  `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740), `workRows` (#1786); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
+  `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740), `workRows` (#1786), `liveEnd` (#1925); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
   `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
   attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.

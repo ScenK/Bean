@@ -108,6 +108,13 @@ describe("additive v9 handshake fields (#1531)", () => {
     for (const handoffCheck of ["yes", 1, null]) expect(check({ handoffCheck })).toMatchObject({ ok: false, reason: "malformed" });
   });
 
+  it("liveEnd (#1925): round-trips, absent stays absent, anything else is malformed", () => {
+    const h = buildHandshake("1", "linux", [], { liveEnd: true });
+    expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: { ...base, liveEnd: true } });
+    expect(base).not.toHaveProperty("liveEnd");
+    expect(check({ liveEnd: "yes" })).toMatchObject({ ok: false, reason: "malformed" });
+  });
+
   it("workRows (#1786): round-trips, absent stays absent, anything else is malformed", () => {
     const h = buildHandshake("1", "linux", [], { workRows: true });
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: { ...base, workRows: true } });

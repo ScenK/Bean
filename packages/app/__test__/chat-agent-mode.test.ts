@@ -1109,6 +1109,23 @@ describe("ChatWindow agent mode", () => {
     expect(btn().disabled).toBe(false);
   });
 
+  it("End on a core that has roomCard but not the End flag stops the session and the grant in two calls (#1925)", async () => {
+    bean.delegateRevoke = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("@claude go");
+    await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+    try {
+      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); }); // its handshake has no liveEnd
+      await flush();
+      await click("End");
+      expect(bean.liveStop!.mock.calls).toEqual([["s1", expect.any(String)]]);
+      expect(bean.delegateRevoke).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
   it("reports a crash and keeps the addressee (#1452); an alias for a missing CLI never starts", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();

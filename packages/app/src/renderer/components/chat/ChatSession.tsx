@@ -777,9 +777,12 @@ export function ChatSession({
     }
     inflightRef.current.delete(agent);
     if (handBackSelf) handBack(l); // what it never accepted goes back to the composer
-    // End closes the chat's delegate task too, also before the session has an id: follow-ups get a card again. An older core refuses the flag.
-    if (caps.support("roomCard") === "yes") window.bean.liveStop(l.sessionId ?? "", mountId, true);
-    else if (l.sessionId) window.bean.liveStop(l.sessionId, mountId);
+    // End closes the chat's delegate task too, also before the session has an id: follow-ups get a card again. An older core refuses the flag, so it is told in two calls.
+    if (caps.liveEnd === "yes") window.bean.liveStop(l.sessionId ?? "", mountId, true);
+    else {
+      window.bean.delegateRevoke(mountId);
+      if (l.sessionId) window.bean.liveStop(l.sessionId, mountId);
+    }
     if (l.sessionId) stoppingRef.current.set(agent, l.sessionId);
   };
   const endAll = (): void => {
@@ -1802,6 +1805,7 @@ export function ChatSession({
   };
 
   const dismissDelegate = (id: string): void => {
+    if (confirmingRef.current.has(id)) return; // it may be starting already
     // Dismiss closes the task: the next follow-up gets a card again. The core does that for a card the chat has.
     if (localCard("delegate", (it) => it.id === id)) window.bean.delegateRevoke(mountId);
     for (const it of [leadOf(id), id]) dropLocal(it);
@@ -1824,6 +1828,7 @@ export function ChatSession({
   // A note, skill, send, sprout-draft, coordination or delegate card's tap (#1924): the core claims the card and does what it says;
   // the room says how it went, also when the answer is lost on its way back.
   const confirmingRef = useRef(new Map<string, Promise<void>>());
+  const [confirming, setConfirming] = useState<ReadonlySet<string>>(new Set());
   /** `title` = the card is only this window's so far, and the chat may be new. */
   const confirmCard = (cardId: string, options: Pick<RoomCard, "edits" | "asNew" | "includeImages" | "local"> = {}, title?: string): void => {
     if (confirmingRef.current.has(cardId)) return;
@@ -1839,9 +1844,11 @@ export function ChatSession({
       return false;
     }).then((took) => {
       confirmingRef.current.delete(cardId);
+      mark(setConfirming, cardId, false);
       if (!took && title !== undefined && !threadRef.current) park(); // no chat yet: offered again, wherever this one waits
     });
     confirmingRef.current.set(cardId, told);
+    mark(setConfirming, cardId, true);
   };
 
   // A reaction on a Bean reply or Home post (#1287). 👍❤️👎 toggle; 🌱✅ stay once taken. The room shows
@@ -2482,6 +2489,7 @@ export function ChatSession({
         onDelegateConfirm={confirmDelegate}
         autoFocusDelegateId={autoFocusDelegateId}
         onDelegateDismiss={dismissDelegate}
+        confirming={confirming}
         onDelegateCancelTask={cancelDelegateTask}
         grantCardId={roomMeta?.grantCardId}
         runAgainCardId={continuedTo(items) ? undefined : runAgainCardId(items, busy)}

@@ -45,6 +45,7 @@ function ResumeReceipt({ receipt }: { receipt: NonNullable<DelegateItem["receipt
 export function DelegateCard({
   item,
   blocked,
+  confirming,
   onConfirm,
   onDismiss,
   onCancelTask,
@@ -65,6 +66,8 @@ export function DelegateCard({
   item: DelegateItem;
   /** Why this core can't start it. */
   blocked?: string;
+  /** Start was pressed and not answered yet: it may be starting, so nothing can be taken back. */
+  confirming?: boolean;
   /** projectPath "" = scratch workspace (main maps it). `cli` is the CLI the card shows; main runs
    * exactly it or fails the task. `model` is unset when that CLI lists none (it runs its default). */
   onConfirm: (editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }) => void;
@@ -363,14 +366,14 @@ export function DelegateCard({
           type="button"
           class="bean-btn"
           ref={startRef}
-          disabled={!cli || blocked !== undefined}
+          disabled={!cli || blocked !== undefined || confirming}
           onClick={start}
           // A held Enter (the one that sent the `/` command) must not press the new Start.
           onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
         >
           {cli ? STATE_LABEL.pending : "Enable a CLI in Settings"}
         </button>
-        <button type="button" class="bean-delegate-link" onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button>
+        <button type="button" class="bean-delegate-link" disabled={confirming} onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button>
         {/* An edited prompt stays open: the card is what the user authorizes, so it shows what will run. */}
         {editing && prompt !== item.proposal.composedPrompt ? null : (
           <button type="button" class="bean-delegate-link" aria-expanded={editing} onClick={() => setEditing(!editing)}>

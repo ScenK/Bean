@@ -505,6 +505,8 @@ describe("a chat window on the core's rooms", () => {
       expect(bean.roomCard!.mock.calls).toEqual([[expect.objectContaining({
         chatId: expect.any(String), do: "confirm", local: { skillName: "audit", rest: "now" }, create: {}, edits: expect.objectContaining({ kind: "delegate", prompt: "audit twice" }),
       })]]);
+      // Not answered yet: it may be starting, so it can't be dismissed.
+      expect(button("Dismiss", shown())!.disabled).toBe(true);
       await leave();
       await act(async () => { refuse({ accepted: false, reason: "claude is turned off in Settings — nothing was run." }); });
       await flush();
@@ -512,6 +514,8 @@ describe("a chat window on the core's rooms", () => {
       expect(shown().textContent).toContain("claude is turned off in Settings");
       expect(shown().querySelector(".bean-delegate .bean-card-actions .bean-btn")).not.toBeNull();
       expect(prompt().value).toBe("audit twice");
+      await click(button("Dismiss", shown()));
+      expect(shown().querySelector(".bean-delegate")).toBeNull();
     });
   });
 
