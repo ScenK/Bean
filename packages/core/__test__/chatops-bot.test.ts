@@ -10,7 +10,7 @@ import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../sr
 import { ConversationStore } from "../src/chatops/conversation.js";
 import { appendDelivery, formatSummaryBlock, SUMMARY_TURN_CHARS } from "../src/chatops/compact.js";
 import { getBinding, insertBinding, removeBinding } from "../src/conversation-bindings.js";
-import { insertHomePost, listPendingHomePosts, saveDesktopChatDraining } from "../src/home-posts.js";
+import { drainHomePosts, insertHomePost, listPendingHomePosts } from "../src/home-posts.js";
 import { HOME_THREAD_ID } from "../src/desktop-chats.js";
 import { delegateOutcomeRecord, postTurn } from "../src/prompt.js";
 import { MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY, mainCutover } from "../src/main-conversation.js";
@@ -6680,7 +6680,7 @@ describe("appendDelivery (#998)", () => {
         phone();
         expect(listPendingHomePosts(file).map((p) => p.id)).toEqual([post]);
       }
-      saveDesktopChatDraining(file, { id: HOME_THREAD_ID, title: "Home", itemsJson: "[]" }, [post], new Date(), { mainLog: true });
+      drainHomePosts(file, [post], new Date(), { mainLog: true });
       if (!phoneFirst) phone();
       expect(conversations.history(MAIN_CONVERSATION_ID)).toEqual([{ role: "user", content: body }]);
       expect(conversations.history("a:dm1")).toEqual([]);
@@ -6695,7 +6695,7 @@ describe("appendDelivery (#998)", () => {
       const phone = (): void =>
         appendDelivery(conversations, "a:dm1", "How did the dentist go?", deps, { mainLog, deliveryId: `o-${phoneFirst}` }, `post:${post}`, kind);
       if (phoneFirst) phone();
-      saveDesktopChatDraining(file, { id: HOME_THREAD_ID, title: "Home", itemsJson: "[]" }, [post], new Date(), { mainLog: true });
+      drainHomePosts(file, [post], new Date(), { mainLog: true });
       if (!phoneFirst) phone();
       expect(conversations.history(MAIN_CONVERSATION_ID)).toEqual([{ role: "assistant", content: "How did the dentist go?" }]);
     }

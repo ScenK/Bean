@@ -3,11 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { DatabaseSync } from "node:sqlite";
+import { roomBean } from "./room-bean.js";
 
 // #1402: a card still waiting for your answer keeps its chat mounted on a switch — once the chat has a
 // sidebar row to come back through.
 describe("a pending card survives a chat switch", () => {
   let bean: Record<string, ReturnType<typeof vi.fn>>;
+  let chats: ReturnType<typeof roomBean>;
   let root: HTMLDivElement;
 
   const flush = async (): Promise<void> => { await act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); }); };
@@ -40,14 +43,9 @@ describe("a pending card survives a chat switch", () => {
       syncedChatList: vi.fn(async () => []),
       chatAttach: vi.fn(),
       chatRelease: vi.fn(),
-      chatThreadSave: vi.fn(async (t: { id: string; title: string }) => ({ id: t.id, title: t.title, updatedAt: new Date().toISOString() })),
-      rememberOnClose: vi.fn(),
-      setChatIncognito: vi.fn(),
       chat: vi.fn(async () => ({ reply: "Here's a draft:", model: "m", proposedNote: { title: "Draft", body: "B" } })),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
-    });
+    chats = roomBean(bean);
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -65,12 +63,19 @@ describe("a pending card survives a chat switch", () => {
     expect(card()?.disabled).toBe(false);
   });
 
-  it("a failed first save keeps a new chat's card shown, never hidden without a row", async () => {
-    bean.chatThreadSave!.mockRejectedValue(new Error("disk full"));
+  it("a new chat that can't be saved starts no turn: it says why and keeps the words", async () => {
+    const db = new DatabaseSync(chats.dbFile);
+    db.exec("CREATE TRIGGER full BEFORE INSERT ON desktop_chats BEGIN SELECT RAISE(FAIL, 'disk full'); END");
+    db.close();
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await askForNote();
-    await click(root.querySelector(".bean-chat-sidebar-new"));
-    expect(card()?.value).toBe("My edit");
-    expect(shown().textContent).toContain("Couldn't save this chat");
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const ta = shown().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    ta.value = "note this";
+    await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await flush();
+    expect(bean.chat).not.toHaveBeenCalled();
+    expect(shown().textContent).toContain("Couldn't save this chat: disk full");
+    expect(ta.value).toBe("note this");
   });
 });

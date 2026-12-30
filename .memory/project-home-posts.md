@@ -6,7 +6,7 @@
 > deleted; an old `config.json` still loads and loses the keys on its next save; an old shell's save
 > carrying them passes the guards and is ignored). Legacy `sinks.home` and bare owner-DM chat sinks no longer fold (#1221): they load as written,
 > show under Needs fixing and are skipped at delivery ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)). The Home
-> thread drain, bubble, unread dot, and jump-down pill below stay unchanged.
+> bubble, unread dot, and jump-down pill below stay unchanged; the drain is the core's since #1891.
 > Fired **owner** (untargeted) reminders also post (#1344): `deliverUntargeted` inserts a `kind: "reminder"`
 > post (no TTL, bound `{ kind: "reminder", ref: <reminder id> }`, body `⏰ <text> · due HH:MM`), recounts the
 > bubble, and enqueues each owner-DM copy under its `post:<id>` key — Bean's (assistant) turn, like `pulse`,
@@ -27,8 +27,8 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
 - Pending = `drained_at IS NULL` and unexpired. Each insert keeps only the newest
   `HOME_PENDING_CAP` undrained rows and prunes drained rows after 30 days, so a core no shell ever
   drains stays bounded.
-- `markHomePostsDrained` is idempotent (`WHERE drained_at IS NULL`), ignores unknown ids, and opens
-  no transaction of its own, so the host can run it inside the transcript save's transaction.
+- `drainHomePosts` is idempotent (`WHERE drained_at IS NULL`), ignores unknown ids, and opens
+  no transaction of its own, so the room runs it inside its save's transaction.
 - Not `sprout_dispatches`: posts have no origin conversation and never enter the chatops outbox.
 
 ## Owner-DM copy (#1067)
@@ -65,8 +65,8 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
 ## Home thread (#960, continuous since #976)
 
 - Home is **one continuous thread**: `HOME_THREAD_ID` (core `desktop-chats.ts`) is a fixed UUID-shaped
-  sha256 of a constant — no date, no stored state, every shell agrees. The shell asks for it as
-  `chatThreadGet("home", mount)` and gets an empty thread before the first save, plus `home: { posts }`.
+  sha256 of a constant — no date, no stored state, every shell agrees. The shell subscribes to
+  its room, which is empty before the first post or message.
   The listing flags it `home: true`; the sidebar pins it.
 - **Named after the persona (#1001):** get and list title it with the persona's name (host
   `personaName`, a sync read), whatever title it was stored under; ids (`home`, `sinks.home`) stay.
@@ -80,47 +80,36 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
 - Exempt from the 90-day prune (`listDesktopChats` skips `HOME_THREAD_ID`); it still can't be starred.
 - Pre-#976 daily Home threads ("Home · Nov 19") stay plain history: listed with their dated titles,
   deletable, never drained into, never merged. They age out normally.
-- Drain = the save that holds the posts: the host reads the `post` items in the saved transcript
-  (no id list from the shell; only items with every field the shell's restore keeps — host
-  `postShape` and core chat-transcript.ts `normalizeItem` stay in step) and drains those it handed **to that mount with that thread**, via
-  `saveDesktopChatDraining` (save + mark drained in one `BEGIN IMMEDIATE`). A failed save leaves them
-  pending; the renderer appends by post id, so a re-hand never doubles. A shown Home appends main's
-  current pending list, re-asked on every show, so a post that expired while it was hidden stays
-  out. The host never appends to `items_json`.
-- Bounded on screen too: `boundLive` (core chat-transcript.ts) trims a mounted chat past `THREAD_ITEMS_MAX +
-  THREAD_LIVE_SLACK` back to the cap — never an unsettled card, an undrained post or the latest
-  summary. It runs from ChatSession's save effect through `dispatch` (the `trim` action), which publishes with a **functional** `setItems`: a plain set from
-  the render's snapshot clobbered a reply queued meanwhile (the turn hung on "Spinning up").
+- **The core drains (#1887, #1891):** `room-ingest.ts` puts pending posts into Home's room and marks them drained in one transaction
+  (`room.commit`), window or no window. A failed save leaves them pending. No shell hands posts out or back.
+- Bounded on screen too: `boundLive` (core chat-transcript.ts) trims an open room past `THREAD_ITEMS_MAX +
+  THREAD_LIVE_SLACK` back to the cap — never an unsettled card, an unseen post or the latest
+  summary. The room runs it itself (`trimmed` in `chat-rooms.ts`), saved or not.
 - Once a trim (save or live) drops anything, a `status` row with `TRIM_NOTICE` ("Older messages aren't
   kept here — Bean remembers what mattered.") leads the transcript, counted in the caps, kept through
   every later save. Not model history (status rows never are).
 - Perf (#976 e2e, `chat-history.e2e.ts` "full Home"): a restored 500-item / ~1.9 MB Home opens in
   ~0.7 s, scrolls at ~15 ms/frame, saves in well under 2 s; no `content-visibility` needed.
-- The renderer appends posts only while the chat is shown (a hidden Home waits), adds no model turn,
-  and maps a `post` item into history as a `[sprout "<name>" posted]: <<<…>>>` user turn with source
-  `loopback` (non-typed); it's left out of the close-time memory transcript.
-- Home is never deleted/starred/renamed/grouped (host throws) or taken off the record (host
-  `setIncognito` ignores it; the shell's Off the record opens a separate incognito chat).
+- A post adds no model turn, and is history as a `[sprout "<name>" posted]: <<<…>>>` user turn with source
+  `loopback` (non-typed), so it starts no memory episode.
+- Home is never deleted/starred/renamed/grouped (host throws) or taken off the record (`roomIntent`
+  refuses it; the shell's Off the record opens a separate incognito chat).
 
 ## Unread dot, avatar bubble, jump-down pill (#961)
 
-- **The pending count is the only source of truth.** The bubble, the Home row's dot and the pill show
-  while it's above zero; nothing hides them by which chat is visible, and nothing pushes posts into an
-  open Home. Any delivery failure leaves an indicator on screen instead of losing a post. Don't bring
-  back live push / seen-tracking / visibility-aware drains: four review rounds each found a new
-  silent-loss P1 there (slow remote save, minimized window, standby host, restore race, reattach).
+- **The unseen count is the only source of truth** (`memory_meta.homeUnseenPosts` plus what is undrained). Drained isn't seen: the
+  bubble, the Home row's dot and the pill show until a shell says `homeMarkSeen(upToPostId)`, which `home-seen.ts` does only with Home
+  on screen in a focused window, its end in view, and a key, click or scroll in the last 2 minutes (`HOME_ACTIVE_MS`). A post that
+  arrives meanwhile stays unseen, since only a known id is cleared. Don't clear it on open, or by which chat is visible.
 - The bubble is one job `home:posts` (kind `home`, state `done` — never `running`, so no spinner,
   Stop, keep-awake or update block; `count` = pending posts), built by `homeJob()` in
   `task-status.ts`. Host `home-bubble.ts` recounts it on insert (`RoutineHostDeps.onHomePost`, lease
-  holder only), on a draining save (`onDrained`), at boot, at the soonest pending expiry, and every
+  holder only), when posts are seen, at boot, at the soonest pending expiry, and every
   `HOME_RECONCILE_MS` (a standby host's only way to see the holder's posts). Its click opens Home and
   never dismisses it.
-- Drain happens only when Home is **opened**: shown, picked again (row, bubble, banner, avatar), or the
-  pill clicked (`ChatPanel` `homePosts`: the `bean-jump-down` pill shows even at the bottom). Each asks
-  `chatThreadGet("home")`; a failed read appends nothing and a failed save drains nothing, so the count
-  stays and the next open retries (an open with nothing new re-saves).
+- The pill (`ChatPanel` `homePosts`: `bean-jump-down` shows even at the bottom) goes to Home's end; that look is what marks them seen.
 - Remote shell: no job feed, so `createRemoteHomePoll` (remote-core.ts) reads `homePending` on
-  attach, every `HOME_POLL_MS` and after a `chatThreadSave`; only the latest read's reply counts.
+  attach, every `HOME_POLL_MS`, when a chat opens and after `homeMarkSeen` (`onChatSeen`); only the latest read's reply counts.
   Main broadcasts `[homeJob(n)]` as the whole job list.
 - "Open on Home": main's `openChatHome` (bubble, a sprout banner with `meta.open: "home"`, and —
   since #1001 — **every** plain open-chat from the avatar) pushes `chatShowHome` to an

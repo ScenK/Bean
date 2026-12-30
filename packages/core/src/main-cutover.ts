@@ -144,9 +144,7 @@ export type CutoverResult = "done" | "already" | "changed";
  * in one BEGIN IMMEDIATE re-reads them and — only if nothing changed meanwhile — archives each owner
  * DM's own history (listed read-only on the desktop), writes the summary as the main log's first
  * turn and the marker (its value, the cutover time, is the status entry the desktop renders once).
- * `changed` = a source moved during the summary, or `inUse` (the host: a shell-owned Home is open — it runs on
- * the shell's history until reopened, so its later turns would miss the log — or a core-owned one is mid-turn): nothing written, the next
- * boot retries. A failed
+ * `changed` = a source moved during the summary, or `inUse` (the host: Home is mid-turn): nothing written, the next boot retries. A failed
  * summary call throws, leaving everything as before. The log is empty before the marker: nothing
  * writes it while it is dark. `owners` = each surface's configured owner (loadChatopsOwners). */
 export async function runMainCutover(

@@ -7,6 +7,7 @@ import {
   isLocalPath, legacyAgentSlash, resolveSlash, skillPrefill, slashEntries, slashInsert, slashMenu, slashPick, slashToken, slugify, terminalDestination, type SlashCatalogs, type SlashDelegate,
 } from "../src/renderer/components/chat/slash-commands.js";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { roomBean } from "./room-bean.js";
 
 const skill = (name: string, extra: Partial<Skill> = {}): Skill => ({ name, description: `${name} desc`, body: `# ${name}\nDo it.`, target: "chat", ...extra });
 
@@ -212,9 +213,7 @@ describe("ChatWindow slash commands", () => {
       chat: vi.fn(async () => ({ reply: "ok", model: "m" })),
       routinesRunNow: vi.fn(async () => ({ started: true })),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (a: unknown) => void) => { listeners[k] = cb; } : async () => undefined),
-    });
+    roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -286,7 +285,7 @@ describe("ChatWindow slash commands", () => {
     const req = bean.delegateStart!.mock.calls[0]![0];
     expect(req).toMatchObject({ projectPath: "/p/bean", skillName: "deploy", model: "sonnet", cli: "claude", instruction: "deploy — fix X" });
     expect(req.prompt).toContain("## Task\nfix X");
-    expect(Object.keys(req).sort()).toEqual(["cli", "instruction", "model", "projectPath", "prompt", "skillName"]); // no browser flag
+    expect(Object.keys(req).sort()).toEqual(["cardId", "chatId", "cli", "instruction", "model", "projectPath", "prompt", "skillName"]); // no browser flag
     expect(bean.setModelMemory).toHaveBeenCalledWith("deploy", "sonnet");
     expect(bean.chat).not.toHaveBeenCalled();
     expect(root.querySelector(".bean-delegate-state")?.textContent).toMatch(/^Starting \d+:\d\d$/);

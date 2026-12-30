@@ -4,16 +4,17 @@ import {
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type RoutineState, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard, type CoordinationCards, type SproutRunFacts,
-  DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus, type SproutEnd, type SproutOutcome, type SproutWork,
+  HOME_THREAD_ID, DEFAULT_PERSONA, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatListing, type DesktopChatHit, type DispatchStatus, type SproutEnd, type SproutOutcome, type SproutWork,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
-  mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
-  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
+  markTurnsLogged, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
+  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { ClientId } from "./shell-ops.js";
 import type { SyncedChatEvent } from "./bots.js";
+import type { ThreadDeleteReply } from "./contract.js";
 import { cancelReminderTool, setReminderTool } from "./action-tools.js";
 
 export interface ChatHandlerDeps {
@@ -201,9 +202,6 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     req: ChatRequest, clientId?: ClientId, mountId?: string, signal?: AbortSignal, active?: OfferedSession,
     /** Code-built guidance for this turn only (an automatic follow-up's, #1132): system text, never history. */
     turnNote?: string,
-    /** Out: what this turn's tools now track, as Bean lines (`[reminder set for …]`, `[seed planted: …]`)
-     * for the chat's memory episode, so it isn't re-saved as a plan (#1214). A refused call adds none. */
-    tracked?: string[],
   ): Promise<ConverseResult> => {
     const arrived = new Date(); // the gap marker's time (#977): when the message came, not after compaction
     // The renderer's imageFileGuard is UX only; main re-checks before anything reaches OpenAI (#733).
@@ -283,7 +281,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
     const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
-    const pauseTool = req.source === "typed" && deps.remindersFile !== undefined && deps.isHome?.(mountId) ? pauseReminderTool(deps.remindersFile, (line) => tracked?.push(line)) : undefined;
+    const pauseTool = req.source === "typed" && deps.remindersFile !== undefined && deps.isHome?.(mountId) ? pauseReminderTool(deps.remindersFile, () => {}) : undefined;
     const { currentThread } = deps;
     const searchTool = req.source === "typed" && !channelSafe && currentThread
       ? searchChatsTool(deps.dbFile, () => currentThread(mountId)) : undefined;
@@ -296,32 +294,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const setTool = req.source === "typed" && deps.remindersFile !== undefined ? setReminderTool(deps.remindersFile, true) : undefined;
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
     const switchTool = sproutIo && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, ...sproutIo }) : undefined;
-    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "snooze_seed", "mute_event", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
-      ...t,
-      run: async (args, ctx) => {
-        const out = await t.run(args, ctx);
-        const { text, at } = (args ?? {}) as { text?: unknown; at?: unknown };
-        if (t.spec.name === "set_reminder" && out.startsWith("reminder saved")) tracked?.push(`[reminder set for ${String(at)}: ${String(text)}]`);
-        const series = /^repeating reminder saved: (.*), next /s.exec(out)?.[1];
-        if (t.spec.name === "set_reminder" && series) tracked?.push(`[repeating reminder set, ${series}: ${String(text)}]`);
-        const seed = /^(?:seed planted|existing seed reworded): (.*)/.exec(out)?.[1];
-        if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
-        const resolved = /^seed (done|dismissed): \[(.*?)\] /.exec(out);
-        if (t.spec.name === "resolve_seed" && resolved) tracked?.push(`[seed ${resolved[1]}: ${resolved[2]}]`);
-        const snoozed = /^seed (?:snoozed until|awake again).*/.exec(out)?.[0];
-        if (t.spec.name === "snooze_seed" && snoozed) tracked?.push(`[${snoozed}]`);
-        const muted = /^heads-up (?:muted|back on): .*/.exec(out)?.[0];
-        if (t.spec.name === "mute_event" && muted) tracked?.push(`[${muted}]`);
-        const cancelled = /^reminder cancelled: (.*)$/s.exec(out)?.[1];
-        if (t.spec.name === "cancel_reminder" && cancelled) tracked?.push(`[reminder cancelled: ${cancelled}]`);
-        const switched = /^(Paused|Resumed|Skipped) "([^"]*)"/.exec(out);
-        if (t.spec.name === "set_sprout_enabled" && switched) tracked?.push(`[sprout ${switched[1]!.toLowerCase()}: ${switched[2]}]`);
-        const extended = /^Extended "([^"]*)"/.exec(out)?.[1];
-        if (t.spec.name === "set_sprout_enabled" && extended) tracked?.push(`[sprout extended: ${extended} → ${(args as { until?: string }).until}]`);
-        return out;
-      },
-    });
-    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [track(switchTool)] : []), ...(searchTool ? [searchTool] : []), ...(notesTool ? [notesTool] : []), ...(memorySearch ? [memorySearch] : [])];
+    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools, ...(cancelTool ? [cancelTool] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(notesTool ? [notesTool] : []), ...(memorySearch ? [memorySearch] : [])];
     const home = deps.mainLog?.(mountId);
     // Home's main log or (#1576) a bound thread's: the same keyed flow under that conversation's id.
     // Home-only behavior (DM mirror, reply reactions) stays keyed on `home`.
@@ -561,32 +534,6 @@ export function buildModelMemoryHandlers(deps: ModelMemoryHandlerDeps) {
   };
 }
 
-/** A chat window's transcript save. `items` are the renderer's normalized ChatItems — opaque here. */
-export interface ChatThreadSaveRequest {
-  id: string; title: string; items: unknown[]; noteSlug?: string;
-  /** Home on the main log (#997): the turns new since the shell's last ack — card outcomes and live
-   * finals flush with the save, not only with the next model turn. */
-  turns?: KeyedTurn[];
-  /** Home on the main log (#1000): the pull cursor of the owner-DM rows this save holds. */
-  mainCursor?: number;
-  /** A bound chat (#1576): the binding generation the shell holds, and the pull cursor of the thread
-   * rows this save holds. Stale or missing = the items save, `turns` and the cursor are dropped (`unbound`). */
-  bindingGeneration?: string;
-  bindingCursor?: number;
-  /** False: nothing conversational changed (an End/Stop row, a card settling) — the thread keeps its
-   * sidebar spot. Absent = true. */
-  touch?: boolean;
-}
-/** `unbound` (#1576): the save held a stale or missing binding generation — the items saved, the turns
- * and the cursor didn't. Never a refusal. */
-export interface ChatThreadAck {
-  id: string; title: string; updatedAt: string; home?: true; unbound?: true;
-  /** The Discord thread this chat is linked to now (#1580), as the listing's `linkedTo`; absent = none. */
-  linkedTo?: string;
-  /** The listing's `work`: it has a work in the Dashboard (#1792). */
-  work?: true;
-}
-
 /** Where a chat's Discord thread delivery stands (#1576): `owner-changed` = the configured owner no
  * longer owns the thread, so every bound op behaves as unbound (read-only). */
 export type BoundDelivery = { state: "ok" | "offline" | "unreachable" | "owner-changed"; waiting?: number };
@@ -604,27 +551,17 @@ export type ChatLog =
   | { kind: "bound"; binding: Binding; ref: BoundRef; title: string; scopeId?: string; ownerChanged?: true }
   | undefined;
 export type BoundLog = Extract<ChatLog, { kind: "bound" }>;
-/** What a chat restores: a saved thread, or `missing` when the picked one is gone (deleted or
- * pruned) — the chat opens empty with a status row. */
+/** A saved thread as a chat works on it, or `missing` when it's gone (deleted or pruned). Its messages come from its room. */
 export type PendingChatThread = {
-  id: string; title: string; items: unknown[]; noteSlug: string | null; sprouts?: SproutOutcome[];
-  /** Home (#960): its pending posts, handed to this chat to append and drain with its next save.
-   * `log` (#997): Home's model history is the main log — the shell sends deltas, not history.
-   * `cursor` (#1000): where its owner-DM pull left off (0 = never pulled). */
-  home?: { posts: HomePost[]; log?: true; cursor?: number };
-  /** A desk chat bound to a Discord thread (#1576). */
-  binding?: BoundView;
-  /** Its binding ended while it was closed (#1580): what the thread left it, read once. */
-  unbound?: BindingEnd;
+  id: string; title: string;
   /** An older plain Continue left it read-only (#1581) and its thread can take it back: Reconnect here. */
   reconnectable?: true;
-  /** Adopted from an owner's Discord live thread just now (#1588): the thread's last session (the desk's
-   * Continue live resumes it); its project rides `binding.project`. */
+  /** Adopted from an owner's Discord live thread just now (#1588): the thread's last session. */
   adopted?: { session?: { agent: LiveCli; sessionId: string } };
 } | { missing: true };
 
 /** An ended binding, materialized for the desk (#1580): `summary` = the thread's latest summary and tail as
- * one summary text ("" = nothing), `reason` = how it ended, `title` = the thread's. Handed out once. */
+ * one summary text ("" = nothing), `reason` = how it ended, `title` = the thread's. */
 export interface BindingEnd { summary: string; reason: "reset" | "unlinked"; title: string }
 /** Unlink's answer (#1580): the materialized context, or why it wasn't unlinked (a stale generation). */
 export type UnbindReply = BindingEnd | { failed: string };
@@ -641,10 +578,11 @@ export interface SproutStarted { mountId: string; jobId: string; name: string }
 export type SproutPush = SproutEvent | SproutStarted;
 
 export interface ChatThreadHandlerDeps {
-  saveDesktopChat: (file: string, chat: DesktopChatInput, now?: Date, touch?: boolean) => { title: string; updatedAt: string };
   getDesktopChat: (file: string, id: string) => DesktopChat | undefined;
   /** `forget` = the chat went off the record: its work goes too (#1792). */
   deleteDesktopChat: (file: string, id: string, forget?: boolean) => void;
+  /** What stops a delete (#1889): `holder` = the open chat (mount) that holds the thread. */
+  blocksDelete: (id: string, force: boolean, holder?: string) => Exclude<ThreadDeleteReply, { deleted: true }> | undefined;
   starDesktopChat: (file: string, id: string, starred: boolean) => string | undefined;
   renameDesktopChat: (file: string, id: string, title: string) => string | undefined;
   groupDesktopChats: (file: string, ids: string[], name: string | null) => string[];
@@ -652,17 +590,8 @@ export interface ChatThreadHandlerDeps {
   listDesktopChats: (file: string) => DesktopChatListing[];
   /** Sidebar message search (#1352); absent = no message hits (title search only). */
   searchDesktopChats?: (file: string, query: string) => DesktopChatHit[];
-  /** Home posts (#960); absent = Home opens with no posts and a save drains nothing. */
-  listPendingHomePosts?: (file: string) => HomePost[];
-  saveDesktopChatDraining?: (file: string, chat: DesktopChatInput, drained: readonly string[], now?: Date, opts?: { mainLog?: boolean }) => { title: string; updatedAt: string };
   /** The main conversation's log once the cutover is done (#997); undefined before it. */
   mainLog?: () => ConversationStore | undefined;
-  /** A save drained Home posts (#961): the host recounts its bubble. */
-  onDrained?: () => void;
-  /** This chat (mount) was saved. */
-  onSaved?: (key: string) => void;
-  /** Whether this thread has a work in the Dashboard (#1792). */
-  hasWork?: (id: string) => boolean;
   /** Mirrors a saved card outcome / live final newly on the main log into the owner DMs (#1187). */
   mirror?: HomeMirror;
   /** The persona's name: the main conversation's title (#1001) and the cutover's status line (#1000). */
@@ -677,28 +606,8 @@ export interface ChatThreadHandlerDeps {
   dbFile: string;
 }
 
-/** Home's owner-DM pull (#1000): the core read, plus — on the first pull with history to mention (core
- * `cutoverAt`) — the cutover's status line; the shell shows it once (by its text). */
-export interface MainPull extends Omit<MainSince, "cutoverAt"> { cutover?: string }
-
-/** A bound chat's thread pull (#1576): `generation` = the one asked about; `unbound` = it's stale, or the
- * chat isn't bound (any more) — no rows. `delivery` (#1581) = where its mirrors stand now; `owner-changed`
- * comes with no rows (the chat is read-only until it unlinks). */
-export type BoundPull = MainPull & { generation: string; hasMore?: boolean; reset?: true; unbound?: true | BindingEnd; delivery?: BoundDelivery };
-
 export const cutoverLine = (name: string): string =>
   `Your Discord and Teams DMs are now part of this conversation — ${name} remembers them.`;
-
-/** A saved `post` item the shell's restore keeps (core chat-transcript.ts normalizeItem — keep in step): only
- * such an item may drain its post, so a drained post always comes back with the transcript. */
-function postShape(it: unknown): { postId: string } | undefined {
-  const p = it as { kind?: unknown; id?: unknown; postId?: unknown; sprout?: unknown; at?: unknown; text?: unknown; postKind?: unknown } | null;
-  // `postKind` (#1157): optional; "pulse" = Bean's own check-in, "reminder" = a fired reminder (#1344). The drain's main-log role comes from
-  // the stored row, never from this item.
-  return typeof p === "object" && p !== null && p.kind === "post" && typeof p.id === "string" && typeof p.postId === "string"
-    && typeof p.sprout === "string" && typeof p.at === "string" && typeof p.text === "string"
-    && (p.postKind === undefined || p.postKind === "sprout" || p.postKind === "pulse" || p.postKind === "reminder") ? { postId: p.postId } : undefined;
-}
 
 /** `chatThreadGet`'s name for today's Home thread (#960) — the shell can't know the core-local date. */
 export const HOME_TARGET = "home";
@@ -740,22 +649,11 @@ export function buildChatMounts() {
   };
 }
 
-/** Where a bot's synced-chat event goes. The main log (#1000) is not a sidebar row: only a text-free
- * `main` ping to the chat holding Home on it. Any other conversation is a sidebar event, and (#1576) a
- * `saved` one for a Discord thread also pings every open chat bound to it, which pulls its rows. */
-export function routeSynced(
-  e: SyncedChatEvent,
-  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "holderOf" | "isMain" | "mountsBoundTo">,
-  out: { sidebar: (e: SyncedChatEvent) => void; ping: (mountKey: string) => void; /** Core-owned rooms pull for themselves (#1887). */ saved?: (conversationId: string) => void },
-): void {
-  if (e.conversationId && (e.conversationId === MAIN_CONVERSATION_ID || (e.saved && e.surface === "discord"))) out.saved?.(e.conversationId);
-  if (e.conversationId !== MAIN_CONVERSATION_ID) {
-    out.sidebar(e);
-    if (e.saved && e.surface === "discord" && e.conversationId) for (const k of threads.mountsBoundTo(e.conversationId)) out.ping(k);
-    return;
-  }
-  const home = threads.holderOf(HOME_THREAD_ID);
-  if (home !== undefined && threads.isMain(home)) out.ping(home);
+/** Where a bot's synced-chat event goes: the sidebar — except the main log's (#1000), which has no row there — and,
+ * when it saved to a Discord conversation, the core-owned rooms that show it (#1887). */
+export function routeSynced(e: SyncedChatEvent, out: { sidebar: (e: SyncedChatEvent) => void; saved: (conversationId: string) => void }): void {
+  if (e.conversationId && (e.conversationId === MAIN_CONVERSATION_ID || (e.saved && e.surface === "discord"))) out.saved(e.conversationId);
+  if (e.conversationId !== MAIN_CONVERSATION_ID) out.sidebar(e);
 }
 
 /** Desktop chat history (see .memory/project-desktop-chat-history.md). Per chat (mount key): the
@@ -767,8 +665,6 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   const unsavable = new Set<string>();
   // As `threads`, kept after the release (one UUID per chat mount per run, as buildChatMounts): what a late click opens (#1887).
   const written = new Map<string, string>();
-  // Per chat: the Home posts handed to it with Home — the only ids its saves may drain.
-  const handed = new Map<string, { thread: string; ids: Set<string> }>();
   const now = (): Date => deps.now?.() ?? new Date();
   const isHome = (id: string): boolean => id === HOME_THREAD_ID;
   // The main conversation is named after the persona (#1001), whatever title it was stored under.
@@ -776,8 +672,6 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     try { return deps.personaName?.() || DEFAULT_PERSONA.name; } catch { return DEFAULT_PERSONA.name; }
   };
   const holder = (id: string): string | undefined => [...threads].find(([, t]) => t === id)?.[0];
-  // Mount key → the conversation its pinned chat is bound to (#1576): where a bot's `saved` ping goes.
-  const boundMounts = new Map<string, string>();
   let store: ConversationStore | undefined;
   const boundStore = (): ConversationStore => (store ??= new ConversationStore(deps.dbFile));
   /** A binding's catalog row and the configured owner; `ok` = both, and the binding, name the same owner. */
@@ -800,13 +694,10 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       ...(ok ? {} : { ownerChanged: true as const }),
     };
   };
-  /** Pins a chat to a thread and indexes its binding. */
+  /** Pins a chat to a thread. */
   const pin = (key: string, id: string): void => {
     threads.set(key, id);
     written.set(key, id);
-    const b = isHome(id) || !deps.discordOwner ? undefined : getBinding(deps.dbFile, id);
-    if (b && !b.ended) boundMounts.set(key, b.conversationId);
-    else boundMounts.delete(key);
   };
   /** This chat's ended binding (a tombstone, of `generation` when given), materialized. Only under the owner it was bound
    * for, as every bound read: after an owner change nothing is read and the tombstone stays (the desk goes on
@@ -848,9 +739,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       cursor: b.binding.cursor, delivery: delivery(b), ...(project ? { project } : {}),
     };
   };
+  const itemsOf = (row: DesktopChat | undefined): unknown[] => {
+    try {
+      const items: unknown = row ? JSON.parse(row.itemsJson) : [];
+      return Array.isArray(items) ? items : [];
+    } catch { return []; }
+  };
   /** The conversation an older plain Continue pointed this saved chat at (#1581): its stored `continued` item. */
-  const continuedIn = (items: unknown): string | undefined => {
-    const it = (Array.isArray(items) ? items : []).find((x) => (x as { kind?: unknown } | null)?.kind === "continued") as
+  const continuedIn = (items: unknown[]): string | undefined => {
+    const it = items.find((x) => (x as { kind?: unknown } | null)?.kind === "continued") as
       { surface?: unknown; conversationId?: unknown } | undefined;
     return it?.surface === "discord" && typeof it.conversationId === "string" ? it.conversationId : undefined;
   };
@@ -863,10 +760,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     const row = new ConversationCatalog(deps.dbFile, "discord").get(conversationId);
     return owner !== undefined && row?.kind === "thread" && row.ownerId === owner.ownerId && !row.archivedFrom;
   };
-  const mountsBoundTo = (conversationId: string): string[] => [...boundMounts].flatMap(([k, c]) => (c === conversationId ? [k] : []));
-  /** A saved thread for this chat to restore (pinned to it), or `missing` when it's gone. Home
-   * (`HOME_TARGET` or its id) is never missing: an empty thread until its first save, with the
-   * pending posts. */
+  /** Pins this chat to a saved thread, or `missing` when it's gone. Home (`HOME_TARGET` or its id) is never missing. */
   const get = (key: string, target: unknown): PendingChatThread => {
     const id = target === HOME_TARGET ? HOME_THREAD_ID : target;
     if (typeof id !== "string" || !THREAD_ID.test(id)) throw new Error("chat thread id must be a UUID");
@@ -874,43 +768,41 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     if (pinned !== undefined && pinned !== id) throw new Error("this chat saves a different chat thread");
     const other = holder(id);
     if (other !== undefined && other !== key) throw new Error("that chat is already open");
-    const home = isHome(id);
     const row = deps.getDesktopChat(deps.dbFile, id);
-    if (!row && !home) return { missing: true };
-    let items: unknown = [];
-    if (row) try { items = JSON.parse(row.itemsJson); } catch { items = []; }
+    if (!row && !isHome(id)) return { missing: true };
     if (!unsavable.has(key)) pin(key, id);
-    const thread = { id, title: home ? mainTitle() : row!.title, items: Array.isArray(items) ? items : [], noteSlug: row?.noteSlug ?? null };
-    if (!home) {
-      const b = boundOf(id);
-      if (b) return { ...thread, binding: boundView(b) };
-      const ended = unsavable.has(key) ? undefined : claimEnded(id);
-      if (ended) return { ...thread, unbound: ended };
-      const to = continuedIn(thread.items);
-      return to !== undefined && !unsavable.has(key) && reconnectable(to) ? { ...thread, reconnectable: true } : thread;
-    }
-    if (unsavable.has(key)) return thread;
-    const posts = deps.listPendingHomePosts?.(deps.dbFile) ?? [];
-    handed.set(key, { thread: id, ids: new Set([...(handed.get(key)?.thread === id ? handed.get(key)!.ids : []), ...posts.map((p) => p.id)]) });
-    return { ...thread, home: { posts, ...(deps.mainLog?.() ? { log: true as const, cursor: homeMainCursor(deps.dbFile) } : {}) } };
+    const thread = { id, title: isHome(id) ? mainTitle() : row!.title };
+    const to = isHome(id) || unsavable.has(key) || boundOf(id) ? undefined : continuedIn(itemsOf(row));
+    return to !== undefined && reconnectable(to) ? { ...thread, reconnectable: true } : thread;
   };
   /** Home is pinned in the sidebar: never deleted, starred, renamed or grouped. */
   const notHome = (id: string, what: string): void => {
     if (isHome(id)) throw new Error(`Home can't be ${what}`);
   };
+  /** 🕶 on: the chat is never saved again. False = it's Home, which can't go off the record. */
+  const latch = (key: string): boolean => {
+    const pinned = threads.get(key);
+    if (pinned !== undefined && isHome(pinned)) return false;
+    unsavable.add(key);
+    written.delete(key);
+    return true;
+  };
   return {
+    latch,
     list: (): DesktopChatListing[] => deps.listDesktopChats(deps.dbFile).map((t) => (isHome(t.id) ? { ...t, title: mainTitle(), home: true } : t)),
     /** Sidebar message search (#1352): threads whose shown text contains the query, Home included. */
     search: (query: unknown): DesktopChatHit[] => {
       if (typeof query !== "string") throw new Error("search query must be a string");
       return deps.searchDesktopChats?.(deps.dbFile, query) ?? [];
     },
-    /** Sidebar delete: never a thread an open chat holds. */
-    delete: (id: unknown): void => {
+    /** Sidebar delete. A chat with work running stays; one open somewhere goes only with `force`. */
+    delete: (id: unknown, opts?: { force?: boolean }): ThreadDeleteReply => {
       if (typeof id !== "string" || !THREAD_ID.test(id)) throw new Error("chat thread id must be a UUID");
       notHome(id, "deleted");
-      if (holder(id) !== undefined) throw new Error("an open chat can't be deleted");
+      const blocked = deps.blocksDelete(id, opts?.force === true, holder(id));
+      if (blocked) return blocked;
       deps.deleteDesktopChat(deps.dbFile, id);
+      return { deleted: true };
     },
     /** Sidebar star: any thread, open or not. The thread's `updatedAt`, or undefined when it's gone. */
     star: (id: unknown, starred: unknown): string | undefined => {
@@ -952,67 +844,21 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     },
     /** Went off the record once: never saved again, even with that off. */
     offRecord: (key: string): boolean => unsavable.has(key),
-    /** Undefined = refused by the latch (quietly: the renderer already stopped saving). */
-    /** `keepNote`: the saved note link stays whatever the request says — a remote shell can't look
-     * notes up (no `listNotes` over SSH), so its save would otherwise unlink the chat (#997). */
-    save: (key: string, req: unknown, opts: { keepNote?: boolean } = {}): ChatThreadAck | undefined => {
-      if (unsavable.has(key)) return undefined;
-      const o = req as Partial<ChatThreadSaveRequest> | null;
-      if (!o || typeof o.id !== "string" || !THREAD_ID.test(o.id)) throw new Error("chat thread id must be a UUID");
-      if (typeof o.title !== "string" || !Array.isArray(o.items)) throw new Error("malformed chat thread");
-      if (o.noteSlug !== undefined && o.noteSlug !== null && typeof o.noteSlug !== "string") throw new Error("malformed chat thread");
-      const pinned = threads.get(key);
-      if (pinned !== undefined && pinned !== o.id) throw new Error("this chat saves a different chat thread");
-      const other = holder(o.id);
-      if (other !== undefined && other !== key) throw new Error("another open chat saves this thread");
-      const itemsJson = JSON.stringify(o.items);
-      if (Buffer.byteLength(itemsJson, "utf8") > DESKTOP_CHAT_MAX_BYTES) throw new Error("desktop chat is too large to save");
-      const log = isHome(o.id) ? deps.mainLog?.() : undefined;
-      // A bound chat (#1576) flushes to its thread's log only under the current generation and owner;
-      // otherwise the items still save (never a refusal), the turns and the cursor are dropped.
-      const bound = isHome(o.id) ? undefined : boundOf(o.id);
-      const boundOk = bound !== undefined && !bound.ownerChanged && o.bindingGeneration === bound.binding.generation;
-      const unbound = (bound !== undefined || o.bindingGeneration !== undefined) && !boundOk;
-      // Checked before anything is written; appended before the save, so a failed save re-sends them.
-      const turns = log || boundOk ? checkKeyedTurns(o.turns) : [];
-      const at = now();
-      const noteSlug = opts.keepNote ? deps.getDesktopChat(deps.dbFile, o.id)?.noteSlug ?? null : o.noteSlug ?? null;
-      const chat = { id: o.id, title: o.title, itemsJson, noteSlug };
-      // The save stays synchronous; mirrorToDms logs its own failures, never throws.
-      if (log) void mirrorAll(deps.mirror, appendDelta(log, turns).map((s) => s.display));
-      if (boundOk) void mirrorToThread(deps.mirror, bound.binding, appendDelta(boundStore(), turns, bound.binding.conversationId).map((s) => s.display));
-      // Home posts (#960) drain with the save that holds them: the `post` items in this transcript
-      // whose ids were handed to this chat with this thread — never another chat's, never a guess.
-      const mine = handed.get(key);
-      const drained = mine?.thread !== o.id ? [] : [...new Set(o.items.flatMap((it) => {
-        const p = postShape(it);
-        return p && mine.ids.has(p.postId) ? [p.postId] : [];
-      }))];
-      // The stored title, not the renderer's: a rename since the first save wins over the open chat's copy.
-      const { title, updatedAt } = drained.length > 0 && deps.saveDesktopChatDraining
-        ? deps.saveDesktopChatDraining(deps.dbFile, chat, drained, at, { mainLog: log !== undefined })
-        : deps.saveDesktopChat(deps.dbFile, chat, at, o.touch !== false);
-      for (const x of drained) mine?.ids.delete(x);
-      // After the save that holds the pulled rows: a cursor lost here only re-pulls (deduped by seq).
-      if (log && typeof o.mainCursor === "number") setHomeMainCursor(deps.dbFile, o.mainCursor);
-      // Forward only (core setCursor), and only for this generation.
-      if (boundOk && typeof o.bindingCursor === "number") setCursor(deps.dbFile, o.id, bound.binding.generation, o.bindingCursor);
-      pin(key, o.id);
-      if (drained.length > 0) deps.onDrained?.();
-      deps.onSaved?.(key);
-      return { id: o.id, title, updatedAt, ...(isHome(o.id) ? { home: true as const } : {}), ...(unbound ? { unbound: true as const } : {}),
-        ...(bound ? { linkedTo: bound.title } : {}), ...(deps.hasWork?.(o.id) ? { work: true as const } : {}) };
+    /** Puts what a saved chat gained outside a Bean turn (a card's outcome, an agent's final) on its log: Home's or its thread's
+     * (#997, #1576). What is new there goes to the owner's DMs (#1187) or the thread (#1578). The keys make it once-only. */
+    log: (id: string, turns: readonly KeyedTurn[]): void => {
+      const main = isHome(id) ? deps.mainLog?.() : undefined;
+      const bound = isHome(id) ? undefined : boundOf(id);
+      // Neither logs its own failures by throwing: mirroring runs on its own.
+      if (main) void mirrorAll(deps.mirror, appendDelta(main, turns).map((s) => s.display));
+      else if (bound && !bound.ownerChanged) {
+        void mirrorToThread(deps.mirror, bound.binding, appendDelta(boundStore(), turns, bound.binding.conversationId).map((s) => s.display));
+      }
     },
-    /** 🕶 on: latch first, then delete the chat's saved row. Off: nothing — the latch is sticky. */
-    setIncognito: (key: string, on: boolean): void => {
-      if (!on) return;
-      // Home can't go off the record (the shell opens a separate chat instead); never deleted here.
-      const pinned = threads.get(key);
-      if (pinned !== undefined && isHome(pinned)) return;
-      unsavable.add(key);
-      written.delete(key);
-      const id = threads.get(key);
-      if (id !== undefined) deps.deleteDesktopChat(deps.dbFile, id, true);
+    /** Counts `turns` as on the chat's log already: what it held before it got that log. */
+    logged: (id: string, turns: readonly KeyedTurn[]): void => {
+      const conversationId = isHome(id) ? (deps.mainLog?.() ? MAIN_CONVERSATION_ID : undefined) : boundOf(id)?.binding.conversationId;
+      if (conversationId !== undefined) markTurnsLogged(deps.dbFile, conversationId, turns.map((t) => desktopTurnKey(t.key)));
     },
     /** The open chat (mount key) that holds this thread, if any. */
     holderOf: holder,
@@ -1024,8 +870,6 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     isMain: (key: string): boolean => threads.get(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
     /** Which log this chat (mount key) runs on (#1576). */
     logOf,
-    /** This chat's binding as `chatThreadGet` shows it, re-read now (#1579) — and indexed, so a bot's
-     * `saved` ping for the thread reaches this chat. Undefined = not pinned, Home, or not bound. */
     /** Unlink (#1580): ends this chat's binding under `generation` and hands back what the thread leaves it.
      * A stale generation (the chat moved on, or a `/new` ended it first) is refused. */
     unbind: (key: string, generation: unknown): UnbindReply => {
@@ -1050,12 +894,10 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (typeof conversationId !== "string") throw new Error("conversation id must be a string");
       const id = threads.get(key);
       const row = id === undefined || isHome(id) ? undefined : deps.getDesktopChat(deps.dbFile, id);
-      let items: unknown = [];
-      if (row) try { items = JSON.parse(row.itemsJson); } catch { items = []; }
       let owner: { ownerId: string } | undefined;
       try { owner = deps.discordOwner?.(); } catch { owner = undefined; }
       const refused = { failed: "This chat can't reconnect to that thread." };
-      if (!row || !owner || unsavable.has(key) || continuedIn(items) !== conversationId) return refused;
+      if (!row || !owner || unsavable.has(key) || continuedIn(itemsOf(row)) !== conversationId) return refused;
       let b: Binding | undefined;
       try {
         b = reconnectBinding(deps.dbFile, "discord", conversationId, owner.ownerId, row.id, now());
@@ -1094,53 +936,22 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     },
     /** A saved chat's link by its id, whoever has it open (#1887, room-ingest.ts). */
     boundOf, boundView, endedOf,
-    /** Every open bound chat (#1581): a Discord bot start/stop changes their delivery. */
-    boundMounts: (): string[] => [...boundMounts.keys()],
+    /** This chat's binding, re-read now (#1579). Undefined = not pinned, Home, or not bound. */
     bindingOf: (key: string): BoundView | undefined => {
       const id = threads.get(key);
       if (id === undefined || isHome(id)) return undefined;
-      pin(key, id);
       const b = boundOf(id);
       return b && boundView(b);
     },
-    /** The open chats (mount keys) bound to a conversation (#1576): a bot's `saved` ping for it goes there. */
-    mountsBoundTo,
     /** A bot's report on a bound thread mirror (#1578): `mirror-failed` marks that generation's delivery
-     * `unreachable`, a later `mirror-ok` clears it; a stale generation is ignored. Returns the open chats
-     * bound to it when the state changed (they get a `main` push), else none. */
-    mirrorStatus: (s: MirrorStatus): string[] => {
-      if (bindingFor(deps.dbFile, "discord", s.conversationId)?.generation !== s.generation) return [];
+     * `unreachable`, a later `mirror-ok` clears it; a stale generation is ignored. Returns whether
+     * the state changed. */
+    mirrorStatus: (s: MirrorStatus): boolean => {
+      if (bindingFor(deps.dbFile, "discord", s.conversationId)?.generation !== s.generation) return false;
       const was = unreachable.get(s.conversationId) === s.generation;
       if (s.type === "mirror-failed") unreachable.set(s.conversationId, s.generation);
       else unreachable.delete(s.conversationId);
-      return was === (s.type === "mirror-failed") ? [] : mountsBoundTo(s.conversationId);
-    },
-    /** A bound chat's thread rows past `cursor` (#1576), for `generation` only: a stale one, an unbound
-     * chat or a changed owner answers `unbound` with no rows. */
-    boundSince: (key: string, cursor: unknown, generation: unknown): BoundPull => {
-      if (typeof generation !== "string") throw new Error("binding generation must be a string");
-      const from = typeof cursor === "number" && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
-      const b = logOf(key);
-      // Another owner's thread now (#1581): no rows, the chat goes read-only until it unlinks.
-      if (b?.kind === "bound" && b.ownerChanged && b.binding.generation === generation) {
-        return { rows: [], cursor: from, trimmed: false, generation, delivery: { state: "owner-changed" } };
-      }
-      if (b?.kind !== "bound" || b.ownerChanged || b.binding.generation !== generation) {
-        // This generation's tombstone (#1580, a `/new` or an unlink): its context goes with the answer.
-        const id = threads.get(key);
-        const ended = id === undefined || isHome(id) ? undefined : claimEnded(id, generation);
-        if (ended) pin(key, id!);
-        return { rows: [], cursor: from, trimmed: false, generation, unbound: ended ?? true };
-      }
-      return { ...mainSince(deps.dbFile, from, b.ref), generation, delivery: delivery(b) }; // a bound pull never has a cutover line
-    },
-    /** The owner's DM exchanges past `cursor` (#1000) — only for the chat holding Home on the log. */
-    mainSince: async (key: string, cursor: unknown): Promise<MainPull> => {
-      if (threads.get(key) !== HOME_THREAD_ID || !deps.mainLog?.()) throw new Error("not the main conversation");
-      const from = typeof cursor === "number" && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
-      const { cutoverAt, ...pull } = mainSince(deps.dbFile, from);
-      if (cutoverAt === undefined) return pull;
-      return { ...pull, cutover: cutoverLine(mainTitle()) };
+      return was !== (s.type === "mirror-failed");
     },
     /** Home's recent turns, bounded (#1328) — read synchronously, for the chat holding Home only: the
      * main log once the cutover holds, else the saved Home thread's user/Bean bubbles. */
@@ -1148,10 +959,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (threads.get(key) !== HOME_THREAD_ID) throw new Error("Only Home can start a task from its context.");
       const log = deps.mainLog?.();
       if (log) return taskContextTail(log.history(MAIN_CONVERSATION_ID));
-      const row = deps.getDesktopChat(deps.dbFile, HOME_THREAD_ID);
-      let items: unknown = [];
-      if (row) try { items = JSON.parse(row.itemsJson); } catch { items = []; }
-      return taskContextTail((Array.isArray(items) ? items : []).flatMap((it): ChatTurn[] => {
+      return taskContextTail(itemsOf(deps.getDesktopChat(deps.dbFile, HOME_THREAD_ID)).flatMap((it): ChatTurn[] => {
         const o = it as { kind?: unknown; text?: unknown; agentImages?: unknown } | null;
         if (!o || typeof o.text !== "string") return [];
         return o.kind === "user" ? [{ role: "user", content: o.text }] : o.kind === "reply" ? [{ role: "assistant", content: savedReplyText(o.text, o.agentImages) }] : [];
@@ -1161,9 +969,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     /** The chat mount is gone: its thread is free to delete or reopen. */
     release: (key: string): void => {
       threads.delete(key);
-      boundMounts.delete(key);
       unsavable.delete(key);
-      handed.delete(key);
     },
   };
 }

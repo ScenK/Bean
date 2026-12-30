@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  OWNER_SUBJECT, type ChatRequest, type ChatTurn, type ConverseDeps, type ConverseResult, type DreamDigest, type ExtractResult,
+  OWNER_SUBJECT, type ChatTurn, type ConverseDeps, type DreamDigest, type ExtractResult,
   type Memory, type Project, type RecallScope,
 } from "@bean/core";
 
@@ -25,13 +25,13 @@ export interface MemoryHandlerDeps {
   loadProjects: (file: string) => Promise<Project[]>;
   converse: ConverseDeps["chat"];
   getModel: () => string;
-  /** Config `autoMemory`, read per close so a Settings toggle applies without restart. */
+  /** Config `autoMemory`, read per episode so a Settings toggle applies without restart. */
   autoMemory: () => boolean;
-  /** A non-empty automatic batch landed (idle or close) — the host checks dream. Silent (#1214):
+  /** A non-empty automatic batch landed — the host checks dream. Silent (#1214):
    * no bubble, no chat row; Persona's "Just remembered · Undo" is the receipt. `pendingIds` reads
    * the ids whose Undo is live *now* (a later batch may have replaced it). */
   onMemoryBatch?: (pendingIds: () => string[]) => void;
-  /** A close-time save broke (model call or store) — main shows a sticky failure bubble, so
+  /** An episode broke (model call or store) — main shows a sticky failure bubble, so
    * "broken" no longer looks like "nothing worth saving". */
   onMemoryFailure?: () => void;
   getLastDream: (file: string) => Promise<DreamDigest | undefined>;
@@ -45,51 +45,18 @@ export interface MemoryHandlerDeps {
  * only: the Undo window lasts until the next batch (or an app restart). */
 export interface MemoryBatch { ids: string[]; at: string }
 
-/** A chat goes quiet for this long → its episode is written to memory (a close does it sooner). */
+/** A chat goes quiet for this long → its episode is written to memory. */
 export const EPISODE_IDLE_MS = 10 * 60_000;
-
-/** A transcript turn; `id` = the renderer's turn id (typed turns), matched against the turns an
- * earlier episode of the same chat already covered. */
-export type CloseTurn = ChatTurn & { id?: string };
+// ponytail: an env override rather than a Settings knob — the e2e suite shortens the wait, and
+// it is the one dial to turn if 10 minutes proves wrong in use.
+export const episodeIdleMs = (): number => (Number(process.env.BEAN_EPISODE_IDLE_MS) > 0 ? Number(process.env.BEAN_EPISODE_IDLE_MS) : EPISODE_IDLE_MS);
 
 export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
   let lastBatch: MemoryBatch | undefined;
-  // Per chat (mount id — see buildChatMounts), dropped at its close or release: typed turns an
-  // earlier episode already covered (a later one sees them as context only), and the ids those
-  // episodes saved — pending while the chat is open, so dream leaves them alone.
-  // `incognito` = the chat's live 🕶 chip (a request's flag is a send-time snapshot); `queue`
-  // runs episodes one at a time so the close catch-up sees what the last idle one covered.
-  // `forgotten` = texts this chat's forget tool removed: every episode sees them as already
-  // remembered, so a turn that stated the fact earlier can't re-save it.
-  type ChatWindowState = { turns: Set<string>; ids: string[]; forgotten: string[]; incognito: boolean; queue: Promise<unknown> };
-  const windows = new Map<string, ChatWindowState>();
-  // Chats already closed/released: a reply that settles after close must not recreate their state
-  // (and lose the chip) — close catch-up already covered that turn under the close-time flag.
-  // ponytail: one UUID per chat mount per app run; mount ids are never re-attached.
-  const closed = new Set<string>();
-  const windowState = (key: string): ChatWindowState => {
-    let w = windows.get(key);
-    if (!w) windows.set(key, w = { turns: new Set(), ids: [], forgotten: [], incognito: false, queue: Promise.resolve() });
-    return w;
-  };
-  const close = (key: string): void => {
-    windows.delete(key);
-    closed.add(key);
-  };
-  // Captures and close catch-ups still running: a quit waits for them (`settled`), or the facts die
-  // with the process (#862).
-  const inFlight = new Set<Promise<unknown>>();
-  const track = <T>(p: Promise<T>): Promise<T> => {
-    inFlight.add(p);
-    const done = (): void => { inFlight.delete(p); };
-    p.then(done, done);
-    return p;
-  };
+  // The open chats (mount ids) and each one's own 🕶, gone at its release: a late reply finds none and reads as off the record.
+  const chats = new Map<string, boolean>();
   const asKnown = (texts: string[]): Memory[] => [...new Set(texts)].map((text): Memory => ({ id: "", text, createdAt: "" }));
-  const pendingIds = (): string[] => [...new Set([...(lastBatch?.ids ?? []), ...[...windows.values()].flatMap((w) => w.ids)])];
-  // Turns an earlier episode covered ride as context: not new, so never what a memory is about.
-  const uncovered = (transcript: CloseTurn[], w: ChatWindowState | undefined): ChatTurn[] =>
-    transcript.map(({ id, ...t }): ChatTurn => (id && w?.turns.has(id) ? { ...t, source: undefined } : t));
+  const pendingIds = (): string[] => lastBatch?.ids ?? [];
   const extract = async (transcript: ChatTurn[], extra: Memory[]): Promise<Memory[]> => {
     const [existing, projects] = await Promise.all([
       // Shared + the owner's subjects only (#1215): a member's private DM rows never reach the prompt.
@@ -109,24 +76,39 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
       ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
     }));
   };
-  const remember = async (transcript: ChatTurn[], extra: Memory[]): Promise<Memory[]> => {
-    const batch = await extract(transcript, extra);
-    if (batch.length === 0) return [];
-    const at = batch[0]!.createdAt;
+  /** Writes a batch as the live "Just remembered · Undo" one. False = `write` turned it down. */
+  const land = (batch: Memory[], write: () => boolean): boolean => {
+    if (batch.length === 0) return write();
     // Pending before the insert lands, so a dream snapshot can never see these rows without
     // also seeing them as the live Undo batch it must leave alone.
     const prevBatch = lastBatch;
-    lastBatch = { ids: batch.map((m) => m.id), at };
+    lastBatch = { ids: batch.map((m) => m.id), at: batch[0]!.createdAt };
+    let landed = false;
     try {
-      await deps.appendMemories(deps.dbFile, batch);
-    } catch (err) {
-      lastBatch = prevBatch;
-      throw err;
+      landed = write();
+    } finally {
+      if (!landed) lastBatch = prevBatch;
     }
-    deps.onMemoryBatch?.(pendingIds);
-    return batch;
+    if (landed) deps.onMemoryBatch?.(pendingIds);
+    return landed;
   };
   return {
+    /** A chat (mount) opened. */
+    open: (key: string): void => {
+      if (!chats.has(key)) chats.set(key, false);
+    },
+    /** A core-owned room's episode (#1888). `commit` saves what it left (nothing, with autoMemory off: that episode is
+     * over, not kept for later) with the chat's cursor in one transaction; false = it wrote nothing. */
+    rememberEpisode: async (turns: ChatTurn[], known: string[], commit: (batch: Memory[]) => boolean): Promise<Memory[]> => {
+      try {
+        const found = deps.autoMemory() ? await extract(turns, asKnown(known)) : [];
+        const batch = deps.autoMemory() ? found : []; // switched off meanwhile
+        return land(batch, () => commit(batch)) ? batch : [];
+      } catch (err) {
+        deps.onMemoryFailure?.();
+        throw err;
+      }
+    },
     list: async (): Promise<Memory[]> => {
       const labels = deps.sourceLabels?.();
       return (await deps.loadMemories(deps.dbFile)).map((m) => {
@@ -140,85 +122,12 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
     renameCategory: (from: string, to: string): Promise<number> => deps.renameMemoryCategory(deps.dbFile, from, to),
     ownerIds: (): Promise<string[]> => deps.ownerSubjectIds?.() ?? Promise.resolve([]),
     delete: async (ids: string[]): Promise<number> => (await deps.deleteMemories(deps.dbFile, ids)).length,
-    /** After a chat reply. A turn that used the explicit remember/forget tools is marked covered
-     * (an episode must not re-save a fact from the words that just forgot it). Returns whether
-     * the chat should be watched for going quiet. */
-    noteTurn: (key: string, req: ChatRequest, result: ConverseResult): boolean => {
-      if (req.source !== "typed" || req.incognito || !deps.autoMemory() || result.error || closed.has(key)) return false;
-      const w = windowState(key);
-      if (w.incognito) return false;
-      if (req.turnId && (result.remembered?.length || result.forgotten?.length)) w.turns.add(req.turnId);
-      if (result.forgotten?.length) w.forgotten.push(...result.forgotten.map((m) => m.text));
-      return true;
-    },
-    /** The chat went quiet: write its episode — every turn since the last one — and keep the chat
-     * open. The covered turns become context for the next episode and for the close catch-up. */
-    rememberIdle: async (key: string, transcript: CloseTurn[]): Promise<Memory[]> => {
-      const w = windows.get(key);
-      if (!w || closed.has(key)) return [];
-      // Re-checked before the model call and again before the insert: the chip can be switched
-      // on while this episode waits or extracts.
-      const offRecord = (): boolean => w.incognito || !deps.autoMemory();
-      const ids = transcript.flatMap((t) => t.id ?? []); // this snapshot's turns, not later ones
-      const run = w.queue.then(async (): Promise<Memory[]> => {
-        if (offRecord()) return [];
-        const batch = await extract(uncovered(transcript, w), asKnown(w.forgotten));
-        // Closed or released meanwhile: nothing is written here and nothing is marked covered — a close catch-up reviews these turns itself.
-        if (offRecord() || windows.get(key) !== w) return [];
-        if (batch.length > 0) {
-          // Persona's "Just remembered · Undo" batch (#1214: no chat row any more), pending before
-          // the insert like the close batch; a failed insert restores the previous Undo.
-          const prevBatch = lastBatch;
-          lastBatch = { ids: batch.map((m) => m.id), at: batch[0]!.createdAt };
-          w.ids.push(...lastBatch.ids);
-          try {
-            await deps.appendMemories(deps.dbFile, batch);
-          } catch (err) {
-            lastBatch = prevBatch;
-            throw err;
-          }
-          deps.onMemoryBatch?.(pendingIds);
-        }
-        for (const id of ids) w.turns.add(id);
-        return batch;
-      });
-      // A failure covers nothing: the next quiet spell or the close retries these turns.
-      w.queue = run.catch(() => {});
-      return track(run);
-    },
-    /** A chat's 🕶 chip changed — gates its episodes from now on. */
-    setIncognito: (key: string, on: boolean): void => {
-      if (!closed.has(key)) windowState(key).incognito = on;
-    },
-    /** A chat's live 🕶 chip — also keeps its delegate instructions out of `delegate_runs`. A closed or
-     * released chat reads on (its chip is gone with its state). */
-    isIncognito: (key: string): boolean => closed.has(key) || (windows.get(key)?.incognito ?? false),
-    /** The chat mount is gone without a close catch-up: drop its state; nothing more is written. */
-    release: close,
-    /** Chat close: the last episode — synthesize → append in the background, no review card.
-     * Turns an idle episode covered stay as context only; `rejected` = facts the user undid in
-     * this chat, shown to extraction as already remembered so they aren't re-saved. */
-    rememberOnClose: async (
-      transcript: CloseTurn[], opts: { incognito?: boolean; rejected?: string[]; key?: string },
-    ): Promise<Memory[]> => {
-      const w = opts.key === undefined ? undefined : windows.get(opts.key);
-      // An in-flight capture keeps its own reference to `w` — the close-time chip must reach it.
-      if (w && opts.incognito) w.incognito = true;
-      if (opts.key !== undefined) close(opts.key);
-      if (opts.incognito || !deps.autoMemory()) return [];
-      // The renderer's undone texts plus this chat's forgets (the quit path sends `rejected: []`).
-      const rejected = asKnown([...(opts.rejected ?? []), ...(w?.forgotten ?? [])]);
-      // After an idle episode still in flight, so the turns it covers aren't written twice.
-      return track((w?.queue ?? Promise.resolve()).then(async () => {
-        if (!deps.autoMemory()) return []; // switched off while the idle episode ran
-        return remember(uncovered(transcript, w), rejected);
-      }).catch((err: unknown) => {
-        deps.onMemoryFailure?.();
-        throw err;
-      }));
-    },
-    /** Resolves once every episode and close catch-up started so far has finished (either way). */
-    settled: async (): Promise<void> => { await Promise.allSettled([...inFlight]); },
+    /** A chat's 🕶 chip changed. */
+    setIncognito: (key: string, on: boolean): void => { if (chats.has(key)) chats.set(key, on); },
+    /** A chat's live 🕶 chip — also keeps its delegate instructions out of `delegate_runs`. A released chat reads on. */
+    isIncognito: (key: string): boolean => chats.get(key) ?? true,
+    /** The chat mount is gone. */
+    release: (key: string): void => { chats.delete(key); },
     batch: (): MemoryBatch | undefined => lastBatch,
     /** Ids whose Undo is live now — a scheduled dream leaves them alone too. */
     pendingIds,
@@ -240,17 +149,4 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
       return n;
     },
   };
-}
-
-// Renderer payloads are erased types by the time they cross IPC — keep only well-formed turns.
-export function toTranscript(v: unknown): CloseTurn[] {
-  if (!Array.isArray(v)) return [];
-  const sources = new Set(["typed", "loopback", "ambient", "skill", "summary"]);
-  return v.flatMap((t): CloseTurn[] => {
-    const o = t as Partial<CloseTurn> | null;
-    if (!o || (o.role !== "user" && o.role !== "assistant") || typeof o.content !== "string") return [];
-    const turn: CloseTurn = { role: o.role, content: o.content, source: sources.has(o.source as string) ? o.source : undefined };
-    if (typeof o.id === "string") turn.id = o.id;
-    return [turn];
-  });
 }

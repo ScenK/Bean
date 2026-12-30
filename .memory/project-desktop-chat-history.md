@@ -4,10 +4,13 @@ Every non-incognito desktop chat is written through to `bean.db`'s `desktop_chat
 `desktop-chats.ts`, 90-day prune inside `listDesktopChats`). Epic #501; this entry covers the save/restore
 slice.
 
+> **Since #1891 the core saves** (`ChatRoomStore`, [project-chat-rooms](project-chat-rooms.md)): no `chatThreadSave`, save ack, restore or
+> close-time memory in the renderer. The window reads a room and asks for changes.
+
 **Starred threads (#752).** `desktop_chats.starred` exempts a thread from the prune (so does being Home, #976). `starDesktopChat` never
 inserts and leaves `updated_at` alone — except unstarring a *starred* thread already past the cutoff resets
 `updated_at` to `now` (same `<` and `now` as the prune), else the next listing would delete it on the spot.
-The save upsert never lists `starred`, so saves keep it; `withSaveAck` carries it over from the old row.
+A save never lists `starred`, so it keeps it.
 **Sidebar (#753):** starred desktop rows are pulled out before `groupThreads` into a never-folded
 "Starred" group on top (`sidebarGroups`; synced rows never), so they don't use date-group day slots. A
 starred row has no ✕ (renderer only — no main-side delete guard). ★ is `chatThreadStar` (chat window
@@ -16,14 +19,12 @@ patches only the existing entry with the returned `updatedAt` (undefined = gone 
 fragments are keyed, but a row changing group still remounts, so the sidebar refocuses the row's ★
 (or the Earlier fold) after each toggle.
 
-**Titles are insert-only (#761).** The save upsert never updates `title` (the open chat re-sends its
-in-memory title on every save) and returns the stored one, which the save ack carries — so `withSaveAck`
-shows a rename, not the renderer's stale copy. `renameDesktopChat` (`chatThreadRename`, chat window only,
+**Titles are insert-only (#761).** A room's later saves never update `title`. `renameDesktopChat` (`chatThreadRename`, chat window only,
 UUID id, no holder check — like ★) is the only later writer: one line, trimmed, capped, never empty,
 never inserts, leaves `updated_at`/`starred` alone. If an auto-titler is ever added it needs a real lock
 flag, not this convention.
 **Sidebar rename (#762):** ✎ / F2 on a desktop row (never synced) swaps the open button for an input;
-drafts live in sidebar state keyed by thread id (a save ack mid-edit keeps them). Enter/blur save
+drafts live in sidebar state keyed by thread id (a `chatListChanged` patch mid-edit keeps them). Enter/blur save
 (empty or unchanged = cancel; a ref stops Enter's later blur saving twice; a detached input's blur is
 ignored), Escape cancels **and `preventDefault()`s** so the overlay sidebar stays open. `renameThread`
 (ChatWindow) patches the row like ★ and calls the holding mount's `renamed()` — `threadRef.title` is
@@ -36,8 +37,8 @@ unstarred row stars it), `null` ungroups and keeps the star; missing ids are ski
 `renameDesktopChatGroup(from, to)` moves every member; onto an existing name they merge (no separate
 merge op). Group and title names share `desktopChatName` (one line, trimmed, capped at
 `DESKTOP_CHAT_TITLE_MAX`, never empty); identity is the exact, case-sensitive cleaned string — there's
-no groups table, a group exists while a row names it. The save upsert never lists `group_name`, and
-`withSaveAck` spreads the old row under the ack so any listing field survives a save. IPC:
+no groups table, a group exists while a row names it. A save never lists `group_name`, and
+a list push patches only the fields it carries. IPC:
 `chatThreadGroup` (1–100 unique UUIDs, name or `null`) / `chatThreadGroupRename`, chat window only,
 no holder check (like ★/rename).
 **Sidebar groups (#764).** `sidebarGroups` returns typed sections (`kind` starred/group/date/earlier,
@@ -64,7 +65,7 @@ when it equals the group above — nothing stored, so a rename can change a colo
 `application/x-bean-chat` set — no `text/plain`, so the composer's default drop pastes nothing. The
 Starred header (ungroup), group headers (move) and starred rows (that place in the row's section) accept
 it, via the existing `chatThreadGroup`. The highlight (header outline or insertion line) is the only drag state and never commits anything; it clears on drop, dragleave, the
-row's dragend, document-level capture `dragend`/`drop` (a save ack can remount the source row and lose
+row's dragend, document-level capture `dragend`/`drop` (a list push can remount the source row and lose
 its dragend), and an 800ms no-dragover watchdog ([[safety-drag-mode-needs-watchdog]]).
 
 **Hand-dragged order.** Starred only, renderer only, per machine: `localStorage` `bean.chat.starredOrder`,
@@ -126,17 +127,14 @@ times (an action adding several rows derives `id.1`, `id.2`, …), a duplicate o
 back as effects. `ChatSession`'s `dispatch` is its only caller and the only writer of the transcript (#1882;
 `chat-session-cap.test.ts` fails on any other `setItems` or `itemsRef.current =`): it moves `itemsRef` at once, publishes that
 same array and runs the effects once. `itemsRef` is therefore the truth, `items` its last render. New changes are actions.
+**Who calls it:** the room (`ChatRoom.apply` / `commit`) is the writer. The renderer's `dispatch` steps only its own queue (#1890).
 **Live and plan steps (#1882):** `live` / `plan` actions; the pure pieces are core's `chat-transcript-live.ts` (`LiveUpdate` =
 the host's `LiveEvent` without the chat). A live turn is two actions: `turnCommit` lands the reply (deduped by its `turnKey`),
-then `cursor`, only for a completed turn. Leg phases, drafts and sessions stay in the window's refs,
-and `shared()` reads them: a leg's acceptance changes the save without changing an item, so it calls `flushSoon()` (a no-op
-action renders nothing). A plan push older than its
+then `cursor`, only for a completed turn. Leg phases, drafts and sessions stay in the window's refs. A plan push older than its
 card (generation, or a plan id it moved on from) changes nothing.
-**The ref moves at once:** read what must not see a change (a Bean turn's history, its gap, Home's delta) *before* dispatching it —
-`sendMessage` dispatches `working` only after building the history, or the message would go out twice.
 **Run results loop back as effects (#1881):** `delegate` / `sprout` steps return `delegateLoopback` / `sproutLoopback` only on the
 move into a terminal state, so a replayed end sends nothing. The result turn's history therefore already shows its card settled.
-A restore holds them (`dispatch`'s second argument) until its baseline is taken and its late rows are in.
+The window sends them until #1872; everything else about a run is the host's.
 
 **Guards while this moves to core (#1870, #1876).** Core's `__test__/chat-transcript.test.ts` golden freezes what the
 save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate
@@ -147,40 +145,25 @@ chat fact; `addLocalStatus` = a hint only this window needs (a refused tap or se
 
 **Chat mounts (#515) — `buildChatMounts` / `createChatSessions` (`@bean/host`, #804).** The host keys per-chat state by a **mount id** (a
 renderer-made UUID per chat session, `chatAttach`/`chatRelease`), not by webContents id, so one window
-can hold several chats. Every per-chat request (chat, thread save/get/pending, incognito, remember on
-close, delegate start) carries the mount id as its trailing arg and is refused unless it's the chat
-window and that mount is attached to it; the memory receipt and image progress pushes carry it back
+can hold several chats. Every per-chat request (chat, thread get/pending, delegate start) carries the mount id as its trailing arg and is refused unless it's the chat
+window and that mount is attached to it; pushes carry it back
 (the renderer drops other mounts'). Release (or the window's `closed` → `releaseChatSender`) drops
 the mount's thread pin/latch and memory state and cancels its delegates (`cancelMount`); a released
-id is never re-attachable (release also `stopMount`s its live session). Live sessions are per chat (#517). A late memory receipt for a
-released mount never lands in the chat now shown: the shell maps evicted mount → thread and holds it
-until that thread is restored (then it's a live row with Undo, saved), or shows it at once if that
-thread is already back on screen. Held per window lifetime only.
+id is never re-attachable (release also `stopMount`s its live session). Live sessions are per chat (#517).
 
-**Host — `buildChatThreadHandlers` (`host/src/chat.ts`).** Sender must be the chat window (`isChatSender`), the id
-a UUID, the payload ≤ 2 MB, and one chat (mount) writes one thread (pinned by its first save or its
-restore) that no other open chat may save, restore (`chatThreadGet`) or delete.
-The **sticky unsavable latch** is per mount: incognito toggle-on sets it *before* deleting the row, every
-write (the final close write too) re-checks it, and toggling incognito off never clears it. A fetched
-thread that's gone (deleted/pruned) restores as `{ missing: true }` → empty chat + status row.
+**Host — `buildChatThreadHandlers` (`host/src/chat.ts`)** pins a mount to its thread, resolves its model log and binding. Sender must be the chat
+window (`isChatSender`), the id a UUID. Off the record, deleting and saving are the room's (#1889). A chat that's gone (deleted/pruned) opens as an
+empty chat + status row; one whose `items_json` can't be read opens read-only with a banner, its bytes untouched.
 
-**Renderer — `ChatSession.tsx`.** Thread id on the first composer input (agent mode included). Saves at
-most 1 s after a change (`THREAD_SAVE_MS`, max-wait, not reset), immediately on a Bean reply, a live
-`turn`/`ended`, and a delegate's terminal event; writes are serialized and skipped when the normalized
-snapshot is unchanged. **The restored snapshot is the baseline** — viewing a chat never writes, so it
-never bumps `updated_at` or resets its prune clock. A save sends `touch` only when it adds conversation
-(`conversationKeys`: a sent message or a finished, non-interrupted reply) over the last *landed* save —
-computed inside the serialized chain; End/Stop rows and card states save with `touch: false` and keep
-the row's sidebar spot (and prune clock). Absent `touch` = bump, for older shells. `closeNow` awaits a final save before
-`allowChatClose`, and sends `rememberOnClose` only when something was typed since load. `saveThread`
-resolves to whether the snapshot landed (never rejects) — the switch-away save needs the answer. The linked-note
-chip returns only if the slug still exists; a restored chat opens in Bean mode.
+**Saves** are at most 1 s after a change (`THREAD_SAVE_MS`), at once for what a user did. **What opening shows is the baseline** — viewing a chat
+never writes, so it never bumps `updated_at` or resets its prune clock. `updated_at` moves only when a save adds conversation
+(`conversationKeys`: a sent message or a finished, non-interrupted reply); End/Stop rows and card states keep the row's sidebar spot.
 
 **History sidebar + in-place switch (#505, #516, #517) — `ChatWindow.tsx` (shell), `ChatSidebar.tsx`.** The
 shell owns the sidebar, CLI availability, the dropped URL, the window-close card, and every
 `window.bean.on*` listener — the preload bridges can't unsubscribe, so they're registered once and
 routed through the `sessions` registry (mount id → `ChatSessionApi`, set each render, deleted at
-unmount): delegate/live events and memory/image pushes by their `mountId` tag (untagged = the shown
+unmount): delegate/live events by their `mountId` tag (untagged = the shown
 chat), Plan-popup prompts and notices to the shown chat. A pick or New chat never closes the window.
 The chat left behind **stays mounted, hidden** (`ChatPanel hidden` → `[hidden]` CSS) while it has work
 (`hasWork`: a Bean request in flight or queued, a delegate starting/running, a live session, or unsent
@@ -192,28 +175,25 @@ unsavable chat's, gets the Keep working / Leave & discard card — never an erro
 `pending` is held only once its thread has a row (restored or a save landed; a failed first save keeps it
 shown), #1402, and marks its sidebar row with the hollow "Awaiting your OK"
 ring — eviction would expire it), so its
-loopback runs there at once; otherwise it **evicts** — final save (a failed save keeps it mounted with
-an error row), `rememberOnClose`, then the shell drops it and its unmount `chatRelease`s it (same IPC
-pipe, so main sees remember first). A pick another mount already holds is just shown; otherwise it
-mounts fresh and restores via `chatThreadGet`. Every switch `sweep`s the other hidden chats: an idle
-one evicts itself (a failed save silently stays for the next switch; re-shown meanwhile = stays).
-**Off-the-record** chats are discarded on leave (`rememberOnClose` with incognito, then release); with
+loopback runs there at once; otherwise it is **evicted**: the shell drops it and its unmount `chatRelease`s it (the core has it
+saved). A pick another mount already holds is just shown; otherwise it
+mounts fresh and subscribes to its room. Every switch `sweep`s the other hidden chats: an idle
+one is evicted (re-shown meanwhile = stays).
+**Off-the-record** chats are discarded on leave; with
 a running task the Keep/Stop card asks first ("Leaving discards this chat and stops its task.").
 **Window close** = one shell card over every chat's `tasks()` (`closeCard`: single-chat wording, else
 "Closing stops N tasks in M chats."); Stop & close `stopTasks` everywhere, then every chat `closeOut`s
-(save + remember) before `allowChatClose`; main's `closed` stops everything anyway. Sidebar: a spinner
+before `allowChatClose`; main's `closed` stops everything anyway. Sidebar: a spinner
 while a chat has work (`onWorking`, per mount → its thread; a live session counts only mid-turn), a
 glowing green left bar while an agent session is open (`onLive`, `.bean-chat-sidebar-row--live`) — bar
 without spinner = waiting for you; an unread dot when a reply or live turn
 lands while hidden (`onUnread`), cleared when shown — held in the shell by thread, so it outlives
-eviction. During an eviction save the composer is blocked (ChatPanel `busy`); work that began some
-other way meanwhile keeps the chat mounted instead. New chat on an untouched empty chat does nothing;
-an unused new chat never saves, so never gets a row. `busy` (sidebar disabled) = the shown chat's
-eviction save only. Tests and e2e must scope queries to `.bean-chat:not([hidden])` — hidden chats are
+eviction. New chat on an untouched empty chat does nothing;
+an unused new chat never saves, so never gets a row. Tests and e2e must scope queries to `.bean-chat:not([hidden])` — hidden chats are
 in the DOM. The list loads on mount
-and the active row follows the save ack (`withSaveAck`) — no push channel; listing's per-thread agents
-come from SQL (`json_each`) so transcripts never cross IPC for the picker. Delete refuses a thread any
-open chat holds, in the host (`chat.ts`). Inline at ≥640px (collapse remembered in `localStorage`), overlay below
+and follows `chatListChanged` pushes (`room-list.ts`); listing's per-thread agents
+come from SQL (`json_each`) so transcripts never cross IPC for the picker. Delete refuses a chat with
+work under way (`blocksDelete`). Inline at ≥640px (collapse remembered in `localStorage`), overlay below
 (always opens collapsed; Escape closes it via a layout effect — a passive effect missed a quick Escape
 in e2e). e2e: match the chat window by `endsWith("/chat.html")`, not `includes("chat")` — a worktree
 path like `.worktrees/516-chat-…` matches every window. `BEAN_E2E_EXECUTABLE` runs the specs against a
@@ -248,7 +228,7 @@ project-live-sessions.md → Desk Continue live); 4,000-char counter (renderer c
 with `live_cli`, not archived; `boundDesktopId` = the desk chat bound to it under that owner (any Discord row,
 adoptable or not — a plain Continue in Discord's thread too). Clicking an
 adoptable row restores a fresh mount on the target `adopt:<conversationId>` (ChatSession `ADOPT_PREFIX`), whose
-restore calls core op `chatAdopt` instead of `chatThreadGet`: core `adoptBinding` (owner from config, never the
+open calls core op `chatAdopt` first: core `adoptBinding` (owner from config, never the
 request) creates or returns the bound desk chat, pinned to the mount; the first pull is from cursor 0. A new
 adoption also returns `adopted.session`: the thread's catalogued session (a status row with its receipt → Continue
 live). Every bound view carries `project` = that session's `delegate_runs` project: the project gate accepts it
