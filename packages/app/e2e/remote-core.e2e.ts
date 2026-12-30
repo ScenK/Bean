@@ -1,9 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONTRACT_VERSION } from "@bean/host";
+import { claimSchedulerLease, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, saveDesktopChat } from "@bean/core";
+import { buildRoomHandlers, buildRoomIntents, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { CLIP } from "./fixtures/bean-home.js";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -11,8 +13,9 @@ import { startTaskChat } from "./fixtures/task-chat.js";
 
 type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: () => Promise<{ kind: string; state?: string }> } };
 
-// A stand-in for `ssh <host> bean-core attach`: speaks the attach wire (4-byte length + JSON) on its
-// stdio. A chat message drives it: "drop" kills the tunnel mid-turn, "takeover" is another machine
+// A stand-in for `ssh <host> bean-core attach`: a relay to `fakeCore`, a core in this process that outlives each connection, as a
+// real one does. It speaks the attach wire (4-byte length + JSON) and keeps its chats in the host's own rooms (#1891).
+// A chat message drives it: "drop" kills the tunnel mid-turn, "takeover" is another machine
 // attaching. Each spawn logs its argv. `<log>.core` (JSON, optional) is the core's update state (#838):
 // its version, the latest release, its busy list; mode "old" predates the update ops, "gone" never
 // comes back after an update; `attachDelay` (ms) holds the attach reply, so a window opens while connecting;
@@ -24,30 +27,74 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
 // #1532: strict like a real core — an op it doesn't run is refused, never answered `undefined`. A current
 // core advertises its ops in the handshake; mode "old" omits them (the shell assumes the v9 set) and runs
-// that set minus the update ops it predates. Mode "v10" runs every op but doesn't know `then: check` (#1741), and its work rows name no run (#1786).
+// that set minus the update ops it predates. Mode "no-check" runs every op but doesn't know `then: check` (#1741), and its work rows
+// name no run (#1786). Mode "v12" is a newer core that still speaks this contract, with a kind of row this Bean doesn't know.
 const fakeSsh = (log: string): string => `#!${process.execPath}
-const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
-const orphanFile = ${JSON.stringify(log)} + ".orphans";
+const { appendFileSync, readFileSync } = require("node:fs");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
-const coreFile = ${JSON.stringify(log)} + ".core";
-const core = () => { try { return JSON.parse(readFileSync(coreFile, "utf8")); } catch { return {}; } };
-const OPS = ${JSON.stringify(SHELL_REMOTE_OPS)};
-const LEGACY = ${JSON.stringify(LEGACY_V9_OPS)};
-const runs = (op) => (core().mode === "old" ? LEGACY : OPS).includes(op) && !(core().mode === "old" && op.startsWith("coreUpdate"));
+try { if (JSON.parse(readFileSync(${JSON.stringify(`${log}.core`)}, "utf8")).down) process.exit(1); } catch {}
+const s = require("node:net").connect(${JSON.stringify(`${log}.sock`)});
+process.stdin.pipe(s).pipe(process.stdout);
+s.on("error", () => process.exit(1));
+s.on("close", () => process.exit(1));
+`;
+
+const ADOPTED = "5a1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6c";
+/** Answers `log`'s fake ssh until `close`. */
+async function fakeCore(log: string): Promise<{ rooms: ChatRoomStore; close: () => void }> {
+const dbFile = `${log}.db`;
+ownsSchedulerLease(dbFile, "me"); // makes the tables
+claimSchedulerLease(dbFile, "me", "me", Date.now(), 24 * 3_600_000);
+let conn: Socket | undefined;
+const sendTo = (c: Socket | undefined, m: object, then?: () => void): boolean => {
+  if (!c || c.destroyed) return false;
+  const body = Buffer.from(JSON.stringify(m)), head = Buffer.alloc(4);
+  head.writeUInt32BE(body.length);
+  c.write(Buffer.concat([head, body]), then);
+  return true;
+};
+const threads = (e: object): void => void sendTo(conn, { type: "event", kind: "threads", payload: e });
+const rooms: ChatRoomStore = new ChatRoomStore({
+  dbFile, leaseHolder: () => "me", homeName: () => persona.name, listChanged: threads,
+  push: (_m, change) => sendTo(conn, change), roomDeleted: (_m, e) => void sendTo(conn, { type: "roomDeleted", ...e }),
+});
+const off = new Set<string>();
+const adapters = createRoomAdapters({
+  rooms, beanName: () => persona.name, isIncognito: (k) => off.has(k), setIncognito: (k, on) => void (on ? off.add(k) : off.delete(k)),
+  threads: { bind: () => {}, offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: () => {} } as never,
+});
+const handlers = buildRoomHandlers(rooms, { key: (_c, k) => k as string, holder: () => 1, view: adapters.view });
+const intent = buildRoomIntents({
+  rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: () => {},
+  react: (async () => ({ outcome: "logged" })) as never, mainLogOn: () => false, deleteMemories: async () => {}, restoreMemory: async () => {},
+} as never);
+let pushSeq = 0, orphaned = 0, pinged = false;
+/** What the core did in a chat: its room hears it first, then the shell. */
+const observe = (kind: "live" | "delegate", mountId: string, payload: object): object => {
+  const e = { ...payload, mountId, seq: ++pushSeq };
+  adapters.observe(mountId, kind, e);
+  return { type: "push", mountId, seq: pushSeq, kind, payload: e };
+};
+const orphans: object[] = [];
+const link = (conversationId: string, title: string) => ({ surface: "discord", conversationId, title, generation: "g1", cursor: 0, delivery: { state: "ok" } });
+// #1000: Home on the core's main log: the owner's DMs, before this shell came.
+const dm = (seq: number, via: string, role: string, text: string) => ({ seq, via, row: { role, text } });
+const pull = (rows: object[], cursor: number, cutover?: string): void =>
+  void rooms.open(HOME_THREAD_ID)!.apply({ type: "mainPull", id: `p${cursor}`, pull: { rows, cursor, trimmed: false, ...(cutover ? { cutover } : {}) } } as never);
+const coreFile = `${log}.core`;
+const core = (): Record<string, any> => { try { return JSON.parse(readFileSync(coreFile, "utf8")); } catch { return {}; } };
+const OPS: readonly string[] = SHELL_REMOTE_OPS;
+const runs = (op: string): boolean => (core().mode === "old" ? LEGACY_V9_OPS as readonly string[] : OPS).includes(op) && !(core().mode === "old" && op.startsWith("coreUpdate"));
 // #1534: a new core's sprout with a failed run whose last step can retry; an old core has only old-ask.
 const ago = new Date(Date.now() - 60000).toISOString();
 const nightly = { name: "nightly", enabled: false, cron: "0 3 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "a" }, { kind: "delegate", instruction: "b" }] };
 const chain = { name: "chain", enabled: true, cron: "0 4 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "a" }], then: [{ id: "c", target: "nightly", action: "check" }] };
 const nightlyRun = { id: "rec-1", startedAt: ago, finishedAt: ago, status: "failed", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }, { kind: "delegate", ok: false, summary: "boom" }] };
-if (core().down) process.exit(1);
-const send = (m, then) => { const b = Buffer.from(JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(b.length); process.stdout.write(Buffer.concat([h, b]), then); };
-let buf = Buffer.alloc(0);
-let pulls = 0, pushSeq = 0;
 // #1541: a new core's persona, memories and notes, edited over the wire (in-process: one ssh child per session).
 let persona = { name: "Pip", tags: ["Warm"] };
-const notes = [{ slug: "n1", title: "Trip plan", body: "Pack the passport.", version: 1, created: ago, updated: ago, source: "manual" }];
-const images = {};
-const noteSave = (d) => {
+const notes: any[] = [{ slug: "n1", title: "Trip plan", body: "Pack the passport.", version: 1, created: ago, updated: ago, source: "manual" }];
+const images: Record<string, string> = {};
+const noteSave = (d: any): string => {
   const n = d.slug && notes.find((x) => x.slug === d.slug);
   if (d.slug && !n) throw new Error("note " + d.slug + " not found");
   if (n && d.expectedVersion !== undefined && d.expectedVersion !== n.version) throw new Error("note " + n.slug + " changed since Bean read it");
@@ -55,35 +102,30 @@ const noteSave = (d) => {
   notes.push({ slug: "n" + (notes.length + 1), title: d.title, body: d.body, version: 1, created: ago, updated: ago, source: d.source ?? "manual" });
   return notes[notes.length - 1].slug;
 };
-// #1000: Home on the core's main log; the owner's DMs arrive by pull, a bot's write by a text-free ping.
-const dm = (seq, via, role, text) => ({ seq, via, row: { role, text } });
-process.stdin.on("data", (d) => {
+pull([dm(2, "discord", "user", "written on the bus"), dm(3, "discord", "bean", "noted from the bus")], 3, "Your Discord and Teams DMs are now part of this conversation — Bean remembers them.");
+const server = createServer((shell) => {
+conn = shell;
+const send = (m: object, then?: () => void): void => void sendTo(shell, m, then);
+const answer = (id: number, value: Promise<unknown>): void => void value.then((v) => send({ type: "result", id, ok: true, value: v }), (e: Error) => send({ type: "result", id, ok: false, error: e.message }));
+let buf = Buffer.alloc(0);
+shell.on("error", () => {});
+shell.on("data", (d: Buffer) => {
   buf = Buffer.concat([buf, d]);
   while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
     const n = buf.readUInt32BE(0);
     const m = JSON.parse(buf.subarray(4, 4 + n).toString());
     buf = buf.subarray(4 + n);
     if (m.type === "attach") {
-      appendFileSync(${JSON.stringify(log)} + ".attach", JSON.stringify(m) + "\\n");
+      appendFileSync(log + ".attach", JSON.stringify(m) + "\n");
       const other = core().other;
-      if (other && m.takeoverGeneration !== other.generation) { send({ type: "busy", ...other }, () => process.exit(0)); continue; }
+      if (other && m.takeoverGeneration !== other.generation) { send({ type: "busy", ...other }, () => shell.end()); continue; }
       if (other) { const c = core(); delete c.other; writeFileSync(coreFile, JSON.stringify(c)); }
     }
-    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS, ...(core().mode === "v10" ? {} : { handoffCheck: true, workRows: true }) }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
-    if (m.type === "detach") process.exit(0);
-    if (m.type === "resume") {
-      let starts = [];
-      try { starts = readFileSync(orphanFile, "utf8").trim().split("\\n").filter(Boolean).map((l) => JSON.parse(l)); } catch {}
-      writeFileSync(orphanFile, "");
-      for (const o of starts) {
-        const live = (type, extra) => send({ type: "push", mountId: o.mountId, seq: ++pushSeq, kind: "live", payload: { sessionId: "s-" + o.agent, agent: o.agent, mountId: o.mountId, seq: pushSeq, type, ...extra } });
-        live("started", { projectPath: "/srv/scratch", requestId: o.requestId, handedOver: 0 });
-        live("consumed", { count: 1 });
-        live("turn", { result: "recovered " + o.agent });
-      }
-    }
+    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: CONTRACT_VERSION, ...(core().mode === "v12" ? { contract: 12, minContract: 11, maxContract: 12 } : {}), core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS, ...(core().mode === "no-check" ? {} : { handoffCheck: true, workRows: true }) }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
+    if (m.type === "detach") { shell.end(); return; }
+    if (m.type === "resume") for (const e of orphans.splice(0)) send(e);
     if (m.type !== "call") continue;
-    appendFileSync(${JSON.stringify(log)} + ".calls", JSON.stringify({ op: m.op, args: m.args }) + "\\n");
+    appendFileSync(log + ".calls", JSON.stringify({ op: m.op, args: m.args }) + "\n");
     if (!runs(m.op)) { send({ type: "result", id: m.id, ok: false, error: m.op + " is not allowed over a remote attach." }); continue; }
     if (m.op === "coreUpdateStatus" || m.op === "coreUpdateApply") {
       const c = core();
@@ -91,60 +133,85 @@ process.stdin.on("data", (d) => {
       if (m.op === "coreUpdateStatus") { send({ type: "result", id: m.id, ok: true, value: { current: c.version, latest: c.latest, busy } }); continue; }
       if (busy.length > 0 && !m.args[0]) { send({ type: "result", id: m.id, ok: true, value: { status: "busy", version: c.latest, busy } }); continue; }
       writeFileSync(coreFile, JSON.stringify(c.mode === "gone" ? { ...c, down: true } : { version: c.latest, ...(c.next ? { mode: c.next } : {}) }));
-      send({ type: "result", id: m.id, ok: true, value: { status: "updated", from: c.version, version: c.latest, stopped: busy } }, () => process.exit(0));
+      send({ type: "result", id: m.id, ok: true, value: { status: "updated", from: c.version, version: c.latest, stopped: busy } }, () => shell.end());
       continue;
     }
-    if (m.op === "syncedChatSend" && m.args[2] === "drop") process.exit(1);
+    if (m.op === "syncedChatSend" && m.args[2] === "drop") { shell.destroy(); return; }
     if (m.op === "liveStart" && String(m.args[0].ask).startsWith("orphan")) {
-      appendFileSync(orphanFile, JSON.stringify({ mountId: m.args[1], requestId: m.args[0].requestId, agent: m.args[0].agent }) + "\\n");
-      if (readFileSync(orphanFile, "utf8").trim().split("\\n").length >= 2) process.exit(1);
+      const [req, mountId] = m.args;
+      void adapters.liveStart(mountId, req, async () => {
+        const id = `s-${req.agent}`;
+        const live = (type: string, extra: object): void => void orphans.push(observe("live", mountId, { sessionId: id, agent: req.agent, type, ...extra }));
+        live("started", { projectPath: "/srv/scratch", scratch: true, requestId: req.requestId, handedOver: 0 });
+        live("consumed", { count: 1 });
+        live("turn", { result: `recovered ${req.agent}` });
+        if (++orphaned === 2) setTimeout(() => shell.destroy(), 0);
+        return { sessionId: id, handedOver: 0 };
+      });
       continue;
     }
     if (m.op === "chat") {
-      const text = m.args[0].message;
-      if (text === "drop") process.exit(1);
-      if (text === "takeover") { send({ type: "revoked" }); process.exit(0); }
-      // #1440: a failed turn's reply carries its error.
-      if (text === "fail") {
-        send({ type: "result", id: m.id, ok: true, value: { reply: "", error: "The model refused." } });
-        // The delegate "work" started is done: nothing left for a quit's Keep/Stop card.
-        send({ type: "push", mountId: m.args[1], seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "done", result: "ok", mountId: m.args[1] } });
-        continue;
+      const [req, mountId] = m.args;
+      const text = req.message;
+      const push = (kind: "live" | "delegate", payload: object): void => send(observe(kind, mountId, payload));
+      answer(m.id, adapters.chat(mountId, req, async () => {
+        // The answer lands once the shell is gone: it is in the chat when it's back.
+        if (text === "drop") { shell.destroy(); return { reply: "answered while you were away" }; }
+        if (text === "takeover") { send({ type: "revoked" }, () => shell.end()); return { reply: "" }; }
+        // #1440: a failed turn's reply carries its error. The delegate "work" started is done: nothing left for a quit's Keep/Stop card.
+        if (text === "fail") { setTimeout(() => push("delegate", { taskId: "t1", type: "done", result: "ok" }), 0); return { reply: "", error: "The model refused." }; }
+        if (text === "signal") return { reply: "Here:", coordinationCard: { id: `c-${m.id}`, kind: "signal", action: "clear", title: "Clear ci", change: "red → not set", lines: ["Lets 1 sprout run: nightly"] } };
+        // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
+        // on the core — a live session (one turn, then waiting) and a delegate.
+        if (text !== "work") return { reply: `remote echo: ${text}` };
+        await new Promise((ok) => setTimeout(ok, 1_500));
+        const live = (type: string, extra: object): void => push("live", { sessionId: "s1", agent: "claude", type, ...extra });
+        setTimeout(() => {
+          live("started", { projectPath: "/srv/secret/app", handedOver: 0 });
+          push("delegate", { taskId: "t1", type: "started", projectPath: "/srv/api", instruction: "the secret instruction",
+            continued: { projectPath: "/srv/api", instruction: "the secret instruction", composedPrompt: "the secret instruction" } });
+          setTimeout(() => live("turn", { result: "ok" }), 200);
+        }, 0);
+        return { reply: "remote echo: work" };
+      }));
+      continue;
+    }
+    // Rooms (#1891): the host's own handlers, over this core's own chats.
+    if (m.op === "chatRelease") { adapters.release(m.args[0]); rooms.releaseMount(m.args[0]); }
+    if (m.op === "roomSubscribe") {
+      const r = handlers.subscribe(1, m.args[0], m.args[1]) as { items: unknown[] };
+      // A row only a newer core has.
+      answer(m.id, Promise.resolve(core().mode === "v12" ? { ...r, items: [...r.items, { kind: "hologram", id: "h1", fallbackText: "A hologram of the trip plan" }] } : r));
+      if (m.args[0] === HOME_THREAD_ID && !pinged) { // a bot's write a moment later: nothing it repeats shows twice
+        pinged = true;
+        setTimeout(() => pull([dm(3, "discord", "bean", "noted from the bus"), dm(4, "teams", "user", "and one from Teams")], 4), 300);
       }
-      if (text === "signal") {
-        send({ type: "result", id: m.id, ok: true, value: { reply: "Here:", coordinationCard: { id: "c-" + m.id, kind: "signal", action: "clear", title: "Clear ci", change: "red → not set", lines: ["Lets 1 sprout run: nightly"] } } });
-        continue;
-      }
-      // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
-      // on the core — a live session (one turn, then waiting) and a delegate.
-      if (text !== "work") { send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } }); continue; }
-      setTimeout(() => {
-        send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } });
-        const mountId = m.args[1];
-        const live = (type, extra) => send({ type: "push", mountId, seq: ++pushSeq, kind: "live", payload: { sessionId: "s1", agent: "claude", mountId, seq: pushSeq, type, ...extra } });
-        live("started", { projectPath: "/srv/secret/app", handedOver: 0 });
-        send({ type: "push", mountId, seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "started", projectPath: "/srv/api", instruction: "the secret instruction", mountId,
-          continued: { projectPath: "/srv/api", instruction: "the secret instruction", composedPrompt: "the secret instruction" } } });
-        setTimeout(() => live("turn", { result: "ok" }), 200);
-      }, 1_500);
+      continue;
+    }
+    if (m.op === "roomIntent") { answer(m.id, intent(1, m.args[0])); continue; }
+    if (m.op === "chatBoardConfirm") { answer(m.id, adapters.coordination(m.args[1], m.args[0], async () => ({ done: true }))); continue; }
+    if (m.op === "liveStop") setTimeout(() => send(observe("live", m.args[1], { sessionId: m.args[0], agent: String(m.args[0]).replace("s-", ""), type: "ended", reason: "stopped" })), 0);
+    // #1579: a plain chat links in place.
+    if (m.op === "deskContinueLink") {
+      const linked = link("th-1", "Week plan");
+      adapters.linked(m.args[1], { linked } as never, "Week plan");
+      rooms.viewedBy(m.args[1])!.setBinding(linked as never);
+      answer(m.id, Promise.resolve({ linked }));
+      continue;
+    }
+    // #1588: the adopted thread's history comes with its first pull.
+    if (m.op === "chatAdopt") {
+      saveDesktopChat(dbFile, { id: ADOPTED, title: "Fix CI", itemsJson: "[]" });
+      const session = { agent: "claude", sessionId: "0f8c2b1e-1111-4222-8333-944455556666" } as const;
+      const room = rooms.open(ADOPTED)!;
+      room.apply({ type: "boundPull", id: "b1", pull: { rows: [dm(1, "discord", "user", "fix it from my phone")], trimmed: false }, gen: "g1", reset: false } as never);
+      adapters.adopted(ADOPTED, session, "Fix CI");
+      room.setBinding({ ...link("th-9", "Fix CI"), project: "/srv/app" } as never);
+      answer(m.id, Promise.resolve({ id: ADOPTED, title: "Fix CI", adopted: { session } }));
       continue;
     }
     if (m.op === "saveNote") {
       try { send({ type: "result", id: m.id, ok: true, value: noteSave(m.args[0]) }); } catch (e) { send({ type: "result", id: m.id, ok: false, error: e.message }); }
-      continue;
-    }
-    if (m.op === "chatThreadGet" && m.args[0] === "home") {
-      send({ type: "result", id: m.id, ok: true, value: { id: "4f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b", title: "Home", items: [], noteSlug: null, home: { posts: [], log: true, cursor: 0 } } });
-      continue;
-    }
-    if (m.op === "chatMainSince") {
-      pulls += 1;
-      const value = pulls === 1
-        ? { rows: [dm(2, "discord", "user", "written on the bus"), dm(3, "discord", "bean", "noted from the bus")], cursor: 3, trimmed: false,
-          cutover: "Your Discord and Teams DMs are now part of this conversation — Bean remembers them." }
-        : { rows: [dm(3, "discord", "bean", "noted from the bus"), dm(4, "teams", "user", "and one from Teams")], cursor: 4, trimmed: false };
-      send({ type: "result", id: m.id, ok: true, value });
-      if (pulls === 1) setTimeout(() => send({ type: "push", mountId: m.args[1], seq: ++pushSeq, kind: "main", payload: m.args[1] }), 300);
       continue;
     }
     const config = {
@@ -154,18 +221,17 @@ process.stdin.on("data", (d) => {
     };
     const value = m.op === "getModel" ? "gpt-remote" : m.op === "getConfig" ? config
       : m.op === "listSkills" ? [{ name: "remote-skill", description: "On the core.", body: "Do it." }]
-      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", group: "Ops", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly]), ...(core().mode === "v10" ? [chain] : [])]
+      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", group: "Ops", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly]), ...(core().mode === "no-check" ? [chain] : [])]
       : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } },
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
       : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : m.args[0].section === "groups" ? [{ group: "Ops", pausedAt: ago, version: 2 }] : [] }
-      : m.op === "workList" ? { items: m.args[0].section === "waiting" ? [{ id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", ...(core().mode === "v10" ? {} : { leg: { id: "e1", routine: "nightly", startedAt: ago, finishedAt: ago } }), openChildren: [], updatedAt: ago }] : [], waiting: [{ count: 1 }], queued: [], undeclared: [], hidden: 0, bytes: 0 }
+      : m.op === "workList" ? { items: m.args[0].section === "waiting" ? [{ id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", ...(core().mode === "no-check" ? {} : { leg: { id: "e1", routine: "nightly", startedAt: ago, finishedAt: ago } }), openChildren: [], updatedAt: ago }] : [], waiting: [{ count: 1 }], queued: [], undeclared: [], hidden: 0, bytes: 0 }
       : m.op === "workGet" ? (m.args[0] === "w1" ? { work: { id: "w1", title: "Fix CI", state: "waiting", ask: "accept", entryId: "e1", openChildren: [], updatedAt: ago }, entries: [], older: 0, children: [], deliverable: "e1", files: [{ id: "v", entryId: "e1", name: "a.mp4", kind: "mp4", bytes: 3000 }, { id: "h", entryId: "e1", name: "a.html", kind: "html", bytes: 900 }] } : { gone: true })
-      : m.op === "workFile" ? { mime: "video/mp4", data: ${JSON.stringify(readFileSync(CLIP).toString("base64"))} }
+      : m.op === "workFile" ? { mime: "video/mp4", data: readFileSync(CLIP).toString("base64") }
       : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
       : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
       : m.op === "routinesDropHeld" ? true
-      : m.op === "chatBoardConfirm" ? { done: true }
       : m.op === "routinesAttempts" ? [{ stepIndex: 1, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…the tail of a long run", truncated: true, resume: "claude --resume 0f8c2b1e-1111-4222-8333-944455556666" }]
       : m.op === "routinesBuilds" ? []
       : m.op === "getPersona" ? persona
@@ -182,18 +248,11 @@ process.stdin.on("data", (d) => {
       : m.op === "skillProposalsApprove" || m.op === "destinationsName" ? { ok: true }
       : m.op === "destinationsList" && (core().discord || core().dests) ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
       : m.op === "deskContinue" ? { ok: true, threadId: "th-1" }
-      // #1579: a plain chat links in place; its thread pull has nothing new.
-      : m.op === "deskContinueLink" ? { linked: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
-      // #1588: the adopted thread's history comes with its first pull.
-      : m.op === "chatAdopt" && core().adopt ? { id: "5a1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6c", title: "Fix CI", items: [], noteSlug: null,
-          binding: { surface: "discord", conversationId: "th-9", title: "Fix CI", generation: "g9", cursor: 0, delivery: { state: "ok" }, project: "/srv/app" },
-          adopted: { session: { agent: "claude", sessionId: "0f8c2b1e-1111-4222-8333-944455556666" } } }
-      : m.op === "chatBoundSince" && core().adopt && m.args[0] === 0 ? { rows: [dm(1, "discord", "user", "fix it from my phone")], cursor: 1, trimmed: false, generation: m.args[1], delivery: { state: "ok" } }
       : m.op === "liveBoundAttach" ? { sessions: [] }
-      : m.op === "chatBoundSince" ? { rows: [], cursor: 0, trimmed: false, generation: m.args[1] }
-      // Once linked (a reconnect re-reads the bound chat), the thread answers with its binding.
-      : m.op === "chatThreadGet" && readFileSync(${JSON.stringify(log)} + ".calls", "utf8").includes('"op":"deskContinueLink"')
-        ? { id: m.args[0], title: "Week plan", items: [], noteSlug: null, binding: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
+      : m.op === "chatThreadList" ? listDesktopChats(dbFile)
+      : m.op === "roomLoadOlder" ? handlers.loadOlder(1, m.args[0], m.args[1], m.args[2])
+      : m.op === "roomUnsubscribe" ? handlers.unsubscribe(1, m.args[0], m.args[1])
+      : m.op === "homeMarkSeen" ? { pending: 0 }
       : m.op === "syncedChatList" && core().adopt ? [{ surface: "discord", conversationId: "th-9", kind: "thread", title: "Fix CI", updatedAt: "2026-12-01T00:00:00Z", live: false, liveCli: "claude", resumable: true, archived: false, adoptable: true }]
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
       : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
@@ -205,8 +264,10 @@ process.stdin.on("data", (d) => {
     if (m.op === "syncedChatSend") setTimeout(() => send({ type: "event", kind: "synced", payload: { surface: "discord", conversationId: "th-1", saved: true } }), 100);
   }
 });
-process.stdin.on("end", () => process.exit(0));
-`;
+});
+await new Promise<void>((r) => server.listen(`${log}.sock`, r));
+return { rooms, close: () => { conn?.destroy(); server.close(); rooms.closeAll(); } };
+}
 
 // A 1×1 PNG: what a pasted note image carries.
 const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -225,6 +286,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
   const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
   const log = join(bin, "ssh.log");
   await writeFile(join(bin, "ssh"), fakeSsh(log));
+  const fake = await fakeCore(log);
   await chmod(join(bin, "ssh"), 0o755);
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
   await writeFile(`${log}.core`, JSON.stringify({ discord: true, clis: ["claude", "codex"] }));
@@ -256,6 +318,10 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect(chat.locator(".bean-core-bar")).toBeVisible();
     await expect(chat.locator(".bean-core-bar")).toBeHidden({ timeout: 10_000 });
     await expect(composer).not.toHaveAttribute("readonly");
+    // The turn went on without this shell: what it said is here once, and the message isn't back in the composer.
+    await expect(chat.locator(".bean-chat:not([hidden]) .bean-bubble--bean").last()).toContainText("answered while you were away");
+    await expect(chat.getByText("answered while you were away")).toHaveCount(1);
+    await expect(chat.locator(".bean-chat:not([hidden]) .bean-bubble--user")).toHaveCount(2);
     await composer.fill("again");
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("remote echo: again");
@@ -280,12 +346,9 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
       .filter((c) => c.op === "liveStart").map((c) => c.args[0]!);
     expect(starts.map((s) => s.agent).sort()).toEqual(["claude", "codex"]);
     expect(new Set(starts.map((s) => s.requestId)).size).toBe(2);
-    // Both starts resolved (not just the replayed pushes): the shared row is saved with both as accepted targets.
-    const savedRow = async (): Promise<unknown> => (await readFile(`${log}.calls`, "utf8")).trim().split("\n")
-      .map((l) => JSON.parse(l) as { op: string; args: Array<{ items?: Array<{ kind: string; text?: string; targets?: string[] }> }> })
-      .filter((c) => c.op === "chatThreadSave").flatMap((c) => c.args[0]?.items ?? [])
-      .findLast((it) => it.kind === "user" && it.text?.startsWith("orphan check"))?.targets;
-    await expect.poll(savedRow, { timeout: 10_000 }).toEqual(["claude", "codex"]);
+    // The core's own row says the same, and there is one of it.
+    const asked = [...fake.rooms.activeIds()].flatMap((id) => fake.rooms.peek(id)!.state.items).filter((it) => it.kind === "user" && it.text.startsWith("orphan check"));
+    expect(asked.map((it) => it.kind === "user" && [...it.targets ?? []].sort())).toEqual([["claude", "codex"]]);
     await shownChat.getByRole("button", { name: "End all" }).click();
     await expect(shownChat.locator(".bean-agent-roster")).toHaveCount(0);
 
@@ -380,6 +443,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     expect(existsSync(join(homeDir, ".bean"))).toBe(false);
   } finally {
     await app.close().catch(() => {});
+    fake.close();
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));
   }
 });
@@ -396,6 +460,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
   const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
   const log = join(bin, "ssh.log");
   await writeFile(join(bin, "ssh"), fakeSsh(log));
+  const fake = await fakeCore(log);
   await chmod(join(bin, "ssh"), 0o755);
   await writeFile(`${log}.core`, JSON.stringify({ dests: true }));
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
@@ -471,10 +536,10 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await notes.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => callsOf("saveNote")).toEqual([[expect.objectContaining({ slug: "n1", expectedVersion: 1 })]]);
     await expect(notes.locator(".bean-notes-detail img")).toHaveAttribute("src", /^data:image\/png;base64,/);
-    // Continue in chat links the chat to the note on the core: its saves carry the slug.
+    // Continue in chat links the chat to the note on the core.
     await notes.getByRole("button", { name: /Continue in chat/ }).click();
     await expect(chat.locator(".bean-chat:not([hidden]) .bean-chat-notechip-title")).toHaveText("Trip plan");
-    await expect.poll(async () => (await callsOf("chatThreadSave")).some((a) => (a[0] as { noteSlug?: string }).noteSlug === "n1"), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => [...fake.rooms.activeIds()].some((id) => fake.rooms.peek(id)!.noteSlug === "n1")).toBe(true);
     await chat.locator(".bean-chat-sidebar-home").click(); // back on Home for the task chat below
 
     // #983: the Sprouts list reads over the wire; Archived is the core's call, not the shell clock's.
@@ -602,7 +667,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await shown.locator(".bean-input--composer").fill("work");
     await shown.locator(".bean-send").click();
     await expect(avatar.locator('.bean-bubble[data-id^="chat:"]')).toContainText("Thinking…");
-    await expect(shown.locator(".bean-bubble--bean")).toContainText("remote echo: work");
+    await expect(shown.locator(".bean-bubble--bean").first()).toContainText("remote echo: work"); // the live session's own row follows
     await expect(avatar.locator('.bean-bubble[data-id^="chat:"]')).toHaveCount(0);
     const liveBubble = avatar.locator('.bean-bubble[data-id="live:s1"]');
     await expect(liveBubble).toContainText("Claude Code · app");
@@ -641,7 +706,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await expect(chat.locator(".bean-core-bar")).toBeHidden();
     await shown.locator(".bean-input--composer").fill("work");
     await shown.locator(".bean-send").click();
-    await expect(shown.locator(".bean-bubble--bean").last()).toContainText("remote echo: work");
+    await expect(shown.locator(".bean-bubble--bean", { hasText: "remote echo: work" })).toHaveCount(2);
     await shown.locator(".bean-input--composer").fill("fail"); // ends the delegate: a quit then has no Keep/Stop card
     await shown.locator(".bean-send").click();
     await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
@@ -656,6 +721,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     expect((await readFile(`${log}.calls`, "utf8")).includes("dismissTask")).toBe(false);
   } finally {
     await app.close().catch(() => {});
+    fake.close();
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));
   }
 });
@@ -670,9 +736,10 @@ test("remote core: Home shows the owner's DM exchanges", async () => {
   const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
   const log = join(bin, "ssh.log");
   await writeFile(join(bin, "ssh"), fakeSsh(log));
+  const fake = await fakeCore(log);
   await chmod(join(bin, "ssh"), 0o755);
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
-  await writeFile(`${log}.core`, JSON.stringify({ attachDelay: 4_000 }));
+  await writeFile(`${log}.core`, JSON.stringify({ attachDelay: 4_000, mode: "v12" }));
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
   try {
     const avatar = await app.firstWindow();
@@ -704,10 +771,14 @@ test("remote core: Home shows the owner's DM exchanges", async () => {
     await expect(shown.locator(".bean-dm-via", { hasText: "via Teams" })).toBeVisible();
     await expect(shown.locator(".bean-dm .bean-bubble--user").last()).toContainText("and one from Teams");
     await expect(shown.getByText("noted from the bus")).toHaveCount(1);
-    const calls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] });
-    expect(calls.filter((c) => c.op === "chatMainSince").map((c) => c.args[0]).slice(0, 2)).toEqual([0, 3]);
+    // The core is newer: a kind of row this Bean doesn't know says what it is, with nothing to press.
+    const unknown = shown.locator(".bean-chat-unknown-row");
+    await expect(unknown).toContainText("A hologram of the trip plan");
+    await expect(unknown).toContainText("Update Bean on this device");
+    await expect(unknown.getByRole("button")).toHaveCount(0);
   } finally {
     await app.close().catch(() => {});
+    fake.close();
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));
   }
 });
@@ -719,6 +790,7 @@ test("remote core: an owner's live Discord thread opens as a linked desk chat", 
   const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
   const log = join(bin, "ssh.log");
   await writeFile(join(bin, "ssh"), fakeSsh(log));
+  const fake = await fakeCore(log);
   await chmod(join(bin, "ssh"), 0o755);
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
   await writeFile(`${log}.core`, JSON.stringify({ adopt: true, discord: true }));
@@ -745,6 +817,7 @@ test("remote core: an owner's live Discord thread opens as a linked desk chat", 
     expect(calls.some((c) => c.op === "syncedChatGet")).toBe(false);
   } finally {
     await app.close().catch(() => {});
+    fake.close();
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));
   }
 });
@@ -758,6 +831,7 @@ test("remote core: update the core from About", async () => {
   const log = join(bin, "ssh.log");
   const setCore = (state: object): Promise<void> => writeFile(`${log}.core`, JSON.stringify(state));
   await writeFile(join(bin, "ssh"), fakeSsh(log));
+  const fake = await fakeCore(log);
   await chmod(join(bin, "ssh"), 0o755);
   await setCore({ version: "1.0.0", mode: "old" });
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
@@ -824,7 +898,7 @@ test("remote core: update the core from About", async () => {
     await expect(section).toContainText("This core predates remote update — run install.sh on it once.");
 
     // Busy: the list, then Stop them and update → the core restarts on the new version.
-    await setCore({ version: "1.0.0", latest: "1.1.0", busy: ["delegate bean", "delegate api", "sprout Morning"], next: "v10" });
+    await setCore({ version: "1.0.0", latest: "1.1.0", busy: ["delegate bean", "delegate api", "sprout Morning"], next: "no-check" });
     await section.getByRole("button", { name: "Check again" }).click();
     await expect(section).toContainText("Core version 1.1.0 is available.");
     await expect(section).toContainText("Running on the core: 2 delegates, sprout Morning");
@@ -871,6 +945,7 @@ test("remote core: update the core from About", async () => {
     await expect(section.locator(".bean-cores-command")).toHaveText("ssh me@box /usr/local/bin/bean-core rollback");
   } finally {
     await app.close().catch(() => {});
+    fake.close();
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));
   }
 });

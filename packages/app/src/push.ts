@@ -16,9 +16,6 @@ export const PUSH_ROUTES = {
   [IPC.liveEvent]: "mount",
   [IPC.planState]: "mount",
   [IPC.terminalEvent]: "mount",
-  [IPC.chatImageProgress]: "mount",
-  [IPC.chatMainChanged]: "mount",
-  [IPC.memoryUpdated]: "mount",
   [IPC.roomChanged]: "mount",
   [IPC.roomDeleted]: "mount",
   [IPC.roomListChanged]: "broadcast",
@@ -61,12 +58,12 @@ export interface Push {
 
 /** The host's mount pushes (`HostPush`), by kind → channel. */
 export const HOST_PUSH_CHANNELS: Record<MountPushKind, MountPush> = {
-  delegate: IPC.delegateEvent, live: IPC.liveEvent, memory: IPC.memoryUpdated, imageProgress: IPC.chatImageProgress, sprout: IPC.sproutEvent,
-  main: IPC.chatMainChanged, plan: IPC.planState,
+  delegate: IPC.delegateEvent, live: IPC.liveEvent, sprout: IPC.sproutEvent,
+  plan: IPC.planState,
 };
 export const hostPush = (push: Push): HostPush => (mountId, kind, payload) => push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
 
-/** What core-owned chat rooms tell this machine's own windows (#1890): `createHost` gets it at the cutover (#1891). */
+/** What core-owned chat rooms tell this machine's own windows (#1890). */
 export const roomPush = (push: Push): RoomShell => ({
   push: (mountId, m) => push.send(mountId, IPC.roomChanged, m),
   roomDeleted: (mountId, e) => push.send(mountId, IPC.roomDeleted, e),

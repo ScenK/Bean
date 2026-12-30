@@ -6,6 +6,7 @@ import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { HOME_THREAD_ID, continuedTo, conversationKeys, normalizeForSave, restoreItems, withBootstrapSummary } from "../src/renderer/components/chat/chat-thread.js";
 import { TASK_BACKGROUND, chatTurns, handoffItems, keyedTurns, liveHandoff, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
+import { roomBean } from "./room-bean.js";
 
 // #1329: Home's Open as task — the gathered brief as a task chat's opening summary, and Home's
 // inert `task-link` pointer row.
@@ -80,10 +81,11 @@ describe("ChatWindow Open as task", () => {
   const HOME = HOME_THREAD_ID;
   const listeners: Record<string, (...args: unknown[]) => void> = {};
   let bean: Record<string, ReturnType<typeof vi.fn>>;
+  let chats: ReturnType<typeof roomBean>;
   let root: HTMLDivElement;
   const now = new Date().toISOString();
   const homeThread = () => ({
-    id: HOME, title: "Home", noteSlug: null, home: { posts: [] },
+    id: HOME, title: "Home", noteSlug: null,
     items: [{ kind: "reply", id: "r", text: "Your lease ends in May", at: now }],
   });
 
@@ -108,8 +110,7 @@ describe("ChatWindow Open as task", () => {
     bean.chatGatherContext!.mockReturnValueOnce(new Promise((res, rej) => { resolve = res; reject = rej; }));
     return { resolve: (v) => resolve(v), reject: (e) => reject(e) };
   };
-  const homeSaves = (): Array<{ items: ChatItem[] }> => bean.chatThreadSave!.mock.calls.map((c) => c[0] as { id: string; items: ChatItem[] })
-    .filter((r) => (r as unknown as { id: string }).id === HOME);
+  const homeLink = (): ChatItem | undefined => chats.saved(HOME)?.find((it) => it.kind === "task-link");
 
   beforeEach(() => {
     bean = {
@@ -121,24 +122,13 @@ describe("ChatWindow Open as task", () => {
       chat: vi.fn(async () => ({ reply: "on it", model: "m" })),
       chatThreadList: vi.fn(async () => []),
       syncedChatList: vi.fn(async () => []),
-      chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString(), ...(req.id === HOME ? { home: true } : {}) })),
-      // Home, or the last save of any other thread.
-      chatThreadGet: vi.fn(async (id: string) => {
-        if (id === "home") return homeThread();
-        const saved = bean.chatThreadSave!.mock.calls.map((c) => c[0] as { id: string; title: string; items: unknown[] }).findLast((r) => r.id === id);
-        return saved ? { id, title: saved.title, items: saved.items, noteSlug: null } : { missing: true };
-      }),
+      savedChat: vi.fn(async (id: string) => (id === HOME ? homeThread() : undefined)),
       chatGatherContext: vi.fn(async () => ({ brief: "Lease ends May 31; movers not booked.", title: "Book the movers" })),
       chatAttach: vi.fn(),
       chatRelease: vi.fn(),
-      setChatIncognito: vi.fn(),
-      rememberOnClose: vi.fn(),
       homePending: vi.fn(async () => 0),
-      chatMainSince: vi.fn(async () => ({ rows: [], cursor: 0, trimmed: false })),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
-    });
+    chats = roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -173,17 +163,14 @@ describe("ChatWindow Open as task", () => {
     expect(row?.textContent).toContain("Lease ends May 31");
 
     await send("find movers for the 30th");
-    const req = bean.chat!.mock.calls[0]![0] as { summary?: string; history: Array<{ content: string }>; message: string };
-    expect(req.summary).toBe("Lease ends May 31; movers not booked.");
-    expect(req.message).toBe("find movers for the 30th");
-    expect(req.history.at(-1)?.content).toContain("> Your lease ends in May"); // the quote rides as context
-    const taskSave = bean.chatThreadSave!.mock.calls.map((c) => c[0] as { id: string; title: string; items: ChatItem[] }).find((r) => r.id !== HOME)!;
-    expect(taskSave.title).toBe("Book the movers");
-    expect(taskSave.items[0]).toMatchObject({ kind: "summary" });
+    expect(bean.chat!.mock.calls[0]![0]).toMatchObject({ message: "find movers for the 30th" });
+    const task = chats.room();
+    expect(task.title).toBe("Book the movers");
+    expect(task.state.items[0]).toMatchObject({ kind: "summary", text: "Lease ends May 31; movers not booked." });
+    expect(JSON.stringify(task.state.items)).toContain("Your lease ends in May"); // the quote goes with it
 
     // Home (hidden, still mounted) gets the pointer, saved with it; it opens the task chat.
-    await vi.waitFor(() => expect(homeSaves().at(-1)?.items.some((it) => it.kind === "task-link")).toBe(true));
-    expect(homeSaves().at(-1)!.items.find((it) => it.kind === "task-link")).toMatchObject({ threadId: taskSave.id, title: "Book the movers" });
+    expect(homeLink()).toMatchObject({ threadId: task.chatId, title: "Book the movers" });
     await click(homeRow());
     const pointer = shownChat().querySelector(`[aria-label="Open task chat Book the movers"]`);
     expect(pointer?.parentElement?.textContent).toContain("Moved to a task chat · Book the movers");
@@ -191,32 +178,6 @@ describe("ChatWindow Open as task", () => {
     await click(pointer);
     expect(root.querySelector(".bean-chat-sidebar-home--active")).toBeNull();
     expect(shownChat().textContent).toContain("find movers for the 30th");
-  });
-
-  it("a window close during the task chat's first save still saves Home with its pointer", async () => {
-    await openHome();
-    await stageReply();
-    await click(openAsTask());
-    await flush();
-    // The task chat's first save hangs until the close is under way.
-    let ack!: () => void;
-    const plain = bean.chatThreadSave!.getMockImplementation()!;
-    bean.chatThreadSave!.mockImplementation((req: { id: string; title: string }) => (req.id === HOME ? plain(req)
-      : new Promise((res) => { ack = () => res({ id: req.id, title: req.title, updatedAt: new Date().toISOString() }); })));
-    await send("find movers");
-    await vi.waitFor(() => expect(ack).toBeDefined());
-    // What Home had saved when the window was let go — a save after that never happens for real.
-    let closed = false;
-    let linkedAtClose = false;
-    bean.claimChatClose = vi.fn(async () => true);
-    bean.allowChatClose = vi.fn(() => { closed = true; linkedAtClose = homeSaves().some((r) => r.items.some((it) => it.kind === "task-link")); });
-    await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 1 }); });
-    await flush();
-    expect(closed).toBe(false);
-    ack();
-    await flush();
-    await vi.waitFor(() => expect(closed).toBe(true));
-    expect(linkedAtClose).toBe(true);
   });
 
   it("a brief that lands after the first send still leads the history, and a failed gather says so", async () => {
@@ -227,10 +188,10 @@ describe("ChatWindow Open as task", () => {
     await send("first ask");
     g.resolve({ brief: "late brief" });
     await flush();
-    await send("second ask");
-    const req = bean.chat!.mock.calls[1]![0] as { summary?: string; history: Array<{ content: string }> };
-    expect(req.summary).toBe("late brief");
-    expect(req.history.some((t) => t.content.endsWith("first ask"))).toBe(true);
+    await send("second ask"); // takes it along
+    const items = chats.items();
+    expect(items[0]).toMatchObject({ kind: "summary", text: "late brief" });
+    expect(items.some((it) => it.kind === "user" && it.text.endsWith("first ask"))).toBe(true);
 
     await click(homeRow());
     await stageReply();
@@ -252,8 +213,8 @@ describe("ChatWindow Open as task", () => {
     g.resolve({ brief: "too late" });
     await flush();
     expect(shownChat().textContent).not.toContain("Moved to a task chat");
-    expect(homeSaves().some((r) => r.items.some((it) => it.kind === "task-link"))).toBe(false);
-    expect(bean.chatThreadSave!.mock.calls.every((c) => (c[0] as { id: string }).id === HOME)).toBe(true);
+    expect(homeLink()).toBeUndefined();
+    expect([...chats.rooms.activeIds()]).toEqual([HOME]);
   });
 
   it("is disabled while the remote core is offline", async () => {

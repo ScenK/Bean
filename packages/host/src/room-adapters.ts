@@ -18,14 +18,16 @@ import type { MountPushKind } from "./shell-ops.js";
 import type { TodoDispatchAnswer } from "./chat-sessions.js";
 
 // What the host's executors do to a chat's core-owned room (#1886): each call and each event becomes `room.apply`, before
-// the caller hears of it. Internal: no channel or remote op takes an action. Built only with HostDeps.chatRooms (off until
-// #1891); a request that names no chat, from a window that views none, runs as it always did.
+// the caller hears of it. Internal: no channel or remote op takes an action. A request that names no chat, from a window that
+// views none, just runs.
 // See .memory/project-chat-rooms.md.
 
 /** Which chat's card a tap is on. */
 export interface RoomRef { chatId?: string; cardId?: string }
+/** A first message's word on its new chat: off the record now, or once (switched off again: still never saved). A chat with a room knows itself. */
+export interface OffRecord { incognito?: boolean; notSaved?: boolean }
 /** A message to a live agent, as its chat shows it. Sends to several agents name one `userRowId`: one row, one delivery each. */
-export interface LiveRef extends RoomRef {
+export interface LiveRef extends RoomRef, OffRecord {
   userRowId?: string;
   /** The words as typed; absent = the text the agent gets. */
   row?: { text: string; display?: string; quote?: ChatQuote; skill?: boolean };
@@ -36,12 +38,14 @@ export interface LiveRef extends RoomRef {
 
 export interface RoomAdapterDeps {
   rooms: ChatRoomStore;
-  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "bind" | "offRecord" | "logOf" | "holderOf">;
+  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "bind" | "offRecord" | "logOf" | "holderOf" | "logged">;
   isIncognito: (mountId: string) => boolean;
   /** Switches a mount's own 🕶: what runs in it follows. On also means its chat is never saved again. */
   setIncognito: (mountId: string, on: boolean) => void;
   /** The chat went off the record: nothing of it is remembered. */
   forget?: (chatId: string) => void;
+  /** A window shows the chat now: what its runs left for it comes. */
+  viewed?: () => void;
   /** Every open chat re-reads its Discord link. */
   relink?: () => void;
   beanName: () => string;
@@ -63,6 +67,7 @@ type Card<K extends ChatItem["kind"]> = Extract<ChatItem, { kind: K }>;
 /** The one-shot loopback claims kept, and the ends that beat their card here. */
 const CLAIMS_MAX = 1000;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const privacy = (r: OffRecord): OffRecord => ({ incognito: r.incognito === true, notSaved: r.notSaved === true });
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 export function createRoomAdapters(deps: RoomAdapterDeps) {
@@ -121,10 +126,10 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     for (const id of rooms.activeIds()) if (!used.has(id)) rooms.evict(id);
   };
   /** The room a message goes to, made for a chat's first one (off the record: in memory only). */
-  const enter = (k: string, chatId: string | undefined, first: { title: string; incognito?: boolean; spinOff?: ChatRequest["spinOff"] }): ChatRoom | undefined => {
+  const enter = (k: string, chatId: string | undefined, first: OffRecord & { title: string; spinOff?: ChatRequest["spinOff"] }): ChatRoom | undefined => {
     if (chatId === undefined) return roomOf(k);
     if (!argsOk([uuidGuard], [chatId])) throw new Error("chat id must be a UUID");
-    const offRecord = first.incognito === true || deps.isIncognito(k) || threads.offRecord(k);
+    const offRecord = first.incognito === true || first.notSaved === true || deps.isIncognito(k) || threads.offRecord(k);
     const open = rooms.open(chatId);
     if (open && !rooms.allows(open, k)) throw new Error(ROOM_GONE);
     if (open && offRecord && !open.ephemeral) throw new Error("This chat is saved, so it can't take an off-the-record message.");
@@ -230,7 +235,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (!cardIn(on.room, kind, (it) => it.id === on.id)) throw new Error("That card is for something else.");
     return tap(on.room, claim(on.id), run,
       () => [settled(on.id, { kind, state: "saved" }), said(kind === "note" ? `✓ Saved to Notes — "${name}"` : `✓ Saved skill — "${name}"`, "done")],
-      (why) => [offered(on.id), said(`Couldn't save the ${kind}: ${why}`, "error")]);
+      (why) => [offered(on.id), said(why.includes("changed since Bean read it") ? "This note changed since Bean read it — ask again to redraft." : `Couldn't save the ${kind}: ${why}`, "error")]);
   };
 
   /** A run's end reaches its sprout or todo card, or waits for the answer that names its job. */
@@ -435,8 +440,10 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
 
   return {
     claimLoopback,
-    /** Whether `k`'s chat is a core-owned room (its memory is written from there, #1888). */
-    inRoom: (k: string): boolean => chats.has(k) || rooms.viewedBy(k) !== undefined,
+    /** Whether the chat has a room now. */
+    has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
+    /** A window that shows the chat now. */
+    viewing: (chatId: string): string | undefined => rooms.peek(chatId)?.viewerIds()[0],
     /** 🕶 on or off for the chat `k` has open. Returns why not. `linking` = a mount whose chat may be about to join a Discord thread. */
     setIncognito: (k: string, on: boolean, linking: (mountId: string) => boolean): string | undefined => {
       const room = rooms.viewedBy(k) ?? roomOf(k);
@@ -461,6 +468,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       if ((chats.get(k) ?? chatId) !== chatId) throw new Error(OTHER_CHAT);
       const answer = subscribe();
       syncPrivate(k, rooms.peek(chatId)!);
+      if (deps.viewed) setImmediate(deps.viewed); // after the answer: a window can't place it before
       return answer;
     },
     /** `k`'s page reloaded: it views its chat no more, and works on in it. False = nothing to come back to (no chat, or an
@@ -478,13 +486,14 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       sweep();
     },
 
+    /** The turn is drawing an image, up to a minute: its bubble says so. */
+    painting: (k: string): void => { roomOf(k)?.apply({ type: "bean", step: "progress", text: "🎨 Painting" }); },
     /** A host push to a mount, before it goes out. */
     observe(k: string, kind: MountPushKind, payload: unknown): void {
       try {
         if (kind === "delegate") onDelegate(k, payload as DelegateUpdate);
         else if (kind === "live") onLive(k, payload as LiveUpdate);
         else if (kind === "plan") onPlan(k, payload as PlanUpdate);
-        else if (kind === "imageProgress") roomOf(k)?.apply({ type: "bean", step: "progress", text: "🎨 Painting" });
       } catch (err) {
         console.error("bean: chat room update failed:", errorText(err)); // never breaks the run it is about
       }
@@ -506,7 +515,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       room.apply({ type: "continued", step: "link", ...(pending ? { replace: pending } : {}), row: "linked" in res
         ? row(`Linked to Discord · #${res.linked.title || title}`, "done", { action: "open", conversationId: res.linked.conversationId })
         : "unlinked" in res ? row("Thread opened, not linked", "error", { action: "retry" }) : row("Couldn't confirm the link", "error", { action: "check" }) });
-      if ("linked" in res) deps.relink?.();
+      if (!("linked" in res)) return;
+      threads.logged(room.chatId, keyedTurns([...room.state.items], true)); // the thread got what it needs of these with the link
+      deps.relink?.();
     },
     /** `k`'s chat was unlinked: what its thread leaves it. */
     unlinked: (k: string, end: BindingEndView): void => {
@@ -528,7 +539,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
 
     /** Bean's turn. `run` gets the request with the history the room holds, never the client's. */
     async chat(k: string, req: ChatRequest, run: (req: ChatRequest) => Promise<ConverseResult>): Promise<ConverseResult> {
-      const room = enter(k, req.chatId, { title: req.message, incognito: req.incognito === true, ...(req.spinOff ? { spinOff: req.spinOff } : {}) });
+      const room = enter(k, req.chatId, { title: req.display ?? req.message, ...privacy(req), ...(req.spinOff ? { spinOff: req.spinOff } : {}) });
       if (!room) return run(req);
       const runId = req.source === "loopback" ? req.settledTask ?? req.jobId : undefined;
       // Before the refusals below: a duplicate may come while the first is still answered. A new claim waits until its turn is in.
@@ -565,7 +576,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         id: turnId, working, owners: quoted ? [...from, turnId] : from, ...(doc ? { doc: doc.filename } : {}), attached,
         edit: (req.source ?? "typed") === "typed" && !shared,
       };
-      const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, ...rest } = req;
+      const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, notSaved: _n, ...rest } = req;
       try {
         const res = await run({
           ...rest, turnId, history: quoted ? [...turns, quoted] : turns, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}),
@@ -676,7 +687,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
 
     /** A delegate card's Start; a `/skill` run's card comes with it. */
     async delegate(k: string, req: DelegateStartRequest, run: () => Promise<string>): Promise<string> {
-      const room = enter(k, req.chatId, { title: req.instruction });
+      const room = enter(k, req.chatId, { title: req.instruction, ...privacy(req) });
       if (!room) return run();
       const id = req.cardId ?? newId();
       if (!room.state.items.some((it) => it.id === id)) {
@@ -705,7 +716,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const l: Live = { chatId: "", key: newId(), agent, project: req.projectPath, rows: [rowId], turns: 0, batches: [] };
       let history: ReturnType<typeof liveHandoff> = [];
       try {
-        room = enter(k, req.chatId, { title: row.text, ...(req.spinOff ? { spinOff: req.spinOff } : {}) });
+        room = enter(k, req.chatId, { title: row.display ?? row.text, ...privacy(req), ...(req.spinOff ? { spinOff: req.spinOff } : {}) });
         if (!room) return await run(raw);
         const before = room.state.items.filter((it) => it.id !== rowId);
         history = liveHandoff(before);

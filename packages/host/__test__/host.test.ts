@@ -8,6 +8,10 @@ import { getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendin
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
+/** What the saved Home shows of its posts. */
+const homePosts = (dir: string): Record<string, unknown>[] =>
+  (JSON.parse(getDesktopChat(join(dir, "bean.db"), HOME_THREAD_ID)?.itemsJson ?? "[]") as Record<string, unknown>[]).filter((it) => it.kind === "post");
+
 // main.ts isn't unit-testable; this boots the real host on a fresh data dir (no Electron) and checks
 // the seams the shell relies on: chats refuse non-chat clients, pushes route by mount, quit hooks stop it.
 test("createHost boots on an empty data dir and its quit hooks tear it down", async () => {
@@ -22,8 +26,7 @@ test("createHost boots on an empty data dir and its quit hooks tear it down", as
   });
   try {
     expect(host.handlers.getConfig().paths.config).toBe(join(dir, "config.json"));
-    expect(host.chatRooms).toBeUndefined(); // off until the cutover (#1891): the renderer saves chats
-    expect(host.rememberOnQuit).toBeUndefined(); // and sends each chat's memory itself
+    expect(host.chatRooms).toBeDefined(); // with or without a shell to push to (#1891)
     const chats = host.handlers.chat;
     const A = "a0000000-0000-4000-8000-000000000001";
     chats.attach(2, A); // not the chat window
@@ -61,7 +64,7 @@ test("a fired owner reminder lands in Home and its notification opens Home", asy
     expect(host.schedulerLease.held()).toBe(true);
     vi.advanceTimersByTime(30_000);
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ title: "⏰ Reminder", body: "stretch", meta: { open: "home" } }));
-    expect(listPendingHomePosts(join(dir, "bean.db"))).toEqual([expect.objectContaining({ kind: "reminder", body: expect.stringMatching(/^⏰ stretch · due \d\d:\d\d$/) })]);
+    expect(homePosts(dir)).toEqual([expect.objectContaining({ postKind: "reminder", text: expect.stringMatching(/^⏰ stretch · due \d\d:\d\d$/) })]);
     expect(onJobs).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: "home:posts", count: 1 })]));
   } finally {
     for (const fn of quit) fn();
@@ -125,9 +128,9 @@ test("a desktop host moves missed sprouts on and posts one Home notice listing t
   });
   try {
     expect(host.schedulerLease.held()).toBe(true);
-    await vi.waitFor(() => expect(listPendingHomePosts(join(dir, "bean.db"))).toHaveLength(1));
-    const [post] = listPendingHomePosts(join(dir, "bean.db"));
-    expect(post).toMatchObject({ kind: "reminder", body: expect.stringMatching(/^While I was closed, 2 sprouts missed their time: \*\*daily\*\* \(.+\) and \*\*inbox\*\* \(.+\)\. I didn't run them\./) });
+    await vi.waitFor(() => expect(homePosts(dir)).toHaveLength(1));
+    const [post] = homePosts(dir);
+    expect(post).toMatchObject({ postKind: "reminder", text: expect.stringMatching(/^While I was closed, 2 sprouts missed their time: \*\*daily\*\* \(.+\) and \*\*inbox\*\* \(.+\)\. I didn't run them\./) });
     const state = JSON.parse(readFileSync(join(dir, "routines", ".state.json"), "utf8")) as Record<string, { lastRun?: string; missed?: boolean }>;
     for (const name of ["daily", "inbox"]) {
       expect(state[name]?.missed).toBeUndefined();

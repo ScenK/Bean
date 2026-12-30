@@ -12,7 +12,7 @@ import { followRoom, stepTranscript, type RoomView } from "../src/renderer/compo
 import { patchThreads } from "../src/renderer/components/chat/room-list.js";
 import { leadOf, localRow, withLocalRows } from "../src/renderer/components/chat/local-rows.js";
 
-// #1890: a chat whose transcript is the core's room. `bean.roomBacked` turns it on here; no preload sets it until #1891.
+// #1890: a chat's transcript is the core's room.
 const CHAT = "9f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
 const INC = "11111111-1111-4111-8111-111111111111";
 const meta = (more: Partial<RoomMeta> = {}): RoomMeta => ({
@@ -47,11 +47,11 @@ describe("a room's changes", () => {
     const card = { kind: "note", id: "n1", state: "pending", note: { title: "t", body: "b" } } as unknown as ChatItem;
     const run = { kind: "delegate", id: "d1", state: "done", taskId: "k1", tail: [], proposal: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } } as unknown as ChatItem;
     const state = { items: [card, run], queue: [] };
-    const dismissed = stepTranscript(state, { type: "card", step: "dismiss", id: "n1" }, true);
+    const dismissed = stepTranscript(state, { type: "card", step: "dismiss", id: "n1" });
     expect(dismissed.state.items).toBe(state.items);
     expect(dismissed.intent).toEqual({ type: "cardDismiss", cardId: "n1" });
     // The room had the end first; this window still sends the outcome turn (#1872).
-    const ended = stepTranscript(state, { type: "delegate", step: "event", event: { type: "done", taskId: "k1", result: "ok", code: 0 } as never } as never, true);
+    const ended = stepTranscript(state, { type: "delegate", step: "event", event: { type: "done", taskId: "k1", result: "ok", code: 0 } as never } as never);
     expect(ended.state.items).toBe(state.items);
     expect(ended.effects?.map((e) => e.type)).toEqual(["delegateLoopback"]);
   });
@@ -128,11 +128,10 @@ describe("a chat window on the core's rooms", () => {
   beforeEach(() => {
     rooms = { [CHAT]: { items: [reply("r1", "from the room")], meta: meta(), rev: 1 } };
     bean = {
-      roomBacked: true,
       getModel: vi.fn(async () => "m"), listProjects: vi.fn(async () => []), listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => ["claude"]), availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => [listing(CHAT, "other chat")]),
-      chatThreadSave: vi.fn(async () => undefined), chatThreadGet: vi.fn(async () => ({ missing: true })),
+      chatThreadGet: vi.fn(async () => ({ missing: true })),
       roomSubscribe: vi.fn(async (chatId: string) => {
         const r = rooms[chatId];
         if (!r) throw new Error("That chat isn't here any more.");
@@ -166,7 +165,6 @@ describe("a chat window on the core's rooms", () => {
     expect(bean.roomSubscribe!.mock.calls.length).toBe(asked + 1);
     expect(shown().textContent).toContain("read again");
     expect(shown().textContent).not.toContain("a second one");
-    expect(bean.chatThreadSave).not.toHaveBeenCalled();
   });
 
   it("an unsaved chat stays on this device until its first message makes the room", async () => {
@@ -331,7 +329,6 @@ describe("a chat window on the core's rooms", () => {
     expect(rooms[CHAT]!.items.map((it) => it.id)).toEqual(["r1"]);
     await send("next");
     expect(JSON.stringify(bean.chat!.mock.calls)).not.toContain("already answered");
-    expect(bean.chatThreadSave).not.toHaveBeenCalled();
   });
 
   it("(b) a chat that can't be read says so and takes nothing", async () => {
@@ -367,6 +364,20 @@ describe("a chat window on the core's rooms", () => {
     expect([chip().textContent!.trim(), chip().getAttribute("aria-checked")]).toEqual(["Off the record", "true"]);
     await change(CHAT, [{ op: "meta", meta: meta({ notSaved: true }) }]);
     expect([chip().textContent!.trim(), chip().getAttribute("aria-checked")]).toEqual(["Not saved", "false"]);
+  });
+
+  it("(d) off the record switched on while the core is still opening the chat holds, even switched off again", async () => {
+    let answer!: () => void;
+    const load = bean.roomSubscribe!.getMockImplementation()!;
+    bean.roomSubscribe!.mockImplementationOnce((...a: unknown[]) => new Promise((r) => { answer = () => r(load(...a)); }));
+    await open();
+    const chip = (): HTMLElement => shown().querySelector(".bean-chat-incognito")!;
+    await click(chip());
+    await click(chip());
+    expect(bean.roomIntent).not.toHaveBeenCalled();
+    await act(async () => { answer(); });
+    await flush();
+    expect(bean.roomIntent!.mock.calls.map((c) => (c[0] as { intent: unknown }).intent)).toEqual([{ type: "setIncognito", on: true }, { type: "setIncognito", on: false }]);
   });
 
   it("(e) a chat deleted elsewhere closes here, and its unsent draft moves to a new one", async () => {

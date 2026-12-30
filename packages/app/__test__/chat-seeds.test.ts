@@ -5,6 +5,7 @@ import { act } from "preact/test-utils";
 import type { MindItem } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { homeSubLabel, isQuietHours, replyCrossed } from "../src/renderer/components/chat/seeds.js";
+import { roomBean } from "./room-bean.js";
 
 const seed = (id: string, over: Partial<MindItem> = {}): MindItem => ({
   id, topicKey: id, text: `seed ${id}`, status: "active", version: 1, createdAt: "2026-11-27T10:00:00.000Z", updatedAt: "2026-11-27T10:00:00.000Z", ...over,
@@ -72,10 +73,8 @@ describe("Home Seeds (#1159)", () => {
       chat: vi.fn(async () => ({ reply: "ok", model: "m" })),
       chatThreadList: vi.fn(async () => []),
       syncedChatList: vi.fn(async () => []),
-      chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString(), home: true })),
-      chatThreadGet: vi.fn(async () => ({ id: HOME, title: "Home", items: [], noteSlug: null, home: { posts: [pulse] } })),
+      savedChat: vi.fn(async () => ({ id: HOME, title: "Home", items: [], noteSlug: null, posts: [pulse] })),
       homePending: vi.fn(async () => 0),
-      chatMainSince: vi.fn(async () => ({ rows: [], cursor: 0, trimmed: false })),
       getConfig: vi.fn(async () => ({ proactivity: dial })),
       listSeeds: vi.fn(async () => list),
       routinesList: vi.fn(async () => []),
@@ -92,9 +91,7 @@ describe("Home Seeds (#1159)", () => {
       }),
       openComponent: vi.fn(async () => {}),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
-    });
+    roomBean(bean);
     root = document.createElement("div");
     document.body.appendChild(root);
   });

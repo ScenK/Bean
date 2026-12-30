@@ -1,8 +1,8 @@
 import type { ImageAttachment, LiveCli } from "@bean/core";
 import type { BoundDelivery, BoundView, LiveReceipt } from "@bean/host";
-import type { QueuedMessage, StatusRow } from "@bean/core/chat-transcript";
+import type { QueuedMessage } from "@bean/core/chat-transcript";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import { MAX_IMAGES_PER_MESSAGE, newId, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
 import type { ChatDraft, ChatTasks, LinkedThread } from "./chat-session-types.js";
 
 // What one chat (ChatSession.tsx) works with that needs none of its state.
@@ -13,7 +13,6 @@ import type { ChatDraft, ChatTasks, LinkedThread } from "./chat-session-types.js
 export type LeaveFlow = { switchTo: string; title: string; stop: string } | null;
 
 /** Desktop chat history: a change is written at most this long after it lands. */
-export const THREAD_SAVE_MS = 1000;
 
 /** One of the chat's agent sessions — at most one per CLI (#1452). `key` tells a start apart from a later one; `sessionId` arrives with
  * the `started` event (or liveStart's result); texts typed before it are `queued`. `continuing` =
@@ -65,12 +64,6 @@ export const GONE_FROM_HISTORY = "That chat is no longer in history — it was d
 /** A gather that hasn't answered by then is given up on: the quote goes along without it. */
 export const GATHER_TIMEOUT_MS = 60_000;
 export const TASK_TITLE_MAX = 80; // core DESKTOP_CHAT_TITLE_MAX
-
-/** A linked thread's catalogued session as a Continue live row (#1588 adopt, #1589 reconnect). */
-export const threadSessionRow = (s: { agent: LiveCli; sessionId: string }, title: string): StatusRow => ({
-  id: newId(), tone: "info", text: `${AGENT_NAMES[s.agent]} session from #${title}`,
-  receipt: { sessionId: s.sessionId, agent: s.agent, label: `${s.agent} · ${s.sessionId.slice(0, 4)}…` },
-});
 
 /** What a note's images that didn't reach an agent get said about them. */
 export function noteImageWarnings(agent: LiveCli, failed: number, over: number): Array<{ text: string; tone: "info" | "error" }> {

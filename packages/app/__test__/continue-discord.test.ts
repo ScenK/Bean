@@ -5,12 +5,14 @@ import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { expirePending, linkExcerpt } from "../src/renderer/components/chat/ChatSession.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
+import { roomBean } from "./room-bean.js";
 
 // #697: Continue in Discord from the chat header — a close while the bot's ack is pending waits for
 // it, so the pointer is saved; cards still awaiting a tap expire once the chat moved.
 describe("Continue in Discord", () => {
   const listeners: Record<string, (...args: unknown[]) => void> = {};
   let bean: Record<string, ReturnType<typeof vi.fn>>;
+  let chats: ReturnType<typeof roomBean>;
   let root: HTMLDivElement;
   let ack!: (r: unknown) => void;
 
@@ -27,7 +29,6 @@ describe("Continue in Discord", () => {
     await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     await flush();
   };
-  const lastSaved = (): ChatItem[] => (bean.chatThreadSave!.mock.calls.at(-1)![0] as { items: ChatItem[] }).items;
 
   beforeEach(() => {
     bean = {
@@ -38,18 +39,14 @@ describe("Continue in Discord", () => {
       availableModels: vi.fn(async () => []),
       chat: vi.fn(async () => ({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } })),
       chatThreadList: vi.fn(async () => []),
-      chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString() })),
       chatopsStatus: vi.fn(async () => ({ discord: { running: true }, teams: { running: false } })),
       destinationsList: vi.fn(async () => [{ surface: "discord", conversationId: "c1", kind: "channel", label: "general", usedBy: [], lastSeen: "" }]),
       deskContinue: vi.fn(() => new Promise((r) => { ack = r; })),
       syncedChatList: vi.fn(async () => []),
-      chatBoundSince: vi.fn(async (_c: number, generation: string) => ({ rows: [], cursor: 0, trimmed: false, generation })),
       allowChatClose: vi.fn(),
       claimChatClose: vi.fn(async () => true),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
-    });
+    chats = roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -79,18 +76,16 @@ describe("Continue in Discord", () => {
 
     await act(async () => { answer({ linked: linkedView }); });
     await flush();
+    await act(async () => { chats.bind(chats.room().chatId, linkedView as never); }); // the host's pull right after
+    await flush();
     // The card is still tappable (a window close would expire it — that's the close, not the link).
     expect([...shownChat().querySelectorAll("button")].some((x) => x.textContent === "Dismiss")).toBe(true);
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
-    const items = lastSaved();
+    const items = chats.items();
     expect(items.some((it) => it.kind === "continued")).toBe(false);
     expect(items.at(-1)).toMatchObject({ kind: "status", text: "Linked to Discord · #audit the repo", link: { action: "open", conversationId: "th-1" } });
-    // The save runs on the thread's log, and what the chat held (the seed) isn't sent again.
-    const saved = bean.chatThreadSave!.mock.calls.at(-1)![0] as { bindingGeneration?: string; turns?: unknown[] };
-    expect(saved.bindingGeneration).toBe("g1");
-    expect(saved.turns ?? []).toEqual([]);
     expect(shownChat().querySelector("textarea.bean-input--composer")).not.toBeNull();
     expect(shownChat().querySelector(".bean-chat-linked-chip")!.textContent).toBe("⇄ #audit the repo");
     expect((shownChat().querySelector(".bean-chat-incognito") as HTMLButtonElement).disabled).toBe(true);
@@ -159,7 +154,7 @@ describe("Continue in Discord", () => {
     bean.chat = vi.fn(async () => ({ reply: "sure", model: "m" }));
     bean.liveStart = vi.fn().mockResolvedValueOnce({ sessionId: "s1", handedOver: 0 }).mockResolvedValueOnce({ sessionId: "s2", handedOver: 0 });
     bean.liveStop = vi.fn();
-    bean.liveSend = vi.fn(async () => ({ caughtUp: 0, truncated: false }));
+    bean.liveSend = vi.fn(() => ({ caughtUp: 0, truncated: false }));
     let answer!: (r: unknown) => void;
     bean.deskContinueLink = vi.fn(() => new Promise((r) => { answer = r; }));
     bean.liveBoundSelect = vi.fn(async (sessionId: string) => ({ threadAgent: { sessionId, cli: "codex" } }));

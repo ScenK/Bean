@@ -4,7 +4,7 @@ import { episodeIdleMs, type buildMemoryHandlers } from "./memory.js";
 
 // When a core-owned room's chat is written to memory (#1888): once it has been quiet for `episodeIdleMs`, when the core
 // quits, and at boot for what a crash left. All of it is read from the saved chat and its cursor, so it doesn't matter
-// whether the room is open. Built only with HostDeps.chatRooms (off until #1891). See .memory/project-chat-rooms.md.
+// whether the room is open. See .memory/project-chat-rooms.md.
 
 /** How long a quit waits for the last episodes. What doesn't make it is picked up at the next boot. */
 export const QUIT_EPISODES_MS = 5_000;

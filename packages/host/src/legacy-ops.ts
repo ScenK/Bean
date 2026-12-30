@@ -16,10 +16,13 @@ export const LEGACY_V9_OPS: readonly string[] = Object.freeze([
   "listReminders", "cancelReminder", "coreUpdateStatus", "coreUpdateApply",
 ]);
 
+/** v9 ops gone since v11 (#1891): the core saves every chat itself. */
+const RETIRED_OPS: ReadonlySet<string> = new Set(["chatThreadSave", "chatMainSince", "rememberOnClose", "chatIncognito"]);
+
 /** The ops this build's shell can dispatch: exactly the keys of this build's REMOTE_OPS (a test holds
  * them equal), so a new op goes in both. */
 export const SHELL_REMOTE_OPS: readonly string[] = [
-  ...LEGACY_V9_OPS,
+  ...LEGACY_V9_OPS.filter((op) => !RETIRED_OPS.has(op)),
   // Sprouts execution and todo queues (#1534).
   "routinesRunNow", "routinesRetryLast", "routineStop", "routinesAttempts", "todosList", "todosListAll", "todosAdd",
   "todosEdit", "todosDelete", "todosReorder", "todosClearFinished", "todosRetry",
@@ -28,8 +31,6 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "routinesDraftBrief", "routinesBuild", "routinesCancelBuild", "routinesDismissBuild",
   // Dated sprout pause (#1565).
   "routinesPause",
-  // A bound desk chat's thread pull (#1576).
-  "chatBoundSince",
   // Unlink a bound desk chat (#1580).
   "chatUnbind",
   // Reconnect an older plain-continued chat (#1581).

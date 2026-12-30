@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
   activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, updateDesktopChat, withSchedulerLease,
+  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease,
   type ChatItem, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
+import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import {
   argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
   type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ThreadDeleteReply,
@@ -15,7 +16,7 @@ import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow
 import type { ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
-// Clients read a room through `buildRoomHandlers` (#1885) and never change one: `apply` is host-internal. Off until the cutover (HostDeps.chatRooms).
+// Clients read a room through `buildRoomHandlers` (#1885) and never change one: `apply` is host-internal.
 // See .memory/project-chat-rooms.md.
 
 /** How long streamed output may wait for its save. */
@@ -56,6 +57,8 @@ export interface ChatRoomDeps {
   homeName?: () => string;
   /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
   opened?: (room: ChatRoom) => void;
+  /** A chat's saved row changed. */
+  saved?: (room: ChatRoom) => void;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
@@ -143,10 +146,18 @@ export class ChatRoom {
     return this.closed ? "closed" : this.unreadable ? "unreadable" : this.readOnly ? "readOnly" : undefined;
   }
 
+  /** Home never ends: an open chat stays about as long as a saved one (#976). Posts nobody has seen stay. */
+  private trimmed(state: TranscriptState): TranscriptState {
+    if (state.items.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK) return state;
+    const undrained = new Set(this.chatId === HOME_THREAD_ID ? unseenHomePosts(this.deps.dbFile) : []);
+    return reduceTranscript(state, { type: "trim", undrained, unacked: new Set() }).state;
+  }
+
   apply(action: TranscriptAction): RoomApply {
     const refused = this.refusal;
     if (refused) return { ok: false, refused };
-    const { state, effects = [] } = reduceTranscript(this.state, action);
+    const { state: grown, effects = [] } = reduceTranscript(this.state, action);
+    const state = this.trimmed(grown);
     // A queued message is in no item yet, so its retry after it was sent needs its own check (Bean's leg of a
     // fan-out shares its row's id on purpose).
     const resent = action.type === "bean" && action.step === "enqueueTyped" && !action.message.coRecipients
@@ -170,7 +181,7 @@ export class ChatRoom {
     const refused = this.refusal ?? (this.ephemeral ? "unsaved" : undefined);
     if (refused) return { ok: false, refused };
     const { state: before, dirty, saveError } = this;
-    this.state = actions.reduce((s, a) => reduceTranscript(s, a).state, before);
+    this.state = this.trimmed(actions.reduce((s, a) => reduceTranscript(s, a).state, before));
     const changed = this.state !== before;
     if (this.state.items !== before.items) this.dirty = true;
     const saved = this.save(also);
@@ -407,6 +418,7 @@ export class ChatRoom {
           this.savedItems = items;
           this.savedNote = chat.noteSlug;
           const had = new Set(before.map((it) => it.id));
+          this.deps.saved?.(this);
           if (touch) this.deps.talked?.(this.chatId, items.some((it) => !had.has(it.id) && isTypedItem(it)));
         }
       }

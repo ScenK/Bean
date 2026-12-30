@@ -30,11 +30,14 @@ import type { BoundView } from "./chat.js";
  * `bindingGeneration` and may answer `unbound`, `chatThreadGet` returns `binding`, `chatThreadSave` takes
  * `bindingGeneration`/`bindingCursor` and may answer `unbound`; the new op `chatBoundSince` is advertised in
  * the handshake `ops`. A v9 shell would keep sending history for a bound chat, so its turns would miss the
- * thread. The bindings epic's only bump (#1573): later stories add ops or optional fields only. */
-export const CONTRACT_VERSION = 10;
+ * thread. The bindings epic's only bump (#1573): later stories add ops or optional fields only.
+ * v11 (#1891): the core owns every chat's transcript. A shell reads rooms (`roomSubscribe` and its pushes) and asks for
+ * changes (`roomIntent`); the ops that saved or pulled a transcript from the shell are gone (`chatThreadSave`,
+ * `chatMainSince`, `chatBoundSince`, `rememberOnClose`, `chatIncognito`). A v10 shell would keep a chat this core never sees. */
+export const CONTRACT_VERSION = 11;
 /** The oldest contract this build still speaks (#1883): below CONTRACT_VERSION only when it really
  * serves both. Peers whose ranges overlap run on the newest version both know. */
-const MIN_CONTRACT_VERSION = 10;
+const MIN_CONTRACT_VERSION = 11;
 export const CONTRACT_RANGE: ContractRange = { min: MIN_CONTRACT_VERSION, max: CONTRACT_VERSION };
 
 /** What the host machine offers beyond core: Mac system controls, a Terminal.app handoff, chat pty
@@ -247,7 +250,7 @@ export const workActionGuard: Guard = either(
 export const coRecipientsGuard: Guard = (v) =>
   Array.isArray(v) && v.length <= 4 && new Set(v).size === v.length && v.every(isLiveCli);
 
-// Core-owned chat rooms (#1885): what a client sees of one. Off until the cutover (#1891); no channel or remote op yet (#1890).
+// Core-owned chat rooms (#1885): what a client sees of one.
 /** One opening of a chat's room: a reopened room gets a new `incarnation`, and nothing of the old one applies to it. */
 export interface RoomKey { chatId: string; incarnation: string }
 export interface RoomCursor extends RoomKey { rev: number }
@@ -317,9 +320,11 @@ const quoteGuard: Guard = shape({ id: str, from: str, text: str, excerpt: opt(st
 const spinOffGuard: Guard = shape({ title: opt(str), brief: opt(str) });
 export const cardRefFields = { chatId: opt(uuidGuard), cardId: opt(roomIdGuard) };
 export const cardRefGuard: Guard = exact(cardRefFields);
-export const chatRefFields = { ...cardRefFields, jobId: opt(str), display: opt(str), quote: opt(quoteGuard), spinOff: opt(spinOffGuard) };
+export const chatRefFields = { ...cardRefFields, jobId: opt(str), display: opt(str), quote: opt(quoteGuard), spinOff: opt(spinOffGuard), notSaved: opt(bool) };
+/** A new chat's first message (#1891): off the record, now or once. */
+export const offRecordFields = { incognito: opt(bool), notSaved: opt(bool) };
 export const liveRefFields = {
-  ...cardRefFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
+  ...cardRefFields, ...offRecordFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
 };
 export const liveRefGuard: Guard = exact({ ...liveRefFields, relayed: opt(str) });
 const roomKey = { chatId: uuidGuard, incarnation: uuidGuard };

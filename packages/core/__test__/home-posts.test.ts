@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   countPendingHomePosts, HOME_PENDING_CAP, HOME_POST_MAX_CHARS, insertHomePost, listPendingHomePosts, markHomePostsDrained,
-  nextHomePostExpiry, saveDesktopChatDraining, homePostTurn,
+  nextHomePostExpiry, homePostTurn,
 } from "../src/home-posts.js";
 import { lookupBeanMessage } from "../src/chatops/bean-messages.js";
 import { countPulsePostsToday } from "../src/mind-store.js";
-import { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, getDesktopChat, listDesktopChats, saveDesktopChat } from "../src/desktop-chats.js";
+import { HOME_THREAD_ID, listDesktopChats, saveDesktopChat } from "../src/desktop-chats.js";
 
 let dir: string;
 let file: string;
@@ -98,18 +98,5 @@ describe("Home thread (#960, #976)", () => {
     saveDesktopChat(file, { id: daily, title: "Home · Jan 1", itemsJson: "[]" }, idle);
     const later = new Date(idle.getTime() + 91 * 86_400_000);
     expect(listDesktopChats(file, later).map((t) => t.id)).toEqual([HOME_THREAD_ID]);
-  });
-
-  it("saves the transcript and drains its posts together; a failed save drains nothing", () => {
-    n = 0;
-    insertHomePost(file, { sprout: "a", body: "one" }, id, at(0));
-    insertHomePost(file, { sprout: "a", body: "two" }, id, at(1));
-    const home = HOME_THREAD_ID;
-    expect(() => saveDesktopChatDraining(file, { id: home, title: "Home", itemsJson: "x".repeat(DESKTOP_CHAT_MAX_BYTES + 1) }, ["p0"], at(2)()))
-      .toThrow(/too large/);
-    expect(listPendingHomePosts(file, at(2)).map((p) => p.id)).toEqual(["p0", "p1"]);
-    expect(saveDesktopChatDraining(file, { id: home, title: "Home", itemsJson: "[]" }, ["p0"], at(3)()).title).toBe("Home");
-    expect(getDesktopChat(file, home)).toBeDefined();
-    expect(listPendingHomePosts(file, at(3)).map((p) => p.id)).toEqual(["p1"]);
   });
 });

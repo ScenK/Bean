@@ -140,7 +140,6 @@ const imageCount = (it: ChatItem): number => (it as { imageCount?: number }).ima
 export function ChatPanel({
   hidden,
   homePosts = false,
-  onHomePosts,
   mountId,
   room,
   onRetrySave,
@@ -267,10 +266,8 @@ export function ChatPanel({
 }: {
   /** A chat kept mounted in the background while another one is shown. */
   hidden?: boolean;
-  /** Home with posts pending (#961): the jump-down pill shows even at the bottom, and its
-   * click loads them. A failed load leaves the count, so the pill stays for the next click. */
+  /** Home with posts nobody has seen (#961): the jump-down pill shows even at the bottom, until they are. */
   homePosts?: boolean;
-  onHomePosts?: () => void;
   /** This chat's mount: its terminal pane's shell is keyed by it. */
   mountId: string;
   /** The composer, owned by ChatSession: an unsent draft keeps the chat mounted on a switch. */
@@ -1744,7 +1741,7 @@ export function ChatPanel({
         {showJump || homePosts ? (
           <button
             type="button" class="bean-jump-down" aria-label={homePosts ? "New posts" : "Jump to latest"}
-            onClick={() => { scrollToBottom(); if (homePosts) onHomePosts?.(); }}
+            onClick={() => scrollToBottom()}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /><path d="m19 12-7 7-7-7" /></svg>
           </button>

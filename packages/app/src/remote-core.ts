@@ -468,8 +468,8 @@ const SHELL_OPS: ReadonlySet<string> = new Set(Object.keys(REMOTE_OPS));
 /** Ops only the chat window makes (all mount-scoped): another window's call is refused here, as the
  * local host refuses one for a mount it doesn't hold — the core can't tell this shell's windows apart. */
 const CHAT_WINDOW_OPS = new Set([
-  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince", "chatBoundSince", "chatUnbind", "chatReconnect", "chatAdopt",
-  "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
+  "chatAttach", "chatRelease", "chat", "chatStop", "chatThreadGet", "chatUnbind", "chatReconnect", "chatAdopt",
+  "chatReact", "chatGatherContext", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
   "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveBotSteer", "liveResume", "liveBoundAttach", "liveBoundSelect", "chatPreviewFile", "deskContinue", "deskContinueLink", "deskContinueRelink", "planStart", "planControl", "planReassign",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
   // #1539: the history sidebar (no mount) and the mount-owned cards and staging.
@@ -491,8 +491,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   mounts: Map<string, number>;
   /** A Settings save went through on the core. */
   onConfigSaved?: () => void;
-  /** A transcript save went through: it may have drained Home posts (#961). */
-  onThreadSaved?: () => void;
+  /** A chat was opened on the core, or Home seen: bubbles may now name their chat, and Home's count may have changed (#961). */
+  onChatSeen?: () => void;
   /** A persona save went through (#1541): the saved name, for the windows' `personaChanged` and the Home bubble. */
   onPersonaSaved?: (name: string) => void;
   /** Whether a client is the chat window: the only one that may make chat ops. */
@@ -511,7 +511,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   const learnThread = (key: string, args: unknown[], result: unknown): void => {
     const mountId = args[1];
     if (typeof mountId !== "string" || !isObj(result) || typeof result.id !== "string") return;
-    if (key === "chatThreadSave" || key === "chatThreadGet" || key === "chatAdopt") threads.set(mountId, result.id);
+    if (key === "chatThreadGet" || key === "chatAdopt") threads.set(mountId, result.id);
   };
   // mount id → the core-owned chat it views (#1890): room messages name only the chat. `incarnation` = once the core answered.
   const views = new Map<string, Partial<RoomKey> & { chatId: string }>();
@@ -528,6 +528,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       if (isObj(r.meta)) { // an off-the-record chat is never one to click back to
         if (r.meta.notSaved === true) threads.delete(opts.mountId); else threads.set(opts.mountId, chatId);
         if (r.meta.notSaved !== true && deps.mounts.has(opts.mountId)) roomMounts.add(opts.mountId); else roomMounts.delete(opts.mountId);
+        deps.onChatSeen?.();
       }
       return r;
     }, (err: unknown) => {
@@ -565,7 +566,6 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     }
     if (key === "roomSubscribe") return subscribe(args);
     if (key === "roomUnsubscribe" && typeof args[1] === "string") views.delete(args[1]);
-    if (key === "chatIncognito" && args[0] === true && typeof args[1] === "string") threads.delete(args[1]);
     // saveNoteImage (#1541): the channel's bytes can't ride JSON, so they go as canonical base64 (the core decodes and re-checks).
     if (key === "saveNoteImage") {
       const bytes = args[0];
@@ -577,7 +577,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       const name = isObj(args[0]) && typeof args[0].name === "string" ? args[0].name.trim() : "";
       return done.then((v) => { deps.onPersonaSaved?.(name || "Bean"); return v; });
     }
-    const after = key === "saveConfig" ? deps.onConfigSaved : key === "chatThreadSave" || key === "homeMarkSeen" ? deps.onThreadSaved : undefined;
+    const after = key === "saveConfig" ? deps.onConfigSaved : key === "homeMarkSeen" ? deps.onChatSeen : undefined;
     return after ? done.then((v) => { after(); return v; }) : done;
   };
   for (const [key, c] of Object.entries(CHANNEL_CONTRACT)) {

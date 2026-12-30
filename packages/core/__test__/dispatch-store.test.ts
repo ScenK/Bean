@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   addTodo, addVerdict, bindWork, claimTodo, closeDispatch, deliverDispatches, dispatchNotice, enqueueDispatchNotice, getDispatch, interruptOpenDispatches,
-  markDispatchDelivered, openDispatch, openLeg, openOfDispatch, settleLeg, recoverInterruptedTodos, threadDispatches, todoDispatchOrigins, undeliveredDispatches, updateTodoStatus, withDispatch,
+  openDispatch, openLeg, openOfDispatch, settleLeg, recoverInterruptedTodos, threadDispatches, todoDispatchOrigins, undeliveredDispatches, updateTodoStatus, withDispatch,
   type Dispatch, type TriggerOutcome,
 } from "../src/index.js";
 import { closeDb, openDb } from "../src/db.js";
@@ -229,17 +229,13 @@ describe("dispatch-store", () => {
     expect(getDispatch(file, t.jobId!)?.brief).toBeUndefined();
   });
 
-  it("threadDispatches lists a desktop thread's runs, open ones too; markDispatchDelivered takes a closed one off the sweep", async () => {
+  it("threadDispatches lists a desktop thread's runs, open ones too", async () => {
     const open = openDispatch(file, { surface: "desktop", conversation: "t1", routine: "a" });
     const ended = openDispatch(file, { surface: "desktop", conversation: "t1", routine: "b" });
     openDispatch(file, { surface: "desktop", conversation: "t2", routine: "c" });
     openDispatch(file, { surface: "teams", conversation: "t1", routine: "d" });
     closeDispatch(file, ended, { status: "failed" });
     expect(threadDispatches(file, "t1").map((d) => [d.id, d.status])).toEqual([[open, undefined], [ended, "failed"]]);
-    markDispatchDelivered(file, open); // still running: nothing to mark
-    markDispatchDelivered(file, ended);
-    expect(getDispatch(file, open)?.deliveredAt).toBeUndefined();
-    expect(undeliveredDispatches(file)).toEqual([]);
   });
 
   it("withDispatch records nothing for a refused trigger", async () => {

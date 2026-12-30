@@ -9,7 +9,7 @@ export * from "./chat-react.js";
 export * from "./chat-rooms.js";
 export * from "./room-wire.js";
 export { buildRoomIntents, INTENT_CACHE } from "./room-intents.js";
-export type { LiveRef, RoomRef } from "./room-adapters.js";
+export { createRoomAdapters, type LiveRef, type RoomRef } from "./room-adapters.js";
 export * from "./chat-sessions.js";
 export type { ChannelScopeView } from "./channel-projects.js";
 export * from "./chatops-servers.js";
