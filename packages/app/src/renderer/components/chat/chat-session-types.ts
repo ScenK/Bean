@@ -11,7 +11,8 @@ import type { TabShortcut } from "./TerminalPane.js";
 export interface LinkedThread { title: string; conversationId: string; delivery: BoundDelivery }
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
- * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. `queued` = a private chat's messages for Bean, which end with it. */
+ * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. `delegates` = the ones
+ * that end with the window: a saved chat's on a remote core run on there (#1926). `queued` = a private chat's messages for Bean, which end with it. */
 export interface ChatTasks { delegates: number; live?: LiveCli[]; terminal?: string[]; queued?: number; plan?: true }
 
 /** A prompt pushed from outside the chat window: Notes' Continue in chat, a Dashboard ask, a Plan run. */
@@ -55,7 +56,7 @@ export interface ChatSessionApi {
   error: (text: string) => void;
   /** Its running delegates, live session and terminal command (the window-close count). */
   tasks: () => Promise<ChatTasks>;
-  /** Stop them (window close's Stop & close). */
+  /** Stop what `tasks` counts (window close's Stop & close). */
   stopTasks: () => Promise<void>;
   /** Window close: waits for a link in flight. */
   closeOut: () => Promise<void>;

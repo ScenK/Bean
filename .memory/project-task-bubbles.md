@@ -29,7 +29,7 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
   switched to by its mount. The mount dies with its window, so a job also carries `chatId` (#1887), the thread its mount writes: the host tags it
   (`chatOf`; a new chat has one from its first save, `tagChats`), a remote shell learns it from the saves and loads passing through
   (`remote-core.ts`); both remember it after the release, as a quick run can end before its chat's first save. With one, the click (and a plan/run notification's, `showChatOf` in `main.ts`) is a stored target the window claims, so it works in a window
-  opened by that click; the mount still wins while the window holds it. Off-the-record chats never get one. Guard: `e2e/task-bubbles.e2e.ts`. No mountId = the old expand behavior. Guard: the hidden-delegate step in `e2e/chat-history.e2e.ts`.
+  opened by that click; the mount still wins while the window holds it. Off-the-record chats never get one. Guard: `e2e/task-bubbles.e2e.ts`. No mountId and no chatId = the old expand behavior; a chatId alone (a remote chat no window here has, #1926) opens that chat. A delegate's bubble outlives its window, as the run does. Guard: the hidden-delegate step in `e2e/chat-history.e2e.ts`.
 - **Failures are sticky; done lingers 10s.** `finish(..., "failed")` keeps the bubble until the
   user clicks it open then clicks again (`bean:dismiss-task` → `dismiss()`); a user Stop passes
   `sticky=false`. Standalone errors go through `error(id, …)` with a stable id (`bot:discord`,

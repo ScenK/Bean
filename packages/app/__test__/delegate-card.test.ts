@@ -22,6 +22,9 @@ vi.mock("preact/hooks", () => ({
   ] as const,
 }));
 
+const core = vi.hoisted(() => ({ status: { kind: "local" } as Record<string, string> }));
+vi.mock("../src/renderer/shared/core-status.js", async (orig) => ({ ...(await orig<object>()), useCoreStatus: () => core.status }));
+
 import { DelegateCard } from "../src/renderer/components/chat/DelegateCard.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
@@ -169,7 +172,7 @@ test("the grant line shows only while the card's grant is live (#1113)", () => {
     kind: "delegate" as const, id: "d1", taskId: "t1", state: "done" as const, tail: [], result: "ok",
     proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" },
   };
-  const line = "Follow-ups of this task continue this session automatically while this chat is open.";
+  const line = "Follow-ups continue this session without asking, until 30 minutes pass without one.";
   hookState.n = 0;
   expect(text(DelegateCard({ item, onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(), granted: true }))).toContain(line);
   hookState.n = 0;
@@ -331,4 +334,21 @@ test("an unconfirmed completion shows Unconfirmed in a warning tone with its cop
   expect(nodes(card).some((n) => n.props?.class === "bean-delegate-warning" && n.props.children === copy)).toBe(true);
   expect(nodes(card).some((n) => n.props?.class === "bean-delegate-error")).toBe(false);
   expect(nodes(card).some((n) => n.type === "button" && n.props?.children === "Show reply")).toBe(true);
+});
+
+test("on a remote core a run says whether it outlives this computer: a saved chat's does, a private one's only for the grace (#1926)", () => {
+  core.status = { kind: "remote", host: "me@box", state: "attached" };
+  try {
+    for (const state of ["pending", "running"] as const) {
+      const titles = (notSaved: boolean) => {
+        hookState.n = 0;
+        return nodes(DelegateCard({
+          item: { kind: "delegate", id: "r", state, tail: [], proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } },
+          onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(), notSaved,
+        })).map((n) => (n.props as { title?: string } | undefined)?.title);
+      };
+      expect(titles(false)).toContain("Keeps running on me@box if this computer disconnects");
+      expect(titles(true)).toContain("Stops 30 minutes after this shell disconnects from me@box");
+    }
+  } finally { core.status = { kind: "local" }; }
 });

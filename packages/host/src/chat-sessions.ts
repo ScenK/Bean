@@ -31,6 +31,7 @@ export interface ChatSessionsDeps {
   delegateTasks: {
     start: (req: DelegateStartRequest, opts?: DelegateStartOpts) => Promise<string>;
     cancelMount: (mountId: string) => void;
+    cancelChat: (chatId: string) => void;
     busy: (sessionId: string) => boolean;
     forgetMount?: (mountId: string) => void;
   };
@@ -122,8 +123,8 @@ export const PRIVATE_IMAGE_REFUSED = "Images can't be sent to agents in an off-t
 /** Every chat (mount) in a client: attach/release, Bean's turn and its Stop, the incognito latch,
  * and the per-chat starts of delegates and live sessions. Every call names its client and mount id
  * and is refused unless that client is the chat window and the mount is attached to it. A release
- * aborts the turn and drops the mount's thread pin/latch, memory state, delegates, live session and
- * `onRelease` state; what goes by the chat's own id stays while its room is open. */
+ * drops the mount's thread pin/latch, memory state, live session and `onRelease` state; what goes by the chat's own id
+ * stays while its room is open, and Bean's turn and delegates run on there. An off-the-record chat ends with its last window. */
 const PLAN_CHAT_CLOSED = "This chat closed on the core, and its plan with it — reopen the chat from the sidebar.";
 
 export function createChatSessions(deps: ChatSessionsDeps) {
@@ -265,7 +266,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     delete result.proposedDelegate;
     result.continuedDelegate = { taskId, proposal };
   };
-  /** What runs in a window's chat stops with the window. Bean's own turn doesn't: its answer goes to the chat's room (#1923). */
+  /** The live agents and plans of a window's chat stop with the window. Bean's own turn (#1923) and the chat's delegates (#1926)
+   * don't: they answer to the chat's room. */
   const stopWork = (id: string): void => {
     deps.memory.release(id);
     // Before the thread pin goes: a linked chat's sessions are detached, not stopped (#1582).
@@ -431,8 +433,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     chatOf,
     /** The chat went off the record: what its cards allowed or waited for goes. */
     dropAllowed,
-    /** A chat's room closed. A window may still work in it (a reload), unless the chat is `gone`. */
-    chatClosed: (c: string, gone: boolean): void => { if (gone || !inUse(c)) dropChat(c); },
+    /** A chat's room closed. A window may still work in it (a reload), unless the chat is `gone`: then its delegates stop too. */
+    chatClosed: (c: string, gone: boolean): void => {
+      if (gone) deps.delegateTasks.cancelChat(c);
+      if (gone || !inUse(c)) dropChat(c);
+    },
     release,
     /** A chat window is gone: release every chat it still had attached. */
     releaseClient: (client: ClientId): void => { for (const id of mounts.ofClient(client)) release(client, id); },
@@ -453,7 +458,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     hasBeanTurn: (mountId: string): boolean => beanTurns.has(mountId),
     /** A plan in this chat is deliberating, running a command or writing its note. */
     hasPlanWork: (mountId: string): boolean => deps.plans?.isWorking(mountId) ?? false,
-    /** A lost shell's grace ran out: each chat is released (delegates cancelled, live session stopped). */
+    /** A lost shell's grace ran out: each chat is released (live sessions stopped, delegates only in an off-the-record chat). */
     expireClient: (client: ClientId): void => {
       for (const id of mounts.ofClient(client)) release(client, id);
     },

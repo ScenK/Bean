@@ -121,11 +121,34 @@ test("a remote shell that drops finds its private chat again inside the grace, a
   const remote = shell();
   await say("psst", { incognito: true }, remote.client, R);
   view(A, remote.client, R);
+  const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS - 1);
   expect(shell().client).toBe(remote.client);
   expect(view(A, remote.client, R)).toMatchObject({ mode: "snapshot", totalCount: 2 });
+  expect(cancelChat).not.toHaveBeenCalled();
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.chatRooms!.peek(A)).toBeUndefined();
+  expect(cancelChat).toHaveBeenCalledWith(A); // its delegates end with it
+});
+
+test("a saved chat's delegate runs on past a lost shell's grace, and the chat list says so (#1926)", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  saved();
+  const remote = shell();
+  view(A, remote.client, R);
+  const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const room = host.chatRooms!.peek(A)!;
+  room.apply({ type: "delegate", step: "propose", id: "d1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } });
+  room.apply({ type: "delegate", step: "starting", id: "d1", prompt: "fix", choice: { projectPath: "/p" } });
+  room.apply({ type: "delegate", step: "attachTaskId", id: "d1", taskId: "t1", instruction: "fix", buffered: [] });
+  const working = () => host.handlers.chat.history(LOCAL).list().map((r) => (r as { activity?: { working: boolean } }).activity?.working);
+  expect(working()).toEqual([true]);
+  vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
+  expect(host.handlers.chat.holder(R)).toBeUndefined();
+  expect(cancelChat).not.toHaveBeenCalled();
+  expect(working()).toEqual([true]);
+  host.chatRooms!.peek(A)!.apply({ type: "delegate", step: "event", id: "e", event: { taskId: "t1", type: "done", result: "ok" } });
+  expect(working()).toEqual([false]);
 });
 
 test("(c, d) going off the record drops a waiting save and the row, tells other viewers, and stays unsaved once off again", async () => {

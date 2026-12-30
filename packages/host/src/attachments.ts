@@ -9,12 +9,12 @@ import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 // a shell with running work, or not idle for IDLE_TAKEOVER_S, keeps the core and the contender gets
 // `busy` (with the generation a confirmed takeover must name). A reconnect from the same install
 // replaces its old connection quietly. A shell that stops heartbeating is disconnected (not
-// released): its chats keep their delegates and live sessions for DISCONNECT_GRACE_MS, their pushes
+// released): its chats keep their live sessions for DISCONNECT_GRACE_MS (a delegate runs on past it, #1926), their pushes
 // are numbered and buffered, and a reconnect from the same install replays what it missed. Explicit
 // detach releases at once, like a closed local chat window. The in-process Electron shell never
 // attaches — local behavior is untouched. Nothing here is persisted (incognito content included).
 
-/** How long a lost shell's chats keep their work (same length as LIVE_SESSION_IDLE_MS, on purpose a
+/** How long a lost shell's chats keep their live agents, and its off-the-record chats everything (same length as LIVE_SESSION_IDLE_MS, on purpose a
  * separate constant: one is a network drop, the other an idle agent). */
 export const DISCONNECT_GRACE_MS = 30 * 60_000;
 /** No heartbeat for this long = the shell is gone (it beats every 10 s). */
@@ -76,7 +76,7 @@ export interface AttachmentsDeps {
   ofClient: (clientId: ClientId) => string[];
   /** The shell that has this chat dropped. Its turns and runs go on. */
   disconnected: (mountId: string) => void;
-  /** Grace ran out: close catch-up, then release every chat of the client (cancels its work). */
+  /** Grace ran out: close catch-up, then release every chat of the client (stops its live agents). */
   expire: (clientId: ClientId) => void;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;

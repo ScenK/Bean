@@ -194,7 +194,7 @@ test("a deleted chat's outcome is dropped", async () => {
   expect([runs.length, adapters.turns.waiting(), adapters.owes(A, "j1")]).toEqual([1, 0, false]);
 });
 
-test("a run stopped because its window went is told to nobody; the user's own Stop is", async () => {
+test("a run stopped because its chat is over is told to nobody; the user's own Stop is", async () => {
   await delegate("k0"); // the chat, and a card for the run below
   const stops: (() => void)[] = [];
   let n = 0;
@@ -209,17 +209,16 @@ test("a run stopped because its window went is told to nobody; the user's own St
   };
   const cancelled = () => items().filter((it) => it.kind === "delegate" && it.state === "cancelled").length;
   await start();
-  tasks.cancelMount(M);
-  stops.pop()!();
-  await start();
-  tasks.cancelAll();
+  tasks.cancelMount(M); // its window going stops nothing (#1926)
+  expect(stops).toEqual([]);
+  tasks.cancelChat(A);
   stops.pop()!();
   await tick();
-  expect([cancelled(), told()]).toEqual([2, []]);
+  expect([cancelled(), told()]).toEqual([1, []]);
   tasks.cancel(await start());
   stops.pop()!();
   await tick();
-  expect([cancelled(), told()]).toEqual([3, ["outcome:k3"]]);
+  expect([cancelled(), told()]).toEqual([2, ["outcome:k2"]]);
 });
 
 test("a core update holds what waits, and it goes on when the update doesn't happen", async () => {

@@ -62,6 +62,7 @@ export function DelegateCard({
   autoFocus,
   onReturnFocus,
   onPreview,
+  notSaved,
 }: {
   item: DelegateItem;
   /** Why this core can't start it. */
@@ -99,6 +100,8 @@ export function DelegateCard({
   onReturnFocus?: () => void;
   /** Opens an agent image thumbnail in the chat's preview. */
   onPreview?: (img: LoadedImage) => void;
+  /** The chat is off the record, or was: its runs end with it. */
+  notSaved?: boolean;
 }) {
   const [showDetail, setShowDetail] = useState(false);
   // The composed prompt is rarely edited: folded behind "Edit prompt", the task line stands in for it —
@@ -148,9 +151,11 @@ export function DelegateCard({
     return () => clearInterval(t);
   }, [item.state]);
 
-  // A remote core (#812): the run is on its machine, and outlives a dropped shell only by the grace
+  // A remote core (#812): the run is on its machine and goes on without this shell (#1926); a private chat's only for the grace
   // (@bean/host DISCONNECT_GRACE_MS).
   const core = useCoreStatus();
+  const host = core.kind === "remote" ? core.host : "";
+  const without = notSaved ? `Stops 30 minutes after this shell disconnects from ${host}` : `Keeps running on ${host} if this computer disconnects`;
   const starting = item.state === "starting";
   const running = item.state === "running";
   const mmss = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
@@ -194,7 +199,7 @@ export function DelegateCard({
   const meta = (
     <span class="bean-delegate-meta">
       {`${item.proposal.cli ?? "agent"} · ${projectName}`}
-      {remote ? <span title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>{` · on ${core.host}`}</span> : null}
+      {remote ? <span title={without}>{` · on ${host}`}</span> : null}
       {browser ? <span title={browserNote}> · 🌐</span> : null}
     </span>
   );
@@ -261,7 +266,7 @@ export function DelegateCard({
         {error}
         {images}
         {item.state === "dismissed" || item.state === "expired" ? null : lostEdits(lost?.prompt, item.actedBy)}
-        {granted ? <div class="bean-delegate-ask">Follow-ups of this task continue this session automatically while this chat is open.</div> : null}
+        {granted ? <div class="bean-delegate-ask">Follow-ups continue this session without asking, until 30 minutes pass without one.</div> : null}
         {links("Cancel")}
       </div>
     );
@@ -348,7 +353,7 @@ export function DelegateCard({
           <span class="bean-chip">no CLI enabled · Settings</span>
         )}
         {remote ? (
-          <span class="bean-chip" title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>runs on {core.host}</span>
+          <span class="bean-chip" title={without}>runs on {host}</span>
         ) : null}
         {browser ? <span class="bean-chip">🌐 {browserNote}</span> : null}
       </div>

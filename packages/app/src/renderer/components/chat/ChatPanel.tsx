@@ -1715,6 +1715,7 @@ export function ChatPanel({
                 onDismiss={() => onDelegateDismiss(it.id)}
                 onCancelTask={() => onDelegateCancelTask(it.id)}
                 onPreview={setPreview}
+                notSaved={notSaved}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
                 onContinueLive={!continued && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}

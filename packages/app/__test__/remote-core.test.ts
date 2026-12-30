@@ -307,60 +307,12 @@ const START = { projectPath: "/p", prompt: "do it", instruction: "do it" };
 const started = (seq: number, taskId: string) =>
   ({ type: "push", mountId: MOUNT, seq, kind: "delegate", payload: { taskId, type: "started", projectPath: "/p", instruction: "do it", mountId: MOUNT } });
 
-describe("a delegate start whose reply a drop lost (#811 review)", () => {
+describe("a start whose reply a drop lost (#811 review)", () => {
   const make = (spawn: () => SshChild) => createRemoteCore({
     label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
   });
 
-  it("resolves with the task id from the `started` the core sent before the drop", async () => {
-    const { kids, spawn, attached } = scripted();
-    const core = make(spawn);
-    core.connect();
-    kids[0]!.send(attached);
-    await tick();
-    const start = core.call("delegateStart", [START, MOUNT]);
-    kids[0]!.send(started(1, "t9"));
-    await tick();
-    kids[0]!.exit(); // the reply never comes
-    await expect(start).resolves.toBe("t9");
-    core.detach();
-  });
-
-  it("resolves from the resume replay after a reconnect, and never re-sends the start", async () => {
-    const { kids, spawn, attached } = scripted();
-    const core = make(spawn);
-    core.connect();
-    kids[0]!.send(attached);
-    await tick();
-    const start = core.call("delegateStart", [START, MOUNT]);
-    await tick();
-    kids[0]!.exit();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(kids).toHaveLength(2);
-    kids[1]!.send(attached);
-    kids[1]!.send(started(1, "t7"));
-    await expect(start).resolves.toBe("t7");
-    expect(kids[1]!.frames.some((f) => f.type === "call")).toBe(false);
-    core.detach();
-  });
-
-  it("a scratch-workspace start (no project) matches the core's resolved scratch path", async () => {
-    const { kids, spawn, attached } = scripted();
-    const core = make(spawn);
-    core.connect();
-    kids[0]!.send(attached);
-    await tick();
-    const start = core.call("delegateStart", [{ ...START, projectPath: "" }, MOUNT]);
-    await tick();
-    kids[0]!.exit();
-    await new Promise((r) => setTimeout(r, 20));
-    kids[1]!.send(attached);
-    kids[1]!.send({ ...started(1, "t5"), payload: { taskId: "t5", type: "started", projectPath: "/home/me/.bean/scratch", instruction: "do it", mountId: MOUNT } });
-    await expect(start).resolves.toBe("t5");
-    core.detach();
-  });
-
-  it("a configured project still has to match its own path", async () => {
+  it("other in-flight calls fail at once, a delegate start too (its room tells, #1926); a start the core never ran fails after the grace", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     try {
       const { kids, spawn, attached } = scripted();
@@ -368,31 +320,14 @@ describe("a delegate start whose reply a drop lost (#811 review)", () => {
       core.connect();
       kids[0]!.send(attached);
       await vi.advanceTimersByTimeAsync(5);
-      const start = core.call("delegateStart", [START, MOUNT]);
-      start.catch(() => {});
-      kids[0]!.exit();
-      await vi.advanceTimersByTimeAsync(5);
-      kids[1]!.send(attached);
-      kids[1]!.send({ ...started(1, "tX"), payload: { taskId: "tX", type: "started", projectPath: "/other", instruction: "do it", mountId: MOUNT } });
-      await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
-      await expect(start).rejects.toThrow(/never confirmed/);
-      core.detach();
-    } finally { vi.useRealTimers(); }
-  });
-
-  it("other in-flight calls fail at once; a start the core never ran fails after the grace", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const { kids, spawn, attached } = scripted();
-      const core = make(spawn);
-      core.connect();
-      kids[0]!.send(attached);
-      await vi.advanceTimersByTimeAsync(5);
-      const start = core.call("delegateStart", [START, MOUNT]);
+      const start = core.call("chatSproutRun", ["digest", SHELL_B, MOUNT]);
+      const delegate = core.call("delegateStart", [START, MOUNT]);
+      delegate.catch(() => {});
       const model = core.call("getModel", []);
       start.catch(() => {});
       kids[0]!.exit();
       await expect(model).rejects.toThrow(/Lost the connection/);
+      await expect(delegate).rejects.toThrow(/Lost the connection/);
       await vi.advanceTimersByTimeAsync(5);
       kids[1]!.send(attached);
       await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
@@ -645,6 +580,24 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     await view(T1, "m1"); // off the record since
     remote.releaseClient(7);
     expect([remote.threadOf("m1"), remote.threadOf("m2")]).toEqual([undefined, T2]);
+  });
+
+  it("knows which chats a window here has, from their first request or view until the window goes (#1926)", async () => {
+    const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const remote = registerRemoteIpc(
+      { handle: (c, f) => { handles.set(c, f); }, on: () => {} },
+      { core: { call: vi.fn(async () => undefined), handshake: () => undefined }, mounts: new Map(), isChatClient: () => true },
+    );
+    const [T1, T2] = ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"] as const;
+    const e = { sender: { id: 7 } };
+    for (const m of ["m1", "m2"]) await handles.get(IPC.chatAttach)!(e, m);
+    void handles.get(IPC.delegateStart)!(e, { ...START, chatId: T1 }, "m1");
+    void handles.get(IPC.roomSubscribe)!(e, T2, { mountId: "m2" });
+    expect([remote.holds(T1), remote.holds(T2), remote.holds("other")]).toEqual([true, true, false]);
+    await handles.get(IPC.chatRelease)!(e, "m1");
+    expect([remote.holds(T1), remote.holds(T2)]).toEqual([false, true]);
+    remote.releaseClient(7);
+    expect(remote.holds(T2)).toBe(false);
   });
 
   it("dismissTask stays in the shell: no call to the core", () => {

@@ -53,6 +53,7 @@ import { dataUrlToAttachment, labelNoteImages } from "../../shared/note-images.j
 import type {
   CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, Project, RouteSuggestion, Skill, WorkRow,
 } from "@bean/core";
+import { useCoreStatus } from "../../shared/core-status.js";
 import type { DelegateEvent, LiveEvent, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta, RoomRef } from "@bean/host";
 
@@ -383,6 +384,7 @@ export function ChatSession({
   // Sessions this window adopted — events from any other (a start abandoned mid-startup) are ignored.
   const knownSessionsRef = useRef(new Set<string>());
   const caps = useCapabilities();
+  const coreStatus = useCoreStatus();
   const beanName = usePersonaName();
   const beanNameRef = useRef(beanName);
   beanNameRef.current = beanName;
@@ -1935,10 +1937,12 @@ export function ChatSession({
   /** Delegates that run, or were just told to. */
   const activeDelegates = (): Extract<ChatItem, { kind: "delegate" }>[] => withLocalRows(itemsRef.current, localRef.current).filter((it): it is Extract<ChatItem, { kind: "delegate" }> =>
     it.kind === "delegate" && (it.state === "starting" || it.state === "running" || confirmingRef.current.has(it.id)));
+  /** This window only detaches from a remote core: a saved chat's delegates run on there without it (#1926). */
+  const delegatesStay = (): boolean => coreStatus.kind === "remote" && !unsavableRef.current;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
     return {
-      delegates: activeDelegates().length,
+      delegates: delegatesStay() ? 0 : activeDelegates().length,
       ...(heldLives().length > 0 ? { live: heldLives().map((l) => l.agent) } : {}),
       ...(terminal.length > 0 ? { terminal } : {}),
       // A saved chat's messages wait in the core, with or without this window.
@@ -2150,7 +2154,7 @@ export function ChatSession({
     if (left || unsavableRef.current) await bean.cancelAll();
     await Promise.allSettled(confirmingRef.current.values());
     // One still starting has no id to stop by: the chat's release stops it.
-    for (const it of activeDelegates()) cancelDelegateTask(it.id);
+    if (left || !delegatesStay()) for (const it of activeDelegates()) cancelDelegateTask(it.id);
     // A plan ends with its chat's release too; Stop now waits for its command to be reaped (#1456).
     const p = activePlan(itemsRef.current);
     if (p?.planId) await controlPlan(p.id, "stop");

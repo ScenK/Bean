@@ -59,8 +59,14 @@ const MOUNT_TARGET = "mount:";
 export const mountTarget = (mountId: string): string => `${MOUNT_TARGET}${mountId}`;
 const mountOf = (target: string): string | undefined => (target.startsWith(MOUNT_TARGET) ? target.slice(MOUNT_TARGET.length) : undefined);
 
-/** The window-close card for the chats with running tasks (one entry per chat). */
-export function closeCard(busy: ChatTasks[]): { title: string; stop: string } {
+/** The window-close card for the chats with running tasks (one entry per chat). `host` = the remote core this window detaches from. */
+export function closeCard(busy: ChatTasks[], host?: string): { title: string; stop: string } {
+  const card = stopCard(busy);
+  // What isn't counted (delegates, Bean's turns) runs on there (#1926).
+  const more = host !== undefined && busy.some((t) => t.live || t.plan || t.terminal);
+  return more ? { ...card, title: `${card.title} Bean's other work continues on ${host}.` } : card;
+}
+function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
   const queued = busy.reduce((n, t) => n + (t.queued ?? 0), 0);
   const plans = busy.filter((t) => t.plan).length;
   const count = busy.reduce((n, t) => n + t.delegates + (t.live?.length ?? 0) + (t.terminal?.length ?? 0), 0) + queued + plans;
@@ -395,7 +401,7 @@ export function ChatWindow() {
     const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan);
     if (busy.length === 0) { void closeAll(); return; }
     window.bean.showChatForReview(requestId);
-    setClosing(closeCard(busy));
+    setClosing(closeCard(busy, coreStatus.kind === "remote" ? coreStatus.host : undefined));
   };
   const onClose = async ({ mode, requestId }: ChatCloseRequest): Promise<void> => {
     if (mode === "tuck") await tuck(requestId);

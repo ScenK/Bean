@@ -11,7 +11,7 @@ import { argsOk, uuidGuard } from "./contract.js";
 import type { buildChatThreadHandlers, ReconnectReply } from "./chat.js";
 import type { DeskLinkReply } from "./desk-continue.js";
 import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
-import type { DelegateStartRequest } from "./delegate-tasks.js";
+import type { DelegateEvent, DelegateStartRequest } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
 import { cardEnds, createRoomCards, type CardRunner } from "./room-cards.js";
@@ -272,7 +272,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   };
   const delegateOver = (e: DelegateUpdate): boolean => e.type === "done" || e.type === "failed" || e.type === "cancelled";
   const onDelegate = (k: string, e: DelegateUpdate): void => {
-    const chatId = owners.get(e.taskId) ?? roomOf(k)?.chatId;
+    // Its window may be gone before the run starts: `started` names the chat.
+    const chatId = owners.get(e.taskId) ?? (e as DelegateEvent).chatId ?? roomOf(k)?.chatId;
     const room = chatId === undefined ? undefined : rooms.open(chatId);
     if (!room) return;
     owners.set(e.taskId, room.chatId);

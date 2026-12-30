@@ -468,4 +468,38 @@ describe("ChatWindow switches chats in place", () => {
     expect(bean.delegateCancel!.mock.calls.map((c) => c[0]).sort()).toEqual(["task1", "task2"]);
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
   });
+
+  // A saved chat with a delegate and an agent, and an off-the-record one with a delegate.
+  it.each([
+    { core: { kind: "local" }, title: "Closing stops 3 tasks in 2 chats.", cancelled: ["task1", "task2"] },
+    { core: { kind: "remote", host: "me@box", state: "attached" }, title: "Closing stops 2 tasks in 2 chats. Bean's other work continues on me@box.", cancelled: ["task2"] },
+  ])("closing on a $core.kind core counts and stops only what ends with the window (#1926)", async ({ core, title, cancelled }) => {
+    let n = 0;
+    bean.coreStatus = vi.fn(async () => core);
+    bean.delegateStart = vi.fn(async () => `task${++n}`);
+    bean.delegateCancel = vi.fn();
+    bean.liveStart = vi.fn(async () => ({ sessionId: "s1", handedOver: 0 }));
+    bean.liveStop = vi.fn();
+    vi.resetModules(); // the core status is kept per module
+    const fresh = (await import("../src/renderer/components/chat/ChatWindow.js")).ChatWindow;
+    await act(async () => { render(h(fresh, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce(delegateReply);
+    await send("hello there");
+    await clickEl(button("Delegate", shownChat()));
+    await send("@claude fix X");
+    await clickEl(otherRow());
+    bean.chat!.mockResolvedValueOnce(delegateReply);
+    await send("audit this one too");
+    await clickEl(button("Delegate", shownChat()));
+    await clickEl(button("Off the record", shownChat()));
+
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
+    await flush();
+    expect(root.querySelector(".bean-memory-review")!.textContent).toContain(title);
+    await clickEl(button("Stop & close"));
+    expect(bean.delegateCancel!.mock.calls.map((c) => c[0]).sort()).toEqual(cancelled);
+    expect(bean.liveStop!.mock.calls.map((c) => c[0])).toEqual(["s1"]);
+    expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
+  });
 });

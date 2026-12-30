@@ -37,7 +37,7 @@ let thinking: Promise<void> | undefined; // holds Bean's answer back
 const shells = new Map<string, string>(); // a mount on another computer
 const sends = { send: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, label: "x" })), release: vi.fn() };
 const drafts = { save: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, name: "x" })), release: vi.fn() };
-const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), busy: () => false };
+const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), cancelChat: vi.fn(), busy: () => false };
 const liveTasks = { stopMount: vi.fn(), holds: () => false, forgetMount: vi.fn() };
 const plans = { release: vi.fn(), steer: vi.fn() };
 
@@ -111,6 +111,7 @@ it("a window leaving stops its own work and nothing else: another one goes on wi
   expect(starts[0]!.req).toMatchObject({ chatId: A, mountId: M1 });
   sessions.release(ME, M1);
   for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledExactlyOnceWith(M1);
+  expect(delegateTasks.cancelChat).not.toHaveBeenCalled(); // its delegates run on (#1926)
   expect(sends.release).not.toHaveBeenCalledWith(A); // the waiting card keeps the room open
   view(M2);
   const followed = await loopback(M2);
@@ -217,6 +218,7 @@ it("a deleted chat's waiting cards go, though a window still works in it", async
   expect(sessions.history(ME).delete(A, { force: true })).toEqual({ deleted: true });
   expect(sessions.holder(M1)).toBe(ME);
   expect(sends.release).toHaveBeenCalledWith(A);
+  expect(delegateTasks.cancelChat).toHaveBeenCalledWith(A);
 });
 
 it("a reload keeps a saved chat's window, its grant and its cards, and stops nothing", async () => {
@@ -239,8 +241,10 @@ it("an off-the-record chat ends with its last window, with all it held", async (
   expect(store.peek(A)).toBeDefined();
   expect(sessions.threadsOf(M2)).toEqual([A]); // the sprout run belongs to the chat
   expect(sends.release).not.toHaveBeenCalledWith(A);
+  expect(delegateTasks.cancelChat).not.toHaveBeenCalled();
   sessions.release(ME, M2);
   expect(store.peek(A)).toBeUndefined();
+  expect(delegateTasks.cancelChat).toHaveBeenCalledWith(A);
   for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledWith(M2);
   for (const s of [sends, drafts, coordination]) expect(s.release).toHaveBeenCalledWith(A);
   opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" }); // late: it grants nothing

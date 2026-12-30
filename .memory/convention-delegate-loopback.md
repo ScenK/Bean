@@ -35,13 +35,14 @@ Key contracts:
   loop back: a user's continuation re-offers its instruction as a normal card; Bean's own follow-up
   becomes a needs-you line instead (never a card). A delegate outcome queued behind the user's own
   turn still reports (Bean sees every outcome) but carries no `settledTask`.
-- **Tasks live for the chat window, not the shown chat — no ghosts:** switching chats keeps a
+- **A run belongs to its chat, not to a window (#1926):** switching chats keeps a
   chat with a running delegate mounted, hidden (#517); every event carries the starting chat's
   `mountId` (stamped by `delegate-tasks` from the task, set by the host's `chat-sessions.ts`) and the shell routes it there,
-  so the loopback runs in that chat at once. Closing the window with tasks in any chat shows one
-  Keep working / Stop & close card counting them; main calls `cancelAll()` on chat-window `closed`
-  as the hard backstop, and a chat's release `cancelMount`s its own. The room keeps a
-  run's events until its card knows the task id (#1925); a delegate never runs on without its human context.
+  but the chat's room is what records the end and sends the one loopback, with or without a window. A closed or crashed window, a
+  detach and an expired `DISCONNECT_GRACE_MS` stop no shared run. What ends one: the user's Stop (the card, or Stop & close on a **local** core
+  switch/quit, which counts them), a core quit (`interruptAll`), and the chat being over (`chatClosed(gone)` → `cancelChat`: deleted, or off the
+  record with its last window gone — so a private chat's runs do end on leave or grace). `cancelMount` only stops a run started for no chat.
+  Don't bring back a cancel on window `closed`. The room keeps a run's events until its card knows the task id (#1925).
 - **Cancel waits for process close:** `DelegateHandle.cancel(onCancelled)` sends SIGTERM to the
   process group, escalates to SIGKILL if it does not close quickly, and only then lets the app
   registry emit `cancelled` and drop the task. Stray post-cancel callbacks are ignored.

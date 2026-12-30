@@ -561,6 +561,11 @@ export class ChatRoomStore {
     return room;
   }
 
+  /** What goes on in a chat now; nothing when its room isn't open. */
+  activityOf(chatId: string): RoomActivity {
+    return this.rooms.get(chatId)?.activity ?? { working: false, live: false, awaiting: false };
+  }
+
   /** The chat's sidebar row changed. One with no saved row (yet) has none. */
   listed(chatId: string): void {
     if (!this.deps.listChanged || this.rooms.get(chatId)?.ephemeral) return;
@@ -571,7 +576,7 @@ export class ChatRoomStore {
       const newest = room && newestConversationalId(room.state.items);
       this.deps.listChanged({ kind: "upsert", row: {
         ...row, ...(chatId === HOME_THREAD_ID ? { home: true as const, title: this.deps.homeName?.() ?? row.title } : {}),
-        activity: room?.activity ?? { working: false, live: false, awaiting: false }, ...(newest !== undefined ? { newestConversationalId: newest } : {}),
+        activity: this.activityOf(chatId), ...(newest !== undefined ? { newestConversationalId: newest } : {}),
       } });
     } catch (err) {
       console.error("bean: chat row read failed", chatId, err);
