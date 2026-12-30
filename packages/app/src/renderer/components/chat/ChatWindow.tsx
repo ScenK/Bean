@@ -305,7 +305,6 @@ export function ChatWindow() {
     window.bean.onInterruptedRunNotice((n) => to()?.notices(n));
     window.bean.onDelegateEvent((e) => route(e.mountId)?.delegateEvent(e));
     // A sprout's result goes only to the chat that holds its thread — never the shown one instead.
-    window.bean.onSproutEvent((e) => sessions.get(e.mountId)?.sproutEvent(e));
     window.bean.onLiveEvent((e) => route(e.mountId)?.liveEvent(e));
     window.bean.onPlanState((e) => route(e.mountId)?.planState(e));
     window.bean.onRoomChanged((m) => { for (const s of sessions.values()) s.roomPush(m); });
@@ -359,7 +358,7 @@ export function ChatWindow() {
   const closeReqRef = useRef<ChatCloseRequest | undefined>(undefined);
   const current = (requestId: number): boolean => closeReqRef.current?.requestId === requestId;
   const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
-  const settleAll = async (dropQueued = false): Promise<void> => { await Promise.all([...sessions.values()].map((s) => s.closeOut(dropQueued))); };
+  const settleAll = async (): Promise<void> => { await Promise.all([...sessions.values()].map((s) => s.closeOut())); };
   // The chat is inert while main answers (a re-summon may still keep the window open), so nothing starts
   // that the close would then discard.
   const finish = async (requestId: number): Promise<void> => {
@@ -375,7 +374,7 @@ export function ChatWindow() {
     setClosing((c) => (c?.stopping ? c : null)); // Stop & close keeps its card up through the save and approval
     if (closingAllRef.current) return;
     closingAllRef.current = true;
-    try { await settleAll(true); } finally { closingAllRef.current = false; }
+    try { await settleAll(); } finally { closingAllRef.current = false; }
     const req = closeReqRef.current;
     if (req) await finish(req.requestId);
   };

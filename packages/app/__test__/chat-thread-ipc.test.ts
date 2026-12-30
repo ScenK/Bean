@@ -412,14 +412,14 @@ describe("chat thread IPC", () => {
     expect(chat.send).not.toHaveBeenCalled();
   });
 
-  it("releasing a chat aborts its running turn", async () => {
+  it("releasing a chat leaves its running turn to finish: the answer goes to the chat's room (#1923)", async () => {
     const { chat, emit, turn, releaseChatClient } = hangingChat();
     const a = turn(A, "t1");
     const b = turn(B, "t2");
     emit(IPC.chatRelease, chat, A);
-    expect(await a).toMatchObject({ stopped: true });
     releaseChatClient(chat.id);
-    expect(await b).toMatchObject({ stopped: true });
+    const waited = new Promise((r) => setTimeout(r, 20, "still running"));
+    expect(await Promise.race([a, b, waited])).toBe("still running");
   });
 
   it("list/delete/star/rename/group are chat-window only", () => {

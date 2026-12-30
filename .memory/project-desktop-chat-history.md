@@ -103,10 +103,7 @@ capped at 20k chars, the list at 500 items (oldest dropped — except the latest
 item the core's gap `marker` it went out under. **Time dividers** (`timeDividers`): above an item `at`
 3 h+ past the **newest** earlier `at` (a post lands later than its `at`), labelled with its absolute
 local time; no calendar-day rule, untimed (older) items never fire one; each post in a batch counts
-(later ones draw theirs inside the fold); `at` must be an ISO instant with a zone. A queued Bean turn
-(loopbacks) starts from an effect after the previous turn settled — draining in `finally`
-sent history without that turn's reply/marker; the chat stays busy until that hand-off,
-so a new send can't overtake it. ChatPanel wraps each row (+ divider) in a `Fragment` keyed by item id —
+(later ones draw theirs inside the fold); `at` must be an ISO instant with a zone. ChatPanel wraps each row (+ divider) in a `Fragment` keyed by item id —
 unkeyed wrappers remount every kept row when a trim drops older ones. `restoreItems` remaps every id with the caller's `nextId` (`newId` in the window; a restored `item-3` would
 collide with the new load's counter) and drops `source` from user turns, so restored turns are context
 only for memory extraction. A restored done delegate has no `taskId`, so no event can loop it back.
@@ -127,14 +124,14 @@ times (an action adding several rows derives `id.1`, `id.2`, …), a duplicate o
 back as effects. `ChatSession`'s `dispatch` is its only caller and the only writer of the transcript (#1882;
 `chat-session-cap.test.ts` fails on any other `setItems` or `itemsRef.current =`): it moves `itemsRef` at once, publishes that
 same array and runs the effects once. `itemsRef` is therefore the truth, `items` its last render. New changes are actions.
-**Who calls it:** the room (`ChatRoom.apply` / `commit`) is the writer. The renderer's `dispatch` steps only its own queue (#1890).
+**Who calls it:** the room (`ChatRoom.apply` / `commit`) is the writer. The renderer's `dispatch` only asks what an action would do, for its intent (#1890, #1923).
 **Live and plan steps (#1882):** `live` / `plan` actions; the pure pieces are core's `chat-transcript-live.ts` (`LiveUpdate` =
 the host's `LiveEvent` without the chat). A live turn is two actions: `turnCommit` lands the reply (deduped by its `turnKey`),
 then `cursor`, only for a completed turn. Leg phases, drafts and sessions stay in the window's refs. A plan push older than its
 card (generation, or a plan id it moved on from) changes nothing.
 **Run results loop back as effects (#1881):** `delegate` / `sprout` steps return `delegateLoopback` / `sproutLoopback` only on the
 move into a terminal state, so a replayed end sends nothing. The result turn's history therefore already shows its card settled.
-The window sends them until #1872; everything else about a run is the host's.
+The core sends them (#1922, #1923).
 
 **Guards while this moves to core (#1870, #1876).** Core's `__test__/chat-transcript.test.ts` golden freezes what the
 save/restore functions make of every item kind and state: a refactor leaves the golden alone; only a deliberate
@@ -166,7 +163,7 @@ routed through the `sessions` registry (mount id → `ChatSessionApi`, set each 
 unmount): delegate/live events by their `mountId` tag (untagged = the shown
 chat), Plan-popup prompts and notices to the shown chat. A pick or New chat never closes the window.
 The chat left behind **stays mounted, hidden** (`ChatPanel hidden` → `[hidden]` CSS) while it has work
-(`hasWork`: a Bean request in flight or queued, a delegate starting/running, a live session, or unsent
+(`hasWork`: Bean answering or a message queued in its room, a delegate starting/running, a live session, or unsent
 unsent draft — composer text, staged/reading images, an unsent PDF — in a saved, still-savable thread, or in the
 one threadless chat holding the window's **draft slot** (#1197): an unsaved new chat's draft parks there on any
 leave, `+ New task chat` shows a `Draft` badge + preview and goes back to it (target `draft`), and the slot frees
@@ -183,7 +180,7 @@ one is evicted (re-shown meanwhile = stays).
 a running task the Keep/Stop card asks first ("Leaving discards this chat and stops its task.").
 **Window close** = one shell card over every chat's `tasks()` (`closeCard`: single-chat wording, else
 "Closing stops N tasks in M chats."); Stop & close `stopTasks` everywhere, then every chat `closeOut`s
-before `allowChatClose`; main's `closed` stops everything anyway. Sidebar: a spinner
+before `allowChatClose`; main's `closed` stops everything but Bean's turns and their queue, which go on in the room (#1923), so the card doesn't count them. Sidebar: a spinner
 while a chat has work (`onWorking`, per mount → its thread; a live session counts only mid-turn), a
 glowing green left bar while an agent session is open (`onLive`, `.bean-chat-sidebar-row--live`) — bar
 without spinner = waiting for you; an unread dot when a reply or live turn

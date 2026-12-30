@@ -31,7 +31,6 @@ let reply: ConverseResult;
 let offered: OfferedSession | undefined;
 let asked: ChatRequest | undefined;
 let askedBy: unknown[];
-let hostLoopbacks: boolean;
 let starts: { req: DelegateStartRequest; opts: DelegateStartOpts }[];
 let turn = 0;
 let thinking: Promise<void> | undefined; // holds Bean's answer back
@@ -42,11 +41,13 @@ const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), busy: () => false 
 const liveTasks = { stopMount: vi.fn(), holds: () => false, forgetMount: vi.fn() };
 const plans = { release: vi.fn(), steer: vi.fn() };
 
+/** Off, a test sends a run's outcome turn itself, as an older window does. */
+let coreTells: boolean;
 beforeEach(() => {
+  coreTells = false;
   vi.clearAllMocks();
   shells.clear();
   thinking = undefined;
-  hostLoopbacks = false;
   const dir = mkdtempSync(join(tmpdir(), "bean-chat-keys-"));
   const file = join(dir, "bean.db");
   ownsSchedulerLease(file, "me"); // makes the tables
@@ -57,7 +58,7 @@ beforeEach(() => {
   delegateTasks.start.mockImplementation(async (req: DelegateStartRequest, opts: DelegateStartOpts = {}) => { starts.push({ req, opts }); return `task-${starts.length}`; });
   coordination = createCoordinationCards({ dbFile: file, stateFile: join(dir, ".state.json"), routines: async () => [] });
   vi.spyOn(coordination, "release");
-  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, shellOf: (m) => shells.get(m) ?? "local", effects: (r, e) => rooms.effects(r, e), closed: (id, gone) => sessions.chatClosed(id, gone) });
+  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, shellOf: (m) => shells.get(m) ?? "local", effects: (r, e) => { if (coreTells) rooms.effects(r, e); }, closed: (id, gone) => sessions.chatClosed(id, gone) });
   const threads = buildChatThreadHandlers({
     dbFile: file, getDesktopChat, blocksDelete: store.blocksDelete.bind(store),
     deleteDesktopChat: (f, id) => { deleteDesktopChat(f, id); store.deleted(id); },
@@ -66,7 +67,7 @@ beforeEach(() => {
   const off = new Set<string>();
   const memory = { open: vi.fn(), release: (k: string) => off.delete(k), isIncognito: (k: string) => off.has(k), setIncognito: (k: string, on: boolean) => { if (on) off.add(k); else off.delete(k); } };
   rooms = createRoomAdapters({
-    rooms: store, threads, isIncognito: memory.isIncognito, setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => sessions.dropAllowed(id), beanName: () => "Bean", get hostLoopbacks() { return hostLoopbacks; },
+    rooms: store, threads, isIncognito: memory.isIncognito, setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => sessions.dropAllowed(id), beanName: () => "Bean",
     runner: { run: (...a) => sessions.runTurn(...a), refuse: () => undefined, cancelTask: vi.fn() },
   });
   sessions = createChatSessions({
@@ -279,7 +280,7 @@ it("a turn the core runs gets the chat's linked note from the core, and a client
 });
 
 it("with no window, a run's outcome turn still has the chat's grant, and may follow the run up (#1922)", async () => {
-  hostLoopbacks = true;
+  coreTells = true;
   const opts = await confirmed();
   rooms.observe(M1, "delegate", { taskId: "task-1", type: "started", projectPath: "/p", instruction: "fix" });
   sessions.release(ME, M1);
@@ -290,4 +291,22 @@ it("with no window, a run's outcome turn still has the chat's grant, and may fol
   expect(askedBy).toEqual([HOST_CLIENT, roomScope(A)]);
   expect(asked).toMatchObject({ source: "loopback", settledTask: "task-1" });
   expect(starts[1]).toMatchObject({ req: { chatId: A, offRecord: false }, opts: { resume: SESSION } });
+});
+
+it("a saved chat's turn outlives its window, with what waits behind it: both answers are in the chat when it opens again (#1923)", async () => {
+  let finish = (): void => {};
+  thinking = new Promise((r) => { finish = r; });
+  reply = { reply: "ok" };
+  const [one, two] = [crypto.randomUUID(), crypto.randomUUID()];
+  store.create(A, { title: "Trip" });
+  const send = (id: string, message: string) => rooms.turns.send(ME, M1, { chatId: A, mountId: M1, clientMsgId: id, message, source: "typed" });
+  expect([send(one, "one"), send(two, "two")]).toMatchObject([{ state: "running" }, { state: "queued" }]);
+  sessions.release(ME, M1);
+  view(M2); // opened again while Bean answers
+  sessions.release(ME, M2);
+  finish();
+  await vi.waitFor(() => expect(askedBy).toEqual([HOST_CLIENT, roomScope(A)]));
+  await vi.waitFor(() => expect(store.peek(A)).toBeUndefined()); // done, and nobody views it
+  const kept = store.open(A)!.state.items;
+  expect(kept.map((it) => it.id)).toEqual([one, `${one}:reply`, two, `${two}:reply`]);
 });

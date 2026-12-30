@@ -34,7 +34,8 @@ import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
 import type { BoundDelivery, RoomMeta } from "@bean/host";
-import { withoutText, type Refill } from "./chat-session-util.js";
+import type { UnsentActions } from "./bean-sends.js";
+import type { Refill } from "./chat-session-util.js";
 import { RoomNotices, UnknownRow } from "./RoomNotices.js";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
@@ -156,6 +157,9 @@ export function ChatPanel({
   onShellStarting,
   terminalShortcut,
   items,
+  unsent,
+  onUnsent,
+  coreNotice,
   busy,
   canQueue = false,
   model,
@@ -286,6 +290,11 @@ export function ChatPanel({
   onShellStarting?: (delta: number) => void;
   terminalShortcut: { current: ((s: TabShortcut) => void) | null };
   items: ChatItem[];
+  /** Lines under a message for Bean that wasn't sent (#1923), by row id. */
+  unsent?: ReadonlyMap<string, UnsentActions>;
+  onUnsent?: (rowId: string, what: "resend" | "edit" | "remove") => void;
+  /** Why Bean can't be asked at all from here: the draft stays. */
+  coreNotice?: string;
   busy: boolean;
   /** While `busy`, a Bean-bound send queues (#1435) instead of staying in the composer. */
   canQueue?: boolean;
@@ -891,13 +900,6 @@ export function ChatPanel({
   useEffect(() => {
     const el = inputRef.current;
     if (!refill || !el) return;
-    if (refill.undo) {
-      el.value = withoutText(el.value, refill.text);
-      setPendingImages((prev) => prev.filter((p) => !refill.images?.includes(p.attachment)));
-      setQuote((q) => (q === refill.quote ? undefined : q));
-      resizeInput();
-      return;
-    }
     el.value = el.value ? `${refill.text}\n${el.value}` : refill.text;
     setDraft(el.value);
     const back = (refill.images ?? []).map((a) => ({ attachment: a, dataUrl: `data:${a.mimeType};base64,${a.data}` }));
@@ -1379,6 +1381,17 @@ export function ChatPanel({
             ));
           }
           if (it.kind === "status") {
+            const act = unsent?.get(it.id);
+            if (act) {
+              return (
+                <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
+                  {it.text}
+                  {([["resend", "Send again"], ...(act.edit ? [["edit", "Edit"]] : []), ["remove", "Remove"]] as ["resend" | "edit" | "remove", string][]).map(([what, label]) => (
+                    <Fragment key={what}>{" · "}<button type="button" class="bean-status-action" disabled={offline} onClick={() => onUnsent?.(it.id, what)}>{label}</button></Fragment>
+                  ))}
+                </div>
+              );
+            }
             if (it.link) {
               const link = it.link;
               return (
@@ -1883,6 +1896,7 @@ export function ChatPanel({
           </div>
         ) : null}
         {legacyHint ? <div class="bean-status bean-status--info">{`Use @${legacyHint} — / is for skills now.`}</div> : null}
+        {coreNotice && !agentMode ? <div class="bean-status bean-status--error" role="status">{coreNotice}</div> : null}
         {imageError ? <div class="bean-status bean-status--error">{imageError}</div> : null}
         {busy && busyHintFor === (stopTarget?.key ?? "") ? <div class="bean-status bean-status--info">{beanName} is still answering — send the command once the reply is in.</div> : null}
         {pdf && !agentMode ? (

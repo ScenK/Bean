@@ -37,8 +37,8 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   turn holds it, one idle at "Waiting for you" doesn't; whatever clears a bubble (sweep, release,
   takeover) releases it — no second running set to drift.
 - **Avatar bubbles (#1440, `remote-jobs.ts`):** the core sends a shell no job feed, so main projects the
-  chats' own `delegate`/`live` pushes (shape- and `mountId`-checked) and this shell's in-flight `chat`
-  turns onto a shell-side `TaskStatus`; lines are the fixed status labels only (no instruction, path,
+  chats' own `delegate`/`live` pushes (shape- and `mountId`-checked) and Bean's turn in each room it shows
+  (`RoomMeta.turn`, whichever device asked, #1923; a failure = the error row naming that turn) onto a shell-side `TaskStatus`; lines are the fixed status labels only (no instruction, path,
   raw output or error broadcast, Bean-turn errors included — those stay in the chat). Home is kept apart (a poll can't touch work
   jobs). `dismissTask` is local, no REMOTE_OPS. A released chat's running bubbles go (the core sends no
   `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `revoked`/`busy`/`mismatch`

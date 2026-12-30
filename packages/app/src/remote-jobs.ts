@@ -5,7 +5,7 @@ import {
 import type { CoreStatus } from "./channels.js";
 
 // A remote core's work on the avatar (#1440): the core sends no job feed, so the shell projects the
-// per-chat `delegate`/`live` pushes it already gets, plus its own in-flight Bean turns, onto a shell-side
+// per-chat `delegate`/`live` pushes it already gets, plus Bean's turn in each chat it shows (its room's `turn`, #1923), onto a shell-side
 // TaskStatus — the same bubbles and orb badge a local core shows. Home stays the polled count, kept apart
 // so a poll can neither overwrite nor bring back a work job. Dismissing is local: nothing goes back to
 // the core (no new REMOTE_OPS).
@@ -62,8 +62,7 @@ export function createRemoteJobs(deps: {
   const list = (): TaskJob[] => [...(home ? [home] : []), ...work.list().map(generic)];
   const work = createTaskStatus(() => deps.send(list()), timers, deps.chatOf);
   let stale: ReturnType<typeof setTimeout> | undefined;
-  /** Taken over, busy or mismatched: a turn that fails after the clear (its call fails on the drop)
-   * isn't a bubble to chase — the chat window says it, and the core is another machine's now. */
+  /** Taken over, busy or mismatched: no failure is a bubble to chase — the core is another machine's now. */
   let gone = false;
 
   const clearWork = (): void => { for (const j of work.list()) work.dismiss(j.id); };
@@ -98,15 +97,14 @@ export function createRemoteJobs(deps: {
         applyLiveJob(work, e);
       }
     },
-    /** A Bean turn this shell sent: "Thinking…" while in flight; a failure leaves a sticky bubble on that chat. */
-    chatTurn(mountId: string): (error?: string) => void {
-      const id = `chat:${mountId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-      work.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId });
-      return (error) => {
-        work.dismiss(id);
-        // The error text stays in the chat (it can carry paths): the bubble, broadcast to every window, says where.
-        if (error && !gone) work.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: "Failed — details in the chat", mountId });
-      };
+    /** Bean's turn in a chat this shell shows, as its room says: "Thinking…" while one runs; a failure leaves a sticky bubble on that chat. */
+    beanTurn(mountId: string, turn: { id: string } | undefined, failed = false): void {
+      const id = `chat:${mountId}`;
+      const shown = work.list().some((j) => j.id === id);
+      if (!turn) { if (shown) work.dismiss(id); }
+      else if (!shown) work.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId });
+      // The error text stays in the chat (it can carry paths): the bubble, broadcast to every window, says where.
+      if (failed && !gone) work.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: "Failed — details in the chat", mountId });
     },
     dismiss: (id: unknown): void => { if (str(id)) work.dismiss(id); },
     /** A chat released on the core (window closed, reloaded or crashed, or the chat discarded): its work

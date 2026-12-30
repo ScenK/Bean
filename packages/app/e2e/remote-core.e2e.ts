@@ -4,8 +4,8 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claimSchedulerLease, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, saveDesktopChat } from "@bean/core";
-import { buildRoomHandlers, buildRoomIntents, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
+import { claimSchedulerLease, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, saveDesktopChat, type ConverseResult } from "@bean/core";
+import { buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { CLIP } from "./fixtures/bean-home.js";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -55,14 +55,16 @@ const sendTo = (c: Socket | undefined, m: object, then?: () => void): boolean =>
 };
 const threads = (e: object): void => void sendTo(conn, { type: "event", kind: "threads", payload: e });
 const rooms: ChatRoomStore = new ChatRoomStore({
-  dbFile, leaseHolder: () => "me", homeName: () => persona.name, listChanged: threads,
+  dbFile, leaseHolder: () => "me", effects: (room, e) => adapters.effects(room, e), homeName: () => persona.name, listChanged: threads,
   push: (_m, change) => sendTo(conn, change), roomDeleted: (_m, e) => void sendTo(conn, { type: "roomDeleted", ...e }),
 });
 const off = new Set<string>();
 const adapters = createRoomAdapters({
   rooms, beanName: () => persona.name, isIncognito: (k) => off.has(k), setIncognito: (k, on) => void (on ? off.add(k) : off.delete(k)),
   threads: { bind: () => {}, offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: () => {} } as never,
+  runner: { refuse: () => undefined, cancelTask: () => {}, run: (k, req) => reply(k, req.message) },
 });
+const turns = buildRoomTurnHandlers(rooms, adapters.turns, { key: (_c, k) => k as string, mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0] });
 const handlers = buildRoomHandlers(rooms, { key: (_c, k) => k as string, holder: () => 1, view: adapters.view });
 const intent = buildRoomIntents({
   rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: () => {},
@@ -76,6 +78,30 @@ const observe = (kind: "live" | "delegate", mountId: string, payload: object): o
   return { type: "push", mountId, seq: pushSeq, kind, payload: e };
 };
 const orphans: object[] = [];
+/** Bean's answer to a chat message. */
+const reply = async (mountId: string, text: string): Promise<ConverseResult> => {
+  const push = (kind: "live" | "delegate", payload: object): void => void sendTo(conn, observe(kind, mountId, payload));
+  const wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
+  // The tunnel dies before the core could say it took the message, or while it answers.
+  if (text === "drop") { conn?.destroy(); return { reply: "answered while you were away" }; }
+  if (text === "drop later") { await wait(300); conn?.destroy(); await wait(100); return { reply: "answered while you were away" }; }
+  if (text === "takeover") { const c = conn; sendTo(c, { type: "revoked" }, () => c?.end()); return { reply: "" }; }
+  // #1440: a failed turn's reply carries its error. The delegate "work" started is done: nothing left for a quit's Keep/Stop card.
+  if (text === "fail") { setTimeout(() => push("delegate", { taskId: "t1", type: "done", result: "ok" }), 0); return { reply: "", error: "The model refused." }; }
+  if (text === "signal") return { reply: "Here:", coordinationCard: { id: `c-${++pushSeq}`, kind: "signal", action: "clear", title: "Clear ci", change: "red → not set", lines: ["Lets 1 sprout run: nightly"] } };
+  // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
+  // on the core — a live session (one turn, then waiting) and a delegate.
+  if (text !== "work") return { reply: `remote echo: ${text}` };
+  await wait(1_500);
+  const live = (type: string, extra: object): void => push("live", { sessionId: "s1", agent: "claude", type, ...extra });
+  setTimeout(() => {
+    live("started", { projectPath: "/srv/secret/app", handedOver: 0 });
+    push("delegate", { taskId: "t1", type: "started", projectPath: "/srv/api", instruction: "the secret instruction",
+      continued: { projectPath: "/srv/api", instruction: "the secret instruction", composedPrompt: "the secret instruction" } });
+    setTimeout(() => live("turn", { result: "ok" }), 200);
+  }, 0);
+  return { reply: "remote echo: work" };
+};
 const link = (conversationId: string, title: string) => ({ surface: "discord", conversationId, title, generation: "g1", cursor: 0, delivery: { state: "ok" } });
 // #1000: Home on the core's main log: the owner's DMs, before this shell came.
 const dm = (seq: number, via: string, role: string, text: string) => ({ seq, via, row: { role, text } });
@@ -150,30 +176,10 @@ shell.on("data", (d: Buffer) => {
       });
       continue;
     }
-    if (m.op === "chat") {
-      const [req, mountId] = m.args;
-      const text = req.message;
-      const push = (kind: "live" | "delegate", payload: object): void => send(observe(kind, mountId, payload));
-      answer(m.id, adapters.chat(mountId, req, async () => {
-        // The answer lands once the shell is gone: it is in the chat when it's back.
-        if (text === "drop") { shell.destroy(); return { reply: "answered while you were away" }; }
-        if (text === "takeover") { send({ type: "revoked" }, () => shell.end()); return { reply: "" }; }
-        // #1440: a failed turn's reply carries its error. The delegate "work" started is done: nothing left for a quit's Keep/Stop card.
-        if (text === "fail") { setTimeout(() => push("delegate", { taskId: "t1", type: "done", result: "ok" }), 0); return { reply: "", error: "The model refused." }; }
-        if (text === "signal") return { reply: "Here:", coordinationCard: { id: `c-${m.id}`, kind: "signal", action: "clear", title: "Clear ci", change: "red → not set", lines: ["Lets 1 sprout run: nightly"] } };
-        // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
-        // on the core — a live session (one turn, then waiting) and a delegate.
-        if (text !== "work") return { reply: `remote echo: ${text}` };
-        await new Promise((ok) => setTimeout(ok, 1_500));
-        const live = (type: string, extra: object): void => push("live", { sessionId: "s1", agent: "claude", type, ...extra });
-        setTimeout(() => {
-          live("started", { projectPath: "/srv/secret/app", handedOver: 0 });
-          push("delegate", { taskId: "t1", type: "started", projectPath: "/srv/api", instruction: "the secret instruction",
-            continued: { projectPath: "/srv/api", instruction: "the secret instruction", composedPrompt: "the secret instruction" } });
-          setTimeout(() => live("turn", { result: "ok" }), 200);
-        }, 0);
-        return { reply: "remote echo: work" };
-      }));
+    // Bean's turns are the core's own (#1923): the answer to a send only says it was taken.
+    if (m.op === "roomSend" || m.op === "roomStop" || m.op === "roomQueue" || m.op === "roomDocument") {
+      const act = { roomSend: turns.send, roomStop: turns.stop, roomQueue: turns.queue, roomDocument: turns.document }[m.op as "roomSend"];
+      answer(m.id, (async () => act(1, m.args[0]))());
       continue;
     }
     // Rooms (#1891): the host's own handlers, over this core's own chats.
@@ -322,8 +328,8 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("remote echo: hi");
 
-    // The tunnel dies: the reconnect bar, a read-only composer; the next ssh attaches again.
-    await composer.fill("drop");
+    // The tunnel dies mid-reply: the reconnect bar, a read-only composer; the next ssh attaches again.
+    await composer.fill("drop later");
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-core-bar")).toBeVisible();
     await expect(chat.locator(".bean-core-bar")).toBeHidden({ timeout: 10_000 });
@@ -381,7 +387,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
     await bar.getByRole("button", { name: "Take back" }).click();
     await expect(bar).toContainText("Another machine has work running on this core (last active at ");
-    await expect(bar).toContainText("taking over interrupts any chat reply now and stops agent tasks after 30 min.");
+    await expect(bar).toContainText("taking over stops its agent tasks after 30 min.");
     await expect(composer).toHaveAttribute("readonly", "");
     await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
     expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });

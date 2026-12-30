@@ -690,6 +690,11 @@ export class ChatRoomStore {
     for (const room of [...this.rooms.values()]) this.unsubscribe(room.cursor, mountId);
   }
 
+  /** Its page reloaded, and it comes back. An attached document is only in the room, so that one stays until the window goes. */
+  reloadMount(mountId: string): void {
+    for (const room of [...this.rooms.values()]) if (room.unsubscribe(mountId) && !room.document) this.evict(room.chatId);
+  }
+
   /** The answer to async work: applied once, and only to the room (this very opening of it) that started it. No
    * `action` = the work ended with nothing to say. */
   settle(op: RoomOp, action?: TranscriptAction): RoomApply {

@@ -2,7 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
   checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
-  type DeviceKind, type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomPush, type ShellFeature,
+  type DeviceKind, type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomMeta, type RoomPush, type ShellFeature,
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
@@ -503,8 +503,9 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   onPersonaSaved?: (name: string) => void;
   /** Whether a client is the chat window: the only one that may make chat ops. */
   isChatClient: (clientId: number) => boolean;
-  /** A Bean turn went to the core: its bubble, ended with the turn's error (if any) when it settles. */
-  onChatTurn?: (mountId: string) => (error?: string) => void;
+  /** Bean's turn in the chat a mount views (#1923), whichever window asked: `turn` = the one that runs, none = it is over. `failed` =
+   * the last one's failure is in the chat now. */
+  onBeanTurn?: (mountId: string, turn: { id: string } | undefined, failed?: boolean) => void;
   /** A bubble's dismiss: local only — the core has no job list for this shell. */
   dismissTask?: (id: unknown) => void;
   /** A chat this shell held was released (its work stops on the core). */
@@ -520,13 +521,18 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     if (key === "chatThreadGet" || key === "chatAdopt") threads.set(mountId, result.id);
   };
   // mount id → the core-owned chat it views (#1890): room messages name only the chat. `incarnation` = once the core answered.
-  const views = new Map<string, Partial<RoomKey> & { chatId: string }>();
+  type View = Partial<RoomKey> & { chatId: string; turn?: RoomMeta["turn"] };
+  const views = new Map<string, View>();
+  const showTurn = (mountId: string, view: View, meta: Partial<RoomMeta>): void => {
+    if (meta.turn) view.turn = meta.turn; // kept once it is over: its failure is told after it
+    deps.onBeanTurn?.(mountId, meta.turn);
+  };
   /** Mounts whose chat is a saved room: they outlive their view, however often the page reloads before it views the chat again. */
   const roomMounts = new Set<string>();
   /** Subscribes: noted before the call, since the chat's changes may beat its answer. */
   const subscribe = (args: unknown[]): Promise<unknown> => {
     const [chatId, opts] = args as [string, { mountId: string }];
-    const view: Partial<RoomKey> & { chatId: string } = { chatId };
+    const view: View = { chatId };
     views.set(opts.mountId, view);
     return deps.core.call("roomSubscribe", args).then((r) => {
       if (!isObj(r)) return r;
@@ -535,6 +541,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         if (r.meta.notSaved === true) threads.delete(opts.mountId); else threads.set(opts.mountId, chatId);
         if (r.meta.notSaved !== true && deps.mounts.has(opts.mountId)) roomMounts.add(opts.mountId); else roomMounts.delete(opts.mountId);
         deps.onChatSeen?.();
+        if (deps.mounts.has(opts.mountId)) showTurn(opts.mountId, view, r.meta as Partial<RoomMeta>);
       }
       return r;
     }, (err: unknown) => {
@@ -556,13 +563,6 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     if (h !== undefined && !coreSupportsOp(h, key, SHELL_OPS)) {
       const behind = deps.shellVersion !== undefined && compareVersions(h.core, deps.shellVersion) < 0;
       return Promise.reject(new Error(behind ? `${key} needs a newer core — update the core in About.` : `${key} isn't available on remote cores yet.`));
-    }
-    if (key === "chat" && typeof args[1] === "string" && deps.onChatTurn) {
-      const end = deps.onChatTurn(args[1]);
-      const done = deps.core.call(key, args);
-      done.then((v) => end(isObj(v) && typeof v.error === "string" && v.error ? v.error : undefined),
-        (err: unknown) => end(err instanceof Error ? err.message : String(err)));
-      return done;
     }
     const mountId = args[0];
     // Recorded before the call: a chat opened while reconnecting is attached again once the core is back.
@@ -646,6 +646,10 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       for (const [mountId, view] of [...views]) {
         if (view.chatId !== m.chatId) continue;
         if ("ops" in m && m.ops.some((op) => op.op === "meta" && op.meta.notSaved)) roomMounts.delete(mountId); // went off the record
+        for (const op of "ops" in m && deps.mounts.has(mountId) ? m.ops : []) {
+          if (op.op === "meta") showTurn(mountId, view, op.meta);
+          else if (op.op === "put" && op.row.kind === "status" && op.row.tone === "error" && isObj(op.row.retry) && op.row.retry.turn === view.turn?.rowId) deps.onBeanTurn?.(mountId, undefined, true);
+        }
         if (m.type === "room") { push.send(mountId, IPC.roomChanged, m); continue; }
         views.delete(mountId);
         roomMounts.delete(mountId);

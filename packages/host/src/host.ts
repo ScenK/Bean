@@ -100,10 +100,6 @@ export interface HostDeps {
   chatRooms?: RoomShell;
 }
 
-/** Whether the core sends the outcome turns of delegates and sprouts (#1922). #1923 turns it on as it takes them from the window: both at
- * once would tell Bean twice. */
-const HOST_LOOPBACKS = false;
-
 /** Where rooms' pushes go on this machine. */
 export interface RoomShell {
   /** A local window's room change, and any chat's sidebar row change; a remote shell gets both over its attachment. */
@@ -199,7 +195,7 @@ export async function createHost(deps: HostDeps) {
   // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
   const attachments = createAttachments({
-    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), abortTurn: (id) => sessions.abortTurn(id),
+    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), disconnected: (id) => sessions.disconnected(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
     working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
@@ -768,10 +764,10 @@ export async function createHost(deps: HostDeps) {
   const chat = buildChatHandler({
     ...paths,
     // `threads` is built just below; a turn only runs after both exist.
-    mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
+    mainLog: (mountId) => (mountId !== undefined && threads.turnLogOf(mountId)?.kind === "home" ? mainLog() : undefined),
     // A desk chat bound to a Discord thread (#1576): its turns run on the thread's log.
     boundLog: (mountId) => {
-      const l = mountId === undefined ? undefined : threads.logOf(mountId);
+      const l = mountId === undefined ? undefined : threads.turnLogOf(mountId);
       return l?.kind === "bound" ? l : undefined;
     },
     mirror: homeMirror,
@@ -912,7 +908,6 @@ export async function createHost(deps: HostDeps) {
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
     runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
-    hostLoopbacks: HOST_LOOPBACKS,
   });
   // After the adapters: this opens Home, and a run that ended while Bean was closed gets its outcome turn there.
   homeBubble = createHomeBubble({

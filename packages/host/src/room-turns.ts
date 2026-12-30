@@ -154,8 +154,8 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     if (!first) return;
     const s = turnsOf(room);
     const e = s.waiting.get(first.id);
-    const k = e && deps.mountIn(room, e.k);
-    if (!e || k === undefined) { unsend(room); return; }
+    if (!e) { unsend(room); return; }
+    const k = deps.mountIn(room, e.k) ?? roomScope(room.chatId); // its window may have closed
     if (!room.apply({ type: "bean", step: "dequeue", ids: [e.id] }).ok) return;
     s.waiting.delete(e.id);
     start(room, s, { ...e, k });

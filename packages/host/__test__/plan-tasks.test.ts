@@ -971,7 +971,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     await sessions.planControl(CLIENT, M, "p", "pause", 1, "");
     expect(plans.control).toHaveBeenCalledWith(M, "p", "pause", 1, "");
     expect(sessions.hasPlanWork(M)).toBe(true);
-    sessions.abortTurn(M);
+    sessions.disconnected(M);
     expect(plans.disconnected).toHaveBeenCalledWith(M);
     sessions.release(CLIENT, M);
     expect(plans.release).toHaveBeenCalledWith(M);

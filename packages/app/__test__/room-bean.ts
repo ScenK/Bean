@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, saveDesktopChat, type ChatItem, type ChatRequest, type HomePost, type LiveCli } from "@bean/core";
+import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, saveDesktopChat, type ChatItem, type HomePost, type LiveCli } from "@bean/core";
 import type { BoundView } from "../../host/dist/chat.js";
-import { buildRoomHandlers, buildRoomIntents, ChatRoomStore, createRoomAdapters, LOCAL_SHELL, type ChatRoom } from "@bean/host";
+import { buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, LOCAL_SHELL, type ChatRoom } from "@bean/host";
 
 type Fn = (...args: any[]) => any; // the fakes below stand for every shape on window.bean
 
@@ -23,7 +23,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const opened = new Set<string>(); // sessions the room knows are running
   let last = "";
   const rooms: ChatRoomStore = new ChatRoomStore({
-    dbFile, leaseHolder: () => "me",
+    dbFile, leaseHolder: () => "me", effects: (room, e) => adapters.effects(room, e),
     push: (_m, change) => { listeners.onRoomChanged?.(change); return true; },
     listChanged: (e) => listeners.onRoomListChanged?.(e),
     roomDeleted: (_m, e) => listeners.onRoomDeleted?.(e),
@@ -32,6 +32,14 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k),
     setIncognito: (k, on) => { if (on) { off.add(k); unsaved.add(k); } else off.delete(k); },
     threads: { bind: () => {}, offRecord: (k: string) => unsaved.has(k), logOf: () => bean.logOf?.(), holderOf: () => undefined, logged: () => {} } as never,
+    // Bean's turns are the core's: each asks the test's `chat`, or answers nothing. A Stop ends it at once, unless the test says `stopWaits` and answers itself.
+    runner: {
+      refuse: () => undefined, cancelTask: () => {},
+      run: (k, req, ctl) => new Promise((resolve, reject) => {
+        if (!bean.stopWaits) ctl.signal.addEventListener("abort", () => resolve({ reply: "", stopped: true, actionsRan: false }));
+        Promise.resolve(fake("chat", req, k)).then((r) => resolve(r ?? { reply: "" }), reject);
+      }),
+    },
   });
   const fake = (name: string, ...args: unknown[]): any => (bean[name] ?? (async () => undefined))(...args);
   const given = (args: unknown[]): unknown[] => { while (args.length && args.at(-1) === undefined) args.pop(); return args; };
@@ -63,10 +71,17 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     react: (async (_chat: unknown, req: unknown) => (await fake("chatReact", req)) ?? { outcome: "logged" }) as never, mainLogOn: () => false,
     deleteMemories: (ids) => fake("deleteMemories", ids), restoreMemory: (row) => fake("appendMemories", [row]),
   });
+  const turns = buildRoomTurnHandlers(rooms, adapters.turns, {
+    key: (_c, m) => m as string,
+    mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0],
+  });
   const calls: Record<string, Fn> = {
+    roomSend: async (req: any) => { last = req.mountId; await bean.roomSend?.(req); return turns.send(1, req); },
+    roomStop: async (req: any) => { await bean.roomStop?.(req); return turns.stop(1, req); },
+    roomQueue: async (req: any) => { await bean.roomQueue?.(req); return turns.queue(1, req); },
+    roomDocument: async (req: any) => { await bean.roomDocument?.(req); return turns.document(1, req); },
     chatAttach: (k: string) => { last = k; return fake("chatAttach", k); },
     chatRelease: (k: string) => { adapters.release(k); rooms.releaseMount(k); return fake("chatRelease", k); },
-    chat: (req: ChatRequest, k: string) => adapters.chat(k, req, (r) => fake("chat", r, k)),
     liveStart: (req: unknown, k: string) => { last = k; return own(adapters.liveStart(k, req, async (r) => {
       const res = await fake("liveStart", r, k);
       const { agent, projectPath } = req as { agent: LiveCli; projectPath: string };
@@ -114,6 +129,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       for (const id of rooms.activeIds()) if (rooms.peek(id)!.state.items.some((it) => "jobId" in it && it.jobId === e.jobId)) adapters.sproutEnded(id, e);
     },
   };
+  for (const k in heard) listeners[k] = (e: unknown) => { heard[k]!(e); publish(); }; // the room hears these whether or not the window does
   const window_ = new Proxy(bean, {
     get: (t, k: string) => {
       if (k in calls) return async (...args: unknown[]) => { const r = await calls[k]!(...args); return k in wire ? wire[k]!(r) : r; };

@@ -74,8 +74,8 @@ export interface AttachmentsDeps {
   /** The client a chat is attached to now (never a released chat). */
   holder: (mountId: string) => ClientId | undefined;
   ofClient: (clientId: ClientId) => string[];
-  /** Disconnect: abort Bean's own turn in flight in this chat. */
-  abortTurn: (mountId: string) => void;
+  /** The shell that has this chat dropped. Its turns and runs go on. */
+  disconnected: (mountId: string) => void;
   /** Grace ran out: close catch-up, then release every chat of the client (cancels its work). */
   expire: (clientId: ClientId) => void;
   /** Explicit detach: release every chat of the client now. */
@@ -141,7 +141,7 @@ export function createAttachments(deps: AttachmentsDeps) {
     clearTimeout(shell.conn.beat);
     shell.conn = undefined;
     if (current === shell) current = undefined;
-    for (const id of deps.ofClient(shell.clientId)) deps.abortTurn(id);
+    for (const id of deps.ofClient(shell.clientId)) deps.disconnected(id);
     clearTimeout(shell.grace);
     shell.grace = setTimeout(() => {
       shell.grace = undefined;
@@ -164,7 +164,7 @@ export function createAttachments(deps: AttachmentsDeps) {
         clearTimeout(old.beat);
         prev.conn = undefined;
         old.close?.();
-        for (const id of deps.ofClient(prev.clientId)) deps.abortTurn(id); // their replies had nowhere to go
+        for (const id of deps.ofClient(prev.clientId)) deps.disconnected(id);
       } else if (prev) {
         const conn = prev.conn!;
         const working = deps.working(prev.clientId);

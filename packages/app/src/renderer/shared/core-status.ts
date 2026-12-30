@@ -58,7 +58,7 @@ export function otherMachineText(s: CoreStatus): string | undefined {
   const when = s.activeAt !== undefined
     ? ` (last active at ${new Date(s.activeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})` : "";
   const text = s.working
-    ? `Another machine has work running on this core${when} — taking over interrupts any chat reply now and stops agent tasks after 30 min.`
+    ? `Another machine has work running on this core${when} — taking over stops its agent tasks after 30 min.`
     : `Another machine is using this core${when}.`;
   return s.staleTakeover ? `${text} The other machine changed — check its status and try again.` : text;
 }

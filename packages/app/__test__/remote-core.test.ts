@@ -50,7 +50,7 @@ describe("remote core over the attach bridge (#811)", () => {
     const attachments = createAttachments({
       holder: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
-      abortTurn: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      disconnected: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
       working: () => false,
     });
     const push = attachments.push(() => {});
@@ -495,20 +495,20 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
   const setup = (call: (op: string, args: unknown[]) => Promise<unknown>) => {
     const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
     const ons = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
-    const turns: Array<{ mountId: string; error?: string; ended: boolean }> = [];
+    const turns: unknown[][] = [];
     const dismissed: unknown[] = [];
     const released: string[] = [];
     const mounts = new Map<string, number>();
-    registerRemoteIpc(
+    const { onRoom } = registerRemoteIpc(
       { handle: (c, f) => { handles.set(c, f); }, on: (c, f) => { ons.set(c, f); } },
       {
         core: { call: vi.fn(call), handshake: () => undefined }, mounts, isChatClient: (id) => id === 7,
-        onChatTurn: (mountId) => { const t = { mountId, ended: false } as { mountId: string; error?: string; ended: boolean }; turns.push(t); return (error) => { t.ended = true; if (error) t.error = error; }; },
+        onBeanTurn: (mountId, turn, failed) => turns.push([mountId, turn?.id, failed]),
         dismissTask: (id) => dismissed.push(id),
         onRelease: (mountId) => released.push(mountId),
       },
     );
-    return { handles, ons, turns, dismissed, mounts, released };
+    return { handles, ons, turns, onRoom, dismissed, mounts, released };
   };
 
   it("refuses a mount-scoped op from any window but the chat window, before anything is sent", async () => {
@@ -548,27 +548,25 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     expect(call).toHaveBeenLastCalledWith("getModelMemory", ["skill"]);
   });
 
-  it("a Bean turn has a bubble while in flight; the reply's error or a failed call ends it with that error", async () => {
-    let answer: (v: unknown) => void = () => {};
-    let fail: (e: Error) => void = () => {};
-    const call = vi.fn((op: string) => (op !== "chat" ? Promise.resolve(undefined)
-      : new Promise((res, rej) => { answer = res; fail = rej; })));
-    const { handles, turns } = setup(call);
-    const chat = { sender: { id: 7 } };
-    const req = { history: [], message: "hi" };
-    const ok = handles.get(IPC.chat)!(chat, req, MOUNT) as Promise<unknown>;
-    expect(turns).toEqual([{ mountId: MOUNT, ended: false }]);
-    answer({ reply: "hello" });
-    await expect(ok).resolves.toEqual({ reply: "hello" });
-    expect(turns[0]).toEqual({ mountId: MOUNT, ended: true });
-    const bad = handles.get(IPC.chat)!(chat, req, MOUNT) as Promise<unknown>;
-    answer({ reply: "", error: "No API key" });
-    await bad;
-    expect(turns[1]).toMatchObject({ ended: true, error: "No API key" });
-    const lost = handles.get(IPC.chat)!(chat, req, MOUNT) as Promise<unknown>;
-    fail(new Error("Lost the connection to me@box."));
-    await expect(lost).rejects.toThrow(/Lost/);
-    expect(turns[2]).toMatchObject({ ended: true, error: "Lost the connection to me@box." });
+  it("Bean's turn has a bubble in each chat viewed here, whoever asked; a failure in the chat ends it with an error (#1923)", async () => {
+    const CHAT = "9f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
+    const key = { chatId: CHAT, incarnation: "11111111-1111-4111-8111-111111111111" };
+    const meta = { title: "x", noteSlug: null, incognito: false, notSaved: false };
+    const turn = { id: "t1", rowId: "r1" };
+    const call = vi.fn(async (op: string) => (op === "roomSubscribe" ? { mode: "snapshot", ...key, rev: 1, meta: { ...meta, turn }, items: [], totalCount: 0, hasMoreBefore: false } : undefined));
+    const { handles, turns, onRoom } = setup(call);
+    const e = { sender: { id: 7 } };
+    await handles.get(IPC.chatAttach)!(e, MOUNT);
+    await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: MOUNT }); // running already
+    expect(turns).toEqual([[MOUNT, "t1", undefined]]);
+    const push = (...ops: unknown[]): void => onRoom({ type: "room", ...key, rev: 2, ops } as never, { send: () => true });
+    push({ op: "meta", meta });
+    expect(turns.at(-1)).toEqual([MOUNT, undefined, undefined]);
+    const failed = (id: string) => ({ op: "put", row: { kind: "status", id: `s-${id}`, tone: "error", text: "No API key", retry: { turn: id } } });
+    push(failed("r0")); // an older turn's row, changed
+    expect(turns).toHaveLength(2);
+    push(failed("r1"));
+    expect(turns.at(-1)).toEqual([MOUNT, undefined, true]);
   });
 
   it("a released chat — its own chatRelease or its window gone — is reported, so its bubbles go", async () => {

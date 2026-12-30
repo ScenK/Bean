@@ -432,7 +432,7 @@ describe("remote attach over the unix socket", () => {
     const attachments = createAttachments({
       holder: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
-      abortTurn: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      disconnected: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
       working: (c) => working.has(c),
     });
     const send = attachments.push(() => {});

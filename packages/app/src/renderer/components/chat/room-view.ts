@@ -1,4 +1,4 @@
-import { reduceTranscript, type TranscriptAction, type TranscriptEffect, type TranscriptState } from "@bean/core/chat-transcript";
+import { reduceTranscript, type TranscriptAction } from "@bean/core/chat-transcript";
 import type { RoomCursor, RoomIntent, RoomMeta, RoomPush, WireRow } from "@bean/host";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import type { ChatItem } from "../../shared/chat-types.js";
@@ -42,41 +42,19 @@ export function intentOf(a: TranscriptAction): RoomIntent | undefined {
     case "delegate":
       return a.step === "dismiss" ? { type: "cardDismiss", cardId: a.id } : a.step === "retry" ? { type: "delegateRetry", cardId: a.id, newCardId: a.card } : undefined;
     case "plan": return a.step === "cancel" ? { type: "planCancel", cardId: a.id } : undefined;
-    case "bean": return a.step === "retry" ? { type: "retryDismiss", rowId: a.id } : undefined;
     case "memory": return a.step === "undo" ? { type: "memoryUndo", rowId: a.id } : undefined;
     case "continued": return a.step === "moved" ? { type: "continuedPointer", surface: "discord", conversationId: a.threadId, title: a.title, partial: a.partial } : undefined;
     default: return undefined;
   }
 }
 
-/** The rows as they were before the run's end `a` tells of: the room had it first, and its loopback comes from the change. */
-function beforeEnd(items: readonly ChatItem[], a: TranscriptAction): readonly ChatItem[] {
-  if (a.type === "sprout" && a.step === "end") {
-    return items.map((it) => ((it.kind === "sprout" || it.kind === "todo") && it.jobId === a.end.jobId ? { ...it, state: "running" as const } : it));
-  }
-  if (a.type !== "delegate") return items;
-  if (a.step === "event" && ["done", "failed", "cancelled"].includes(a.event.type)) {
-    return items.map((it) => (it.kind === "delegate" && it.taskId === a.event.taskId ? { ...it, state: "running" as const } : it));
-  }
-  if (a.step === "attachTaskId") return items.map((it) => (it.kind === "delegate" && it.id === a.id ? { ...it, state: "starting" as const, taskId: undefined } : it));
-  return a.step === "continued" ? items.filter((it) => !(it.kind === "delegate" && it.taskId === a.taskId)) : items;
-}
-
-/** A finished run's outcome turn, still sent from this window (#1872); the host saves, deletes and restores. */
-export type Loopback = Extract<TranscriptEffect, { type: "delegateLoopback" | "sproutLoopback" }>;
-
-/** The dispatcher's step. The rows are the room's: an action moves only this window's queue, and what else it would
- * do goes out as an intent or comes back from the host. `took` = it applies to what the chat shows. */
-export function stepTranscript(state: TranscriptState, action: TranscriptAction | RoomItems): { state: TranscriptState; effects: Loopback[]; took: boolean; intent?: RoomIntent } {
-  if (action.type === "room") return { state: { ...state, items: action.items }, effects: [], took: true };
-  const before = { ...state, items: beforeEnd(state.items, action) };
-  const r = reduceTranscript(before, action);
-  const took = r.state.items !== before.items || r.state.queue !== before.queue;
+/** The dispatcher's step. The rows are the room's: what an action would do goes out as an intent or comes back from the host.
+ * `took` = it applies to what the chat shows. */
+export function stepTranscript(items: ChatItem[], action: TranscriptAction | RoomItems): { items: ChatItem[]; took: boolean; intent?: RoomIntent } {
+  if (action.type === "room") return { items: action.items, took: true };
+  const took = reduceTranscript({ items, queue: [] }, action).state.items !== items;
   const intent = took ? intentOf(action) : undefined;
-  return {
-    state: { items: state.items, queue: r.state.queue }, took, ...(intent ? { intent } : {}),
-    effects: r.effects?.filter((e): e is Loopback => e.type === "delegateLoopback" || e.type === "sproutLoopback") ?? [],
-  };
+  return { items, took, ...(intent ? { intent } : {}) };
 }
 
 export const roomGone = (err: unknown): boolean => /That chat isn't here any more/.test(String(err));
@@ -129,7 +107,7 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
     pictures.set(rowId, images);
     if (view?.items.some((it) => it.id === rowId)) show({ ...view, items: view.items.map((it) => (it.id === rowId ? { ...it, images } as unknown as ChatItem : it)) });
   };
-  /** An agent's pictures come as paths: the ones that land while the chat is open load, as they always did. */
+  /** Pictures an agent or Bean made come as paths: the ones that land while the chat is open load, as they always did. */
   const load = (m: RoomPush): void => {
     for (const op of "ops" in m ? m.ops : []) {
       if (op.op !== "put" || !Array.isArray(op.row.agentImages) || loading.has(op.row.id)) continue;
@@ -137,7 +115,7 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
       loading.add(id);
       void loadAgentImages(op.row.agentImages as string[], mountId, (img) => {
         const had = pictures.get(id) ?? [];
-        if (!had.some((x) => typeof x !== "string" && x.path === img.path)) picture(id, [...had, img]); // Bean's own came with the answer
+        if (!had.some((x) => typeof x !== "string" && x.path === img.path)) picture(id, [...had, img]);
       });
     }
   };

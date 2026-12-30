@@ -67,8 +67,8 @@
   holds the 1 MB / UTF-8 / no-NUL check for both sides: the renderer on drop, the host every turn
   (`checkDocuments`). The model gets the text whole, `quoteFence`d, as a text part. Saved as `[File attached: name]`
   (`documentMarker`). A remote core announces it as `Handshake.textDocuments`; without it a text drop says to
-  update the core. An unsent pin goes only with the send that names it (`sendMessage`'s `attach`): a queued
-  message carries its own, and queue drains, outcome turns and cards' prompts never take a file staged since. A folder also reports a blank type, so `hasFolder` keeps `notes.md/` on the path route.
+  update the core. The attached document is the room's (`roomDocument`, #1923; a new chat's goes just before its first message) and rides on every message sent from then on,
+  as each was admitted: one queued earlier and outcome turns never take it. It is in memory only: a restarted core says it was unpinned. A folder also reports a blank type, so `hasFolder` keeps `notes.md/` on the path route.
 - **A sprout report (#1715) is a `DroppedImage` with `name` and an empty `path`**: no file on disk, so the name is
   never typed or handed to an agent (an unused agent chat goes back to Bean). `pdfAskAgain` recognises it by its
   name form (`<sprout> report <date> <time>.md`, `report-file.ts`) and points back to the sprout's History — nothing extra is

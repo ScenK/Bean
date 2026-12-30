@@ -4,9 +4,10 @@
   set **synchronously** in its `chat()` before any await (a Stop during the loaders still
   lands) and deleted in a `finally` only if it is still that turn. The signal rides
   `buildChatHandler` → `converse({ signal })` (core side: `convention-action-tools.md`).
-- **`chatStop(mountId, turnId)`** is fire-and-forget, gated by `tryKey`, and aborts only on a
-  `turnId` match — a late Stop never kills the next turn. `release` aborts too (window close
-  stops the brain request; close-time memory catch-up still runs).
+- **The desktop stops with `roomStop({ chatId, turnId })`** (#1923), from any window that views the chat; `turnId` = `RoomMeta.turn.id`, so a late Stop
+  never kills the next turn. `chatStop` is the old RPC, unused by the window, until #1928.
+- **Only a Stop ends a shared chat's turn.** A closed or crashed window, a dropped shell and an expired grace leave it running: its answer goes to the room.
+  A private chat has nobody else to read it, so its end aborts the turn (`endPrivate`).
 - **A `stopped` result skips `captureTurn`** and ends the task bubble with no error. The renderer
   renders it on its own path: receipts, then a `Stopped by you.` status; an attaching PDF is
   unpinned (it may be what hung), an earlier-read PDF stays pinned.

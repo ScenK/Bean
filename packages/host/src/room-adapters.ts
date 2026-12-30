@@ -51,8 +51,6 @@ export interface RoomAdapterDeps {
   relink?: () => void;
   /** Runs the turns `roomSend` admits (#1921). Absent = it refuses. */
   runner?: TurnRunner;
-  /** The core sends a run's outcome turn itself (#1922). Off = the window does. */
-  hostLoopbacks?: boolean;
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -289,10 +287,11 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const address = (room: ChatRoom, rowId: string, l: Live, agent: LiveCli, row: NonNullable<LiveRef["row"]>): boolean => {
     const it = room.state.items.find((x) => x.id === rowId);
     if (!it) {
+      const bean = room.state.queue.some((m) => m.id === rowId); // Bean's leg came first and waits
       const quote = validQuote(row.quote);
       return admit(room, { type: "live", step: "appendUserTargets", row: {
         kind: "user", id: rowId, text: row.text, ...(row.display ? { display: row.display } : {}), ...(quote ? { quote } : {}),
-        source: row.skill ? "skill" : "live", to: agent, pending: { [agent]: l.key }, at: at(),
+        source: row.skill ? "skill" : bean ? "typed" : "live", ...(bean ? { targets: ["bean", agent], beanQueued: true } : { to: agent }), pending: { [agent]: l.key }, at: at(),
       } });
     }
     if (it.kind !== "user" || userTargets(it).includes(agent)) return false;
@@ -311,8 +310,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       id: newId(), tone: "error", text: `${LIVE_AGENT_NAMES[agent]} didn't get this: ${why.trim().replace(/(?<![.\s])[.\s]+$/, "") || "no details"}`,
       ...(all ? {} : { deliveryRetry: { rowId, agent } }),
     } });
-    // Nothing was ever said here: not a chat.
-    if (room.chatId !== HOME_THREAD_ID && room.state.items.every((x) => x.kind === "status" || x.kind === "summary")) rooms.discard(room);
+    // Nothing was ever said here: not a chat. Bean's own leg may still make it one.
+    if (!room.turn && room.state.queue.length === 0 && room.chatId !== HOME_THREAD_ID && room.state.items.every((x) => x.kind === "status" || x.kind === "summary")) rooms.discard(room);
   };
   const stamp = (room: ChatRoom, l: Live, agent: LiveCli, rows: readonly string[]): void => {
     if (l.receipt) room.apply({ type: "live", step: "stamp", rows, agent, stamp: { session: l.receipt.sessionId, project: l.project } });
@@ -507,7 +506,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     turns,
     /** What a change of a room asks for (`ChatRoomDeps.effects`): a run that ended there gets its outcome turn, once. */
     effects: (room: ChatRoom, effects: readonly TranscriptEffect[]): void => {
-      if (!deps.hostLoopbacks) return;
       for (const e of effects) {
         if (e.type !== "delegateLoopback" && e.type !== "sproutLoopback") continue;
         const runId = e.type === "delegateLoopback" ? e.taskId : e.jobId;
@@ -516,7 +514,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     },
     /** Whether Bean still has to hear in this chat how run `runId` ended. */
     owes: (chatId: string, runId: string): boolean =>
-      deps.hostLoopbacks === true && (turns.owes(chatId, outcomeRow(runId)) || rooms.peek(chatId)?.refusal !== undefined),
+      turns.owes(chatId, outcomeRow(runId)) || rooms.peek(chatId)?.refusal !== undefined,
     /** Whether the chat has a room now. */
     has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
     /** The chat `k` works in, or views. */
@@ -572,7 +570,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const id = chats.get(k) ?? rooms.viewedBy(k)?.chatId;
       const room = id === undefined ? undefined : rooms.peek(id);
       if (id === undefined || room?.ephemeral) return false;
-      rooms.releaseMount(k);
+      rooms.reloadMount(k);
       return true;
     },
     /** A chat window's chat is gone. What still runs keeps its own way to the room. */

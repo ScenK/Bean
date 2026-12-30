@@ -246,7 +246,7 @@ describe("desktop sprout drafts (#982)", () => {
 });
 
 test("propose_routine reaches local windows and only the remote shells that announce routineDrafts (#1539)", () => {
-  const a = createAttachments({ holder: () => undefined, ofClient: () => [], abortTurn: () => {}, expire: () => {}, release: () => {}, working: () => false });
+  const a = createAttachments({ holder: () => undefined, ofClient: () => [], disconnected: () => {}, expire: () => {}, release: () => {}, working: () => false });
   expect(canSaveDrafts(a, 1)).toBe(true);
   const old = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {});
   if (!old.ok) throw new Error("busy");

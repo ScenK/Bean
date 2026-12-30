@@ -26,7 +26,7 @@ let outcomes: SproutOutcome[];
 const talked = vi.fn();
 
 /** A core over the same data dir: again = it restarted. */
-const boot = (hostLoopbacks = true): void => {
+const boot = (): void => {
   const mine = new ChatRoomStore({
     dbFile: file, leaseHolder: () => "me", talked, effects: (room, effects) => made.effects(room, effects), opened: (room) => ingest.opened(room),
     closed: (id, gone) => { if (gone) made.turns.forget(id); }, unfrozen: (id) => made.turns.wake(id),
@@ -34,7 +34,7 @@ const boot = (hostLoopbacks = true): void => {
   const threads = { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: vi.fn(), boundOf: () => undefined, endedOf: () => undefined, log: vi.fn() } as never;
   const ingest = createRoomIngest({ rooms: mine, dbFile: file, threads, beanName: () => "Bean", outcomes: () => outcomes });
   const made = createRoomAdapters({
-    rooms: mine, threads, isIncognito: () => false, setIncognito: vi.fn(), beanName: () => "Bean", hostLoopbacks,
+    rooms: mine, threads, isIncognito: () => false, setIncognito: vi.fn(), beanName: () => "Bean",
     runner: { run: (k, req) => new Promise((resolve) => { runs.push({ k, req, resolve }); }), refuse: () => latch, cancelTask: vi.fn() },
   });
   rooms = mine;
@@ -72,14 +72,6 @@ const sprout = async (jobId = "j1"): Promise<void> => {
   await adapters.sproutRun(M, { chatId: A, cardId: items().findLast((it) => it.kind === "sprout")!.id }, async () => ({ jobId }));
 };
 const end = (jobId = "j1"): SproutEnd => ({ jobId, status: "ok", text: "All good" });
-
-test("off, no outcome is told by the core", async () => {
-  boot(false);
-  await delegate();
-  done();
-  await tick();
-  expect([told(), adapters.turns.waiting(), adapters.owes(A, "k1")]).toEqual([[], 0, false]);
-});
 
 test("an outcome goes before the messages that wait, also after a failed turn, and is told once", async () => {
   await delegate();

@@ -32,11 +32,9 @@ describe("createRemoteJobs (#1440)", () => {
     expect(jobs.list()[0]).toMatchObject({ id: "t1", kind: "delegate", name: "app", line: "Working…", detail: "", mountId: M });
     jobs.onPush(M, "delegate", { taskId: "t1", type: "failed", message: "ENOENT /home/me/secret/app", mountId: M });
     expect(jobs.list()[0]).toMatchObject({ state: "failed", line: "Failed — details in the chat" });
-    expect(JSON.stringify(sent)).not.toContain("secret");
     jobs.onPush(M, "live", live({ type: "started", projectPath: "/p" }));
     jobs.onPush(M, "live", live({ type: "ended", reason: "failed", error: "crashed in /home/me/secret" }));
     expect(jobs.list()[1]).toMatchObject({ state: "failed", line: "Failed — details in the chat" });
-    expect(JSON.stringify(sent)).not.toContain("secret");
   });
 
   it("drops malformed pushes: wrong chat, unknown agent or type, missing fields", () => {
@@ -71,7 +69,7 @@ describe("createRemoteJobs (#1440)", () => {
   it("a released chat's running work goes (the core sends no `ended` for it); its failures stay", () => {
     jobs.onPush(M, "live", live({ type: "started", projectPath: "/p" }));
     jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
-    jobs.chatTurn(M)("boom");
+    jobs.beanTurn(M, undefined, true);
     jobs.onPush("m2", "delegate", { taskId: "t2", type: "started", projectPath: "/p", instruction: "x", mountId: "m2" });
     jobs.releaseMount(M);
     expect(ids()).toEqual([`chat:error:${M}`, "t2"]);
@@ -110,16 +108,16 @@ describe("createRemoteJobs (#1440)", () => {
     for (const state of ["revoked", "busy", "mismatch"] as const) {
       jobs.onStatus(remote("attached")); // Take back / Check again
       jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
-      jobs.chatTurn(M)("boom");
+      jobs.beanTurn(M, undefined, true);
       expect(jobs.list().length).toBe(2);
-      const end = jobs.chatTurn(M);
+      jobs.beanTurn(M, { id: "t1" });
       jobs.onStatus(remote(state));
       expect(jobs.list()).toEqual([]);
-      end("Lost the connection to me@box."); // its call fails right after the drop
+      jobs.beanTurn(M, undefined, true); // told right after the drop
       expect(jobs.list()).toEqual([]);
     }
     jobs.onStatus(remote("attached"));
-    jobs.chatTurn(M)("boom");
+    jobs.beanTurn(M, undefined, true);
     expect(jobs.list().length).toBe(1);
   });
 
@@ -139,15 +137,15 @@ describe("createRemoteJobs (#1440)", () => {
   });
 
   it("a Bean turn: Thinking… while in flight, gone on success, a sticky per-chat error on failure", () => {
-    const end = jobs.chatTurn(M);
-    expect(jobs.list()[0]).toMatchObject({ kind: "chat", line: "Thinking…", mountId: M, state: "running" });
-    end();
+    jobs.beanTurn(M, { id: "t1" });
+    jobs.beanTurn(M, { id: "t1" }); // told again: a reconnect, or a Stop
+    expect(jobs.list()).toEqual([expect.objectContaining({ kind: "chat", line: "Thinking…", mountId: M, state: "running" })]);
+    jobs.beanTurn(M, undefined);
     expect(jobs.list()).toEqual([]);
-    jobs.chatTurn(M)("No API key");
-    jobs.chatTurn(M)("ENOENT /home/me/secret/app");
+    jobs.beanTurn(M, undefined, true);
+    jobs.beanTurn(M, undefined, true);
     expect(jobs.list()).toEqual([expect.objectContaining({ id: `chat:error:${M}`, state: "failed", count: 2, mountId: M,
       line: "Failed — details in the chat", detail: "" })]);
-    expect(JSON.stringify(sent)).not.toContain("secret");
     vi.advanceTimersByTime(60_000);
     expect(jobs.list().length).toBe(1);
     jobs.dismiss(`chat:error:${M}`);

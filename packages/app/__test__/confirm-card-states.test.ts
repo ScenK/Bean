@@ -200,7 +200,7 @@ describe("confirm card taps in the chat (#1540)", () => {
     });
 
     it("a core without the ops never gets force", async () => {
-      reply({ sproutRun: { ...plan, held: blocked } }, ["ops"], []);
+      reply({ sproutRun: { ...plan, held: blocked } }, ["ops"], ["roomSend"]);
       bean.coreStatus = vi.fn(async () => ({ kind: "remote", host: "me@box", state: "attached" }));
       bean.chatSproutRun = vi.fn(async () => ({ reason: "it's on hold", blocked }));
       vi.resetModules(); // the core status and handshake are kept per module

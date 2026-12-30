@@ -40,8 +40,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **Loopbacks are claimed once per `chatId:taskId|jobId`** for the host's lifetime (last 1000), not per room: eviction or a reload must not free one.
 - **A run can beat its own start's answer:** early delegate events and sprout ends are kept until the card knows its id.
 
-**Bean's turns, run by the core (#1921)** in `room-turns.ts`: `roomSend` / `roomStop` / `roomQueue` / `roomDocument`. The desktop still uses `chat` and
-`chatStop` until #1923; both share `begin` / `end` / `lost` in `room-adapters.ts`, so don't fork how a turn is put in its room.
+**Bean's turns, run by the core (#1921)** in `room-turns.ts`: `roomSend` / `roomStop` / `roomQueue` / `roomDocument`. The desktop uses them since #1923
+(`bean-sends.ts`); the old `chat` and `chatStop` go in #1928 and share `begin` / `end` / `lost` in `room-adapters.ts`, so don't fork how a turn is put in its room.
 
 - **Admission is one synchronous step**, card claim, dedupe entry and `AbortController` included. An `await` in `send` before `sent.set` would let a repeat run
   twice, so the linked note is read inside the turn (`beanTurn`'s `own`), from `room.noteSlug`.
@@ -55,7 +55,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
 **Run outcomes, told by the core (#1922)**: `apply`'s `delegateLoopback` / `sproutLoopback` effects, from a run's end or a reopened card
-(`opened`), reach one sink (`effects` in `room-adapters.ts`). Off until #1923 (`HOST_LOOPBACKS` in `host.ts`): the window still sends them, and both on = two turns.
+(`opened`), reach one sink (`effects` in `room-adapters.ts`). No window sends one.
 
 - **The sink runs inside `apply`**: it only takes note; the turn starts later.
 - **The turn's row is `outcome:<runId>`.** The claim set forgets after 1000, the row in the chat doesn't: both are checked.
@@ -116,8 +116,7 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 **The desktop chat on a room (#1890):** `room-view.ts` holds the view, `ChatSession.tsx` draws it. App tests get a core from `__test__/room-bean.ts`,
 which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind its fake `ssh`.
 
-- **The renderer never changes `items` itself:** `stepTranscript` moves only its own queue, turns a user's action into a `roomIntent`, and keeps a run's
-  outcome turn (`delegateLoopback` / `sproutLoopback`), which it still sends until #1872. Everything else is the host's.
+- **The renderer never changes `items` itself:** `stepTranscript` only turns a user's action into a `roomIntent`. Everything else is the host's.
 - **What only this window shows** (`addLocalStatus`, a `/skill` card, a continued plan) lives in `local-rows.ts`: never in `items`, a save or
   Bean's history. A local card becomes the chat's when its start names it (`cardId`).
 - **A reload keeps the mount** (`chat.reloadClient`): the page's room views go, turns, runs and cards stay, and the page asks for the same mount again
@@ -126,14 +125,12 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
   A room that closes resets at its current rev, so `reset` is checked before "I have that rev".
 - **A refused first message leaves no chat**: the window drops its thread id (the draft parks behind + New task chat) and retries with the same id,
   since the host still has the mount in that chat.
-- **A send the connection took may have arrived.** Its words go back to the composer; a reconnect views the chat again (`rejoin`, also one only asked for,
-  never yet seen), and if the row is there they come out again (`lostRef`, `Refill.undo`). Never resend by itself.
+- **A send the connection took may have arrived.** It says "Checking…"; a reconnect views the chat again (`rejoin`, also one only asked for,
+  never yet seen), and only if it isn't there do the words go back to the composer ([convention-bean-queued-messages](convention-bean-queued-messages.md)).
 - **Only a request that makes the room names the chat** (`roomChat`). A bare `@agent` or a card this window offers doesn't, so such a chat still parks in
   the draft slot; what is handed back after you left goes there too (`park`), or into the draft that already holds it.
 - Image bytes never come over the wire: a window shows the ones it sent (`picture`), another or a reloaded one shows a count.
 - **A room trims itself** (`trimmed`) past `THREAD_ITEMS_MAX + THREAD_LIVE_SLACK`, never a Home post nobody has seen.
 - The main cutover (#999) folds Home's posts with a model call at boot: an e2e that counts model calls must allow it. The sidebar's dots come from
   pushes only (`room-list.ts`): put `newestConversationalId` in the listing if one missed while the window is closed matters.
-- **Accepted at the cutover:** End while a start is unresolved hands the words back but their row stays in the chat; Bean's leg stranded by a failed turn
-  is a plain line without Try again.
-- **For #1872:** a run that ends between a reload and the next view, or while its chat isn't open, gets no outcome turn from the renderer.
+- **Accepted at the cutover:** End while a start is unresolved hands the words back but their row stays in the chat.

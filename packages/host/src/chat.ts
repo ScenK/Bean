@@ -720,12 +720,12 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   };
   /** The thread a chat (mount), or a turn with no window (`roomScope`), works in. */
   const threadIn = (key: string): string | undefined => threads.get(key) ?? scopedChat(key);
-  const logOf = (key: string): ChatLog => {
-    const id = threadIn(key);
+  const logIn = (id: string | undefined): ChatLog => {
     if (id === undefined) return undefined;
     if (isHome(id)) return deps.mainLog?.() ? { kind: "home" } : undefined;
     return boundOf(id);
   };
+  const logOf = (key: string): ChatLog => logIn(threadIn(key));
   // Conversation → the binding generation whose thread mirror the bot last reported failed (#1578).
   // In memory: a restarted core forgets it until the next mirror fails again.
   const unreachable = new Map<string, string>();
@@ -875,6 +875,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     isMain: (key: string): boolean => threadIn(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
     /** Which log this chat (mount key) runs on (#1576). */
     logOf,
+    /** The same for a running turn: it goes on after its window left the chat (#1923). */
+    turnLogOf: (key: string): ChatLog => logIn(threadIn(key) ?? written.get(key)),
     /** Unlink (#1580): ends this chat's binding under `generation` and hands back what the thread leaves it.
      * A stale generation (the chat moved on, or a `/new` ended it first) is refused. */
     unbind: (key: string, generation: unknown): UnbindReply => {

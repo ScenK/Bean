@@ -14,7 +14,7 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
 
 - **Purpose: "Bean is alive / Bean is broken", not a mirror of any one window.** Sources:
   delegate tasks, routine runs, local chat turns (bubble while `converse()` runs, dismissed on
-  reply — the chat window already shows it; "Drawing an image…" during image gen), and failures:
+  reply — the chat window already shows it, and it outlives a closed window, as the turn does (#1923); "Drawing an image…" during image gen), and failures:
   `converse()` model errors (`ConverseResult.error`), chatops bot crashes, reminder delivery.
   Terminal launches stay untracked (convention-launch-hands-off-to-terminal).
 - **A finished routine bubble navigates (#379).** Done/failed/needs-attention routine bubbles don't

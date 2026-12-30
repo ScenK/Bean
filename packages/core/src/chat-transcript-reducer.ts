@@ -300,23 +300,37 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
   }
 }
 
+/** A row a live agent's leg made first (#1886), once Bean is asked on it too: words Bean answers are typed ones. */
+function askedBean(it: UserItem): UserItem {
+  const to = userTargets(it);
+  return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}) };
+}
+
 function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { type: "bean" }>): TranscriptResult {
   const items = state.items as ChatItem[];
   const same: TranscriptResult = { state };
   const to = (next: readonly ChatItem[], queue = state.queue): TranscriptResult => ({ state: { items: next, queue } });
   const has = (id: string): boolean => items.some((it) => it.id === id);
   const without = (id: string): ChatItem[] => items.filter((it) => it.id !== id);
+  /** Messages `ids` don't wait for Bean any more. */
+  const read = (ids: readonly string[]): ChatItem[] => (items.some((it) => it.kind === "user" && it.beanQueued && ids.includes(it.id))
+    ? items.map((it) => (it.kind === "user" && it.beanQueued && ids.includes(it.id) ? { ...it, beanQueued: undefined } : it)) : items);
 
   switch (action.step) {
-    case "enqueueTyped":
-      return state.queue.some((m) => m.id === action.message.id) ? same : to(items, [...state.queue, action.message]);
+    case "enqueueTyped": {
+      const { message } = action;
+      if (state.queue.some((m) => m.id === message.id)) return same;
+      // An agent's leg made the row first: Bean is asked on it too, and hasn't read it yet.
+      const row = message.coRecipients?.length ? items.find((it) => it.id === message.id && it.kind === "user") : undefined;
+      return to(row ? items.map((it) => (it === row ? { ...askedBean(row as UserItem), beanQueued: true as const } : it)) : items, [...state.queue, message]);
+    }
     case "dequeue": {
       const marks = (m: QueuedMessage): boolean => !m.unsent && action.unsent?.includes(m.id) === true;
       if (!state.queue.some((m) => action.ids.includes(m.id) || marks(m))) return same;
-      return to(items, state.queue.flatMap((m) => (action.ids.includes(m.id) ? [] : [marks(m) ? { ...m, unsent: true as const } : m])));
+      return to(read(action.ids), state.queue.flatMap((m) => (action.ids.includes(m.id) ? [] : [marks(m) ? { ...m, unsent: true as const } : m])));
     }
     case "clearQueue":
-      return state.queue.length ? to(items, []) : same;
+      return state.queue.length ? to(read(state.queue.map((m) => m.id)), []) : same;
     case "unpin": {
       const pinned = (x: ChatItem | QueuedMessage): boolean => action.ids.includes(x.id) && "pdf" in x && x.pdf !== undefined;
       const rows = items.some(pinned);
@@ -331,9 +345,7 @@ function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
       const rows: ChatItem[] = "kind" in user ? [...items, user]
         : items.map((it) => {
           if (it.id !== user.id || it.kind !== "user") return it;
-          const to = userTargets(it); // a host's row starts with the agent whose leg came first (#1886)
-          // Words Bean answers too are typed ones: its turn can be edited and sent again.
-          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}), beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) };
+          return { ...askedBean(it), beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) };
         });
       return to([...rows, { kind: "working", id: action.id, text: action.text }]);
     }
@@ -366,8 +378,7 @@ function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
       return has(action.row.id) ? same
         : to([...items.map((it) => {
           if (it.id !== action.turn || it.kind !== "user") return it;
-          const to = userTargets(it); // Bean was asked too: Try again must find it, and never take the agents' row away
-          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}), beanQueued: undefined };
+          return { ...askedBean(it), beanQueued: undefined }; // Try again must find it, and never take the agents' row away
         }), { kind: "status", ...action.row }]);
     case "reaction": {
       const it = items.find((x) => x.id === action.id);

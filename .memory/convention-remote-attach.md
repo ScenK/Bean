@@ -34,7 +34,7 @@
   them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
   calls under `MAX_IN_FLIGHT`. A `chatStop` whose `chat` is still queued drops that turn unsent and rejects
   it (a failure, so Home's delta stays unacked); never resolve it as `stopped` — that acks history the core
-  never got — and never queue the Stop behind it — the turn would run first.
+  never got — and never queue the Stop behind it — the turn would run first. The same holds for a `roomStop` of a `roomSend` still queued.
 - **Long work answers on admission, big reads are bounded (#1534):** an op never awaits a run — `routinesRunNow` /
   `routinesRetryLast` return `{ started }` (host `admit()`: `track()` spans admission through the run's end so a core
   update still waits) and the panels poll `routinesState`; an awaited run holds a call slot for its whole length and
@@ -80,6 +80,9 @@
 - **Works (#1784):** `workFile` sends one kept file as base64 (10 MB is ~13.4 MiB, so it fits a frame but nothing can ride beside it); load files one
   at a time, since a few queued together pass `MAX_OUTBOX_BYTES` and drop the link. The work guards use `guard.exact` (extra keys refused):
   a new field needs its own capability check before a shell sends it.
+- **Bean's turns (#1923):** `roomSend` answers on admission; the reply comes as room pushes. The desktop has no fallback to `chat`: a core whose handshake lacks
+  `roomSend` gets one notice, "Update the core on <host>", and takes no message for Bean. A client can't name an outcome turn: `exact` guards refuse `source: "loopback"`,
+  `settledTask`, `jobId` and `history`.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

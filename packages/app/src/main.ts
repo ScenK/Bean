@@ -519,10 +519,9 @@ app.whenReady().then(async () => {
   const chatCrashed = (): void => {
     if (host) {
       host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat", line: "Chat closed unexpectedly",
-        detail: "The chat window closed unexpectedly — its running work was stopped, and memory from its unsaved chats couldn't be captured." });
+        detail: "The chat window closed unexpectedly. Its agents and background tasks were stopped; Bean's replies continue." });
     } else if (Notification.isSupported()) {
-      // The remote core's release isn't confirmed here, so no claim that its work stopped.
-      new Notification({ title: "Bean", body: "The chat window closed unexpectedly — memory from its unsaved chats couldn't be captured." }).show();
+      new Notification({ title: "Bean", body: "The chat window closed unexpectedly. Its agents and background tasks were stopped; Bean's replies continue." }).show();
     }
   };
   const closeChatThen = (mode: "review" | "quit", run: () => void, kept?: () => void): void => {
@@ -949,7 +948,7 @@ app.whenReady().then(async () => {
       remoteIpc = registerRemoteIpc(ipcMain, {
         core: r, mounts: remoteMounts, shellVersion: pkg.version,
         isChatClient,
-        onChatTurn: jobs.chatTurn,
+        onBeanTurn: jobs.beanTurn,
         dismissTask: jobs.dismiss,
         onRelease: jobs.releaseMount,
         onChatSeen: () => { homePoll.check(); jobs.tagChats(); },

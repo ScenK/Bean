@@ -136,7 +136,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const tryKey = (client: ClientId, mountId: unknown): string | undefined => {
     try { return key(client, mountId); } catch { return undefined; }
   };
-  // Bean's running turn per chat (mount key), so Stop / Esc Esc and a release can abort it.
+  // Bean's running turn per chat (mount key), so Stop / Esc Esc can abort it.
   const beanTurns = new Map<string, { turnId: unknown; ctl: AbortController }>();
   // What a chat holds (below) goes by its own id, not by the window (mount) in it: another window finds it, and it stays
   // while the chat's room is open. A mount in no chat goes by its own id, prefixed: the client picks that id, and one
@@ -250,9 +250,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     delete result.proposedDelegate;
     result.continuedDelegate = { taskId, proposal };
   };
-  /** What runs in a window's chat stops with the window. */
+  /** What runs in a window's chat stops with the window. Bean's own turn doesn't: its answer goes to the chat's room (#1923). */
   const stopWork = (id: string): void => {
-    beanTurns.get(id)?.ctl.abort();
     deps.memory.release(id);
     // Before the thread pin goes: a linked chat's sessions are detached, not stopped (#1582).
     deps.liveTasks.stopMount(id);
@@ -274,6 +273,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   /** The last window left an off-the-record chat: nothing of it stays (its room goes with its last viewer). */
   const endPrivate = (id: string, c: string): void => {
+    beanTurns.get(id)?.ctl.abort();
     stopWork(id);
     letGo(id);
     dropChat(c);
@@ -432,11 +432,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** The client a chat is attached to now (never a released one). */
     holder: mounts.holder,
     ofClient: mounts.ofClient,
-    /** The shell holding this chat dropped: abort Bean's turn in flight (its reply has nowhere to go). */
-    abortTurn: (mountId: string): void => {
-      beanTurns.get(mountId)?.ctl.abort();
-      deps.plans?.disconnected(mountId);
-    },
+    /** The shell holding this chat dropped: its plan pauses. Bean's turn goes on, its reply is in the chat's room (#1923). */
+    disconnected: (mountId: string): void => { deps.plans?.disconnected(mountId); },
     /** Bean's own turn is running in this chat. */
     hasBeanTurn: (mountId: string): boolean => beanTurns.has(mountId),
     /** A plan in this chat is deliberating, running a command or writing its note. */
