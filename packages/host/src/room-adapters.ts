@@ -566,6 +566,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     regranted: (chatId: string): void => rooms.peek(chatId)?.publish(),
     /** The chat `k` works in, or views. */
     chatOf,
+    /** The chat's room, if it is open: whether it is off the record, also for a mount that never entered it. */
+    peek: (chatId: string): Pick<ChatRoom, "ephemeral" | "incognito"> | undefined => rooms.peek(chatId),
     /** Whether `k` may reach what the chat holds: an off-the-record one is its own shell's only. */
     allows: (k: string, chatId: string): boolean => {
       const room = rooms.peek(chatId);

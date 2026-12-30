@@ -642,7 +642,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const chatId = sproutThread(k, thread);
       const refused = deps.refuseStart?.();
       if (refused) return { reason: refused };
-      return deps.rooms.sproutRun(k, cardOf(chatId, cardId), () => runSprout(k, chatId, name, !deps.memory.isIncognito(k), force === true));
+      return deps.rooms.sproutRun(k, cardOf(chatId, cardId), () => runSprout(k, chatId, name, !deps.memory.isIncognito(k) && !deps.rooms.peek(chatId)?.incognito, force === true));
     },
     /** A todo card's Run now / Queue (#923). Its result comes back to the chat, like a sprout card's. */
     todoDispatch: async (client: ClientId, mountId: unknown, routine: unknown, text: unknown, mode: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<TodoDispatchAnswer | { reason: string }> => {
@@ -651,7 +651,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (mode !== "run" && mode !== "queue") throw new Error("mode must be run or queue");
       const chatId = sproutThread(k, thread);
       if (!deps.rooms.allows(k, chatId)) throw new Error(ROOM_GONE);
-      if (deps.memory.isIncognito(k) || deps.threads.offRecord(k)) return { reason: OFF_RECORD_TODO }; // the queue is saved
+      // The queue is saved. The room says so too: this window may not have entered it yet.
+      if (deps.rooms.peek(chatId)?.ephemeral || deps.memory.isIncognito(k) || deps.threads.offRecord(k)) return { reason: OFF_RECORD_TODO };
       const refused = mode === "run" ? deps.refuseStart?.() : undefined;
       if (refused) return { reason: refused };
       return deps.rooms.todo(k, cardOf(chatId, cardId), mode, () => handTodo(k, chatId, { routine, text }, mode, force === true || typeof force === "string" ? force : undefined));

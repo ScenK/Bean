@@ -326,6 +326,29 @@ test("a busy chat's result waits for its turn, without a sweep of its own meanwh
   expect([told(), sweeps]).toEqual([["outcome:j1"], after]);
 });
 
+test("a chat that goes idle while the sweep still holds the claim: delivered by itself once the claim is released, told exactly once", async () => {
+  await sprout();
+  say("one");
+  ran();
+  const claimed = () => new DatabaseSync(file).prepare("SELECT claimed_at FROM sprout_dispatches WHERE id = 'j1'").get()!.claimed_at;
+  let during: unknown;
+  await deliverDispatches(file, async () => {
+    const took = deliver(end());
+    runs.at(-1)!.resolve({ reply: "ok" });
+    for (let i = 0; i < 50 && told().length === 0; i++) await Promise.resolve(); // idle, so Bean's turn goes in: only microtasks, the claim is still held
+    during = [told(), claimed()];
+    return took;
+  });
+  expect(during).toEqual([["outcome:j1"], expect.any(String)]);
+  expect([undelivered(), claimed(), sweeps]).toEqual([["j1"], null, 0]);
+  await tick();
+  expect([undelivered(), sweeps]).toEqual([[], 1]);
+  await answer();
+  await sweep();
+  await tick();
+  expect(told()).toEqual(["outcome:j1"]);
+});
+
 test("a turn whose row can't be saved leaves the result owed, without spinning; the save that works again delivers it", async () => {
   await sprout();
   ran();

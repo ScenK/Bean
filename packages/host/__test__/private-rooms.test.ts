@@ -206,6 +206,25 @@ test("a shell that lost a chat to another's private mode can't use its cards by 
   expect(room.state.items[2]).toMatchObject({ state: "saved" });
 });
 
+test("another window of the same computer that never entered a private chat can't queue its todo, with or without the card", async () => {
+  await say("psst", { incognito: true });
+  const room = host.chatRooms!.peek(A)!;
+  room.apply({ type: "card", step: "propose", cards: [{ kind: "todo", id: "d", todo: { routine: "r", text: "walrus" } as never, state: "pending" }] });
+  host.handlers.chat.attach(LOCAL, M2);
+  const refused = { reason: "This chat is off the record, so it can't queue tasks. Ask in a new chat." };
+  const tap = async (): Promise<void> => {
+    for (const mode of ["run", "queue"]) for (const cardId of [undefined, "d"]) {
+      expect(await host.handlers.chat.todoDispatch(LOCAL, M2, "r", "walrus", mode, A, undefined, cardId)).toEqual(refused);
+    }
+  };
+  await tap();
+  view();
+  expect(await intent({ type: "setIncognito", on: false })).toMatchObject({ accepted: true });
+  await tap(); // still never saved
+  expect(room.state.items.at(-1)).toMatchObject({ kind: "todo", state: "pending" });
+  expect(onDisk("walrus")).toBe(false);
+});
+
 test("another window of the same computer is off the record as soon as it views a private chat", async () => {
   await say("psst", { incognito: true });
   view();

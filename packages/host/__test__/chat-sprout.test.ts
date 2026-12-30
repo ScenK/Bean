@@ -11,7 +11,7 @@ const THREAD = "c0000000-0000-4000-8000-000000000001";
 const OTHER = "c0000000-0000-4000-8000-000000000002";
 
 // Real chat sessions + thread pins (#921); the sprout trigger, history rows and push are fakes.
-function setup() {
+function setup(room?: { ephemeral: boolean; incognito: boolean }) {
   const saved = new Map<string, string>();
   const threads = buildChatThreadHandlers({
     blocksDelete: () => undefined,
@@ -29,7 +29,7 @@ function setup() {
     ({ jobId: "job-1", outcome: "next" as const }));
   const deliverSprout = vi.fn(() => false);
   const sessions = createChatSessions({
-    rooms: noRooms({ deliverSprout }),
+    rooms: noRooms({ deliverSprout, peek: () => room }),
     isChatClient: (c) => c === CLIENT,
     chat: (async () => ({ reply: "ok" })) as never,
     memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: vi.fn() } as never,
@@ -60,6 +60,13 @@ describe("a desktop chat's sprout run (#921)", () => {
     expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: false });
     t.sproutRun.mockResolvedValueOnce({ status: "refused", reason: "already running" } as never);
     expect(await t.sessions.sproutRun(CLIENT, A, "digest", THREAD)).toEqual({ reason: "already running" });
+  });
+
+  it("a window that never entered the private chat keeps no brief either", async () => {
+    const t = setup({ ephemeral: true, incognito: true });
+    t.sessions.attach(CLIENT, A);
+    await t.sessions.sproutRun(CLIENT, A, "digest", THREAD);
+    expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: false });
   });
 
   it("refuses a thread another chat holds, and a chat that isn't attached", async () => {

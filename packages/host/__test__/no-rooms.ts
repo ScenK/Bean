@@ -5,7 +5,7 @@ export const noRooms = (over: Partial<RoomAdapters> = {}): RoomAdapters => {
   const nothing = (): void => {};
   const last = (...args: unknown[]): unknown => (args.at(-1) as () => unknown)();
   return {
-    release: nothing, leaveView: () => false, chatOf: () => undefined, allows: () => true, inUse: () => false, endsWith: () => false, setIncognito: () => undefined,
+    release: nothing, leaveView: () => false, chatOf: () => undefined, peek: () => undefined, allows: () => true, inUse: () => false, endsWith: () => false, setIncognito: () => undefined,
     linked: nothing, unlinked: nothing, adopted: nothing, regranted: nothing, deliverSprout: () => true,
     chat: (_k: string, req: unknown, run: (r: unknown) => unknown) => run(req),
     send: last, routineDraft: last, coordination: last, sproutRun: last, todo: last, delegate: last, planControl: last, planGraduate: last,
