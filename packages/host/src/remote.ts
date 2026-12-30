@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -105,17 +105,9 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
 // its test checks every op here is a `core` channel with the same arity).
 const { str, num, bool, obj, arr, opt, oneOf, shape, nullable } = g;
-const turn = shape({ role: oneOf("user", "assistant", "system"), content: str, id: opt(str) });
 const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: str });
-const chatRequest = shape({
-  history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
-  linkedNote: opt(obj), images: opt(arr(shape({ data: str, mimeType: str }))), documents: opt(arr(() => true)), turnId: opt(str),
-  delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
-  ...chatRefFields,
-});
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
-const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields, ...offRecordFields });
 const botSurface = oneOf("discord", "teams");
 const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
@@ -269,8 +261,6 @@ const forShell = (r: CoreUpdateResult): RemoteUpdateResult => (r.status === "bus
 export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatAttach: op((h, c, mountId) => h.chat.attach(c, mountId), str),
   chatRelease: op((h, c, mountId) => h.chat.release(c, mountId), str),
-  chat: op((h, c, req, mountId) => h.chat.chat(c, mountId, req), chatRequest, str),
-  chatStop: op((h, c, mountId, turnId) => h.chat.stop(c, mountId, turnId), str, str),
   // Mount-checked like every chat op.
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
   // Unlink a bound chat (#1580): mount-checked; a stale generation is refused.
@@ -282,15 +272,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
   chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
-  delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
-  chatSproutRun: op((h, c, name, thread, mountId, force, cardId) => h.chat.sproutRun(c, mountId, name, thread, force, cardId), str, str, str, opt(bool), opt(roomIdGuard)),
-  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force, cardId) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force, cardId), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
-  delegateCancel: op((h, _c, taskId) => h.cancelDelegate(taskId), str),
-  // A delegate card's Dismiss / the agent session's End (epic #1111): the chat's task grant ends.
-  delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),
   liveStart: op((h, c, req, mountId) => h.chat.liveStart(c, mountId, req), liveStart, str),
   liveSend: op((h, c, sessionId, text, mountId, delta, ref) => h.chat.liveSend(c, mountId, sessionId, text, delta, ref), str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
-  liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
+  liveStop: op((h, c, sessionId, mountId, end) => h.chat.liveStop(c, mountId, sessionId, end), str, str, liveEndGuard),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveBotSteer: op((h, c, text, mountId) => h.chat.liveBotSteer(c, mountId, text), str, str),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
@@ -306,14 +290,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Another agent for the step whose agent failed (#1849): the host checks the agent and the step.
   planReassign: op((h, c, planId, stepId, cli, generation, mountId) => h.chat.planReassign(c, mountId, planId, stepId, cli, generation),
     str, str, str, num, str),
-  // Mount-owned cards and staging (#1539): each checks the chat is attached to this client, and a card only
-  // confirms in the chat whose turn built it (claimed before any await; dropped with the chat's release).
+  // Mount-owned (#1539): each checks the chat is attached to this client.
   planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),
-  sendToDestination: op((h, c, proposalId, optionId, mountId) => h.chat.sendToDestination(c, mountId, proposalId, optionId), str, str, str),
-  routineDraftSave: op((h, c, id, mountId) => h.chat.routineDraftSave(c, mountId, id), str, str),
-  // A signal / group-pause card's answer (#1673): only in the chat whose turn built it.
-  chatBoardConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "signal", answer), cardAnswerGuard, str),
-  chatGroupPauseConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "group", answer), cardAnswerGuard, str),
   chatStageImage: op((h, c, data, mime, offRecord, mountId) => h.chat.stageImage(c, mountId, data, mime, offRecord), str, str, bool, str),
   // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
   chatThreadList: op((h, c) => h.chat.history(c).list()),
@@ -392,6 +370,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   roomSend: op((h, c, req) => h.rooms.send(c, req), roomSendGuard),
   roomStop: op((h, c, req) => h.rooms.stop(c, req), roomStopGuard),
   roomQueue: op((h, c, req) => h.rooms.queue(c, req), roomQueueGuard),
+  roomCard: op((h, c, req) => h.rooms.card(c, req), roomCardGuard),
   roomDocument: op((h, c, req) => h.rooms.document(c, req), roomDocumentGuard),
   homeMarkSeen: op((h, _c, upToPostId) => h.homeMarkSeen(upToPostId), homeMarkSeenGuard),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.

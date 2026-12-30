@@ -42,7 +42,7 @@ export function RoutineDraftCard({
 }: {
   card: RoutineDraft;
   state: RoutineDraftState;
-  /** Why Save is off: this core can't save drafts (`routineDraftSave` unsupported). */
+  /** Why Save is off: this core can't confirm cards (`roomCard` unsupported). */
   blocked?: string;
   onSave: () => void;
   onDismiss: () => void;

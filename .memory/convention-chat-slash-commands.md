@@ -4,7 +4,7 @@
 are easy to break:
 
 - **Parse only in `ChatWindow.onComposerSend`.** Loopbacks, pushed chat prompts, skill prompts
-  and Save to notes call `sendMessage` directly — a `/skill` in their text must never run.
+  and Save to notes call `sendBean` directly — a `/skill` in their text must never run.
 - **`/` is skills-only (#1450).** Agents are addressed by `@claude`/`@codex`/`@opencode`/`@agy`/`@bean` anywhere
   outside code and quotes (#1512, `mentions.ts` `routeOf` over `parseMentions`): one mention switches the
   addressee (what's left may be a `/skill`), two or more fan the message out once (see

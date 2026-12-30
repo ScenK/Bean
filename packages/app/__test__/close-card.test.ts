@@ -48,6 +48,21 @@ describe("close and leave cards", () => {
     expect(closeCard([{ delegates: 0, live: ["claude"] }]).stop).toBe("End Claude Code session & close");
   });
 
+  it("Bean's own turn counts when it ends with the window (#1926)", () => {
+    expect(closeCard([{ delegates: 0, turn: true }]).title).toBe("Bean is still answering in this chat — closing stops it.");
+    expect(closeCard([{ delegates: 0, turn: true, live: ["claude"] }]).title).toBe("Closing stops 2 tasks in 1 chat.");
+    expect(closeCard([{ delegates: 0, turn: true, queued: 1 }]).title).toBe("Closing stops 2 tasks in 1 chat.");
+  });
+
+  it("detaching from a remote core says what goes on there (#1926)", () => {
+    const more = "Bean's other work continues on me@box.";
+    expect(closeCard([{ delegates: 0, live: ["claude"], terminal: ["pnpm"] }], "me@box"))
+      .toEqual({ title: `Closing stops 2 tasks in 1 chat. ${more}`, stop: "Stop & close" });
+    expect(closeCard([{ delegates: 0, plan: true }], "me@box").title).toContain(more);
+    expect(closeCard([{ delegates: 1 }], "me@box").title).not.toContain(more); // a private chat's
+    expect(closeCard([{ delegates: 0, live: ["claude"] }]).title).not.toContain("continues");
+  });
+
   it("leave card: one, two, three-plus commands, with and without a task", () => {
     expect(leaveTitle({ delegates: 0, terminal: ["pnpm"] })).toBe("Leaving discards this chat and stops pnpm in its terminal.");
     expect(leaveTitle({ delegates: 0, queued: 2 })).toBe("Leaving discards this chat and the messages you queued.");

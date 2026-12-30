@@ -62,7 +62,7 @@ test("a new chat's row is created by its first save; a room is opened once until
   const again = store.open(A)!;
   expect(again.incarnation).not.toBe(room.incarnation);
   expect(again.rev).toBe(0);
-  expect(again.state.items).toMatchObject([{ id: "u1", source: "typed" }]);
+  expect(again.state.items).toMatchObject([{ id: "u1", source: "typed" }, { id: "u1:unfinished" }]);
   expect(room.apply(say("u2"))).toEqual({ ok: false, refused: "closed" });
 });
 
@@ -189,7 +189,13 @@ test("a room opened on standby is read-only, and read again once this process ow
   takeLease("standby");
   const fresh = standby.open(A)!;
   expect(fresh.readOnly).toBe(false);
-  expect(fresh.state.items).toMatchObject([{ id: "u1" }]);
+  expect(fresh.state.items).toMatchObject([{ id: "u1" }, { id: "u1:unfinished", text: "Bean didn't finish this" }]);
+});
+
+test("only the process that owns the chats says a turn wasn't finished: to another it may still run", () => {
+  seed(A, [{ kind: "user", id: "u1", text: "hi" }]);
+  expect(newStore("standby").open(A)!.state.items).toHaveLength(1);
+  expect(store.open(A)!.state.items).toHaveLength(2);
 });
 
 test("winning the lease unlocks the chats that are open: a saved one is read again, an off-the-record one keeps its messages", () => {
@@ -206,9 +212,9 @@ test("winning the lease unlocks the chats that are open: a saved one is read aga
   takeLease("standby");
   standby.leaseWon();
   expect(push).toHaveBeenCalledWith("m1", expect.objectContaining({ chatId: A, reset: true }));
-  expect(standby.subscribe(A, view)).toMatchObject({ mode: "snapshot", meta: { readOnly: false }, items: [{ id: "u1" }] });
+  expect(standby.subscribe(A, view)).toMatchObject({ mode: "snapshot", meta: { readOnly: false }, items: [{ id: "u1" }, { id: "u1:unfinished" }] });
   expect(standby.open(A)!.apply(say("u2"))).toMatchObject({ ok: true });
-  expect(texts()).toEqual(["u1", "u2"]);
+  expect(texts()).toEqual(["u1", "Bean didn't finish this", "u2"]);
   expect(push).toHaveBeenCalledWith("m2", expect.objectContaining({ ops: [{ op: "meta", meta: expect.objectContaining({ readOnly: false }) }] }));
   expect(standby.peek(B)).toBe(secret);
   expect(secret.apply(say("p2"))).toMatchObject({ ok: true });

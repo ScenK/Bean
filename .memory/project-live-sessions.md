@@ -328,13 +328,13 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   is derived at render, `retryWarning`; Retry only into the project the row was sent to); every leg refused = row
   out, draft back once (`refilledRef`); a lost `liveSend` answer is `unknown` — said so, never retried or
   refilled. Fan rows hold no `unacceptedRef` entry, so `handBackRows` never refills per leg.
-- **`@bean` beside agents (#1513)**: the shared row is also Bean's turn — `sendMessage(…, id = rowId,
-  sharedRow)` pushes no second bubble and sends `coRecipients`. `reservedRef` holds the row from
+- **`@bean` beside agents (#1513)**: the shared row is also Bean's turn — `roomSend` with `clientMsgId` = the row's id and
+  `coRecipients`, whichever leg reaches the core first. `reservedRef` holds the row from
   enqueue/dispatch until Bean's turn settles (or its queue entry is given up / dropped on close): Bean's
   `modelHistory` (every reserved row, any turn) and Home's `pendingTurns()` skip it, so `desktop:<rowId>` reaches the main log once, as
-  Bean's own turn. Bean busy = the agents go at once, Bean's leg waits on `typedQueueRef` with
+  Bean's own turn. Bean busy = the agents go at once, Bean's leg waits in the core's queue with
   `coRecipients` (no queued bubble; `beanQueued` = `Bean ⏳` on the row); a failed/stopped turn before it
-  strands it (`strandBeanLeg`: a line saying so, without Try again since #1891; never back to the composer). A shared row's Try again
+  strands it there (a line saying so, with Try again once; never back to the composer). A shared row's Try again
   retries only Bean on that row; Edit & resend prefills `beanOnlyDraft` (mentions escaped in the final
   context, so the result routes to Bean only) and refuses beside a non-empty draft (a merge could re-route).
   A held fan-out names no thread (`startThread` runs once it is prepared). A pending PDF beside Bean is
@@ -386,8 +386,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
 - Agent mode in the chat window (#477): `ChatSession` holds `mode` (who answers) + a CLI-keyed pool
   of `LiveState`s (#1452); pure pieces in `components/chat/agent-mode.ts`. Load-bearing rules:
   - **Routing by construction**: only `onComposerSend` (typed composer text) reaches
-    `liveStart`/`liveSend`; loopbacks, skill prompts and Save to notes call `sendMessage`
-    directly, so they stay Bean turns in agent mode. Don't route `sendMessage` by mode.
+    `liveStart`/`liveSend`; loopbacks, skill prompts and Save to notes call `sendBean`
+    directly, so they stay Bean turns in agent mode. Don't route `sendBean` by mode.
   - `chatTurns` is the one mapper for Bean's `history` and `closeTranscript`: agent finals are
     `[Claude Code] <result>` (≤16k, 60/40 head+tail past it — core `headTail`) for Bean; with
     `memory: true` typed live steering is citable (`typed`; a composed `/skill` prompt is `skill`), agent

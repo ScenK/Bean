@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, grantCardAfter, hasActiveDelegates, hasPendingCard,
+  addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, hasActiveDelegates, hasPendingCard,
   failedTurnRow, markDelegateStarting, placeContinued, retryRow, stoppedTurnRow, runAgainCardId, runAgainItems,
 } from "../src/renderer/components/chat/ChatSession.js";
 import { COMPLETION_UNCONFIRMED } from "@bean/core";
@@ -188,16 +188,6 @@ describe("desktop cardless continuation (#1113)", () => {
     expect(r.items[1]).toMatchObject({ kind: "delegate", state: "pending", proposal: { instruction: "check it", composedPrompt: "go" } });
     expect(r.items[1]).not.toHaveProperty("continued");
     expect((r.items[1] as { proposal: object }).proposal).not.toHaveProperty("continue");
-  });
-
-  it("the grant line sits on the confirmed card while the host says its grant anchors the run", () => {
-    const cont = { ...delegate, id: "d2", taskId: "t2", continued: true } satisfies ChatItem;
-    const items = [delegate, cont];
-    expect(grantCardAfter(undefined, items, { taskId: "t1", type: "done", result: "", granted: true })).toBe("d1");
-    expect(grantCardAfter("d1", items, { taskId: "t2", type: "done", result: "", granted: true })).toBe("d1");
-    expect(grantCardAfter("d1", items, { taskId: "t2", type: "failed", message: "", resumeRefused: true })).toBeUndefined();
-    expect(grantCardAfter("d1", items, { taskId: "t1", type: "output", line: "x" })).toBe("d1");
-    expect(grantCardAfter(undefined, items, { taskId: "t1", type: "done", result: "" })).toBeUndefined();
   });
 });
 

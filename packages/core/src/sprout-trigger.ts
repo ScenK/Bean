@@ -58,6 +58,9 @@ export interface SproutRunPlan {
   notes?: string[];
 }
 
+/** Why a private chat can't hand a sprout a task: the queue would keep it. */
+export const OFF_RECORD_TODO = "This chat is off the record, so it can't queue tasks. Ask in a new chat.";
+
 /** The button that runs a held sprout once. */
 export const runAnywayLabel = (p: Pick<SproutRunPlan, "action" | "todoDriven">): string =>
   p.action === "check" ? "Check anyway" : p.todoDriven ? "Run 1 task anyway" : "Run anyway";

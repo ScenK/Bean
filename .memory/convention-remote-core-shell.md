@@ -14,12 +14,11 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   registered — the preload decides which fires); other core channels reject (host-bound controls are hidden by `useCapabilities`, #812);
   `handshake` answers from the attach reply. Mounts → window ids are tracked here for push routing; every
   (re)attach re-sends `chatAttach` (a chat opened while reconnecting never reached the core).
-- **A lost `delegateStart` reply** (the drop came after the core started it): the call isn't failed — it
-  waits for the core's `started` for the same chat/project/instruction (an empty project matches any path: the core resolves it to its scratch dir) (live, or in the resume replay) and
-  resolves with that task id; never re-sent. No `started` within `ORPHAN_START_MS` of the reattach =
-  it never ran → reject (the card shows failed). Same for a `chatSproutRun` (by sprout name) and a
-  `liveStart` carrying a `requestId` (by that id only — never agent/project, which a newer start shares,
-  #1451; one without it just fails). Every other in-flight call fails at once on a drop.
+- **A lost `liveStart` reply** (the drop came after the core started it): the call isn't failed — it
+  waits for the core's `started` (live, or in the resume replay) for the same chat and
+  `requestId` (that id only — never agent/project, which a newer start shares, #1451; one without it just fails), and
+  resolves with that id; never re-sent. No `started` within `ORPHAN_START_MS` of the reattach =
+  it never ran → reject. Every other in-flight call fails at once on a drop, `roomCard` included: the chat's room says what became of it (#1926, #1927).
 - On attach main broadcasts `cliAvailabilityChanged`, so a window that fetched the catalog too early refetches.
 - **States** (`CoreStatus`, pushed on `coreStatusChanged`): reconnecting retries with backoff and leaves the
   composer read-only; `revoked` (takeover), `busy` and `mismatch` never retry on their own — Take back / switch.
@@ -32,17 +31,20 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   dot and adds a tooltip note — no popup.
 - **Switch and quit go through the chat's Keep/Stop card** (`closeChatThen`; "Keep working" sends
   `chatCloseKept` to call it off; `coreSwitch` resolves `kept` so the Cores panel re-enables), then
-  relaunch / detach. A remote quit is a deliberate `detach`.
+  relaunch / detach. A remote quit is a deliberate `detach`: the card counts only what ends with it (live agents, plans, terminals, private
+  chats' work) — a saved chat's delegates and Bean's turns are neither counted nor stopped, and `closeCard` says they continue on the host (#1926).
 - Keep-awake follows the remote job list (`remoteWorking`): a running delegate or a live session in a
   turn holds it, one idle at "Waiting for you" doesn't; whatever clears a bubble (sweep, release,
   takeover) releases it — no second running set to drift.
 - **Avatar bubbles (#1440, `remote-jobs.ts`):** the core sends a shell no job feed, so main projects the
-  chats' own `delegate`/`live` pushes (shape- and `mountId`-checked) and this shell's in-flight `chat`
-  turns onto a shell-side `TaskStatus`; lines are the fixed status labels only (no instruction, path,
+  chats' own `delegate`/`live` pushes (shape- and `mountId`-checked) and Bean's turn in each room it shows
+  (`RoomMeta.turn`, whichever device asked, #1923; a failure = the error row naming that turn) onto a shell-side `TaskStatus`; lines are the fixed status labels only (no instruction, path,
   raw output or error broadcast, Bean-turn errors included — those stay in the chat). Home is kept apart (a poll can't touch work
   jobs). `dismissTask` is local, no REMOTE_OPS. A released chat's running bubbles go (the core sends no
   `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `revoked`/`busy`/`mismatch`
   clear the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
+  A chat no window here `holds` gets no pushes: one generic `room:<chatId>` bubble while its `roomListChanged` row says
+  `activity.working` (#1926), seeded on every attach from `chatThreadList` (only if the core `supports` it: every call main makes itself needs that gate; rows carry `activity`; an older core's don't, and seed nothing).
   Chat-window ops (`CHAT_WINDOW_OPS`) are refused from any other window (`isChatClient`).
 - A remote quit waits on the chat's Keep/Stop card only while it's up (`chatClose.reviewing()`, ended the
   moment Stop & close is clicked — `chatCloseStopping`, before the stop that can hang); otherwise it goes ahead `QUIT_MEMORY_WAIT_MS` after the card was last up (a hung

@@ -61,7 +61,7 @@ const iconKey = (j: TaskJob): keyof typeof ICONS => (j.state === "running" || j.
 const opensRun = (j: TaskJob): boolean => j.kind === "routine" && j.state !== "running" && j.runId !== undefined;
 // A chat's delegate, live session or Bean turn: the chat is where you answer it ("Waiting for you").
 const opensChat = (j: TaskJob): boolean =>
-  ((j.kind === "live" || j.kind === "delegate") && (j.mountId !== undefined || j.synced !== undefined))
+  ((j.kind === "live" || j.kind === "delegate") && (j.mountId !== undefined || j.chatId !== undefined || j.synced !== undefined))
   || (j.kind === "chat" && j.mountId !== undefined);
 
 function bubble(j: TaskJob, open: boolean, quiet: boolean, tail: boolean, fresh: boolean, now: number): string {
@@ -263,8 +263,8 @@ export function createTaskBubbles(
     }
     if (job && opensChat(job)) {
       if (job.state !== "running") { dismiss(id); render(); } // finished: the chat holds the result now
-      if (job.mountId) onOpenChat(job.mountId, job.chatId);
-      else if (job.synced) onOpenSynced(job.synced);
+      if (job.synced && !job.mountId) onOpenSynced(job.synced);
+      else onOpenChat(job.mountId ?? "", job.chatId); // no mount: a chat no window here has (#1926)
       return;
     }
     if (openId === id && jobs.find((j) => j.id === id)?.state === "failed") dismiss(id);

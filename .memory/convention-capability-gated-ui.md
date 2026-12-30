@@ -3,7 +3,7 @@
 `renderer/shared/capabilities.ts` `useCapabilities()` reads the handshake on every attach (the last one
 kept through a reconnect): `has(cap)`, the core's `platform`, `tz`, `desktopNotify`, the remote `host`,
 and (#1531) `support(op)` — `"unknown"` until the status and handshake land, else whether the core runs
-the op and this shell can send it — plus `coreBehind`. `textDocuments` / `handoffCheck` (#1740) / `workRows` (#1786) are the same three states for handshake flags; gate `then: check` on
+the op and this shell can send it — plus `coreBehind`. `textDocuments` / `handoffCheck` (#1740) / `workRows` (#1786) / `liveEnd` (#1925) are the same three states for handshake flags; gate `then: check` on
 `handoffCheck`, not `boardList`, which older v10 cores also have. Refusal copy: `shared/remote-refusal.ts`. A remote core never `has` a host-bound capability (the
 remote adapter refuses them all — a path, pty or Terminal on another machine means nothing here); a
 local core is assumed to have them until its handshake answers.
