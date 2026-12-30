@@ -754,7 +754,15 @@ describe("remote attach over the unix socket", () => {
       await x.closed;
       return e;
     };
-    expect(await refused({ contract: 10 })).toMatchObject({
+    // An app from before ranges (3.261228.3) shows the core's message only if the handshake names its own version (#1914).
+    const preRange = await refused({ contract: 10 });
+    expect(preRange).toMatchObject({
+      message: expect.stringMatching(/Update the Bean app on this computer\..*won't help/),
+      handshake: { core: "1.0.0", contract: 10, minContract: 10, maxContract: 10 },
+    });
+    expect((preRange.message as string).length).toBeLessThanOrEqual(300);
+    // One that sends a range gets the core's real handshake (so the substitute never stuck to it).
+    expect(await refused({ contract: 10, minContract: 9, maxContract: 10 })).toMatchObject({
       message: expect.stringMatching(/The shell is older: update the Bean app/), handshake: { contract: 12, minContract: 11, maxContract: 12 },
     });
     expect(await refused({ contract: 14, minContract: 13, maxContract: 14 })).toMatchObject({ message: expect.stringMatching(/The core is older/) });
@@ -788,7 +796,7 @@ describe("remote attach over the unix socket", () => {
     for (const contract of [9, 8]) {
       const c = shellOverBridge(path);
       c.send({ type: "attach", shellId: SHELL, contract });
-      expect(await c.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/mismatch/) });
+      expect(await c.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/Update the Bean app/), handshake: { contract } });
       await c.closed;
     }
   });

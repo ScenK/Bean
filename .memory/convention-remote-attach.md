@@ -23,6 +23,8 @@
 - **v11 cutover (#1891):** the core owns every chat, so `MIN_CONTRACT_VERSION` = `CONTRACT_VERSION` = 11: a v10 shell would keep chats this core never
   sees, and is told to update the *shell* (never `bean-core update`). `chatThreadSave`, `chatMainSince`, `chatBoundSince`, `rememberOnClose` and
   `chatIncognito` are gone; `LEGACY_V9_OPS` still names them and stays frozen. A later row kind reaches a v11 shell as its `fallbackText`, drawn inertly.
+  An app from before ranges (≤ 3.261228.3: `attach` with no `minContract`/`maxContract`) prints its own "Update the older one" unless the refusal's
+  handshake names *its* version, so that one `error` frame carries a substitute handshake and `PRE_RANGE_REFUSAL` (#1914); never send it in `attached`.
 - **Additive discovery (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
   `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740), `workRows` (#1786); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
