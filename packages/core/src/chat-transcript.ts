@@ -18,10 +18,12 @@ import { sproutFailureAsk } from "./prompt.js";
 import { RUN_ONCE_UNKNOWN, type SproutRunPlan } from "./sprout-trigger.js";
 import { documentMarker } from "./text-document.js";
 import { withImageLinks, withoutImageLinks } from "./agent-image-links.js";
+import { isLiveAgent } from "./chat-transcript-live.js";
 import { isReportFile, validAgentImages, validQuote, validReactions } from "./chat-transcript-validators.js";
 import type { RunKey } from "./work-view.js";
 
 export * from "./chat-transcript-cards.js";
+export * from "./chat-transcript-live.js";
 export * from "./chat-transcript-reducer.js";
 export * from "./chat-transcript-validators.js";
 
@@ -317,13 +319,12 @@ const validReactionFields = (target: unknown, reactions: unknown): { target?: st
     ...(r ? { reactions: r } : {}),
   };
 };
-const isLiveCli = (a: unknown): a is LiveCli => a === "claude" || a === "codex" || a === "opencode" || a === "agy";
 const ITEM_ID_MAX = 200;
 const isItemId = (x: unknown): x is string => typeof x === "string" && x.length <= ITEM_ID_MAX;
 /** A live agent's reply's catch-up cursor (#1452): ids only, bounded; anything malformed is dropped. */
 const validCursor = (agent: unknown, c: unknown): { cursor?: AgentCursor } => {
   const o = c as { session?: unknown; anchor?: unknown; seen?: unknown } | null | undefined;
-  if (!isLiveCli(agent) || typeof o !== "object" || o === null) return {};
+  if (!isLiveAgent(agent) || typeof o !== "object" || o === null) return {};
   if (o.anchor !== undefined && !isItemId(o.anchor)) return {};
   if (o.session !== undefined && !(typeof o.session === "string" && o.session.length > 0 && o.session.length <= ITEM_ID_MAX)) return {};
   if (o.seen !== undefined && !(Array.isArray(o.seen) && o.seen.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK && o.seen.every(isItemId))) return {};
@@ -335,7 +336,7 @@ const validSeed = (s: unknown): s is { seedId: string; seedVersion: number } => 
     && Number.isSafeInteger(o.seedVersion) && (o.seedVersion as number) > 0;
 };
 
-const isAgentId = (a: unknown): a is AgentId => a === "bean" || isLiveCli(a);
+const isAgentId = (a: unknown): a is AgentId => a === "bean" || isLiveAgent(a);
 // A confirmed session stamp (#1452): `project` "" = Scratch.
 const validStamp = (l: unknown): LiveStamp | undefined => {
   const o = l as { session?: unknown; project?: unknown } | null | undefined;
@@ -353,20 +354,20 @@ function validRouting(it: UserItem): Pick<UserItem, "to" | "live" | "targets" | 
     if (!Array.isArray(t) || t.length === 0 || t.length > MAX_TARGETS || !t.every(isAgentId) || new Set(t).size !== t.length) return undefined;
     if (it.to !== undefined && !t.includes(it.to)) return undefined;
     targets = [...t];
-  } else targets = isLiveCli(it.to) ? [it.to] : ["bean"];
+  } else targets = isLiveAgent(it.to) ? [it.to] : ["bean"];
   const lives: PerLive<LiveStamp> = {};
   if (it.lives !== undefined) {
     const o = it.lives as unknown;
     if (typeof o !== "object" || o === null || Array.isArray(o)) return undefined;
     for (const [cli, l] of Object.entries(o)) {
       const stamp = validStamp(l);
-      if (!isLiveCli(cli) || !targets.includes(cli) || !stamp) return undefined;
+      if (!isLiveAgent(cli) || !targets.includes(cli) || !stamp) return undefined;
       lives[cli] = stamp;
     }
   }
   const only = targets.length === 1 ? targets[0]! : undefined;
   if (only === undefined) return { targets, ...(Object.keys(lives).length ? { lives } : {}) };
-  if (!isLiveCli(only)) return {}; // Bean: no `to` ("bean" is dropped, as ever), no session
+  if (!isLiveAgent(only)) return {}; // Bean: no `to` ("bean" is dropped, as ever), no session
   const live = lives[only] ?? (it.targets === undefined ? validStamp(it.live) : undefined);
   return { to: only, ...(live ? { live } : {}) };
 }

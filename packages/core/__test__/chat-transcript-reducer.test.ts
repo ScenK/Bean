@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AWAY_PREFIX, pdfAskAgain, reduceTranscript, SPROUT_UNKNOWN, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE,
   normalizeForSave, type CardOutcome, type ChatItem, type QueuedMessage, type StatusRow, type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  type LiveUpdate, type PlanItem, type PlanUpdate, type UserItem,
 } from "../src/chat-transcript.js";
 import { ITEMS } from "./fixtures/chat-transcript-items.js";
 
@@ -582,5 +583,245 @@ describe("sprout cards", () => {
     ]);
     unchanged(r.state, action);
     unchanged(stateOf(hi), action);
+  });
+});
+
+describe("live sessions", () => {
+  type Reply = Extract<ChatItem, { kind: "reply" }>;
+  const at = "2026-12-01T00:00:00.000Z";
+  const s1 = { sessionId: "s1", agent: "claude" } as const;
+  const stamp = { session: "cli-1", project: "/p" };
+  const ask = (over: Partial<UserItem> = {}): UserItem => ({ kind: "user", id: "a", text: "go", to: "claude", pending: { claude: "k" }, ...over });
+  const fan = (over: Partial<UserItem> = {}): UserItem => ({ kind: "user", id: "f", text: "go", targets: ["claude", "codex"], pending: { claude: "k", codex: "x" }, ...over });
+  const bubble = (over: Partial<Reply> = {}): Reply => ({ kind: "reply", id: "b", text: "", agent: "claude", session: "s1", tail: [], streaming: true, at, ...over });
+  const stream = (event: Exclude<LiveUpdate, { type: "turn" | "ended" | "consumed" }>, id = "b"): TranscriptAction => ({ type: "live", step: "streamEvent", id, at, event });
+  const turn = (over: object = {}, id = "b"): TranscriptAction =>
+    ({ type: "live", step: "turnCommit", id, at, event: { ...s1, type: "turn", result: "done", key: "live:s1:1", ...over } });
+
+  it("appendUserTargets adds a message once", () => {
+    const action: TranscriptAction = { type: "live", step: "appendUserTargets", row: fan() };
+    const r = run(stateOf(hi), action);
+    expect(r.items).toEqual([hi, fan()]);
+    unchanged(r.state, action);
+  });
+
+  it("pending marks a row as waiting for a session, stamped once that is known; released takes marks off by session or by row", () => {
+    const action: TranscriptAction = { type: "live", step: "pending", row: "f", agent: "claude", key: "k2", stamp };
+    const r = run(stateOf(hi, fan()), action);
+    expect(r.items).toEqual([hi, fan({ pending: { claude: "k2", codex: "x" }, lives: { claude: stamp } })]);
+    unchanged(r.state, action);
+    unchanged(r.state, { ...action, row: "gone" });
+    unchanged(r.state, { type: "live", step: "released", agent: "claude", key: "k" }); // an older session's
+    const byKey = run(r.state, { type: "live", step: "released", agent: "claude", key: "k2" });
+    expect(byKey.items).toEqual([hi, fan({ pending: { codex: "x" }, lives: { claude: stamp } })]);
+    const byRow: TranscriptAction = { type: "live", step: "released", agent: "claude", row: "a" };
+    const other = ask({ id: "a2" });
+    const one = run(stateOf(ask(), other), byRow);
+    expect(one.items[0]).not.toHaveProperty("pending");
+    expect(one.items[1]).toEqual(other);
+    unchanged(one.state, byRow);
+  });
+
+  it("handBack takes the messages no agent accepted out, once", () => {
+    const action: TranscriptAction = { type: "live", step: "handBack", ids: ["a", "f"] };
+    const r = run(stateOf(hi, ask(), fan()), action);
+    expect(r.items).toEqual([hi]);
+    unchanged(r.state, action);
+  });
+
+  it("stamp records the confirmed session on its own rows, once", () => {
+    const action: TranscriptAction = { type: "live", step: "stamp", rows: ["a", "f"], agent: "claude", stamp };
+    const r = run(stateOf(ask(), fan(), ask({ id: "z" })), action);
+    expect(r.items).toEqual([ask({ live: stamp }), fan({ lives: { claude: stamp } }), ask({ id: "z" })]);
+    unchanged(r.state, action);
+  });
+
+  it("handedOver lands under the message that opened the session, or last without it", () => {
+    const action: TranscriptAction = { type: "live", step: "handedOver", row: row("h"), after: "a" };
+    const r = run(stateOf(ask(), hi), action);
+    expect(r.items).toEqual([ask(), status("h"), hi]);
+    unchanged(r.state, action);
+    expect(run(stateOf(hi), action).items).toEqual([hi, status("h")]);
+  });
+
+  it("delivered opens the bubble only while its message waits; relay needs no message; neither opens a second", () => {
+    const delivered: TranscriptAction = { type: "live", step: "delivered", id: "b", at, session: "s1", agent: "claude", row: "a" };
+    const r = run(stateOf(ask()), delivered);
+    expect(r.items).toEqual([ask(), bubble()]);
+    unchanged(r.state, delivered);
+    unchanged(stateOf(ask({ pending: undefined })), delivered); // picked up before the answer came
+    unchanged(stateOf(ask({ pending: { codex: "x" } })), delivered);
+    const relay: TranscriptAction = { type: "live", step: "relay", id: "b", at, session: "s1", agent: "claude" };
+    const passed = run(stateOf(hi), relay);
+    expect(passed.items).toEqual([hi, bubble()]);
+    unchanged(passed.state, relay);
+    unchanged(passed.state, { ...relay, id: "b2" });
+  });
+
+  it("consumed clears the session's oldest waiting rows and moves its bubble below them", () => {
+    const action: TranscriptAction = { type: "live", step: "consumed", id: "b2", at, session: "s1", key: "k", agent: "claude", count: 1 };
+    const r = run(stateOf(bubble(), ask(), ask({ id: "a2" })), action);
+    const { pending: _p, ...read } = ask();
+    expect(r.items).toEqual([read, ask({ id: "a2" }), bubble({ id: "b2" })]); // the empty bubble above goes
+    expect(run(stateOf(bubble({ display: "hm" }), ask()), action).items).toEqual([bubble({ display: "hm", streaming: false }), read, bubble({ id: "b2" })]);
+    unchanged(r.state, { ...action, key: "older" });
+    unchanged(r.state, { ...action, count: 0 });
+    unchanged(run(stateOf(ask()), action).state, action);
+  });
+
+  it("streamEvent opens one bubble and fills it: prose, then tool steps", () => {
+    const started = stream({ ...s1, type: "started", projectPath: "/p", handedOver: 0 });
+    let r = run(stateOf(ask()), started);
+    expect(r.items).toEqual([ask(), bubble()]);
+    unchanged(r.state, started);
+    unchanged(r.state, { ...started, id: "b9" } as TranscriptAction);
+    r = run(r.state, stream({ ...s1, type: "text", text: "one" }, "n1"));
+    r = run(r.state, stream({ ...s1, type: "text", text: "two" }, "n2"));
+    r = run(r.state, stream({ ...s1, type: "output", line: "prose · ▸ Read a · ▸ Edit b" }, "n3"));
+    expect(r.items).toEqual([ask(), bubble({ display: "one\n\ntwo", tail: ["▸ Read a", "▸ Edit b"], stepCount: 2 })]);
+    unchanged(r.state, stream({ ...s1, type: "output", line: "prose only" }, "n4"));
+    unchanged(r.state, stream({ ...s1, type: "turn-start" }, "n4"));
+    unchanged(r.state, stream({ ...s1, type: "session", receipt: { sessionId: "cli-1", agent: "claude", label: "l" } }, "n4"));
+    // Another session's output never lands in this bubble.
+    expect(run(r.state, stream({ sessionId: "s2", agent: "codex", type: "text", text: "hey" }, "n5")).items).toHaveLength(3);
+  });
+
+  it("turnCommit lands the reply once; cursor then records what the agent was handed; a loaded image is added once", () => {
+    const land = turn({ durationMs: 1200, images: ["/g/a.png"] }, "n");
+    const r = run(stateOf(hi, ask({ pending: undefined }), bubble({ display: "done" })), land);
+    const reply = bubble({ text: "done", display: "done", footer: "— turn done (1.2s)", streaming: false, turnKey: "live:s1:1", agentImages: ["/g/a.png"] });
+    expect(r.items[2]).toEqual(reply);
+    unchanged(r.state, land); // a replay never becomes a second reply
+    const cursor: TranscriptAction = { type: "live", step: "cursor", session: "s1", agent: "claude", ids: ["u1"], cli: "cli-1" };
+    const moved = run(r.state, cursor);
+    expect(moved.items[2]).toEqual({ ...reply, cursor: { session: "cli-1", anchor: "b" } });
+    unchanged(moved.state, cursor);
+    unchanged(moved.state, { ...cursor, session: "gone" });
+    const image: TranscriptAction = { type: "live", step: "image", id: "b", image: { path: "/g/a.png", dataUrl: "data:," } };
+    const shown = run(moved.state, image);
+    expect(shown.items[2]).toMatchObject({ images: [{ path: "/g/a.png", dataUrl: "data:," }] });
+    unchanged(shown.state, image);
+    unchanged(shown.state, { ...image, image: { path: "/g/other.png", dataUrl: "data:," } });
+    // Its bubble gone: the reply still lands. A failed or stopped turn says so.
+    expect(run(stateOf(hi), turn({ failed: "boom" })).items[1]).toMatchObject({ id: "b", text: "done", footer: "— turn failed: boom", streaming: false });
+    expect(run(stateOf(bubble()), turn({ interrupted: true }, "n")).items[0]).toMatchObject({ footer: "— turn interrupted" });
+  });
+
+  it("ended closes the session's bubble and frees its Continue live, once, and no one else's", () => {
+    const receipt = { sessionId: "cli-1", agent: "claude", label: "l" } as const;
+    const other = bubble({ id: "o", session: "s2", agent: "codex" });
+    const action: TranscriptAction = { type: "live", step: "ended", event: { ...s1, type: "ended", reason: "stopped" } };
+    const r = run(stateOf(bubble(), other, status("e", "ended", { receipt, exiting: "s1" })), action);
+    expect(r.items).toEqual([bubble({ streaming: false, footer: "— turn interrupted" }), other, status("e", "ended", { receipt })]);
+    unchanged(r.state, action);
+  });
+
+  it("a refused leg leaves the row to its siblings with one Retry; an accepted one rejoins it", () => {
+    const refused: TranscriptAction = {
+      type: "live", step: "legRefused", row: "f", agent: "codex", bean: false, all: false, note: row("n", "no", { deliveryRetry: { rowId: "f", agent: "codex" } }),
+    };
+    const r = run(stateOf(fan({ lives: { claude: stamp } })), refused);
+    const { targets: _t, ...left } = fan({ to: "claude", live: stamp, pending: { claude: "k" } });
+    expect(r.items).toEqual([left, status("n", "no", { deliveryRetry: { rowId: "f", agent: "codex" } })]);
+    unchanged(r.state, refused);
+    const retry: TranscriptAction = { type: "live", step: "legRetry", id: "n" };
+    const retried = run(r.state, retry);
+    expect(retried.items[1]).toEqual(status("n", "no"));
+    unchanged(retried.state, retry);
+    const accepted: TranscriptAction = { type: "live", step: "legAccepted", row: "f", agent: "codex", bean: false, stamp: { session: "cx", project: "/p" } };
+    const back = run(retried.state, accepted);
+    expect(back.items[0]).toEqual(fan({ pending: { claude: "k" }, lives: { claude: stamp, codex: { session: "cx", project: "/p" } } }));
+    unchanged(back.state, accepted);
+    // Bean stays on a mixed row.
+    const mixed = run(stateOf(fan({ targets: ["bean", "codex"] })), { ...refused, bean: true });
+    expect(mixed.items[0]).toEqual({ kind: "user", id: "f", text: "go", pending: { claude: "k" } });
+  });
+
+  it("a row every agent refused goes, with its Retries; an unknown delivery only stops waiting", () => {
+    const older = status("n0", "no", { deliveryRetry: { rowId: "f", agent: "claude" } });
+    const all: TranscriptAction = { type: "live", step: "legRefused", row: "f", agent: "codex", bean: false, all: true, note: row("n") };
+    const r = run(stateOf(hi, fan(), older), all);
+    expect(r.items).toEqual([hi, status("n0", "no"), status("n")]);
+    unchanged(r.state, all);
+    const unknown: TranscriptAction = { type: "live", step: "legUnknown", row: "f", agent: "codex", note: row("n") };
+    const lost = run(stateOf(fan()), unknown);
+    expect(lost.items).toEqual([fan({ pending: { claude: "k" } }), status("n")]);
+    unchanged(lost.state, unknown);
+  });
+});
+
+describe("plans", () => {
+  const plan: PlanItem["plan"] = { projectPath: "/p", steps: [{ kind: "delegate", id: "one", cli: "claude", instruction: "do" }, { kind: "command", id: "two", command: "ls" }] };
+  const card = (state: PlanItem["state"], over: Partial<PlanItem> = {}): PlanItem => ({ kind: "plan", id: "p", plan, state, ...over });
+  const push = (over: Partial<PlanUpdate> = {}): PlanUpdate => ({
+    planId: "g1", generation: 2, state: "running", stepIndex: 0, steps: [{ id: "one", status: "running", rounds: 0 }, { id: "two", status: "pending", rounds: 0 }], cause: "system", ...over,
+  });
+  const runOf = ({ planId: _p, command: _c, ...r }: PlanUpdate): PlanItem["run"] => r;
+  const event = (e: PlanUpdate, ...rows: ChatItem[]): TranscriptAction => ({ type: "plan", step: "stateEvent", id: "p", event: e, rows });
+  const starting: TranscriptAction = { type: "plan", step: "starting", id: "p" };
+  const started: TranscriptAction = { type: "plan", step: "started", id: "p", planId: "g1" };
+
+  it("a proposed plan replaces the one still waiting (card propose)", () => {
+    const again: TranscriptAction = { type: "card", step: "propose", cards: [{ ...card("pending"), id: "p2" }] };
+    const r = run(stateOf(card("pending")), again);
+    expect(r.items).toEqual([card("expired"), { ...card("pending"), id: "p2" }]);
+    unchanged(r.state, again);
+  });
+
+  it("starts once; a refusal offers it again with why; cancel only while it waits", () => {
+    const r = run(stateOf(card("pending", { error: "old" })), starting);
+    expect(r.items).toEqual([card("starting")]);
+    unchanged(r.state, starting);
+    unchanged(r.state, { type: "plan", step: "cancel", id: "p" });
+    const error: TranscriptAction = { type: "plan", step: "error", id: "p", error: "busy" };
+    const back = run(r.state, error);
+    expect(back.items).toEqual([card("pending", { error: "busy" })]);
+    unchanged(back.state, error);
+    const gone = run(back.state, { type: "plan", step: "cancel", id: "p" });
+    expect(gone.items).toEqual([card("cancelled", { error: "busy" })]);
+    unchanged(gone.state, { type: "plan", step: "cancel", id: "p" });
+    unchanged(gone.state, starting);
+    const ok = run(r.state, started);
+    expect(ok.items).toEqual([card("started", { planId: "g1" })]);
+    unchanged(ok.state, started);
+    unchanged(ok.state, error);
+    unchanged(ok.state, { ...starting, id: "nope" });
+  });
+
+  it("a push that beats Start's answer claims the card; a replay or an older generation changes nothing", () => {
+    const r = run(stateOf(card("starting")), event(push(), status("n")));
+    expect(r.items).toEqual([card("started", { planId: "g1", run: runOf(push()) }), status("n")]);
+    unchanged(r.state, started);
+    unchanged(r.state, event(push(), status("n2")));
+    unchanged(r.state, event(push({ generation: 1, state: "paused" })));
+    unchanged(r.state, event(push({ planId: "other", generation: 9 })));
+    const command = { stepId: "two", exitCode: 0, tail: "ok" };
+    const done = run(r.state, event(push({ generation: 3, state: "checkpoint", stepIndex: 1, command })));
+    expect(done.items[0]).toEqual(card("started", { planId: "g1", run: runOf(push({ generation: 3, state: "checkpoint", stepIndex: 1 })) }));
+  });
+
+  it("a plan that goes on under a new id keeps its card, and shows the agents its steps have now", () => {
+    const next = push({ planId: "g2", generation: 3, replaces: "g1", reassigned: [{ stepId: "one", from: "claude", cli: "codex" }] });
+    const r = run(stateOf(card("started", { planId: "g1", run: runOf(push({ state: "expired", continuable: true })) })), event(next));
+    expect(r.items).toEqual([card("started", { planId: "g2", plan: { ...plan, steps: [{ ...plan.steps[0]!, cli: "codex" } as typeof plan.steps[0], plan.steps[1]!] }, run: runOf(next) })]);
+    unchanged(r.state, event(push({ generation: 9 }))); // the plan it moved on from
+  });
+
+  it("gone interrupts a plan still on and keeps an ended one's outcome, once, never the plan that replaced it", () => {
+    const gone: TranscriptAction = { type: "plan", step: "gone", id: "p", planId: "g1", error: "lost" };
+    const on = run(stateOf(card("started", { planId: "g1", run: runOf(push()) })), gone);
+    expect(on.items).toEqual([card("started", { ranAs: "g1", error: "lost", run: { ...runOf(push())!, state: "interrupted" } })]);
+    unchanged(on.state, gone);
+    expect(run(stateOf(card("started", { planId: "g1" })), gone).items).toEqual([card("started", { ranAs: "g1" })]);
+    const over = runOf(push({ state: "done", stepIndex: null }));
+    expect(run(stateOf(card("started", { planId: "g1", run: over })), gone).items).toEqual([card("started", { ranAs: "g1", run: over })]);
+    unchanged(stateOf(card("started", { planId: "g2", run: over })), gone);
+  });
+
+  it("graduate records the sprout it was saved as, once", () => {
+    const action: TranscriptAction = { type: "plan", step: "graduate", id: "p", name: "nightly" };
+    const r = run(stateOf(card("started", { planId: "g1" })), action);
+    expect(r.items).toEqual([card("started", { planId: "g1", sprout: "nightly" })]);
+    unchanged(r.state, action);
   });
 });

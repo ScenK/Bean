@@ -2,16 +2,18 @@
 // deterministic: every id and time comes in with the action, and IO goes out as effects the shell runs once.
 // An action that changes nothing (a duplicate, a stale answer) returns the very same state, without effects.
 import {
-  addDelegateProposal, adoptContinued, applyDelegateEventToItems, applyMainPull, applySproutEnd, attachDelegateTaskId, awayBatch, bindingEndedItems, boundLive,
-  commitDelegateStart, continuedDelegateItems, continuedRows, continuedTo, expirePending, failedTurnRow, markDelegateStarting, newPostItems, pdfAskAgain,
-  placeContinued, placeSummary, restoredPdf, retryRow, runAgainCardId, runAgainItems, settleRestoredSprouts, stoppedTurnRow, withBootstrapSummary, withReaction,
+  addDelegateProposal, adoptContinued, adoptPlan, applyLiveEvent, applyDelegateEventToItems, applyMainPull, applySproutEnd, attachDelegateTaskId, awayBatch, bindingEndedItems, boundLive,
+  commitDelegateStart, commitTurn, consumeLive, continuedDelegateItems, continuedRows, continuedTo, ensureStreaming, expirePending, failedTurnRow, isLiveAgent, markDelegateStarting, newPostItems, pdfAskAgain, planEnded,
+  placeContinued, placeSummary, restoredPdf, retryRow, runAgainCardId, runAgainItems, settleRestoredSprouts, stampLive, stoppedTurnRow, userLiveFor, userTargets,
+  withBootstrapSummary, withoutPending, withReaction, withReassigned, withTargets,
 } from "./chat-transcript.js";
 import type {
-  BindingEndView, ChatItem, DelegateUpdate, FailedTurn, MainPullView, NextId, PostIn, QueuedMessage, QueuedSend, ReactionName, SproutEnd, SproutOutcome, UserItem,
+  BindingEndView, ChatItem, DelegateUpdate, FailedTurn, LiveStamp, LiveUpdate, MainPullView, NextId, PlanItem, PlanUpdate, PostIn, QueuedMessage, QueuedSend, ReactionName, SproutEnd, SproutOutcome, UserItem,
 } from "./chat-transcript.js";
 import type { ProposedDelegate } from "./converse.js";
 import type { CoordinationCard } from "./coordination-cards.js";
 import type { CliName } from "./launcher.js";
+import type { LiveCli } from "./live-session.js";
 import type { Memory } from "./memory/memory.js";
 import type { SproutRunPlan } from "./sprout-trigger.js";
 
@@ -127,7 +129,53 @@ export type TranscriptAction =
   | { type: "sprout"; step: "end"; end: SproutEnd }
   /** The restored items `ids`, against the host's record of their runs (none = it has no record of any). */
   | { type: "sprout"; step: "reconcileRestored"; ids: ReadonlySet<string>; outcomes?: readonly SproutOutcome[] }
-  | { type: "sprout"; step: "dismiss"; id: string };
+  | { type: "sprout"; step: "dismiss"; id: string }
+  // Live agent sessions. `session` = Bean's id for one; `key` = the shell's for it, known before that id is.
+  /** A message to one or several agents, with who hasn't read it yet. */
+  | { type: "live"; step: "appendUserTargets"; row: UserItem }
+  /** Row `row` waits for `agent`'s session `key` ("Not read yet"); `stamp` = that session, once its CLI confirmed it. */
+  | { type: "live"; step: "pending"; row: string; agent: LiveCli; key: string; stamp?: LiveStamp }
+  /** Nobody waits any more: `agent`'s mark goes from the rows sent to session `key`, or from row `row`. */
+  | { type: "live"; step: "released"; agent: LiveCli; key?: string; row?: string }
+  /** Messages no agent accepted leave the transcript (their drafts go back to the composer). */
+  | { type: "live"; step: "handBack"; ids: readonly string[] }
+  /** `agent` confirmed its CLI session: the messages `rows` sent to it record it. */
+  | { type: "live"; step: "stamp"; rows: readonly string[]; agent: LiveCli; stamp: LiveStamp }
+  /** What a fresh session was handed, said right under the message `after` that opened it. */
+  | { type: "live"; step: "handedOver"; row: StatusRow; after: string }
+  // A bubble `id` opens (unless the session has one open): `delivered` = for message `row`, while that still waits;
+  // `relay` = for another agent's reply passed on ("Let them talk"), which has no row of its own.
+  | { type: "live"; step: "delivered"; id: string; at: string; session: string; agent: LiveCli; row: string }
+  | { type: "live"; step: "relay"; id: string; at: string; session: string; agent: LiveCli }
+  | { type: "live"; step: "consumed"; id: string; at: string; session: string; key: string; agent: LiveCli; count: number }
+  /** A push while a turn runs. `id` = the bubble it may open. */
+  | { type: "live"; step: "streamEvent"; id: string; at: string; event: Exclude<LiveUpdate, { type: "turn" | "ended" | "consumed" }> }
+  /** A turn's end: its reply lands. Then, only for a completed one, `cursor`: `agent` has now been handed `ids`. */
+  | { type: "live"; step: "turnCommit"; id: string; at: string; event: Extract<LiveUpdate, { type: "turn" }> }
+  | { type: "live"; step: "cursor"; session: string; agent: LiveCli; ids: readonly string[]; cli?: string }
+  /** One of a reply's generated images loaded. */
+  | { type: "live"; step: "image"; id: string; image: { path: string; dataUrl: string } }
+  /** The session is over: its open bubble closes, and its row may offer Continue live. */
+  | { type: "live"; step: "ended"; event: Extract<LiveUpdate, { type: "ended" }> }
+  // One agent's delivery of the fan-out row `row` settled. `bean` = Bean is one of its recipients; `note` = what it says.
+  | { type: "live"; step: "legAccepted"; row: string; agent: LiveCli; bean: boolean; stamp?: LiveStamp }
+  | { type: "live"; step: "legUnknown"; row: string; agent: LiveCli; note: StatusRow }
+  /** `all` = nobody got it: the row goes, and so does every Retry for it. */
+  | { type: "live"; step: "legRefused"; row: string; agent: LiveCli; bean: boolean; all: boolean; note: StatusRow }
+  /** Retry on status row `id`: tapped once. */
+  | { type: "live"; step: "legRetry"; id: string }
+  // Interactive plans. A plan is proposed as a card (`card` `propose`). `starting` = Start was pressed; then `started`
+  // (it runs as `planId`) or `error` (offered again, with why).
+  | { type: "plan"; step: "starting"; id: string }
+  | { type: "plan"; step: "started"; id: string; planId: string }
+  | { type: "plan"; step: "error"; id: string; error: string }
+  /** A plan's push, for card `id`; `rows` = what it adds to the chat (planRows). */
+  | { type: "plan"; step: "stateEvent"; id: string; event: PlanUpdate; rows: readonly ChatItem[] }
+  /** The core holds no plan `planId` any more: its card is over. */
+  | { type: "plan"; step: "gone"; id: string; planId: string; error: string }
+  | { type: "plan"; step: "cancel"; id: string }
+  /** Saved as the sprout `name`. */
+  | { type: "plan"; step: "graduate"; id: string; name: string };
 
 /** What the shell does after a transition, once; `id` = the item (or the action's id) it is for. */
 export type TranscriptEffect =
@@ -238,6 +286,10 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
       return delegateStep(state, action);
     case "sprout":
       return sproutStep(state, action);
+    case "live":
+      return liveStep(state, action);
+    case "plan":
+      return planStep(state, action);
     default: {
       const unknown: never = action;
       throw new Error(`Unknown transcript action: ${JSON.stringify(unknown)}`);
@@ -480,6 +532,145 @@ function sproutStep(state: TranscriptState, action: Extract<TranscriptAction, { 
     default: {
       const unknown: never = action;
       throw new Error(`Unknown sprout step: ${JSON.stringify(unknown)}`);
+    }
+  }
+}
+
+function liveStep(state: TranscriptState, action: Extract<TranscriptAction, { type: "live" }>): TranscriptResult {
+  const items = state.items as ChatItem[];
+  const same: TranscriptResult = { state };
+  const to = (next: readonly ChatItem[]): TranscriptResult => (next === items ? same : { state: { ...state, items: next } });
+  const has = (id: string): boolean => items.some((it) => it.id === id);
+  /** Every user row through `fn`; it hands back the same row where nothing changes. */
+  const users = (fn: (it: UserItem) => UserItem): ChatItem[] => {
+    const next = items.map((it) => (it.kind === "user" ? fn(it) : it));
+    return next.some((it, i) => it !== items[i]) ? next : items;
+  };
+  const note = (row: StatusRow): ChatItem => ({ kind: "status", ...row });
+
+  switch (action.step) {
+    case "appendUserTargets":
+      return has(action.row.id) ? same : to([...items, action.row]);
+    case "pending":
+      return to(users((it) => {
+        if (it.id !== action.row || it.pending?.[action.agent] === action.key) return it;
+        const waiting: UserItem = { ...it, pending: { ...it.pending, [action.agent]: action.key } };
+        return action.stamp ? stampLive(waiting, action.agent, action.stamp) : waiting;
+      }));
+    case "released":
+      return to(users((it) => ((action.row ?? it.id) === it.id && (action.key ?? it.pending?.[action.agent]) === it.pending?.[action.agent]
+        ? withoutPending(it, action.agent) : it)));
+    case "handBack":
+      return action.ids.some(has) ? to(items.filter((it) => !action.ids.includes(it.id))) : same;
+    case "stamp": {
+      const { agent, stamp } = action;
+      return to(users((it) => {
+        const now = userLiveFor(it, agent);
+        return !action.rows.includes(it.id) || (now?.session === stamp.session && now.project === stamp.project) ? it : stampLive(it, agent, stamp);
+      }));
+    }
+    case "handedOver": {
+      if (has(action.row.id)) return same;
+      const at = items.findIndex((it) => it.id === action.after);
+      return to(at < 0 ? [...items, note(action.row)] : items.toSpliced(at + 1, 0, note(action.row)));
+    }
+    case "delivered":
+      if (!items.some((it) => it.id === action.row && it.kind === "user" && it.pending?.[action.agent] !== undefined)) return same;
+      return to(ensureStreaming(items, action.session, action.agent, action.id, action.at));
+    case "relay":
+      return has(action.id) ? same : to(ensureStreaming(items, action.session, action.agent, action.id, action.at));
+    case "consumed":
+      return to(consumeLive(items, action.session, action.key, action.agent, action.count, action.id, action.at));
+    case "streamEvent":
+    case "turnCommit":
+      return has(action.id) ? same : to(applyLiveEvent(items, action.event, () => action.id, action.at));
+    case "cursor":
+      return to(commitTurn(items, action.session, action.agent, action.ids, action.cli));
+    case "image": {
+      const { image } = action;
+      const it = items.find((x): x is ReplyItem => x.kind === "reply" && x.id === action.id);
+      if (!it?.agentImages?.includes(image.path) || it.images?.some((x) => x.path === image.path)) return same;
+      return to(items.map((x) => (x === it ? { ...it, images: [...(it.images ?? []), image] } : x)));
+    }
+    case "ended":
+      return to(applyLiveEvent(items, action.event, () => "", "")); // adds no row
+    case "legAccepted": {
+      // A Retry's agent rejoins the row's recipients once it has it.
+      const { agent, stamp } = action;
+      return to(users((it) => (it.id !== action.row || userTargets(it).includes(agent) ? it
+        : withTargets(it, [...userTargets(it).filter((a) => action.bean || isLiveAgent(a)), agent], { agent, ...(stamp ? { stamp } : {}) }))));
+    }
+    case "legUnknown":
+      return has(action.note.id) ? same : to([...users((it) => (it.id === action.row ? withoutPending(it, action.agent) : it)), note(action.note)]);
+    case "legRefused": {
+      if (has(action.note.id)) return same;
+      if (action.all) {
+        return to([...items.flatMap((it): ChatItem[] => (it.id === action.row ? []
+          : it.kind === "status" && it.deliveryRetry?.rowId === action.row ? [{ ...it, deliveryRetry: undefined }] : [it])), note(action.note)]);
+      }
+      // Siblings keep it: this agent leaves its recipients.
+      return to([...users((it) => {
+        if (it.id !== action.row) return it;
+        const left = withoutPending(it, action.agent);
+        const targets = userTargets(left).filter((a) => a !== action.agent && (action.bean || isLiveAgent(a)));
+        return targets.length && targets.length < userTargets(left).length ? withTargets(left, targets) : left;
+      }), note(action.note)]);
+    }
+    case "legRetry": {
+      const row = items.find((it) => it.id === action.id);
+      return row?.kind === "status" && row.deliveryRetry ? to(items.map((it) => (it === row ? { ...row, deliveryRetry: undefined } : it))) : same;
+    }
+    default: {
+      const unknown: never = action;
+      throw new Error(`Unknown live step: ${JSON.stringify(unknown)}`);
+    }
+  }
+}
+
+function planStep(state: TranscriptState, action: Extract<TranscriptAction, { type: "plan" }>): TranscriptResult {
+  const items = state.items as ChatItem[];
+  const same: TranscriptResult = { state };
+  const to = (next: readonly ChatItem[]): TranscriptResult => ({ state: { ...state, items: next } });
+  const it = items.find((x): x is PlanItem => x.kind === "plan" && x.id === action.id);
+  if (!it) return same;
+  const put = (card: PlanItem, rows: readonly ChatItem[] = items): ChatItem[] => rows.map((x) => (x.id === it.id ? card : x));
+
+  switch (action.step) {
+    case "starting": {
+      if (it.state !== "pending") return same;
+      const { error: _e, ...rest } = it;
+      return to(put({ ...rest, state: "starting" }));
+    }
+    case "started": // its first push may have beaten the answer
+      return it.planId === undefined ? to(adoptPlan(items, it.id, action.planId)) : same;
+    case "error":
+      return it.state === "starting" && it.planId === undefined ? to(put({ ...it, state: "pending", error: action.error })) : same;
+    case "stateEvent": {
+      const { planId, command: _c, ...run } = action.event;
+      const known = it.planId === planId;
+      // Another plan's push, unless it says it goes on from this card's; or one this card already moved past.
+      if (!known && it.planId !== undefined && run.replaces !== it.planId) return same;
+      if (known && it.run && (run.generation < it.run.generation || JSON.stringify(run) === JSON.stringify(it.run))) return same;
+      const rows = known ? items : adoptPlan(items, it.id, planId);
+      const card = rows.find((x): x is PlanItem => x.kind === "plan" && x.id === it.id)!;
+      return to([...put({ ...withReassigned(card, action.event), run }, rows), ...action.rows]);
+    }
+    case "gone": {
+      if (it.planId !== action.planId) return same;
+      const { planId, ...rest } = it;
+      const card: PlanItem = { ...rest, ranAs: planId };
+      // An ended plan keeps its outcome (only its controls go); one still on reads interrupted.
+      return to(put(planEnded(card) ? card : {
+        ...card, error: action.error, ...(card.run ? { run: { ...card.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
+      }));
+    }
+    case "cancel":
+      return it.state === "pending" ? to(put({ ...it, state: "cancelled" })) : same;
+    case "graduate":
+      return it.sprout === action.name ? same : to(put({ ...it, sprout: action.name }));
+    default: {
+      const unknown: never = action;
+      throw new Error(`Unknown plan step: ${JSON.stringify(unknown)}`);
     }
   }
 }
