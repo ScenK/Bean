@@ -10,7 +10,8 @@ match never spans paragraphs. Highlights are `bean-find` / `bean-find-current` (
 `--bean-text` by `theme-contrast.test.ts`.
 
 Gotchas: Preact can run a component's unmount effect cleanup *after* its DOM is gone, so `close()`
-deletes the highlights itself (the e2e caught them lingering). Any chat list that auto-scrolls
+runs that cleanup itself — observer included: the close's own render changes the list, and a live update
+would paint the highlights again (the e2e caught them lingering, twice). Any chat list that auto-scrolls
 must follow only when near the bottom (ChatPanel, SyncedChat) or it drags the view off a match.
 Reveal a match by scrolling each scroll box from the match up to and including the list (wide
 table, Steps pane, list), never `scrollIntoView` — it also scrolls `overflow: hidden` ancestors

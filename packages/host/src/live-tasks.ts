@@ -7,7 +7,7 @@ import {
   cliOffersModel, cliOffersEffort, resolveWireModel, ASK_LIMIT, HANDOFF_CAPS, LIVE_AGENT_NAMES, buildHandoff, buildDelta,
   liveTurnKey, liveFinalTurn, liveEndTurn,
 } from "@bean/core";
-import type { BoundAckResult, BoundLiveState, BoundRenderEvent, CliModels, CliName, HandoffItem, LiveCli, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, ResumableRun } from "@bean/core";
+import type { BoundAckResult, BoundLiveState, BoundRenderEvent, CliModels, CliName, HandoffItem, LiveCli, LiveReceipt, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, LiveUpdate, ResumableRun } from "@bean/core";
 import type { ChatTurnEnd, ChatTurnStart } from "./chat-work.js";
 import type { ClientId } from "./shell-ops.js";
 
@@ -16,37 +16,11 @@ import type { ClientId } from "./shell-ops.js";
 // chatops' LiveSessionRegistry, without its Discord-shaped parts (1900-char rollover, 1.5s render
 // throttle, co-driver steering). See .memory/project-live-sessions.md.
 
-/** The CLI's own session, for Continue live once the session ends. */
-export interface LiveReceipt { sessionId: string; agent: LiveCli; label: string }
-
-/** A main→renderer push on `bean:live-event`. `seq` counts up per session from 1. `sessionId` is
- * Bean's own id for the session; the CLI's id travels only in the `session` receipt. `mountId` = the
+/** A main→renderer push on `bean:live-event`. `seq` counts up per session from 1. `mountId` = the
  * chat that owns it, so the window routes it there even while that chat is hidden. */
-export type LiveEvent = { sessionId: string; agent: LiveCli; mountId: string; seq: number } & (
-  // `waiting` = a lazy resume (no opening turn): the agent waits on the user's first send.
-  // `requestId` = the liveStart request's own id, echoed so a reconnecting remote shell pairs it.
-  | { type: "started"; projectPath: string; scratch?: true; handedOver: number; waiting?: true; requestId?: string }
-  | { type: "output"; line: string }
-  // One completed agent message's prose — shown in the bubble; `output` is only its tool steps.
-  | { type: "text"; text: string }
-  // A turn began — also a queued one, right after the last `turn` (the renderer's Stop shows from here).
-  | { type: "turn-start" }
-  // The agent picked up `count` of the session's sent messages (the opening one included) — mid-turn
-  // for claude, at the queued turn's spawn for per-turn CLIs (#746: "Not read yet" clears, the bubble splits).
-  | { type: "consumed"; count: number }
-  // `images` = absolute paths of images the agent generated this turn (codex/agy) — paths only; the
-  // renderer loads them through chatPreviewFile. An older shell ignores it.
-  // `key` (#1583) = this final's bound-log key (core liveTurnKey): a linked chat's host writes it there, the
-  // desk keeps it on the reply so a pulled copy is deduped.
-  | { type: "turn"; result: string; durationMs?: number; costUsd?: number; failed?: string; interrupted?: true; images?: string[]; key?: string }
-  | { type: "session"; receipt: LiveReceipt }
-  // stopped = End / window close; ended = idle timeout or a clean exit on its own; failed = crash.
-  // `key` (#1583): the end's bound-log key (ended/failed only — a stop isn't logged).
-  // `by: "discord"` (#1585): a stop the owner typed in the linked thread, not the desk's own.
-  | { type: "ended"; reason: "stopped" | "ended" | "failed"; error?: string; key?: string; by?: "discord" }
-);
+export type LiveEvent = { mountId: string; seq: number } & LiveUpdate;
 
-export type { HandoffItem };
+export type { HandoffItem, LiveReceipt };
 export { ASK_LIMIT, buildHandoff } from "@bean/core";
 
 export interface LiveStartRequest {
