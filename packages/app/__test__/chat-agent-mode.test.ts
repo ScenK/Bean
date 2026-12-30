@@ -1753,6 +1753,28 @@ describe("ChatWindow agent mode", () => {
       ]);
     });
 
+    // The unit twin of the quarantined agent-chip-model.e2e.ts (#612).
+    it("a relaunch restores the agent's project, model and effort from what the last start saved", async () => {
+      const withEfforts = [
+        { id: "sonnet", label: "sonnet", availableOn: ["claude"], effortsByCli: { claude: { efforts: ["low", "medium"], defaultEffort: "medium" } } },
+        { id: "opus", label: "opus", availableOn: ["claude"], effortsByCli: { claude: { efforts: ["high", "max"], defaultEffort: "high" } } },
+      ] as typeof models;
+      await mount({}, withEfforts);
+      await pickIn("agent", "Claude Code");
+      await pickIn("project", "P");
+      await pickIn("model", "opus");
+      await act(async () => { [...root.querySelectorAll<HTMLButtonElement>(".bean-effort-btn")].find((b) => b.textContent === "max")!.click(); });
+      await flush();
+      await send("fix X");
+      const saved = Object.fromEntries(liveSets()) as Record<string, string>;
+      expect(saved).toEqual({ "live:model:claude": "opus", "desktop:live:project:claude": "/p", "desktop:live:effort:claude:opus": "max" });
+      await act(async () => { render(null, root); });
+      await mount(saved, withEfforts);
+      expect(chip().textContent).toContain("Bean");
+      await pickIn("agent", "Claude Code");
+      expect(chip().textContent?.trim()).toBe("Claude Code · P · opus · max ▾");
+    });
+
     it("an offer: a registered project wins, the card names the effective project and model, and its start isn't remembered", async () => {
       await mount({ "live:model:claude": "sonnet", "desktop:live:project:claude": "/q" });
       bean.chat!.mockResolvedValueOnce({ reply: "Hands-on.", model: "m", proposedLiveSession: { projectPath: "/p", instruction: "Do it" } });

@@ -1,22 +1,16 @@
 import type { ProposedDelegate } from "@bean/core";
 import * as core from "@bean/core/chat-transcript";
-import { newId, type ChatItem, type PinnedPdf, type QueuedMessage } from "../../shared/chat-types.js";
+import { newId, type ChatItem } from "../../shared/chat-types.js";
 
 // The transcript's card, plan and delegate steps live in core (`@bean/core/chat-transcript`); here they only get
-// this window's ids (`newId`) by default, and a queued message its pinned file.
+// this window's ids (`newId`) by default.
 
 export {
   activePlan, addDelegateProposal, adoptPlan, commitDelegateStart, continueRefusal, expirePending, failedTurnRow, grantCardAfter, hasActiveDelegates,
-  hasPendingCard, hasRunningSprouts, markDelegateStarting, offeredPlan, placeContinued, planCardFor, planEnded, planOffered, railPlan, retryRow, runAgainCardId,
+  hasPendingCard, hasRunningSprouts, markDelegateStarting, offeredPlan, placeContinued, planCardFor, planEnded, planOffered, queuedRow, railPlan, retryRow, runAgainCardId,
   runAgainItems, stoppedTurnRow, withReassigned,
 } from "@bean/core/chat-transcript";
 export type { PlanItem, QueuedSend } from "@bean/core/chat-transcript";
-
-/** Core's queued message with the pinned file itself: its turn attaches that file, whatever is pinned by then.
- * With `coRecipients` it draws no bubble of its own and never goes back to the composer. */
-export type QueuedTyped = Omit<QueuedMessage, "pdf"> & { pdf?: PinnedPdf };
-export const queuedRow = ({ pdf, ...m }: QueuedTyped, waiting: boolean): ChatItem =>
-  core.queuedRow({ ...m, ...(pdf ? { pdf: { name: pdf.filename, size: pdf.size } } : {}) }, waiting);
 
 export const planRows = (card: core.PlanItem, e: core.PlanUpdate, lastKey: string | undefined, beanName: string, nextId = newId): ReturnType<typeof core.planRows> =>
   core.planRows(card, e, lastKey, beanName, nextId);

@@ -55,6 +55,15 @@ export function validReactions(raw: unknown): ReactionName[] | undefined {
   return ok.length ? ok : undefined;
 }
 
+type Reactable = Extract<ChatItem, { kind: "reply" | "post" | "dm" }>;
+/** `it` with `r` picked (`on`) or taken back. */
+export function withReaction<T extends Reactable>(it: T, r: ReactionName, on: boolean): T {
+  const rest = (it.reactions ?? []).filter((x) => x !== r);
+  const next = on ? [...rest, r] : rest;
+  const { reactions: _r, ...base } = it;
+  return (next.length ? { ...base, reactions: next } : base) as T;
+}
+
 /** Saved `agentImages`, validated on restore: absolute paths only, at most 4 (the core's own cap). */
 export function validAgentImages(v: unknown): { agentImages?: string[] } {
   if (!Array.isArray(v)) return {};
