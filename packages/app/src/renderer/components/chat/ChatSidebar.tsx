@@ -2,8 +2,7 @@ import type { DesktopChatHit, DesktopChatListing } from "@bean/core";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import type { AgentId, ChatItem } from "../../shared/chat-types.js";
-import type { ChatThreadAck } from "@bean/host";
+import type { AgentId } from "../../shared/chat-types.js";
 import { agoText } from "../routines/watch-status.js";
 import type { SyncedChatListing } from "@bean/host";
 import { kindChip, SURFACE_NAMES, syncedKey } from "./SyncedChat.js";
@@ -34,15 +33,6 @@ export function groupThreads<T extends { updatedAt: string }>(threads: T[], now:
   return earlier.length > 0 ? [...groups, { label: "Earlier", threads: earlier }] : groups;
 }
 
-/** The list after a save ack: the active thread moves to the top with its new title, time and agents.
- * No push channel — this ack is the only live update. */
-export function withSaveAck(threads: DesktopChatListing[], ack: ChatThreadAck, items: ChatItem[]): DesktopChatListing[] {
-  const agents = [...new Set(items.flatMap((it) => (it.kind === "reply" && it.agent && it.agent !== "bean" ? [it.agent] : [])))];
-  const { home: _home, linkedTo: _linked, ...old } = threads.find((t) => t.id === ack.id) ?? {};
-  // `home` and `linkedTo` (#1580: a link made, ended or reset in this window) follow the ack only.
-  return [{ starred: false, groupName: null, ...old, ...ack, agents }, ...threads.filter((t) => t.id !== ack.id)];
-}
-
 /** A restore target that adopts an owner's Discord live thread (#1588): `adopt:<conversationId>`. */
 export const ADOPT_PREFIX = "adopt:";
 export const adoptTarget = (conversationId: string): string => `${ADOPT_PREFIX}${conversationId}`;
@@ -70,8 +60,6 @@ interface Props {
   /** The owner's Discord/Teams conversations — opened read/continue, never deleted from here. */
   synced: SyncedChatListing[];
   activeId: string | undefined;
-  /** The shown chat's switch-away save in flight: rows and New chat wait. */
-  busy: boolean;
   /** Threads with work in flight (a spinner) and with a reply that landed while hidden (a dot). */
   working: Set<string>;
   unread: Set<string>;
@@ -241,7 +229,7 @@ export function rowTime(iso: string, now: Date): string {
   return agoText(iso, now).replace("just now", "now").replace(" ago", "");
 }
 
-export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, working, unread, awaiting = new Set(), live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onSearch, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
+export function ChatSidebar({ threads, threadsProblem, synced, activeId, working, unread, awaiting = new Set(), live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onSearch, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
   const now = new Date();
   const beanName = usePersonaName(); // the main conversation's name (#1001)
   const seeds = useSeeds(); // the Home row's "Watching N seeds" (#1159)
@@ -521,7 +509,6 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
         <button
           type="button"
           class="bean-chat-sidebar-open"
-          disabled={busy}
           aria-current={homeActive ? "true" : undefined}
           title={`Your chat with ${beanName} — sprouts set to post to it land here`}
           onClick={() => { if (!homeActive || homeHit !== undefined) open("home", homeId); }}
@@ -613,7 +600,6 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                     <button
                       type="button"
                       class="bean-chat-sidebar-open"
-                      disabled={busy}
                       aria-current={active ? "true" : undefined}
                       onClick={() => { if (!active) onOpen(row.key); }}
                     >
@@ -667,7 +653,6 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                   ) : <button
                     type="button"
                     class="bean-chat-sidebar-open"
-                    disabled={busy}
                     aria-current={active ? "true" : undefined}
                     aria-pressed={selecting ? selected.has(t.id) : undefined}
                     // ⌘-click (or ⌘-Enter on the focused row — Chromium sends no click for it) picks rows
@@ -784,7 +769,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
             <button type="submit" class="bean-btn" disabled={grouping || !cleanGroupName(newGroup)}>{groupNames.includes(cleanGroupName(newGroup)) ? "Add to group" : "Create group"}</button>
           </div>
         </form>
-      ) : <button ref={newRef} type="button" class="bean-btn bean-chat-sidebar-new" disabled={busy} onClick={onNew}
+      ) : <button ref={newRef} type="button" class="bean-btn bean-chat-sidebar-new" onClick={onNew}
         title={parked ? "Back to your unsent draft" : `Separate from your chat with ${beanName}`}>
         + New task chat
         {parked ? (

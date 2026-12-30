@@ -112,6 +112,9 @@ export function buildRoomIntents(deps: RoomIntentDeps) {
     switch (intent.type) {
       case "setNote":
         return room.refusal ? REFUSED[room.refusal] : room.setNote(intent.noteSlug) ? undefined : NOTHING;
+      case "retrySave":
+        if (room.ephemeral) return room.saveError === undefined ? undefined : deps.incognito(client, mountId, true);
+        return room.flush() ? undefined : room.saveError ?? REFUSED[room.refusal ?? "unsaved"];
       case "setIncognito":
         return deps.incognito(client, mountId, intent.on);
       case "react":

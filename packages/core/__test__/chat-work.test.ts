@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dbFile } from "../src/config.js";
 import { closeDb, openDb } from "../src/db.js";
 import { DESKTOP_CHAT_RETENTION_DAYS, deleteDesktopChat, getDesktopChat, listDesktopChats, renameDesktopChat, saveDesktopChat } from "../src/desktop-chats.js";
-import { endChatLeg, entriesOf, hasChatWork, interruptLegs, openChatLeg, openChatPlan, saveChatPlan } from "../src/work-store.js";
+import { endChatLeg, entriesOf, interruptLegs, openChatLeg, openChatPlan, saveChatPlan } from "../src/work-store.js";
 import type { PlanProgress } from "../src/plan-progress.js";
 import { workRunAct } from "../src/work-actions.js";
 import { workAct, workGet, workList, WORK_CHANGED, type WorkFacts, type WorkRecordAction, type WorkRow } from "../src/work-view.js";
@@ -143,7 +143,6 @@ describe("a chat's work (#1792)", () => {
     deleteDesktopChat(file, CHAT, true);
     expect(getDesktopChat(file, CHAT)).toBeUndefined();
     expect(endChatLeg(file, a.legId, "ok", "late", now)).toBe(false);
-    expect(hasChatWork(file, CHAT)).toBe(false);
     expect(openDb(file).prepare("SELECT (SELECT COUNT(*) FROM works) + (SELECT COUNT(*) FROM work_entries) AS n").get()).toEqual({ n: 0 });
   });
 });
@@ -235,6 +234,6 @@ describe("a chat's plan (#1793)", () => {
     to(id, at(1));
     expect(entriesOf(openDb(file), workId)).toEqual([]);
     expect(openChatPlan(file, CHAT, at(1), now)).toBeUndefined();
-    expect(hasChatWork(file, CHAT)).toBe(false);
+    expect(openDb(file).prepare("SELECT 1 FROM works WHERE thread_id = ?").get(CHAT)).toBeUndefined();
   });
 });

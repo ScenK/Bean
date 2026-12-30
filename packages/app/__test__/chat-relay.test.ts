@@ -6,6 +6,7 @@ import type { LiveCli } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { newRound, newTalk, RELAY_MAX, relayAgents, relayNext, turnEnded, type Talk } from "../src/renderer/components/chat/relay.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
+import { roomBean } from "./room-bean.js";
 
 /** A round where replies were passed on already, unless `passed` says otherwise. */
 const talk = (said: Array<[LiveCli, string]>, from: Talk = { ...newTalk(), passed: 1 }): Talk => said.reduce((t, [a, text]) => turnEnded(t, a, text), from);
@@ -67,14 +68,11 @@ describe("Let them talk (chat window)", () => {
       getModel: vi.fn(async () => "m"), listProjects: vi.fn(async () => []), listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => ["claude", "codex"]), availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => []), chatAttach: vi.fn(), chatRelease: vi.fn(), homePending: vi.fn(async () => 0),
-      chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString() })),
       liveStart: vi.fn(async (req: { agent: string }) => ({ sessionId: `s-${req.agent}`, handedOver: 0 })),
-      liveSend: vi.fn(async (_id: string, _text: string, _m: string, delta?: unknown[]) => ({ caughtUp: delta?.length ?? 0, truncated: false })),
+      liveSend: vi.fn((_id: string, _text: string, _m: string, delta?: unknown[]) => ({ caughtUp: delta?.length ?? 0, truncated: false })),
       liveInterrupt: vi.fn(async () => true),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
-    });
+    roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
     await act(async () => { render(h(ChatWindow, {}), root); });
@@ -123,7 +121,7 @@ describe("Let them talk (chat window)", () => {
   });
 
   it("a refused send stops the talk instead of retrying it", async () => {
-    bean.liveSend!.mockResolvedValue({ error: "That agent session has ended." });
+    bean.liveSend!.mockReturnValue({ error: "That agent session has ended." });
     await flip();
     expect(sends()).toHaveLength(1);
   });

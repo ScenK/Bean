@@ -331,7 +331,8 @@ function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
         : items.map((it) => {
           if (it.id !== user.id || it.kind !== "user") return it;
           const to = userTargets(it); // a host's row starts with the agent whose leg came first (#1886)
-          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) };
+          // Words Bean answers too are typed ones: its turn can be edited and sent again.
+          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}), beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) };
         });
       return to([...rows, { kind: "working", id: action.id, text: action.text }]);
     }

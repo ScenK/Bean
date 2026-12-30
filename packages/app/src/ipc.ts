@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomRef, type ShellOps,
+  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomCursor, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -402,7 +402,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.on(IPC.chatRelease, (e, mountId: unknown) => chats.release(e.sender.id, mountId));
   ipcMain.handle(IPC.chat, (e, req: ChatRequest, mountId: unknown) => chats.chat(e.sender.id, mountId, req));
   ipcMain.on(IPC.chatStop, (e, mountId: unknown, turnId: unknown) => chats.stop(e.sender.id, mountId, turnId));
-  ipcMain.handle(IPC.chatStageImage, (e, data: unknown, mime: unknown, mountId: unknown) => chats.stageImage(e.sender.id, mountId, data, mime));
+  ipcMain.handle(IPC.chatStageImage, (e, data: unknown, mime: unknown, offRecord: unknown, mountId: unknown) => chats.stageImage(e.sender.id, mountId, data, mime, offRecord));
   ipcMain.handle(IPC.getModel, () => host.getModel());
   ipcMain.on(IPC.dismissTask, (_e, id: unknown) => { if (typeof id === "string") host.dismissTask(id); });
   ipcMain.handle(IPC.homePending, () => host.homePending());
@@ -438,7 +438,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.liveBoundAttach, (e, mountId: unknown) => chats.liveBoundAttach(e.sender.id, mountId));
   ipcMain.handle(IPC.liveBoundSelect, (e, sessionId: unknown, generation: unknown, mountId: unknown) => chats.liveBoundSelect(e.sender.id, mountId, sessionId, generation));
   // Interactive plans (#1455): the host validates the plan, holds its grant and runs it.
-  ipcMain.handle(IPC.planStart, (e, plan: unknown, mountId: unknown) => chats.planStart(e.sender.id, mountId, plan));
+  ipcMain.handle(IPC.planStart, (e, plan: unknown, mountId: unknown, cardId?: string) => chats.planStart(e.sender.id, mountId, plan, cardId));
   ipcMain.handle(IPC.planControl, (e, planId: unknown, action: unknown, generation: unknown, stepId: unknown, mountId: unknown) =>
     chats.planControl(e.sender.id, mountId, planId, action, generation, stepId));
   ipcMain.handle(IPC.planReassign, (e, planId: unknown, stepId: unknown, cli: unknown, generation: unknown, mountId: unknown) =>
@@ -523,17 +523,21 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.updateMemoryCategory, (_e, id: string, category: string | null) => memory.updateCategory(id, category));
   ipcMain.handle(IPC.renameMemoryCategory, (_e, from: string, to: string) => memory.renameCategory(from, to));
   ipcMain.handle(IPC.memoryOwnerIds, () => memory.ownerIds());
-  ipcMain.on(IPC.chatIncognito, (e, on: unknown, mountId: unknown) => chats.incognito(e.sender.id, mountId, on));
-  ipcMain.handle(IPC.chatThreadSave, (e, req: unknown, mountId: unknown) => chats.threadSave(e.sender.id, mountId, req));
   ipcMain.handle(IPC.chatThreadGet, (e, id: unknown, mountId: unknown) => chats.threadGet(e.sender.id, mountId, id));
-  ipcMain.handle(IPC.chatMainSince, (e, cursor: unknown, mountId: unknown) => chats.mainSince(e.sender.id, mountId, cursor));
-  ipcMain.handle(IPC.chatBoundSince, (e, cursor: unknown, generation: unknown, mountId: unknown) =>
-    chats.boundSince(e.sender.id, mountId, cursor, generation));
   ipcMain.handle(IPC.chatUnbind, (e, generation: unknown, mountId: unknown) => chats.unbind(e.sender.id, mountId, generation));
   ipcMain.handle(IPC.chatReconnect, (e, conversationId: unknown, mountId: unknown) => chats.reconnect(e.sender.id, mountId, conversationId));
   ipcMain.handle(IPC.chatAdopt, (e, conversationId: unknown, mountId: unknown) => chats.adopt(e.sender.id, mountId, conversationId));
   ipcMain.handle(IPC.chatGatherContext, (e, anchor: unknown, mountId: unknown) => chats.gatherContext(e.sender.id, mountId, anchor));
   ipcMain.handle(IPC.chatReact, (e, req: unknown, mountId: unknown) => chats.react(e.sender.id, mountId, req));
+  // Core-owned chat rooms (#1890): the host checks the chat window and the mount.
+  ipcMain.handle(IPC.roomSubscribe, (e, chatId: string, opts: RoomSubscribe) => host.rooms.subscribe(e.sender.id, chatId, opts));
+  ipcMain.handle(IPC.roomLoadOlder, (e, cursor: RoomCursor, beforeItemId: string, limit: number) => host.rooms.loadOlder(e.sender.id, cursor, beforeItemId, limit));
+  ipcMain.handle(IPC.roomUnsubscribe, (e, key: RoomKey, mountId: string) => host.rooms.unsubscribe(e.sender.id, key, mountId));
+  ipcMain.handle(IPC.roomIntent, (e, req: RoomIntentRequest) => host.rooms.intent(e.sender.id, req));
+  ipcMain.handle(IPC.homeMarkSeen, (e, upToPostId: unknown) => {
+    if (!deps.isChatClient(e.sender.id)) throw new Error("Home is seen in the chat window.");
+    return host.homeMarkSeen(upToPostId);
+  });
   // The history sidebar: the host refuses any client but the chat window (same path as over SSH, #1539).
   ipcMain.handle(IPC.chatThreadList, (e) => chats.history(e.sender.id).list());
   ipcMain.handle(IPC.chatThreadSearch, (e, query: unknown) => chats.history(e.sender.id).search(query));
@@ -554,9 +558,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.deskContinue, (e, req: unknown, mountId: unknown) => chats.deskContinue(e.sender.id, mountId, req));
   ipcMain.handle(IPC.deskContinueLink, (e, req: unknown, mountId: unknown) => chats.deskContinueLink(e.sender.id, mountId, req));
   ipcMain.handle(IPC.deskContinueRelink, (e, mountId: unknown) => chats.deskContinueRelink(e.sender.id, mountId));
-  // Fire-and-forget: the chat window is already closing. A failure already raised its bubble
-  // (onMemoryFailure); this only logs it.
-  ipcMain.on(IPC.rememberOnClose, (e, transcript: unknown, opts: unknown) => chats.rememberOnClose(e.sender.id, transcript, opts));
   ipcMain.handle(IPC.getMemoryBatch, () => memory.batch());
   ipcMain.handle(IPC.undoMemoryBatch, () => memory.undoBatch());
   ipcMain.handle(IPC.getLastDream, () => memory.lastDream());

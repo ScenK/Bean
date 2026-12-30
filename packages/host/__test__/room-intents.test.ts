@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { claimSchedulerLease, createDesktopChat, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem } from "@bean/core";
 import { ChatRoomStore, type ChatRoom } from "../src/chat-rooms.js";
@@ -98,6 +99,23 @@ test("setNote is saved; setIncognito passes on the answer", async () => {
   expect(deps.incognito).toHaveBeenCalledWith(ME, M, true);
   deps.incognito.mockReturnValueOnce("Unlink it first.");
   await no(room, { type: "setIncognito", on: true }, /Unlink/);
+});
+
+test("retrySave saves what a failed save left, or says why it still can't", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const room = open([user]);
+  const sql = new DatabaseSync(file);
+  sql.exec("CREATE TRIGGER no BEFORE UPDATE ON desktop_chats BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  room.state = { items: [user, REPLY], queue: [] };
+  room.dirty = true;
+  expect(room.flush()).toBe(false);
+  await no(room, { type: "retrySave" }, /disk full/);
+  sql.exec("DROP TRIGGER no");
+  sql.close();
+  await yes(room, { type: "retrySave" });
+  expect(room.meta).toMatchObject({ dirty: false });
+  expect(room.meta.saveError).toBeUndefined();
+  expect(getDesktopChat(file, A)?.itemsJson).toContain("hello");
 });
 
 test("react: feedback shows at once and goes back if it fails; an action's mark waits until it took", async () => {

@@ -7,17 +7,17 @@ import { REMOTE_OPS } from "../src/remote.js";
 describe("handshake (#807)", () => {
   it("round-trips a host's handshake", () => {
     const h = buildHandshake("1.2.3", "darwin", ["pty", "pathOpen"]);
-    expect(h).toEqual({ contract: CONTRACT_VERSION, minContract: 10, maxContract: 10, core: "1.2.3", platform: "darwin", capabilities: ["pty", "pathOpen"] });
+    expect(h).toEqual({ contract: CONTRACT_VERSION, minContract: 11, maxContract: 11, core: "1.2.3", platform: "darwin", capabilities: ["pty", "pathOpen"] });
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
   });
 
   it("reports a contract version mismatch as such, apart from a malformed reply", () => {
-    const newer = { contract: 11, minContract: 11, maxContract: 12, core: "9.0.0", platform: "linux", capabilities: [] };
+    const newer = { contract: 12, minContract: 12, maxContract: 13, core: "9.0.0", platform: "linux", capabilities: [] };
     expect(checkHandshake(newer)).toEqual({
-      ok: false, reason: "version", older: "shell", message: expect.stringMatching(/core speaks v11\.\.12, the shell speaks v10\. .*update the Bean app/),
+      ok: false, reason: "version", older: "shell", message: expect.stringMatching(/core speaks v12\.\.13, the shell speaks v11\. .*update the Bean app/),
     });
-    expect(checkHandshake({ contract: 9, core: "0.9.0", platform: "linux", capabilities: [] })).toEqual({
-      ok: false, reason: "version", older: "core", message: expect.stringMatching(/core speaks v9, .*The core is older/),
+    expect(checkHandshake({ contract: 10, core: "0.9.0", platform: "linux", capabilities: [] })).toEqual({
+      ok: false, reason: "version", older: "core", message: expect.stringMatching(/core speaks v10, .*The core is older/),
     });
     expect(checkHandshake(undefined)).toMatchObject({ ok: false, reason: "malformed" });
     expect(checkHandshake({ ...buildHandshake("1", "darwin", []), capabilities: [7] })).toMatchObject({ ok: false, reason: "malformed" });
@@ -143,14 +143,23 @@ describe("additive v9 handshake fields (#1531)", () => {
     for (const bad of [{ kind: "combine" }, { kind: "combine", into: "w", entryId: "e" }, { kind: "sendBack", entryId: "e" }, { kind: "sendBack", entryId: "e", text: "x", to: "dev" }, { kind: "sendBack", entryId: "e", text: "x".repeat(WORK_TEXT_MAX + 1) }, { kind: "retry" }, { kind: "stop", entryId: "e", all: "yes" }, { kind: "answer", entryId: "e" }, { kind: "answer", entryId: "e", choices: ["0"] }, { kind: "answer", entryId: "e", choices: [0.5] }, { kind: "answer", entryId: "e", choices: Array(11).fill(0) }, { kind: "answer", entryId: "e", choices: [0], note: "x".repeat(WORK_TEXT_MAX + 1) }]) expect(workActionGuard(bad)).toBe(false);
   });
 
-  it("v10 (#1576): a v9 core is refused; chatBoundSince is advertised, never assumed of a legacy core", () => {
-    expect(CONTRACT_VERSION).toBe(10);
-    expect(checkHandshake({ ...buildHandshake("1", "linux", []), contract: 9, minContract: 9, maxContract: 9 })).toMatchObject({ ok: false, reason: "version" });
-    expect(LEGACY_V9_OPS).not.toContain("chatBoundSince");
-    expect(coreSupportsOp(buildHandshake("1", "linux", []), "chatBoundSince")).toBe(false);
-    expect(coreSupportsOp(buildHandshake("1", "linux", [], { ops: ["chatBoundSince"] }), "chatBoundSince")).toBe(true);
-    expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, "g1", "m1"])).toBe(true);
-    expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, 1, "m1"])).toBe(false);
+  it("v11 (#1891): a v10 core is refused, a v11..12 one is spoken to in v11, and no core is asked for the retired ops", () => {
+    expect(CONTRACT_VERSION).toBe(11);
+    const at = (contract: number, min = contract, max = contract) => checkHandshake({ ...base, contract, minContract: min, maxContract: max });
+    expect(at(10)).toMatchObject({ ok: false, reason: "version", older: "core" });
+    expect(at(12, 11, 12)).toMatchObject({ ok: true, handshake: { contract: 11, maxContract: 12 } });
+    for (const op of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito"]) {
+      expect(REMOTE_OPS).not.toHaveProperty(op);
+      expect(coreSupportsOp({ ...base, ops: [op] }, op, new Set(SHELL_REMOTE_OPS))).toBe(false);
+    }
+  });
+
+  it("a chat's first request says how private the chat already is (#1891)", () => {
+    for (const op of ["chat", "delegateStart", "liveStart"]) {
+      const req = op === "chat" ? { history: [], message: "hi" } : op === "liveStart" ? { agent: "claude", projectPath: "/p", ask: "go" } : { projectPath: "/p", prompt: "go", instruction: "go" };
+      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, incognito: true, notSaved: true }, "m1"]), op).toBe(true);
+      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, notSaved: "yes" }, "m1"]), op).toBe(false);
+    }
   });
 });
 

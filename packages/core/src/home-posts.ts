@@ -5,7 +5,6 @@
 import { randomUUID } from "node:crypto";
 import { THREAD_TEXT_MAX } from "./chat-transcript.js";
 import { openDb } from "./db.js";
-import { saveDesktopChat, type DesktopChatInput } from "./desktop-chats.js";
 import { insertTurn } from "./chatops/conversation.js";
 import { MAIN_CONVERSATION_ID, postTurnKey } from "./main-conversation.js";
 import { postTurn } from "./prompt.js";
@@ -178,24 +177,4 @@ export function markHomeSeen(file: string, upTo: string): void {
   const ids = unseenHomePosts(file);
   const at = ids.indexOf(upTo);
   if (at >= 0) setUnseen(file, ids.slice(at + 1));
-}
-
-/** Saves a Home transcript and marks the posts it now holds drained, in one transaction: a failed
- * save leaves them pending, and a crash can't drain a post the transcript doesn't hold. Returns the
- * stored title and `updated_at`. `mainLog` (after the cutover, #997): each drained post is also appended to the main
- * conversation's log, keyed by its id — a re-run drain appends it once. */
-export function saveDesktopChatDraining(
-  file: string, chat: DesktopChatInput, drained: readonly string[], now: Date = new Date(), opts: { mainLog?: boolean } = {},
-): { title: string; updatedAt: string } {
-  const db = openDb(file);
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const saved = saveDesktopChat(file, chat, now);
-    drainHomePosts(file, drained, now, opts);
-    db.exec("COMMIT");
-    return saved;
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
 }

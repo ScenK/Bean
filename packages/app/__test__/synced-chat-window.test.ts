@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { roomBean } from "./room-bean.js";
 
 // #530: the owner's Discord/Teams conversations in the history sidebar — a read view plus desk
 // turns through the bot; never desktop history, incognito or memory.
 describe("ChatWindow synced chats", () => {
   const listeners: Record<string, (...args: unknown[]) => void> = {};
   let bean: Record<string, ReturnType<typeof vi.fn>>;
+  let chats: ReturnType<typeof roomBean>;
   let root: HTMLDivElement;
   const now = new Date().toISOString();
   const dm = { surface: "discord", conversationId: "d1", kind: "dm", title: "DM", updatedAt: now, live: false };
@@ -47,14 +49,9 @@ describe("ChatWindow synced chats", () => {
       chatopsStatus: vi.fn(async () => ({ discord: { running: true, enabled: true }, teams: { running: true, enabled: true } })),
       chatAttach: vi.fn(),
       chatRelease: vi.fn(),
-      chatThreadSave: vi.fn(),
-      rememberOnClose: vi.fn(),
-      setChatIncognito: vi.fn(),
       chat: vi.fn(),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
-    });
+    chats = roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -94,10 +91,8 @@ describe("ChatWindow synced chats", () => {
     await send("from the desk");
     expect(bean.syncedChatSend).toHaveBeenCalledWith("discord", "d1", "from the desk", mountId);
     expect(synced().textContent).toContain("from the desk");
-    // Never desktop history, incognito, memory or a Bean turn of its own.
-    expect(bean.chatThreadSave).not.toHaveBeenCalled();
-    expect(bean.rememberOnClose).not.toHaveBeenCalled();
-    expect(bean.setChatIncognito).not.toHaveBeenCalled();
+    // Never a desktop chat or a Bean turn of its own.
+    expect([...chats.rooms.activeIds()]).toEqual([]);
     expect(bean.chat).not.toHaveBeenCalled();
   });
 
@@ -322,9 +317,8 @@ describe("ChatWindow synced chats", () => {
     beforeEach(() => {
       bean.syncedChatList!.mockResolvedValue([dm, thread]);
       bean.chatAdopt = vi.fn(async () => adopted);
-      bean.chatBoundSince = vi.fn(async () => ({ rows: [], cursor: 0, trimmed: false, generation: "g1", delivery: { state: "ok" } }));
       bean.liveBoundAttach = vi.fn(async () => ({ sessions: [] }));
-      bean.chatThreadGet = vi.fn(async () => adopted);
+      bean.savedChat = vi.fn(async () => adopted);
     });
     const shownChat = (): Element => root.querySelector(".bean-chat:not([hidden]):not(.bean-chat--synced)")!;
 
@@ -338,7 +332,6 @@ describe("ChatWindow synced chats", () => {
       expect(bean.syncedChatGet).not.toHaveBeenCalled();
       expect(synced()).toBeNull();
       expect(shownChat().textContent).toContain("Claude Code session from #Fix CI");
-      expect(bean.chatBoundSince).toHaveBeenCalledWith(0, "g1", mountId);
     });
 
     it("a refused adopt shows the thread read-only, saying why: no desk turns, no session controls", async () => {
@@ -361,7 +354,7 @@ describe("ChatWindow synced chats", () => {
       bean.getPendingChatSynced = vi.fn(async () => ({ surface: "discord", conversationId: "th1" }));
       await act(async () => { listeners.onChatShowSynced!(); });
       await flush();
-      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+      expect(chats.room().chatId).toBe(DESK);
       expect(synced()).toBeNull();
     });
 
@@ -371,21 +364,20 @@ describe("ChatWindow synced chats", () => {
       bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK }));
       await act(async () => { listeners.onChatShowSynced!(); });
       await flush();
-      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+      expect(chats.room().chatId).toBe(DESK);
     });
 
     it("a task's click: a gone chat opens by its thread, one still here is shown as mounted (#1887)", async () => {
       await mount();
       const own = bean.chatAttach!.mock.calls.at(-1)![0] as string;
-      const loads = bean.chatThreadGet!.mock.calls.length;
       bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK, mountId: own }));
       await act(async () => { listeners.onChatShowSynced!(); });
       await flush();
-      expect(bean.chatThreadGet!.mock.calls).toHaveLength(loads);
+      expect(bean.chatAttach!.mock.calls.at(-1)![0]).toBe(own);
       bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK, mountId: "gone" }));
       await act(async () => { listeners.onChatShowSynced!(); });
       await flush();
-      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+      expect(chats.room().chatId).toBe(DESK);
     });
 
     it("looking at a chat marks its agent's answer as seen, and its header closes the work (#1792)", async () => {
@@ -401,7 +393,7 @@ describe("ChatWindow synced chats", () => {
       await act(async () => { listeners.onCoreStatus!({ kind: "none" }); });
       await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
       await flush();
-      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+      expect(chats.room().chatId).toBe(DESK);
       expect(bean.workAct).not.toHaveBeenCalled(); // the window is hidden: nobody looked
       visible = "visible";
       await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
@@ -419,7 +411,8 @@ describe("ChatWindow synced chats", () => {
       bean.chatThreadList!.mockResolvedValue([{ id: DESK, title: "Fix CI", updatedAt: now, agents: [], starred: false, groupName: null, linkedTo: "Fix CI" }]);
       bean.liveBotSteer = vi.fn(async () => ({ ok: true as const }));
       bean.listSkills!.mockResolvedValue([{ name: "review", description: "r", body: "# review\nSECRET local steps.", target: "chat" }]);
-      bean.liveResume = vi.fn(async () => ({ error: "It's mid-task in Discord — Continue live here once it's idle." }));
+      bean.liveResume = vi.fn(() => ({ error: "It's mid-task in Discord — Continue live here once it's idle." }));
+      bean.savedChat!.mockResolvedValue({ ...adopted, items: [{ kind: "status", id: "s", text: "Claude Code session from #Fix CI", tone: "info", receipt: { agent: "claude", sessionId: "s1", label: "Fix CI" } }] });
       await mount();
       await openRow("Fix CI");
       await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
