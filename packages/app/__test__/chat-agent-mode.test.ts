@@ -1749,7 +1749,7 @@ describe("ChatWindow agent mode", () => {
     const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
     /** `text` as an agent gets it: with the path the core gave each of `labels`. */
     const withPaths = (text: string, ...labels: number[]): RegExp =>
-      new RegExp(`^${[`${text}\n`, ...labels.map((n) => `[Image #${n}]: `)].map((x) => x.replace(/[[\]?]/g, "\\$&")).join("\n").replace(/: (?=\n|$)/g, ": /\\S+/bean-images-[^/]+/[0-9a-f-]{36}/[0-9a-f-]{36}\\.png")}$`);
+      new RegExp(`^${[`${text}\n`, ...labels.map((n) => `[Image #${n}]: `)].map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\n").replace(/: (?=\n|$)/g, ": /\\S+/bean-images-[^/]+/[0-9a-f-]{36}/[0-9a-f-]{36}\\.png")}$`);
     const drop = async (file: File): Promise<void> => {
       const ev = new Event("drop", { bubbles: true, cancelable: true });
       Object.defineProperty(ev, "dataTransfer", { value: { files: [file] } });
