@@ -175,7 +175,7 @@ test("whatever is dropped and whenever a client subscribes again, it ends with e
     }
     for (const c of clients) store.releaseMount(c.mountId); // a mount views one chat
   }
-});
+}, 30_000); // 25 random runs: about 1 s on a Mac, 4 to 12 s on a CI runner
 
 test("a client 256 revs behind catches up by deltas; one more and it gets a snapshot, or a reset while it stays subscribed", () => {
   seed(A, []);
