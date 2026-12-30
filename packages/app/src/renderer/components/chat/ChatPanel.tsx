@@ -34,6 +34,7 @@ import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
 import type { BoundDelivery, RoomMeta } from "@bean/host";
+import { withoutText, type Refill } from "./chat-session-util.js";
 import { RoomNotices, UnknownRow } from "./RoomNotices.js";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
@@ -212,6 +213,7 @@ export function ChatPanel({
   onSaveToNotes,
   onUnlink,
   incognito,
+  notSaved = false,
   onToggleIncognito,
   onWorkDone,
   home,
@@ -296,7 +298,7 @@ export function ChatPanel({
   prefillUrl?: ChatDrop;
   // Text the chat hands back to the composer (a Continue live the host rejected), above any draft;
   // Edit & resend (#1422) also hands back the failed turn's images and quote.
-  refill?: { text: string; images?: ImageAttachment[]; quote?: ChatQuote };
+  refill?: Refill;
   // The note this chat continues from (header chip; ✕ unlinks so saves become new notes).
   linkedNote?: LinkedNote;
   // Run-choice data for DelegateCard's project/model/CLI pickers.
@@ -370,6 +372,8 @@ export function ChatPanel({
   onUnlink?: () => void;
   // Off the record: nothing from this chat is remembered at close.
   incognito: boolean;
+  /** Was off the record once: never saved. */
+  notSaved?: boolean;
   /** A core-owned chat (#1890): what its room says of it. */
   room?: RoomMeta;
   onRetrySave?: () => void;
@@ -887,6 +891,13 @@ export function ChatPanel({
   useEffect(() => {
     const el = inputRef.current;
     if (!refill || !el) return;
+    if (refill.undo) {
+      el.value = withoutText(el.value, refill.text);
+      setPendingImages((prev) => prev.filter((p) => !refill.images?.includes(p.attachment)));
+      setQuote((q) => (q === refill.quote ? undefined : q));
+      resizeInput();
+      return;
+    }
     el.value = el.value ? `${refill.text}\n${el.value}` : refill.text;
     setDraft(el.value);
     const back = (refill.images ?? []).map((a) => ({ attachment: a, dataUrl: `data:${a.mimeType};base64,${a.data}` }));
@@ -1214,12 +1225,12 @@ export function ChatPanel({
           disabled={linked !== undefined}
           title={linked ? "Linked to Discord — unlink first."
             : home ? `Your chat with ${beanName} stays on the record — this opens a separate, off-the-record chat.`
-            : room?.notSaved && !incognito ? "This chat was off the record, so it stays out of history."
+            : notSaved && !incognito ? "This chat was off the record, so it stays out of history."
             : incognito ? "This chat won't be remembered or kept in history" : "Off the record — also removes this chat from history."}
           onClick={onToggleIncognito}
         >
           <span class="bean-switch" aria-hidden="true" />
-          {room?.notSaved && !incognito ? "Not saved" : "Off the record"}
+          {notSaved && !incognito ? "Not saved" : "Off the record"}
         </button>
         {linked ? (
           <span class="bean-chat-linked">

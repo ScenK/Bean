@@ -102,6 +102,8 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
   A room that closes resets at its current rev, so `reset` is checked before "I have that rev".
 - **A refused first message leaves no chat**: the window drops its thread id (the draft parks behind + New task chat) and retries with the same id,
   since the host still has the mount in that chat.
+- **A send the connection took may have arrived.** Its words go back to the composer; a reconnect views the chat again (`rejoin`, also one only asked for,
+  never yet seen), and if the row is there they come out again (`lostRef`, `Refill.undo`). Never resend by itself.
 - **Only a request that makes the room names the chat** (`roomChat`). A bare `@agent` or a card this window offers doesn't, so such a chat still parks in
   the draft slot; what is handed back after you left goes there too (`park`), or into the draft that already holds it.
 - Image bytes never come over the wire: a window shows the ones it sent (`picture`), another or a reloaded one shows a count.

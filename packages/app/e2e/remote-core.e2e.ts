@@ -308,9 +308,19 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await startTaskChat(chat);
     const composer = chat.locator(".bean-input--composer");
 
+    // The tunnel dies on a new chat's first message, before the chat could be read back: the reconnect shows it, and nothing is left to send again.
+    const answered = chat.getByText("answered while you were away");
+    await composer.fill("drop");
+    await chat.locator(".bean-send").click();
+    await expect(chat.locator(".bean-core-bar")).toBeVisible();
+    await expect(chat.locator(".bean-core-bar")).toBeHidden({ timeout: 10_000 });
+    await expect(answered).toHaveCount(1);
+    await expect(chat.locator(".bean-chat:not([hidden]) .bean-bubble--user")).toHaveCount(1);
+    await expect(composer).toHaveValue("");
+
     await composer.fill("hi");
     await chat.locator(".bean-send").click();
-    await expect(chat.locator(".bean-bubble--bean")).toContainText("remote echo: hi");
+    await expect(chat.locator(".bean-bubble--bean").last()).toContainText("remote echo: hi");
 
     // The tunnel dies: the reconnect bar, a read-only composer; the next ssh attaches again.
     await composer.fill("drop");
@@ -320,8 +330,9 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect(composer).not.toHaveAttribute("readonly");
     // The turn went on without this shell: what it said is here once, and the message isn't back in the composer.
     await expect(chat.locator(".bean-chat:not([hidden]) .bean-bubble--bean").last()).toContainText("answered while you were away");
-    await expect(chat.getByText("answered while you were away")).toHaveCount(1);
-    await expect(chat.locator(".bean-chat:not([hidden]) .bean-bubble--user")).toHaveCount(2);
+    await expect(answered).toHaveCount(2);
+    await expect(chat.locator(".bean-chat:not([hidden]) .bean-bubble--user")).toHaveCount(3);
+    await expect(composer).toHaveValue("");
     await composer.fill("again");
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("remote echo: again");

@@ -9,6 +9,7 @@ import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { HOME_THREAD_ID } from "../src/renderer/components/chat/chat-thread.js";
 import { homeSeen, HOME_ACTIVE_MS } from "../src/renderer/components/chat/home-seen.js";
 import { followRoom, stepTranscript, type RoomView } from "../src/renderer/components/chat/room-view.js";
+import { withoutText } from "../src/renderer/components/chat/chat-session-util.js";
 import { patchThreads } from "../src/renderer/components/chat/room-list.js";
 import { leadOf, localRow, withLocalRows } from "../src/renderer/components/chat/local-rows.js";
 
@@ -183,6 +184,48 @@ describe("a chat window on the core's rooms", () => {
     expect(sent.chatId).toMatch(/^[0-9a-f-]{36}$/);
     expect(bean.roomSubscribe!.mock.calls.at(-1)![0]).toBe(sent.chatId);
     expect(shown().textContent).toContain("hello back");
+  });
+
+  it("a first message whose answer the connection took: the reconnect shows the chat, and only what never arrived stays to send", async () => {
+    const status = async (state: string): Promise<void> => {
+      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state }); });
+      await flush();
+    };
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const load = bean.roomSubscribe!.getMockImplementation()!;
+    let took = false;
+    bean.chat = vi.fn(async (req: { chatId: string; message: string; turnId: string }) => {
+      if (took) rooms[req.chatId] = { items: [{ id: req.turnId, kind: "user", text: req.message }, reply(`${req.turnId}:reply`, "hello back")], meta: meta({ title: req.message }), rev: 1 };
+      throw new Error("Lost the connection to me@box.");
+    }) as never;
+    const drop = async (): Promise<void> => {
+      bean.roomSubscribe!.mockImplementation(async () => { throw new Error("Lost the connection to me@box."); });
+      await send("first words");
+      await status("reconnecting");
+      expect(composer().value).toBe("first words");
+      expect(shown().textContent).toContain("Lost the connection");
+      bean.roomSubscribe!.mockImplementation(load);
+      await status("attached");
+    };
+    try {
+      await drop();
+      expect(composer().value).toBe("first words"); // the core never had it
+      took = true;
+      await drop();
+      expect(shown().textContent).toContain("hello back");
+      expect(composer().value).toBe("");
+      expect(shown().textContent!.split("Lost the connection").length).toBe(2); // the first try's line alone
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
+  it("taking a sent message out of the composer leaves the other words there", () => {
+    expect(withoutText("a\nb", "a\nb")).toBe("");
+    expect(withoutText("sent\nmine", "sent")).toBe("mine");
+    expect(withoutText("queued\nsent", "sent")).toBe("queued");
+    expect(withoutText("sent more", "sent")).toBe("sent more");
   });
 
   it("a refused first message goes back to the composer, with the reason", async () => {
@@ -363,6 +406,16 @@ describe("a chat window on the core's rooms", () => {
     const chip = (): Element => shown().querySelector(".bean-chat-incognito")!;
     expect([chip().textContent!.trim(), chip().getAttribute("aria-checked")]).toEqual(["Off the record", "true"]);
     await change(CHAT, [{ op: "meta", meta: meta({ notSaved: true }) }]);
+    expect([chip().textContent!.trim(), chip().getAttribute("aria-checked")]).toEqual(["Not saved", "false"]);
+  });
+
+  it("(d) a new chat switched off the record and back says Not saved before its first message", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const chip = (): HTMLElement => shown().querySelector(".bean-chat-incognito")!;
+    expect(chip().textContent!.trim()).toBe("Off the record");
+    await click(chip());
+    await click(chip());
     expect([chip().textContent!.trim(), chip().getAttribute("aria-checked")]).toEqual(["Not saved", "false"]);
   });
 

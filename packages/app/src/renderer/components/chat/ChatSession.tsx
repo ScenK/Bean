@@ -37,7 +37,7 @@ import {
 export * from "./chat-cards.js";
 export { linkExcerpt } from "./agent-mode.js";
 export * from "./chat-session-util.js";
-import { ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, leftDraft, previewOf, noteImageWarnings, type LeaveFlow, type LiveState, type LivePool, type SharedRow, type TurnRef } from "./chat-session-util.js";
+import { ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, leftDraft, previewOf, noteImageWarnings, type LeaveFlow, type LiveState, type LivePool, type Refill, type SharedRow, type TurnRef } from "./chat-session-util.js";
 import type { ChatDraft, ChatPrompt, ChatSessionProps, ChatTasks, LinkedThread } from "./chat-session-types.js";
 export type * from "./chat-session-types.js";
 import { createRoomLink, forgetRoomMount, keepRoomMount, roomGone, stepTranscript, type Loopback, type RoomItems, type RoomLink, type RoomView } from "./room-view.js";
@@ -111,8 +111,7 @@ export function ChatSession({
     // A queued message was typed under the old setting: it goes back to you rather than out under the new one.
     returnQueued();
     setIncognito(on);
-    // Sticky — toggling back off doesn't put the chat in history, but its notice goes with the switch
-    // (the chat staying out of the sidebar is the lasting cue).
+    // Sticky — toggling back off doesn't put the chat in history: its notice goes, "Not saved" stays.
     if (on) latchPrivate();
     else dropLocal(removedNoticeRef.current);
   };
@@ -342,9 +341,10 @@ export function ChatSession({
   };
   const stageImage = (img: ImageAttachment): Promise<string> => window.bean.chatStageImage(img.data, img.mimeType, incognitoRef.current, mountId);
   // Text handed back to the composer (a rejected Continue live); a fresh object per hand-back.
-  const [refill, setRefill] = useState<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
+  const [refill, setRefill] = useState<Refill | undefined>(undefined);
+  const lostRef = useRef<(Refill & { id: string }) | undefined>(undefined); // handed back when the connection dropped; the core may have it
   // Merges multiple hand-backs in the same render tick before ChatPanel consumes `refill`.
-  const pendingRefillRef = useRef<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
+  const pendingRefillRef = useRef<Refill | undefined>(undefined);
   useEffect(() => { pendingRefillRef.current = undefined; park(); }, [refill]); // the composer has it by now
   const livesRef = useRef<LivePool>({});
   const setLive = (agent: LiveCli, l: LiveState | undefined): void => {
@@ -600,6 +600,8 @@ export function ChatSession({
   onRoomRef.current = (v, was) => {
     if (goneRef.current) return;
     dispatch({ type: "room", items: v.items });
+    const lost = lostRef.current;
+    if (lost && v.items.some((it) => it.id === lost.id)) { lostRef.current = undefined; dropLocal(`${lost.id}:lost`); setRefill({ ...lost, undo: true }); } // it was sent after all
     if (was && was.cursor.incarnation !== v.cursor.incarnation) stoppingRef.current.clear(); // a restarted core runs none of them
     // Went off the record while the core was still making or opening it: that holds, even switched off again since.
     const late = !was && unsavableRef.current && !v.meta.notSaved ? { on: incognitoRef.current } : undefined;
@@ -871,8 +873,9 @@ export function ChatSession({
       lastTurnOkRef.current = false;
       // The room never took it: nothing there shows it.
       if (!itemsRef.current.some((it) => it.id === turnId)) {
-        if (!doc) addLocalStatus(ipcError(err), "error");
+        if (!doc) addLocalStatus(ipcError(err), "error", `${turnId}:lost`);
         if (source === "typed" && !sharedRow) refillComposer(message, quote, images);
+        if (isConnectionLost(err)) lostRef.current = { id: turnId, text: message, images, quote };
       }
       setStatus("error");
     } finally {
@@ -1240,7 +1243,6 @@ export function ChatSession({
     const quote = back.find((b) => b.quote)?.quote;
     if (texts.length) refillComposer(texts.join("\n\n"), quote);
   };
-  // Drafts handed back in the same tick merge before ChatPanel consumes `refill`.
   const refillComposer = (text: string, quote?: ChatQuote, images?: ImageAttachment[]): void => {
     const prior = pendingRefillRef.current;
     const mergedQuote = prior?.quote ?? quote;
@@ -2497,16 +2499,14 @@ export function ChatSession({
     threadId: () => threadRef.current?.id,
     home: () => homeRef.current,
     renamed: (title) => { if (threadRef.current) threadRef.current = { ...threadRef.current, title }; },
-    // Mount-time pulls that failed while connecting (#1095) run again: the `/` catalogs, the projects
-    // and a failed restore; otherwise the room is viewed afresh.
+    // Pulls that failed while connecting (#1095) run again: catalogs, projects, a failed restore; else the room is viewed afresh.
     reattached: () => {
       // A restarted core lost the plan's grant: `status` re-pushes its state, or says it's gone.
       for (const p of [activePlan(itemsRef.current), offeredPlan(itemsRef.current)]) if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
       loadProjectsCatalog();
       if (retryRestore()) return;
-      const viewed = room.view()?.cursor.chatId;
-      if (viewed !== undefined) room.join(viewed, true).then(attachBound, onRoomLostRef.current);
+      room.rejoin()?.then(attachBound, onRoomLostRef.current);
     },
     runPrompt,
     blank: untouched,
@@ -2830,9 +2830,9 @@ export function ChatSession({
         onRetryDelivery={retryDelivery}
         onContinueLive={(id) => void continueLive(id)}
         onSaveToNotes={saveToNotes}
-        // An older core keeps the link on every save (keepNote) — no ✕ that wouldn't stick (#1541).
         onUnlink={canOpenNote ? () => { unresolvedNoteSlugRef.current = undefined; setLinkedNote(undefined); } : undefined}
         incognito={incognito}
+        notSaved={unsavableRef.current}
         onToggleIncognito={toggleIncognito}
         onWorkDone={work && work.state !== "closed" && !work.chat?.running ? () => finishWork(work) : undefined}
         home={home}

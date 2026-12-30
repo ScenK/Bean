@@ -96,6 +96,8 @@ export interface RoomLink {
   view: () => RoomView | undefined;
   /** Views `chatId`; `again` = afresh, whatever it holds. */
   join: (chatId: string, again?: boolean) => Promise<RoomView>;
+  /** Views afresh, after a reconnect, the chat it holds or last asked for: a first message can reach the core without its answer. */
+  rejoin: () => Promise<RoomView> | undefined;
   push: (m: RoomPush) => void;
   /** Returns why it wasn't done, or undefined. */
   intent: (intent: RoomIntent) => Promise<string | undefined>;
@@ -106,6 +108,7 @@ export interface RoomLink {
 
 export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: RoomView | undefined) => void; lost: (err: unknown) => void }): RoomLink {
   let view: RoomView | undefined;
+  let wanted: string | undefined;
   let asking: { chatId: string; answer: Promise<RoomView> } | undefined;
   let early: RoomPush[] | undefined; // while an answer is on its way
   let left = false;
@@ -156,6 +159,7 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
   const join = (chatId: string, again = false): Promise<RoomView> => {
     if (asking?.chatId === chatId) return asking.answer;
     if (view?.cursor.chatId === chatId && !again) return Promise.resolve(view);
+    wanted = chatId;
     const mine = { chatId, answer: ask(chatId).finally(() => { if (asking === mine) asking = undefined; }) };
     asking = mine;
     return mine.answer;
@@ -163,6 +167,10 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
   return {
     view: () => view,
     join,
+    rejoin: () => {
+      const chatId = view?.cursor.chatId ?? wanted;
+      return chatId === undefined ? undefined : join(chatId, true);
+    },
     push: (m) => {
       if (asking?.chatId === m.chatId && early) { early.push(m); return; }
       if (left || view?.cursor.chatId !== m.chatId) return;

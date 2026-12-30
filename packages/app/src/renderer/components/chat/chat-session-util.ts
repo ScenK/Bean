@@ -12,7 +12,13 @@ import type { ChatDraft, ChatTasks, LinkedThread } from "./chat-session-types.js
 // Window close asks in the shell (ChatWindow), across every chat.
 export type LeaveFlow = { switchTo: string; title: string; stop: string } | null;
 
-/** Desktop chat history: a change is written at most this long after it lands. */
+/** What goes back to the composer. `undo` = take it out again: it was sent after all. */
+export interface Refill { text: string; images?: ImageAttachment[]; quote?: ChatQuote; undo?: true }
+/** A draft without the whole lines `text`, handed back above or below others. */
+export function withoutText(draft: string, text: string): string {
+  const at = `\n${draft}\n`.indexOf(`\n${text}\n`);
+  return at < 0 ? draft : (draft.slice(0, at) + draft.slice(at + text.length + 1)).replace(/\n+$/, "");
+}
 
 /** One of the chat's agent sessions — at most one per CLI (#1452). `key` tells a start apart from a later one; `sessionId` arrives with
  * the `started` event (or liveStart's result); texts typed before it are `queued`. `continuing` =
