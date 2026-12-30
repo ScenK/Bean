@@ -246,9 +246,10 @@ export function stoppedTurnRow(id: string, turn: string, edit: boolean, actionsR
  * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
 export function retryRow(items: readonly ChatItem[]):
   { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true; doc?: string } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
-  const row = items.findLast((it) => it.kind === "status" && it.retry !== undefined);
   const turn = items.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user");
-  if (row?.kind !== "status" || !row.retry || turn?.id !== row.retry.turn) return undefined;
+  // By its turn, not just the newest row: an earlier turn's Stop may land after this one was given up.
+  const row = turn && items.findLast((it) => it.kind === "status" && it.retry?.turn === turn.id);
+  if (!turn || row?.kind !== "status" || !row.retry) return undefined;
   return row.retry.edit && turn.source !== "typed" ? undefined : { row: { ...row, retry: row.retry }, turn };
 }
 

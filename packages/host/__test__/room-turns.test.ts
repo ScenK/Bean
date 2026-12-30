@@ -2,10 +2,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { claimSchedulerLease, getDesktopChat, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult, type DeviceKind } from "@bean/core";
+import { claimSchedulerLease, getDesktopChat, ownsSchedulerLease, retryRow, type ChatItem, type ChatRequest, type ConverseResult, type DeviceKind } from "@bean/core";
 import { ChatRoom, ChatRoomStore } from "../src/chat-rooms.js";
 import { argsOk, roomMetaGuard, type RoomSend, type RoomSendReply } from "../src/contract.js";
 import { createHost } from "../src/host.js";
+import { encodeFrame } from "../src/remote.js";
 import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
 import { buildRoomIntents } from "../src/room-intents.js";
 import { buildRoomTurnHandlers } from "../src/room-turns.js";
@@ -129,6 +130,45 @@ test("malformed or oversized messages never start anything", () => {
   expect(say("x", { images: [{ data: "aGk=", mimeType: "image/gif" }] })).toEqual({ refused: expect.stringContaining("PNG") });
   expect(say("x".repeat(81 * 1024 * 1024))).toEqual({ refused: expect.stringContaining("too much") });
   expect(rooms.peek(A)).toBeUndefined();
+});
+
+test("what waits is held to what fits a frame: each message, all of them, and text that grows when encoded", async () => {
+  say("one");
+  const big = "x".repeat(400 * 1024);
+  expect(say(big)).toMatchObject({ state: "queued" });
+  expect(say(big)).toMatchObject({ state: "queued" });
+  const refused = { refused: expect.stringContaining("too much") };
+  expect(say(big)).toEqual(refused);
+  expect(say("\u0001".repeat(50 * 1024))).toEqual(refused); // 50 KB as typed, 300 KB as JSON
+  expect(queue()).toHaveLength(2);
+  expect(encodeFrame(room().subscribe({ mountId: M, tailLimit: 50 }))).toBeDefined();
+  expect(say("small")).toMatchObject({ state: "queued" });
+  await answer();
+  await answer();
+  expect(say(big)).toMatchObject({ state: "queued" }); // there is room again
+  expect(say("\u0001".repeat(14 * 1024 * 1024))).toEqual(refused); // 84 MB as JSON
+});
+
+test("a message that still waits is answered as before however many came after it", () => {
+  const [first, second] = [req("one"), req("two")];
+  const replies = [api.send(ME, first), api.send(ME, { ...second, create: undefined })];
+  for (let i = 0; i < 300; i++) expect(say(`m${i}`)).toMatchObject({ state: "queued" });
+  expect([api.send(ME, first), api.send(ME, { ...second, create: undefined })]).toEqual(replies);
+});
+
+test("Stop keeps Try again for a shared message that waited, though the stopped turn's own row comes after", async () => {
+  const [x, y] = [uuid(), uuid()];
+  say("one", { clientMsgId: x });
+  say("shared", { clientMsgId: y, coRecipients: ["claude"] });
+  liveRow(y, "shared");
+  api.stop(ME, { chatId: A, turnId: x });
+  await answer({ reply: "", stopped: true, actionsRan: false });
+  expect(items().at(-1)).toMatchObject({ text: "Stopped by you." });
+  const row = items().find((it) => it.kind === "status" && it.retry?.turn === y)!;
+  expect(retryRow(items())?.row.id).toBe(row.id);
+  expect(say("shared", { retryRowId: row.id })).toMatchObject({ state: "running" });
+  await answer();
+  expect(items().at(-1)).toMatchObject({ id: `${y}:reply` });
 });
 
 test("a document rides from the message on: replacing keeps it for those waiting, unpinning takes it from them", async () => {

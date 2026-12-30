@@ -46,6 +46,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **Admission is one synchronous step**, card claim, dedupe entry and `AbortController` included. An `await` in `send` before `sent.set` would let a repeat run
   twice, so the linked note is read inside the turn (`beanTurn`'s `own`), from `room.noteSlug`.
 - **The queue is memory only.** Only a turn that went well sends the next one; a failure, Stop, 🕶 switch or closed update latch marks the rest `unsent`.
+  Its messages ride whole in every `meta`, so `send` refuses what would take them over `ROOM_PAGE_BYTES` as JSON.
   `busy` and `hasInFlightTurn` skip `unsent` ones (else Try again, delete and Home's log wait forever); `held` counts them. Quitting leaves one count row.
 - **Bean's leg of a shared row is never `unsent`**: it is stranded, with Bean kept as a recipient, so Try again finds it and can't take the agents' row away.
 - **`turn.id` is the `clientMsgId`, `turn.rowId` the user row**; they differ only when Try again runs on a shared row.

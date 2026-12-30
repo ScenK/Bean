@@ -12,7 +12,7 @@ import {
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
-import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow } from "./room-wire.js";
+import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
 import type { ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
@@ -294,7 +294,7 @@ export class ChatRoom {
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
       ...(newest !== undefined ? { newestConversationalId: newest } : {}), ...(this.binding ? { binding: this.binding } : {}),
       ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
-      ...(queue.length > 0 ? { queue: queue.map(({ images, ...m }) => ({ ...m, ...(images?.length ? { imageCount: images.length } : {}) })) } : {}),
+      ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}),
     };
   }
 

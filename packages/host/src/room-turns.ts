@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   checkDocuments, checkImageAttachments, isLiveCli, retryRow, userTargets, validQuote,
-  type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type ImageAttachment, type LiveCli, type PdfAttachment, type StatusRow,
+  type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type ImageAttachment, type LiveCli, type PdfAttachment, type QueuedMessage, type StatusRow,
 } from "@bean/core";
 import { ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
 import {
   argsOk, roomDocumentGuard, roomQueueGuard, roomSendGuard, roomStopGuard,
   type RoomDocument, type RoomDocumentReply, type RoomDocumentRequest, type RoomDone, type RoomQueue, type RoomSend, type RoomSendReply, type RoomStop,
 } from "./contract.js";
+import { jsonBytes, ROOM_PAGE_BYTES, wireQueue } from "./room-wire.js";
 import type { ClientId } from "./shell-ops.js";
 
 // Bean's turns as the core runs them (#1921): `roomSend` admits a message at once (it runs, or waits its turn in the room's
@@ -16,7 +17,7 @@ import type { ClientId } from "./shell-ops.js";
 
 /** The admissions a room keeps, so a client that lost an answer can ask again. */
 const SENDS_KEPT = 256;
-/** What one room's waiting messages may hold in memory (encoded), a new one and the attached document included. */
+/** What one room's waiting messages may hold in memory, as JSON, a new one and the attached document included. */
 export const ROOM_RETAINED_BYTES = 80 * 1024 * 1024;
 
 export interface TurnRunner {
@@ -54,7 +55,7 @@ export interface RoomTurnsDeps<Begun> {
 interface Doc extends RoomDocument { file: PdfAttachment; sent: boolean }
 /** A message as admitted: nothing that changes later (another document, a new link) changes it. */
 interface Entry {
-  id: string; rowId: string; k: string; text: string; source: "typed" | "skill"; display?: string; quote?: ChatQuote; images?: ImageAttachment[]; effort?: string;
+  id: string; rowId: string; k: string; bytes: number; text: string; source: "typed" | "skill"; display?: string; quote?: ChatQuote; images?: ImageAttachment[]; effort?: string;
   coRecipients?: LiveCli[]; bindingGeneration?: string; doc?: Doc;
 }
 interface Turns {
@@ -64,15 +65,15 @@ interface Turns {
   /** Names of the documents this room had, for a refusal. */
   names: Map<string, string>;
   /** Admissions by client and `clientMsgId`; a refusal is never kept, so the same message can be tried again. */
-  sent: Map<string, { hash: string; reply: RoomSendReply }>;
+  sent: Map<string, { id: string; hash: string; reply: RoomSendReply }>;
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const SENT = "That message was already sent.";
-const imageBytes = (images: readonly ImageAttachment[] | undefined): number => (images ?? []).reduce((n, i) => n + i.data.length, 0);
-/** One hash for one meaning: key order and the ids that name the request don't count. */
-const hashOf = ({ chatId: _c, mountId: _m, clientMsgId: _i, ...said }: RoomSend): string => createHash("sha256").update(JSON.stringify(said, (_k, v: unknown) =>
-  (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))).digest("hex");
+const TOO_MUCH = "That is too much to send at once. Wait for the messages before it, or send less.";
+/** What a request says, the same for one meaning: key order and the ids that name the request don't count. */
+const saidBy = ({ chatId: _c, mountId: _m, clientMsgId: _i, ...said }: RoomSend): string => JSON.stringify(said, (_k, v: unknown) =>
+  (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 
 export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
   const { rooms } = deps;
@@ -179,7 +180,9 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const known = open && all.get(open);
     // Every step below is synchronous, so a repeat finds either nothing or the whole admission.
     const key = `${client}:${id}`;
-    const hash = hashOf(req);
+    const said = saidBy(req);
+    const hash = createHash("sha256").update(said).digest("hex");
+    const bytes = Buffer.byteLength(said);
     const before = known?.sent.get(key);
     if (before) return before.hash === hash ? before.reply : { refused: "That message was already sent with other words." };
     const latched = deps.runner.refuse();
@@ -192,7 +195,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     if (req.documentId !== undefined && doc?.id !== req.documentId) return { refused: `${known?.names.get(req.documentId) ?? "That document"} is no longer attached. Drop it again.` };
     const images = req.images?.length ? req.images : undefined;
     try { if (images) checkImageAttachments(images); } catch (err) { return { refused: errorText(err) }; }
-    if (retained(open, known, doc) + imageBytes(images) + Buffer.byteLength(req.message) > ROOM_RETAINED_BYTES) return { refused: "That is too much to send at once. Wait for the messages before it, or send fewer images." };
+    if (retained(known, doc) + bytes > ROOM_RETAINED_BYTES) return { refused: TOO_MUCH };
 
     const items = open?.state.items ?? [];
     const row = items.find((it) => it.id === id);
@@ -225,9 +228,10 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const to = again ? others : co;
     const generation = req.bindingGeneration ?? room.meta.binding?.generation;
     const e: Entry = {
-      id, rowId: again && others.length > 0 ? again.turn.id : id, k, text: req.message, source: req.source, ...(req.display ? { display: req.display } : {}), ...(quote ? { quote } : {}),
+      id, rowId: again && others.length > 0 ? again.turn.id : id, k, bytes, text: req.message, source: req.source, ...(req.display ? { display: req.display } : {}), ...(quote ? { quote } : {}),
       ...(images ? { images } : {}), ...(req.effort ? { effort: req.effort } : {}), ...(to?.length ? { coRecipients: to } : {}), ...(generation ? { bindingGeneration: generation } : {}), ...(doc ? { doc } : {}),
     };
+    if (waits && jsonBytes(wireQueue([...room.state.queue, queued(e)])) > ROOM_PAGE_BYTES) return { refused: TOO_MUCH };
     try {
       if (waits) enqueue(room, s, e);
       else start(room, s, e);
@@ -236,8 +240,11 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     }
     if (held?.chatId === chatId) reserved.delete(k);
     const reply: RoomSendReply = { ...room.cursor, state: waits ? "queued" : "running" };
-    s.sent.set(key, { hash, reply });
-    if (s.sent.size > SENDS_KEPT) s.sent.delete(s.sent.keys().next().value!);
+    s.sent.set(key, { id, hash, reply });
+    if (s.sent.size > SENDS_KEPT) { // the oldest one that is over
+      const over = [...s.sent].find(([, a]) => a.id !== s.active?.id && !s.waiting.has(a.id));
+      if (over) s.sent.delete(over[0]);
+    }
     return reply;
   };
   /** A row this message's live agents made first, that Bean hasn't been asked on. */
@@ -247,17 +254,18 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const kind = rooms.deviceOf(k);
     return kind ? { actedBy: kind } : {};
   };
-  const retained = (room: ChatRoom | undefined, s: Turns | undefined, doc: Doc | undefined): number => {
+  const retained = (s: Turns | undefined, doc: Doc | undefined): number => {
     const docs = new Set([...s?.waiting.values() ?? []].flatMap((e) => (e.doc ? [e.doc] : [])));
     if (doc) docs.add(doc);
-    return [...docs].reduce((n, d) => n + d.file.data.length, 0) + (room?.state.queue ?? []).reduce((n, m) => n + Buffer.byteLength(m.text) + imageBytes(m.images), 0);
+    return [...docs].reduce((n, d) => n + d.file.data.length, 0) + [...s?.waiting.values() ?? []].reduce((n, e) => n + e.bytes, 0);
   };
+  const queued = (e: Entry): QueuedMessage => ({
+    id: e.id, text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.quote ? { quote: e.quote } : {}), ...(e.coRecipients ? { coRecipients: e.coRecipients } : {}),
+    ...(e.doc && !e.doc.sent ? { pdf: { name: e.doc.name, size: e.doc.size } } : {}),
+  });
   const enqueue = (room: ChatRoom, s: Turns, e: Entry): void => {
     s.waiting.set(e.id, e);
-    const r = room.apply({ type: "bean", step: "enqueueTyped", message: {
-      id: e.id, text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.quote ? { quote: e.quote } : {}), ...(e.coRecipients ? { coRecipients: e.coRecipients } : {}),
-      ...(e.doc && !e.doc.sent ? { pdf: { name: e.doc.name, size: e.doc.size } } : {}),
-    } });
+    const r = room.apply({ type: "bean", step: "enqueueTyped", message: queued(e) });
     if (r.ok && r.changed) return;
     s.waiting.delete(e.id);
     throw new Error(r.ok ? SENT : "This chat can't take messages now.");
@@ -313,7 +321,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     let name: string;
     try { name = checkDocuments([file])[0]!.filename; } catch (err) { return { refused: errorText(err) }; }
     const doc: Doc = { id: randomUUID(), name, size: Buffer.byteLength(file.data, "base64"), file: { data: file.data, filename: name }, sent: false };
-    if (retained(room, s, doc) > ROOM_RETAINED_BYTES) return { refused: "Too much is waiting to be sent. Attach it once those messages have gone." };
+    if (retained(s, doc) > ROOM_RETAINED_BYTES) return { refused: "Too much is waiting to be sent. Attach it once those messages have gone." };
     if (room && s) { pin(room, s, doc); room.publish(); } else reserved.set(k, { chatId, doc });
     return { ok: true, document: { id: doc.id, name, size: doc.size } };
   };

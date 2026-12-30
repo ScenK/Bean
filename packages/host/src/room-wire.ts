@@ -1,5 +1,5 @@
-import { fallbackTextOf, newestAt, type ChatItem } from "@bean/core";
-import type { RoomChange, RoomRows, WireRow } from "./contract.js";
+import { fallbackTextOf, newestAt, type ChatItem, type QueuedMessage } from "@bean/core";
+import type { RoomChange, RoomQueued, RoomRows, WireRow } from "./contract.js";
 
 // A chat room's transcript as clients get it (#1885): rows, the changes between two states, and pages. Pure.
 
@@ -69,7 +69,11 @@ export function rowChanges(prev: readonly ChatItem[], next: readonly ChatItem[])
   return ops;
 }
 
-const jsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
+/** The waiting messages as clients see them. They ride whole in every `meta`, so together they stay under ROOM_PAGE_BYTES. */
+export const wireQueue = (queue: readonly QueuedMessage[]): RoomQueued[] =>
+  queue.map(({ images, ...m }) => ({ ...m, ...(images?.length ? { imageCount: images.length } : {}) }));
+
+export const jsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
 
 /** How many rows a client counts: all but the hidden summaries. */
 export const countRows = (items: readonly ChatItem[]): number => items.filter((it) => it.kind !== "summary").length;
