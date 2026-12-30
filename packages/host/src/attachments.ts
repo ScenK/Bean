@@ -244,6 +244,12 @@ export function createAttachments(deps: AttachmentsDeps) {
       return clientId === undefined ? "" : installOf(clientId);
     },
     installOf,
+    /** Whether a chat's (mount's) client is there now: false for a remote shell's in its grace. */
+    connected: (mountId: string): boolean => {
+      const clientId = deps.holder(mountId);
+      const shell = clientId === undefined ? undefined : shellOf(clientId);
+      return clientId !== undefined && (!shell || shell.conn !== undefined);
+    },
     /** What an install runs on; undefined = it didn't say. Only the Mac app has windows of its own. */
     deviceOf: (install: string): DeviceKind | undefined => (install === LOCAL_SHELL ? "mac" : shells.get(install)?.device),
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else

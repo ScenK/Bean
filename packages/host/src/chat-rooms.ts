@@ -605,13 +605,13 @@ export class ChatRoomStore {
   }
 
   /** What stops a sidebar delete (undefined = nothing): work under way, or, unless `force`d, the windows that have the
-   * chat open (`holder` = one that works in it without viewing it). */
-  blocksDelete(chatId: string, force: boolean, holder?: string): Exclude<ThreadDeleteReply, { deleted: true }> | undefined {
+   * chat open (`holders` = those that work in it, viewing it or not). */
+  blocksDelete(chatId: string, force: boolean, holders: string[] = []): Exclude<ThreadDeleteReply, { deleted: true }> | undefined {
     const room = this.rooms.get(chatId);
     if (room?.ephemeral) throw new Error("An off-the-record chat isn't in the history.");
     if (room?.activity.live) return { running: true, reason: "An agent session is still open in that chat." };
     if (room?.activity.working) return { running: true, reason: "Something is still running in that chat." };
-    const mounts = [...room?.viewerIds() ?? [], ...(holder === undefined ? [] : [holder])];
+    const mounts = [...room?.viewerIds() ?? [], ...holders];
     return force || mounts.length === 0 ? undefined : { openOn: [...new Set(mounts.map((m) => this.device(this.shellOf(m))))] };
   }
 

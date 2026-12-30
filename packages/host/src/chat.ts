@@ -578,8 +578,8 @@ export interface ChatThreadHandlerDeps {
   getDesktopChat: (file: string, id: string) => DesktopChat | undefined;
   /** `forget` = the chat went off the record: its work goes too (#1792). */
   deleteDesktopChat: (file: string, id: string, forget?: boolean) => void;
-  /** What stops a delete (#1889): `holder` = the open chat (mount) that holds the thread. */
-  blocksDelete: (id: string, force: boolean, holder?: string) => Exclude<ThreadDeleteReply, { deleted: true }> | undefined;
+  /** What stops a delete (#1889): `holders` = the open chats (mounts) that hold the thread. */
+  blocksDelete: (id: string, force: boolean, holders: string[]) => Exclude<ThreadDeleteReply, { deleted: true }> | undefined;
   starDesktopChat: (file: string, id: string, starred: boolean) => string | undefined;
   renameDesktopChat: (file: string, id: string, title: string) => string | undefined;
   groupDesktopChats: (file: string, ids: string[], name: string | null) => string[];
@@ -599,6 +599,9 @@ export interface ChatThreadHandlerDeps {
   /** The Discord bot's reach for a bound thread (#1581): `offline` = not running, `waiting` = its mirrors
    * still queued in the outbox. Absent = always reachable. */
   discordDelivery?: (conversationId: string) => { offline: boolean; waiting: number };
+  /** Whether a chat (mount) that holds a thread lets another one in (#1938): a remote shell's does, as it may be gone for
+   * good and the core has the transcript. Absent = none does. */
+  shares?: (mountId: string) => boolean;
   now?: () => Date;
   dbFile: string;
 }
@@ -654,7 +657,7 @@ export function routeSynced(e: SyncedChatEvent, out: { sidebar: (e: SyncedChatEv
 }
 
 /** Desktop chat history (see .memory/project-desktop-chat-history.md). Per chat (mount key): the
- * one thread it writes — pinned by its first save or its restore, and never held by two chats —
+ * one thread it writes — pinned by its first save or its restore, held by two chats only past a remote shell's (`shares`) —
  * and the sticky unsavable latch, set on incognito toggle-on *before* the row is deleted and
  * re-checked on every write, the final close write included. Toggling incognito off never clears it. */
 export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
@@ -668,7 +671,11 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   const mainTitle = (): string => {
     try { return deps.personaName?.() || DEFAULT_PERSONA.name; } catch { return DEFAULT_PERSONA.name; }
   };
-  const holder = (id: string): string | undefined => [...threads].find(([, t]) => t === id)?.[0];
+  const holders = (id: string): string[] => [...threads].flatMap(([k, t]) => (t === id ? [k] : []));
+  /** Refuses a chat that isn't in the thread yet while one that doesn't share it is. */
+  const checkFree = (key: string, id: string): void => {
+    if (threads.get(key) !== id && holders(id).some((k) => !deps.shares?.(k))) throw new Error("that chat is already open");
+  };
   let store: ConversationStore | undefined;
   const boundStore = (): ConversationStore => (store ??= new ConversationStore(deps.dbFile));
   /** A binding's catalog row and the configured owner; `ok` = both, and the binding, name the same owner. */
@@ -765,8 +772,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     if (typeof id !== "string" || !THREAD_ID.test(id)) throw new Error("chat thread id must be a UUID");
     const pinned = threads.get(key);
     if (pinned !== undefined && pinned !== id) throw new Error("this chat saves a different chat thread");
-    const other = holder(id);
-    if (other !== undefined && other !== key) throw new Error("that chat is already open");
+    checkFree(key, id);
     const row = deps.getDesktopChat(deps.dbFile, id);
     if (!row && !isHome(id)) return { missing: true };
     if (!unsavable.has(key)) pin(key, id);
@@ -798,7 +804,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     delete: (id: unknown, opts?: { force?: boolean }): ThreadDeleteReply => {
       if (typeof id !== "string" || !THREAD_ID.test(id)) throw new Error("chat thread id must be a UUID");
       notHome(id, "deleted");
-      const blocked = deps.blocksDelete(id, opts?.force === true, holder(id));
+      const blocked = deps.blocksDelete(id, opts?.force === true, holders(id));
       if (blocked) return blocked;
       deps.deleteDesktopChat(deps.dbFile, id);
       return { deleted: true };
@@ -836,9 +842,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     /** The chat whose core-owned room this mount works in (#1886): pinned like a restored one. */
     bind: (key: string, id: string): void => {
       const pinned = threads.get(key);
-      const other = holder(id);
       if (pinned !== undefined && pinned !== id) throw new Error("this chat saves a different chat thread");
-      if (other !== undefined && other !== key) throw new Error("that chat is already open");
+      checkFree(key, id);
       if (pinned === undefined && !unsavable.has(key)) pin(key, id);
     },
     /** Went off the record once: never saved again, even with that off. */
@@ -859,8 +864,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const conversationId = isHome(id) ? (deps.mainLog?.() ? MAIN_CONVERSATION_ID : undefined) : boundOf(id)?.binding.conversationId;
       if (conversationId !== undefined) markTurnsLogged(deps.dbFile, conversationId, turns.map((t) => desktopTurnKey(t.key)));
     },
-    /** The open chat (mount key) that holds this thread, if any. */
-    holderOf: holder,
+    /** The open chats (mount keys) that hold this thread, oldest first. */
+    holdersOf: holders,
     /** The thread this chat writes, once pinned. */
     pinnedOf: threadIn,
     /** The thread this chat writes or, once released, wrote. Never an off-the-record chat's. */

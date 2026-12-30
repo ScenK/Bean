@@ -19,7 +19,7 @@ const OTHER = "9f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
 
 function setup() {
   const dbFile = join(mkdtempSync(join(tmpdir(), "bean-thread-")), "bean.db");
-  const handlers = buildChatThreadHandlers({ dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, blocksDelete: (_id, _force, on) => { if (on !== undefined) throw new Error("held by an open chat"); return undefined; } });
+  const handlers = buildChatThreadHandlers({ dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, blocksDelete: (_id, _force, on) => { if (on.length > 0) throw new Error("held by an open chat"); return undefined; } });
   const seed = (...ids: string[]): void => { for (const id of ids) saveDesktopChat(dbFile, { id, title: "hi there", itemsJson: "[]" }); };
   return { dbFile, handlers, seed, row: (id = ID) => getDesktopChat(dbFile, id) };
 }

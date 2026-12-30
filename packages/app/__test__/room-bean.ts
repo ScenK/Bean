@@ -47,7 +47,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const adapters = createRoomAdapters({
     redeliver: deliver, rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k),
     setIncognito: (k, on) => { if (on) { off.add(k); unsaved.add(k); } else off.delete(k); },
-    threads: { bind: () => {}, offRecord: (k: string) => unsaved.has(k), logOf: () => bean.logOf?.(), holderOf: () => undefined, logged: () => {} } as never,
+    threads: { bind: () => {}, offRecord: (k: string) => unsaved.has(k), logOf: () => bean.logOf?.(), holdersOf: () => [], logged: () => {} } as never,
     cards: {
       note: (draft, images) => fake("saveNote", draft, images), notes: async () => (await fake("listNotes")) ?? [], skill: (name, body) => fake("saveSkill", name, body),
       send: (id, pick) => fake("sendToDestination", id, pick), routine: (id) => fake("routineDraftSave", id),

@@ -152,7 +152,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   /** The chat has a room or a window. */
   const inUse = (c: string): boolean => (c.startsWith(NO_CHAT) ? mounts.holder(c.slice(NO_CHAT.length)) !== undefined
-    : deps.rooms.inUse(c) || deps.threads.holderOf(c) !== undefined);
+    : deps.rooms.inUse(c) || deps.threads.holdersOf(c).length > 0);
   // Sprout runs started here (#921): their thread → the chat that started it.
   const sproutThreads = new Map<string, string>();
   // Each chat's task grant (epic #1111, core delegate-grant.ts): a confirmed delegate card that

@@ -47,7 +47,7 @@ const boot = (): void => {
     dbFile: file, leaseHolder: () => "me", talked, effects: (room, effects) => made.effects(room, effects), opened: (room) => ingest.opened(room),
     closed: (id, gone) => { if (gone) made.turns.forget(id); }, saved: (room) => made.saved(room.chatId), unfrozen: (id) => made.turns.wake(id),
   });
-  const threads = { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: vi.fn(), boundOf: () => undefined, endedOf: () => undefined, log: vi.fn() } as never;
+  const threads = { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn(), boundOf: () => undefined, endedOf: () => undefined, log: vi.fn() } as never;
   const ingest = createRoomIngest({ rooms: mine, dbFile: file, threads, beanName: () => "Bean", outcomes: () => outcomes });
   const made = createRoomAdapters({
     redeliver: () => void sweep(),

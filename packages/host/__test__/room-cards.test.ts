@@ -53,7 +53,7 @@ beforeEach(() => {
   rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => (owned ? "me" : "other"), shellOf: (m) => (m === M2 ? "phone" : "local"), deviceOf: (s): DeviceKind => (s === "phone" ? "ios" : "mac") });
   adapters = createRoomAdapters({
     rooms, isIncognito: () => offRecord, setIncognito: (_k, on) => { offRecord = on; }, beanName: () => "Bean", cards: runner,
-    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: vi.fn() } as never,
+    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn() } as never,
     runner: { run: async () => ({ reply: "ok", ...answer }), refuse: () => latch, cancelTask: vi.fn() },
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
