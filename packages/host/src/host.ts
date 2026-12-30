@@ -234,6 +234,7 @@ export async function createHost(deps: HostDeps) {
   let episodes: ReturnType<typeof createMemoryEpisodes> | undefined;
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
+  let chatClosed: ((chatId: string, gone: boolean) => void) | undefined; // set once `sessions` exists
   let unlockRooms: (() => void) | undefined; // set once `chatRooms` exists; a lease won before that finds none open
   const lease = holdSchedulerLease({
     file: db, label: !deps.headless ? DESKTOP_LEASE_LABEL : deps.headless.installed ? INSTALLED_CORE_LEASE_LABEL : "bean-core",
@@ -269,7 +270,7 @@ export async function createHost(deps: HostDeps) {
       return sent ?? true;
     },
     roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell?.roomDeleted(mountId, e); },
-    shellOf: attachments.shellOf,
+    shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, closed: (id, gone) => chatClosed?.(id, gone),
     listChanged: (e) => {
       roomShell?.listChanged(e);
       attachments.event("threads", e);
@@ -345,7 +346,7 @@ export async function createHost(deps: HostDeps) {
       applyDelegateJob(taskStatus, event);
       // Before the push: the window reads the work on hearing it.
       if (event.type === "started") {
-        if (event.mountId && event.cli) chatWork.begin({ runId: event.taskId, agent: event.cli, projectPath: event.projectPath, at: { mountId: event.mountId } });
+        if (event.chatId && event.cli) chatWork.begin({ runId: event.taskId, agent: event.cli, projectPath: event.projectPath, at: { threadId: event.chatId } });
       } else if (event.type === "done") chatWork.end(event.taskId, { status: "ok", summary: event.result });
       else if (event.type === "failed") chatWork.end(event.taskId, { status: "failed", summary: event.message });
       else if (event.type === "cancelled") chatWork.end(event.taskId, { status: "stopped" });
@@ -812,6 +813,7 @@ export async function createHost(deps: HostDeps) {
     homeDms: () => reachableHomeDms(dir),
     todoAhead: (r) => pendingTodoCount(db, r),
     backgroundWork: { stateFile: routineStateFile(dir), running: liveSprouts, threadsOf: (k) => threadsOfChat?.(k) ?? [] },
+    cardOwner: (k) => sessions.chatOf(k),
     proposeSend: sends.propose,
     // Local chats, and remote shells that show these cards.
     coordination: (clientId) => (!attachments.isClient(clientId) || attachments.hasFeature(clientId, "coordinationCards") ? coordination : undefined),
@@ -911,7 +913,7 @@ export async function createHost(deps: HostDeps) {
   // Before anything can start in a chat (#1886).
   const roomCalls = roomAdapters = createRoomAdapters({
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => episodes?.forget(id), relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
+    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
   });
   const sessions = createChatSessions({
     rooms: roomCalls,
@@ -999,6 +1001,7 @@ export async function createHost(deps: HostDeps) {
     },
   });
 
+  chatClosed = sessions.chatClosed;
   deps.onQuit(sessions.dropAllStaged);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
@@ -1052,8 +1055,8 @@ export async function createHost(deps: HostDeps) {
     rooms: {
       ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view }),
       intent: buildRoomIntents({
-        rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeGrant,
-        cancelChange: (id, kind, k) => { coordination.cancel(id, kind, k); }, react, mainLogOn: () => mainLog() !== undefined,
+        rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
+        cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react, mainLogOn: () => mainLog() !== undefined,
         deleteMemories: memory.delete, restoreMemory: (row) => memory.append([row]),
       }),
     },

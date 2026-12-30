@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { LOCAL_SHELL } from "./chat-rooms.js";
-import type { RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
+import type { DeviceKind, RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
 import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
@@ -61,6 +61,8 @@ export interface AttachOptions {
   close?: () => void;
   /** The features this connection's shell announced (#1531); none when omitted. */
   features?: ReadonlySet<ShellFeature>;
+  /** What the shell runs on; an older one doesn't say. */
+  device?: { kind: DeviceKind };
 }
 
 /** The core is held by another shell: who, and why it wasn't taken over. */
@@ -84,6 +86,8 @@ export interface AttachmentsDeps {
 
 interface Shell {
   clientId: ClientId;
+  /** From its last attach; kept while it is disconnected. */
+  device?: DeviceKind;
   /** The attached connection; undefined while disconnected (in grace) or revoked. */
   conn?: {
     generation: number; send: (m: AttachmentMessage) => void; close?: () => void; resumed: boolean; beat: ReturnType<typeof setTimeout>;
@@ -172,6 +176,7 @@ export function createAttachments(deps: AttachmentsDeps) {
       }
       let shell = shells.get(shellId);
       if (!shell) shells.set(shellId, shell = { clientId: nextClientId-- });
+      shell.device = opts.device?.kind;
       clearTimeout(shell.grace);
       shell.grace = undefined;
       generation += 1;
@@ -239,6 +244,8 @@ export function createAttachments(deps: AttachmentsDeps) {
       return clientId === undefined ? "" : installOf(clientId);
     },
     installOf,
+    /** What an install runs on; undefined = it didn't say. Only the Mac app has windows of its own. */
+    deviceOf: (install: string): DeviceKind | undefined => (install === LOCAL_SHELL ? "mac" : shells.get(install)?.device),
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
      * goes to `local` unchanged. */
     push: (local: HostPush): HostPush => (mountId, kind, payload) => {

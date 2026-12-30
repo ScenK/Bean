@@ -1,0 +1,202 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  claimSchedulerLease, createCoordinationCards, deleteDesktopChat, getDesktopChat, ownsSchedulerLease,
+  type ChatRequest, type ConverseResult, type OfferedSession, type SendCard,
+} from "@bean/core";
+import { buildChatThreadHandlers } from "../src/chat.js";
+import { ChatRoomStore } from "../src/chat-rooms.js";
+import { createChatSessions, type ChatSessions } from "../src/chat-sessions.js";
+import type { DelegateStartOpts, DelegateStartRequest } from "../src/delegate-tasks.js";
+import { createRoomAdapters } from "../src/room-adapters.js";
+import { buildRoomIntents } from "../src/room-intents.js";
+
+// #1920: a chat's grant, follow-ups, waiting cards and sprout threads go by its own id, over real rooms.
+const ME = 1;
+const A = "a0000000-0000-4000-8000-000000000001";
+const [M1, M2] = ["c0000000-0000-4000-8000-000000000001", "c0000000-0000-4000-8000-000000000002"] as const;
+const SESSION = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+const FOLLOW = { projectPath: "/p", instruction: "add a test", composedPrompt: "add a test", continue: true as const };
+const SEND = { id: "s1", destination: "x", body: "b", options: [] } as unknown as SendCard;
+
+let store: ChatRoomStore;
+let sessions: ChatSessions;
+let intents: ReturnType<typeof buildRoomIntents>;
+let coordination: ReturnType<typeof createCoordinationCards>;
+let reply: ConverseResult;
+let offered: OfferedSession | undefined;
+let starts: { req: DelegateStartRequest; opts: DelegateStartOpts }[];
+let turn = 0;
+const sends = { send: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, label: "x" })), release: vi.fn() };
+const drafts = { save: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, name: "x" })), release: vi.fn() };
+const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), busy: () => false };
+const liveTasks = { stopMount: vi.fn(), holds: () => false, forgetMount: vi.fn() };
+const plans = { release: vi.fn(), steer: vi.fn() };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  const dir = mkdtempSync(join(tmpdir(), "bean-chat-keys-"));
+  const file = join(dir, "bean.db");
+  ownsSchedulerLease(file, "me"); // makes the tables
+  claimSchedulerLease(file, "me", "me", Date.now(), 90_000);
+  starts = [];
+  reply = { reply: "ok" };
+  offered = undefined;
+  delegateTasks.start.mockImplementation(async (req: DelegateStartRequest, opts: DelegateStartOpts = {}) => { starts.push({ req, opts }); return `task-${starts.length}`; });
+  coordination = createCoordinationCards({ dbFile: file, stateFile: join(dir, ".state.json"), routines: async () => [] });
+  vi.spyOn(coordination, "release");
+  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, closed: (id, gone) => sessions.chatClosed(id, gone) });
+  const threads = buildChatThreadHandlers({
+    dbFile: file, getDesktopChat, blocksDelete: store.blocksDelete.bind(store),
+    deleteDesktopChat: (f, id) => { deleteDesktopChat(f, id); store.deleted(id); },
+    starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [], renameDesktopChatGroup: () => [], listDesktopChats: () => [],
+  });
+  const off = new Set<string>();
+  const memory = { open: vi.fn(), release: (k: string) => off.delete(k), isIncognito: (k: string) => off.has(k), setIncognito: (k: string, on: boolean) => { if (on) off.add(k); else off.delete(k); } };
+  const rooms = createRoomAdapters({
+    rooms: store, threads, isIncognito: memory.isIncognito, setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => sessions.dropAllowed(id), beanName: () => "Bean",
+  });
+  sessions = createChatSessions({
+    rooms, threads, sends, delegateTasks, coordination, routineDrafts: drafts, liveTasks: liveTasks as never, plans: plans as never, memory: memory as never,
+    isChatClient: (c) => c === ME, push: vi.fn(), onRelease: (k) => store.releaseMount(k),
+    chat: (async (_r: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession) => { offered = active; return structuredClone(reply); }) as never,
+    sproutRun: async () => ({ status: "started" as const, done: new Promise<never>(() => {}), jobId: "job-1" }),
+  });
+  intents = buildRoomIntents({
+    rooms: store, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant, mainLogOn: () => false,
+    cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react: vi.fn() as never, deleteMemories: vi.fn(), restoreMemory: vi.fn(),
+  });
+  sessions.attach(ME, M1);
+  sessions.attach(ME, M2);
+});
+afterEach(() => store.closeAll());
+
+const say = (mount: string, more: Partial<ConverseResult> = {}, req: Partial<ChatRequest> = {}): Promise<ConverseResult> => {
+  reply = { reply: "ok", ...more };
+  return sessions.chat(ME, mount, { history: [], message: "hi", source: "typed", turnId: `t${++turn}`, chatId: A, ...req });
+};
+const view = (mount: string) => store.subscribe(A, { mountId: mount });
+/** A chat in M1 whose confirmed delegate card reported its session. */
+const confirmed = async (more: Partial<ConverseResult> = {}, req: Partial<ChatRequest> = {}): Promise<DelegateStartOpts> => {
+  await say(M1, more, req);
+  view(M1);
+  await sessions.delegateStart(ME, M1, { projectPath: "/p", prompt: "fix", instruction: "fix", cli: "claude", chatId: A });
+  const { opts } = starts.at(-1)!;
+  opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
+  return opts;
+};
+const settle = (opts: DelegateStartOpts, taskId = "task-1"): void => {
+  opts.onEnd?.({ taskId, type: "failed", message: "one sub-task" });
+  store.peek(A)!.apply({ type: "delegate", step: "event", id: "e", event: { taskId, type: "failed", message: "one sub-task" } });
+};
+const loopback = (mount: string) => say(mount, { proposedDelegate: FOLLOW }, { source: "loopback", settledTask: "task-1" });
+
+it("a window leaving stops its own work and nothing else: another one goes on with the chat's grant, settled run and cards", async () => {
+  settle(await confirmed({ sendCard: SEND }));
+  expect(starts[0]!.req).toMatchObject({ chatId: A, mountId: M1 });
+  sessions.release(ME, M1);
+  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledExactlyOnceWith(M1);
+  expect(sends.release).not.toHaveBeenCalledWith(A); // the waiting card keeps the room open
+  view(M2);
+  const followed = await loopback(M2);
+  expect(followed.continuedDelegate).toMatchObject({ proposal: { followUp: 1 } });
+  expect(starts.at(-1)).toMatchObject({ req: { chatId: A, mountId: M2 }, opts: { resume: SESSION } });
+  await say(M2);
+  expect(offered).toMatchObject({ lastInstruction: "add a test" });
+  await sessions.sendToDestination(ME, M2, "s1", "0");
+  expect(sends.send).toHaveBeenCalledWith("s1", "0", A, expect.any(Function));
+  await sessions.routineDraftSave(ME, M2, "d1");
+  expect(drafts.save).toHaveBeenCalledWith("d1", A, expect.any(Function));
+});
+
+it("a user turn in any window ends the chat's chain of follow-ups", async () => {
+  settle(await confirmed({ sendCard: SEND }));
+  sessions.release(ME, M1);
+  await say(M2);
+  expect((await loopback(M2)).continuedDelegate).toBeUndefined();
+});
+
+it("a window that leaves while Bean answers starts no follow-up", async () => {
+  await confirmed({ sendCard: SEND });
+  const answering = say(M1, { proposedDelegate: FOLLOW });
+  sessions.release(ME, M1);
+  expect((await answering).continuedDelegate).toBeUndefined();
+  expect(starts).toHaveLength(1);
+});
+
+it("what a chat holds goes when its room does: retired, deleted, or off the record", async () => {
+  settle(await confirmed());
+  sessions.release(ME, M1); // nothing holds the room
+  expect(store.peek(A)).toBeUndefined();
+  for (const s of [sends, drafts, coordination]) expect(s.release).toHaveBeenCalledWith(A);
+  await say(M2);
+  expect(offered).toBeUndefined();
+
+  await sessions.delegateStart(ME, M2, { projectPath: "/p", prompt: "fix", instruction: "fix", cli: "claude", chatId: A });
+  const { opts } = starts.at(-1)!;
+  opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
+  settle(opts, "task-2");
+  await say(M2);
+  expect(offered).toBeDefined();
+  sends.release.mockClear();
+  expect(sessions.incognito(ME, M2, true)).toBeUndefined();
+  expect(sends.release).toHaveBeenCalledWith(A);
+  await say(M2, {}, { incognito: true });
+  expect(offered).toBeUndefined();
+});
+
+it("a deleted chat's waiting cards go, though a window still works in it", async () => {
+  await say(M1, { sendCard: SEND });
+  view(M1);
+  expect(sessions.history(ME).delete(A, { force: true })).toEqual({ deleted: true });
+  expect(sessions.holder(M1)).toBe(ME);
+  expect(sends.release).toHaveBeenCalledWith(A);
+});
+
+it("a reload keeps a saved chat's window, its grant and its cards, and stops nothing", async () => {
+  settle(await confirmed());
+  sessions.reloadClient(ME);
+  expect(store.peek(A)).toBeUndefined(); // an idle room closes; its window is still in the chat
+  expect(sessions.holder(M1)).toBe(ME);
+  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release, sends.release]) expect(stop).not.toHaveBeenCalledWith(M1);
+  expect(sends.release).not.toHaveBeenCalledWith(A);
+  view(M1);
+  await say(M1);
+  expect(offered).toBeDefined();
+});
+
+it("an off-the-record chat ends with its last window, with all it held", async () => {
+  const opts = await confirmed({ sendCard: SEND }, { incognito: true });
+  await sessions.sproutRun(ME, M1, "digest", A);
+  view(M2);
+  sessions.release(ME, M1);
+  expect(store.peek(A)).toBeDefined();
+  expect(sessions.threadsOf(M2)).toEqual([A]); // the sprout run belongs to the chat
+  expect(sends.release).not.toHaveBeenCalledWith(A);
+  sessions.release(ME, M2);
+  expect(store.peek(A)).toBeUndefined();
+  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledWith(M2);
+  for (const s of [sends, drafts, coordination]) expect(s.release).toHaveBeenCalledWith(A);
+  opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" }); // late: it grants nothing
+  expect(opts.onEnd?.({ taskId: "task-1", type: "done", result: "x" })).toBe(false);
+});
+
+it("dismissing a card cancels the chat's change and revokes its grant, whichever window built it", async () => {
+  const p = await coordination.propose({ kind: "signal", action: "set", key: "deploy.freeze", value: "on", ttlMinutes: null }, A);
+  if (!("card" in p)) throw new Error(p.problem);
+  settle(await confirmed({ coordinationCard: p.card, sendCard: SEND }));
+  sessions.release(ME, M1);
+  view(M2);
+  const room = store.peek(A)!;
+  const drop = (kind: string) => intents(ME, { ...room.cursor, clientMsgId: crypto.randomUUID(), intent: { type: "cardDismiss", cardId: room.state.items.findLast((it) => it.kind === kind)!.id } });
+  expect(await drop("coordination")).toMatchObject({ accepted: true });
+  expect(await coordination.confirm(p.card.id, "signal", A)).toHaveProperty("problem");
+  room.apply({ type: "delegate", step: "propose", id: "again", proposal: { projectPath: "/p", instruction: "i", composedPrompt: "i" } });
+  await say(M2);
+  expect(offered).toBeDefined();
+  expect(await drop("delegate")).toMatchObject({ accepted: true });
+  await say(M2);
+  expect(offered).toBeUndefined();
+});

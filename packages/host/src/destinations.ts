@@ -119,7 +119,7 @@ export interface SendHandlerDeps {
   newId: () => string;
 }
 
-/** `owner` = the chat (mount key) whose turn built the card: only it may Send, and its release drops the card. */
+/** `owner` = the chat whose turn built the card: only it may Send, and it goes when the chat does. */
 interface PendingSend { body: string; rows: Map<string, DestinationKey>; owner: string }
 
 /** Unconfirmed cards kept in main; the oldest is dropped past this (its Send then says so). */
@@ -163,7 +163,7 @@ export function buildSendHandlers(deps: SendHandlerDeps) {
     },
     /** Queues the card's frozen body to the picked row, re-resolved now (it may have been
      * forgotten since). One-shot: the card is claimed before the await, so a double tap posts once;
-     * a failed queue gives it back only while its chat (`live`) still holds it. */
+     * a failed queue gives it back only while its chat is still there (`live`). */
     send: async (proposalId: unknown, optionId: unknown, owner: string, live: () => boolean): Promise<SendResult> => {
       const p = typeof proposalId === "string" ? pending.get(proposalId) : undefined;
       if (!p || p.owner !== owner) return { ok: false, error: "This card has expired — ask again." };
@@ -181,7 +181,7 @@ export function buildSendHandlers(deps: SendHandlerDeps) {
       }
       return { ok: true, label: now.label };
     },
-    /** A chat (mount key) was released: its unconfirmed cards go with it. */
+    /** A chat ended or went off the record: its unconfirmed cards go with it. */
     release: (owner: string): void => {
       for (const [id, p] of pending) if (p.owner === owner) pending.delete(id);
     },

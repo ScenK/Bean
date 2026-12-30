@@ -62,6 +62,23 @@ describe("a delegate's run", () => {
   });
 });
 
+describe("a delegate's run named by its chat (#1920)", () => {
+  const run = (threadId: string, runId = "t1") => ({ ...delegate, runId, at: { threadId } });
+
+  it("goes on the chat's work with no window, never on Home's or an off-the-record chat's", () => {
+    work.begin(run(CHAT));
+    work.end("t1", { status: "ok" });
+    saveDesktopChat(dbFile(dir), { id: CHAT, title: "Fix it", itemsJson: "[]" });
+    expect(detail()).toBeUndefined(); // it had no saved row
+    work.begin(run(HOME_THREAD_ID, "t2"));
+    work.begin(run(CHAT, "t3"));
+    work.release("m1");
+    expect(work.running()).toEqual(["t3"]);
+    work.end("t3", { status: "ok", summary: "Done" });
+    expect(legs()).toEqual(["ok"]);
+  });
+});
+
 describe("a live session's turns", () => {
   const live = (agent: "claude" | "codex", bound?: LiveBinding) => {
     const cbs: LiveSessionCallbacks[] = [];

@@ -442,6 +442,16 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     claimLoopback,
     /** Whether the chat has a room now. */
     has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
+    /** The chat `k` works in, or views. */
+    chatOf: (k: string): string | undefined => chats.get(k) ?? rooms.viewedBy(k)?.chatId,
+    /** The chat has a room, or a window works in it. */
+    inUse: (chatId: string): boolean => rooms.peek(chatId) !== undefined || [...chats.values()].includes(chatId),
+    /** `k`'s chat is off the record and ends when `k` leaves: no other window views it. Ask while `k` is attached: a released mount has no shell. */
+    endsWith: (k: string): boolean => {
+      const id = chats.get(k) ?? rooms.viewedBy(k)?.chatId;
+      const room = id === undefined ? undefined : rooms.peek(id);
+      return room !== undefined && room.ephemeral && rooms.allows(room, k) && room.viewerIds().every((m) => m === k);
+    },
     /** A window that shows the chat now. */
     viewing: (chatId: string): string | undefined => rooms.peek(chatId)?.viewerIds()[0],
     /** 🕶 on or off for the chat `k` has open. Returns why not. `linking` = a mount whose chat may be about to join a Discord thread. */

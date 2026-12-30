@@ -1,4 +1,4 @@
-import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ContractRange, type DesktopChatListing, type ReactionName } from "@bean/core";
+import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ContractRange, type DesktopChatListing, type DeviceKind, type ReactionName } from "@bean/core";
 import type { BoundView } from "./chat.js";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
@@ -49,6 +49,8 @@ export type Capability = (typeof CAPABILITIES)[number];
  * connection. A name this core doesn't know is ignored. */
 export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] as const;
 export type ShellFeature = (typeof SHELL_FEATURES)[number];
+
+export type { DeviceKind };
 
 /** Additive v9 fields (#1531): a v9 peer that predates them ignores them, so no contract bump. */
 export interface HandshakeExtra {
@@ -333,6 +335,8 @@ export const roomKeyGuard: Guard = exact(roomKey);
 export const roomCursorGuard: Guard = exact(roomCursor);
 export const roomSubscribeGuard: Guard = (v) => exact({ mountId: str, sinceIncarnation: opt(uuidGuard), sinceRev: opt(nat), tailLimit: opt(roomLimitGuard) })(v)
   && ((v as RoomSubscribe).sinceIncarnation === undefined) === ((v as RoomSubscribe).sinceRev === undefined);
+/** `attach.device`: what the shell runs on. Absent = an older shell. */
+export const attachDeviceGuard: Guard = opt(exact({ kind: oneOf("mac", "windows", "ios", "ipad") }));
 const activityGuard = shape({ working: bool, live: bool, awaiting: bool });
 // Answers and pushes take unknown extra fields: a newer core may add some.
 export const roomMetaGuard: Guard = shape({

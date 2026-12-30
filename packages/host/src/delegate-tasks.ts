@@ -9,8 +9,8 @@ import type { CliModelSelection, CliName, DelegateReceipt, DelegateUpdate, Propo
 export type { DelegateReceipt };
 
 // `mountId` = the chat that started it (set by main), so the window routes it there even while
-// that chat is hidden.
-export type DelegateEvent = { mountId?: string } & DelegateUpdate;
+// that chat is hidden. `chatId` = that chat's own id, on `started`.
+export type DelegateEvent = { mountId?: string; chatId?: string } & DelegateUpdate;
 
 /** Host-internal start options (chat-sessions) — never from the renderer's request. */
 export interface DelegateStartOpts {
@@ -264,7 +264,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       ...(opts.resume ? { sessionId: opts.resume } : {}),
       ...(opts.onEnd ? { onEnd: opts.onEnd } : {}),
     });
-    emit({ taskId, type: "started", cli: choice.cli, projectPath: req.projectPath, instruction: req.instruction, ...(opts.continued ? { continued: opts.continued } : {}) });
+    emit({ taskId, type: "started", cli: choice.cli, projectPath: req.projectPath, instruction: req.instruction, ...(req.chatId !== undefined ? { chatId: req.chatId } : {}), ...(opts.continued ? { continued: opts.continued } : {}) });
     const held = early;
     early = undefined;
     for (const e of held) emit(e);

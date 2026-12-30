@@ -68,8 +68,10 @@ export interface ChatHandlerDeps {
   sproutOnce?: (clientId: ClientId, mountId: string) => (() => Promise<Record<string, RoutineState>>) | undefined;
   /** A routine's pending todos: a todo card's "N ahead in queue" (#923). */
   todoAhead?: (routine: string) => number;
+  /** The chat a mount works in: it owns the cards below. Absent = the mount itself. */
+  cardOwner?: (mountId: string) => string;
   /** Enables propose_send: matches the spoken destination and keeps the proposal for the Send tap
-   * of the chat (mount key) that asked. */
+   * of the chat that asked. */
   proposeSend?: (destination: string, body: string, owner: string) => SendCard;
   /** Enables propose_signal / propose_group_pause (#1673) for a chat whose client shows their cards (else
    * undefined). Never in a chat linked to a Discord thread: its replies are public there. */
@@ -203,6 +205,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     /** Code-built guidance for this turn only (an automatic follow-up's, #1132): system text, never history. */
     turnNote?: string,
   ): Promise<ConverseResult> => {
+    const owner = mountId === undefined ? undefined : deps.cardOwner?.(mountId) ?? mountId; // read now: the window may leave during the turn
     const arrived = new Date(); // the gap marker's time (#977): when the message came, not after compaction
     // The renderer's imageFileGuard is UX only; main re-checks before anything reaches OpenAI (#733).
     if (req.images !== undefined) checkImageAttachments(req.images);
@@ -393,18 +396,18 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     if (newSummary) result.summary = newSummary;
     if (gapMarker) result.gapMarker = gapMarker;
     if (channelSafe && !boundLive) result.unbound = true;
-    if (result.proposedSend && deps.proposeSend && mountId !== undefined) {
-      result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text, mountId);
+    if (result.proposedSend && deps.proposeSend && owner !== undefined) {
+      result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text, owner);
       delete result.proposedSend;
     }
-    if (result.proposedCoordination && coordination && mountId !== undefined) {
-      const out = await coordination.propose(result.proposedCoordination, mountId);
+    if (result.proposedCoordination && coordination && owner !== undefined) {
+      const out = await coordination.propose(result.proposedCoordination, owner);
       if ("card" in out) result.coordinationCard = out.card;
       else result.reply = out.problem;
       delete result.proposedCoordination;
     }
-    if (result.proposedRoutine && drafts && mountId !== undefined) {
-      result.routineDraft = await drafts.propose(result.proposedRoutine, mountId);
+    if (result.proposedRoutine && drafts && owner !== undefined) {
+      result.routineDraft = await drafts.propose(result.proposedRoutine, owner);
       delete result.proposedRoutine;
     }
     if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, await deps.homeDms?.()), sproutStates);

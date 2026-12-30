@@ -41,7 +41,7 @@ export interface RoutineDraftDeps {
 }
 
 /** `prior` = the replaced sprout's definition the draft was written from: Save refuses once it changed.
- * `owner` = the chat (mount key) whose turn built the card: only it may Save, and its release drops the card. */
+ * `owner` = the chat whose turn built the card: only it may Save, and it goes when the chat does. */
 interface PendingDraft { routine: Routine; replaces: DraftReplaces | undefined; prior: string | undefined; owner: string; problem?: string }
 
 /** Unconfirmed cards kept here; the oldest is dropped past this (its Save then says so). */
@@ -89,7 +89,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
     /** Saves it on (a watch seeded from now). Everything the card showed is checked again first:
      * the draft, its end date, and the sprout it replaces (its state and its whole definition).
      * The card is claimed before the first await, so a double tap saves once; a refusal or a failed
-     * save gives it back only while its chat (`live`) still holds it. */
+     * save gives it back only while its chat is still there (`live`). */
     save: async (id: unknown, owner: string, live: () => boolean): Promise<RoutineDraftResult> => {
       const p = typeof id === "string" ? pending.get(id) : undefined;
       if (!p || p.owner !== owner) return { ok: false, error: EXPIRED };
@@ -134,7 +134,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       }
       return { ok: true, name };
     },
-    /** A chat (mount key) was released: its unconfirmed cards go with it. */
+    /** A chat ended or went off the record: its unconfirmed cards go with it. */
     release: (owner: string): void => {
       for (const [id, p] of pending) if (p.owner === owner) pending.delete(id);
     },

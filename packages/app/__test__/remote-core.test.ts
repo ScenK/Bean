@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachStdio, buildHandshake, checkHandshake, createAttachments, encodeFrame, frameReader, listenRemote, type HostHandlers } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
 import { IPC } from "../src/channels.js";
-import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, ORPHAN_START_MS, registerRemoteIpc, type SshChild } from "../src/remote-core.js";
+import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, ORPHAN_START_MS, registerRemoteIpc, SHELL_DEVICE, type SshChild } from "../src/remote-core.js";
 
 const SHELL_A = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const SHELL_B = "4a2d3c5b-6e7f-4a81-9bac-1d2e3f4a5b6c";
@@ -891,7 +891,7 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     await tick();
     core.takeOver();
     await tick();
-    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: 11, minContract: 11, maxContract: 11, ifFree: false, takeoverGeneration: 7, features: ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] });
+    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: 11, minContract: 11, maxContract: 11, ifFree: false, takeoverGeneration: 7, features: ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"], ...SHELL_DEVICE });
     kids[2]!.send({ type: "busy", generation: 8, working: true }); // the other machine changed meanwhile
     await tick();
     expect(core.status()).toMatchObject({ state: "busy", working: true, staleTakeover: true });

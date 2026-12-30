@@ -6,8 +6,8 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
-  type Guard, type Handshake, type ShellFeature,
+  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
 import type { StepAttemptView } from "./routines.js";
@@ -19,7 +19,7 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // piping stdio to that socket (`ssh <host> bean-core attach`, or `… docker exec -i <c> bean-core
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
-//   shell → core: {type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?, features?} first, then
+//   shell → core: {type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?, features?, device?} first, then
 //                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
 //                 the attachment's {type:"push"…} / {type:"revoked"}, and {type:"error", message} before a close
@@ -569,6 +569,8 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
     const announced = msg.features === undefined ? [] : nameList(msg.features, 32);
     if (!announced) return fail("malformed features");
     const features = new Set(announced.filter((f): f is ShellFeature => (SHELL_FEATURES as readonly string[]).includes(f)));
+    if (!attachDeviceGuard(msg.device)) return fail("malformed device");
+    const device = msg.device as { kind: DeviceKind } | undefined;
     let result;
     try {
       result = deps.attachments.attach(msg.shellId, (m) => {
@@ -576,7 +578,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
         if (m.type === "revoked") close(); // displaced: its later requests would be stale anyway
       }, {
         ...(ifFree !== undefined ? { ifFree } : {}), ...(takeoverGeneration !== undefined ? { takeoverGeneration: takeoverGeneration as number } : {}),
-        close, features,
+        close, features, ...(device ? { device } : {}),
       });
     } catch (err) { return fail(message(err)); }
     if (!result.ok) {

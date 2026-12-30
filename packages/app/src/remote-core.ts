@@ -2,7 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
   checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
-  type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomPush, type ShellFeature,
+  type DeviceKind, type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomPush, type ShellFeature,
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
@@ -62,6 +62,9 @@ export interface RemoteCoreDeps {
   retryMs?: readonly number[];
 }
 
+/** What this computer is, told on `attach`; nothing on a platform the core has no name for. */
+const DEVICE = ({ darwin: "mac", win32: "windows" } as Partial<Record<NodeJS.Platform, DeviceKind>>)[process.platform];
+export const SHELL_DEVICE: { device?: { kind: DeviceKind } } = DEVICE ? { device: { kind: DEVICE } } : {};
 /** What this shell announces on `attach` (#1531): grows as the features it names land. */
 export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"];
 
@@ -351,7 +354,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", () => lost(c, stderr));
-    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ...how, features: SHELL_ATTACH_FEATURES });
+    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ...how, features: SHELL_ATTACH_FEATURES, ...SHELL_DEVICE });
   }
 
   return {

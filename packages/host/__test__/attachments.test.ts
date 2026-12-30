@@ -41,7 +41,7 @@ function setup() {
     isChatClient: (c) => c === LOCAL || attachments.isClient(c),
     chat: ((req: ChatRequest, c: number, k: string, signal: AbortSignal) => chatImpl(req, c, k, signal)) as never,
     memory: memory as never,
-    threads: { release: vi.fn(), setIncognito: vi.fn() } as never,
+    threads: { release: vi.fn(), setIncognito: vi.fn(), pinnedOf: () => undefined, holderOf: () => undefined } as never,
     delegateTasks, liveTasks: liveTasks as never, push,
   });
   const inbox = (): { msgs: AttachmentMessage[]; send: (m: AttachmentMessage) => void } => {

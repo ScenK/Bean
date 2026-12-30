@@ -85,7 +85,7 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
   malformed request throws. Answers are kept per room, client and `clientMsgId` (256).
 - **`chatThreadDelete`** asks `blocksDelete`: a chat with work under way is refused (`running`), one open somewhere asks first (`openOn`; `force` = the user
   said yes).
-- A reload that unsubscribes a private chat discards it. Shells tell no name yet, so `openOn` says "another computer".
+- A reload that unsubscribes a private chat discards it. `openOn` names a shell by its `attach.device` ("a Mac"); one that sent none is "another device".
 - **A new chat's privacy rides its first request** (`incognito`, `notSaved` on `chat`, `liveStart`, `delegateStart`; `offRecord` on `chatStageImage`), since it has no
   room to tell yet. `notSaved` = 🕶 was on and is off again: still never saved. A room that exists is told by `roomIntent`.
 

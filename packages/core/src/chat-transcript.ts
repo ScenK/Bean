@@ -134,6 +134,11 @@ export function withoutPending(it: UserItem, cli: LiveCli): UserItem {
   return Object.keys(left).length ? { ...rest, pending: left } : rest;
 }
 
+/** What a chat window runs on. */
+export type DeviceKind = "mac" | "windows" | "ios" | "ipad";
+/** On a card other devices see too: where it was last acted on. Absent = not known. */
+type Acted = { actedBy?: DeviceKind };
+
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
   // `text` (what the model gets) still drives the history.
@@ -167,8 +172,8 @@ export type ChatItem =
        * the desk never sends it and a pulled copy is deduped. */
       turnKey?: string }
   | { kind: "working"; id: string; text: string; agent?: AgentId }
-  | { kind: "proposal"; id: string; run: ProposedRun; state: "pending" | "confirmed" | "cancelled" | "expired" }
-  | { kind: "delegate"; id: string; proposal: ProposedDelegate;
+  | Acted & { kind: "proposal"; id: string; run: ProposedRun; state: "pending" | "confirmed" | "cancelled" | "expired" }
+  | Acted & { kind: "delegate"; id: string; proposal: ProposedDelegate;
       state: "pending" | "starting" | "running" | "done" | "failed" | "cancelled" | "dismissed" | "expired" | "interrupted";
       taskId?: string; tail: string[]; result?: string; error?: string;
       // A failed/cancelled run's recovered final reply (#1506) — `result` stays done-only. `completionUnconfirmed`:
@@ -190,9 +195,9 @@ export type ChatItem =
   // `images` = the latest chat turn's attached images (data URLs), offered for the saved note.
   // "saving" = the tap in flight; "unknown" = the connection dropped after it went out (#1540): it
   // may have saved, so it is never offered again (send/routine cards alike).
-  | { kind: "note"; id: string; note: ProposedNote; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired"; images?: string[] }
+  | Acted & { kind: "note"; id: string; note: ProposedNote; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired"; images?: string[] }
   // A propose_skill draft awaiting confirmation — skills are never written silently.
-  | { kind: "skill"; id: string; skill: ProposedSkill; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired" }
+  | Acted & { kind: "skill"; id: string; skill: ProposedSkill; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired" }
   // Bean's offer to hand the chat over to a live agent (propose_live_session) — Start runs the
   // same handoff as /claude; Not now leaves Bean in charge.
   | { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "started" | "dismissed" | "expired" }
@@ -200,20 +205,20 @@ export type ChatItem =
   // (#923) keep the dispatch's `jobId` (through saves): "running" = only this task is running,
   // "queued" = waiting in line; either settles ("done", `result`) when its result is pushed here.
   // "sending" = a tap in flight.
-  | { kind: "todo"; id: string; todo: ProposedTodo; state: "pending" | "sending" | "queued" | "running" | "done" | "dismissed" | "expired"; jobId?: string; result?: string; open?: DashboardTarget }
+  | Acted & { kind: "todo"; id: string; todo: ProposedTodo; state: "pending" | "sending" | "queued" | "running" | "done" | "dismissed" | "expired"; jobId?: string; result?: string; open?: DashboardTarget }
   // "Run the X sprout": the run-vs-check action is frozen in `plan` (main decided it); a tap
   // triggers exactly that. `result` = the outcome line once the tap settles. `jobId` = an admitted
   // run's dispatch (#921): kept through saves, so a restored card still learns how it ended.
   // `open` = what a settled run or task did, in the Dashboard (#1795).
   // `failed`: a check that errored or never answered (its history record says failed, not checked).
-  | { kind: "sprout"; id: string; plan: SproutRunPlan; state: "pending" | "sending" | "scheduled" | "running" | "done" | "dismissed" | "expired"; result?: string; jobId?: string; failed?: boolean; open?: DashboardTarget }
+  | Acted & { kind: "sprout"; id: string; plan: SproutRunPlan; state: "pending" | "sending" | "scheduled" | "running" | "done" | "dismissed" | "expired"; result?: string; jobId?: string; failed?: boolean; open?: DashboardTarget }
   // A propose_send card: main holds the body and rows (`card.id`); Send hands back the picked option.
-  | { kind: "send"; id: string; card: SendCard; state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired" }
+  | Acted & { kind: "send"; id: string; card: SendCard; state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired" }
   // A propose_routine card (#982): main holds the draft (`card.id`); Save / Open in editor hand back the id.
-  | { kind: "routine"; id: string; card: RoutineDraftCard; state: "pending" | "sending" | "saved" | "unknown" | "dismissed" | "expired" }
+  | Acted & { kind: "routine"; id: string; card: RoutineDraftCard; state: "pending" | "sending" | "saved" | "unknown" | "dismissed" | "expired" }
   // A signal or group-pause card (#1673): main holds the change (`card.id`). `notice` = why the last tap
   // changed nothing.
-  | { kind: "coordination"; id: string; card: CoordinationCard; state: "pending" | "sending" | "done" | "failed" | "unknown" | "dismissed" | "expired"; notice?: string }
+  | Acted & { kind: "coordination"; id: string; card: CoordinationCard; state: "pending" | "sending" | "done" | "failed" | "unknown" | "dismissed" | "expired"; notice?: string }
   // `details` expand under the row (e.g. the messages handed over to an agent). `receipt`: an ended
   // live session's CLI session, offered as Continue live; `exiting` = Bean's id for that session
   // while its child is still stopping (the button waits for its `ended` event).

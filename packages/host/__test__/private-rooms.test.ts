@@ -276,7 +276,9 @@ test("a sidebar delete: refused while work runs, asks when a window has the chat
   room.setLive(true);
   expect(history.delete(A, { force: true })).toEqual({ running: true, reason: expect.stringMatching(/agent/) });
   room.setLive(false);
-  expect(history.delete(A)).toEqual({ openOn: ["another computer"] });
+  expect(history.delete(A)).toEqual({ openOn: ["another device"] });
+  host.attachments.attach(SHELL, (m) => remote.got.push(m), { device: { kind: "windows" } });
+  expect(history.delete(A)).toEqual({ openOn: ["a Windows PC"] });
   expect(getDesktopChat(db, A)).toBeDefined();
   expect(history.delete(A, { force: true })).toEqual({ deleted: true });
   expect(remote.got.at(-2)).toEqual({ type: "roomDeleted", chatId: A, incarnation: room.incarnation, reason: "deleted" });

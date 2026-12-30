@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import {
   activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
   holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease,
-  type ChatItem, type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  type ChatItem, type DeviceKind, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import {
@@ -53,15 +53,21 @@ export interface ChatRoomDeps {
   roomDeleted?: (mountId: string, e: RoomDeleted) => void;
   /** The shell a chat window's mount belongs to (LOCAL_SHELL = this computer). Absent = all are local. */
   shellOf?: (mountId: string) => string;
+  /** What a shell runs on, when it said. */
+  deviceOf?: (shell: string) => DeviceKind | undefined;
   /** Home's name in the sidebar. */
   homeName?: () => string;
   /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
   opened?: (room: ChatRoom) => void;
+  /** A chat's room closed; `gone` = the chat itself is over (deleted, or an off-the-record one that was left). */
+  closed?: (chatId: string, gone: boolean) => void;
   /** A chat's saved row changed. */
   saved?: (room: ChatRoom) => void;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
+
+const DEVICE_NAMES: Record<DeviceKind, string> = { mac: "a Mac", windows: "a Windows PC", ios: "an iPhone", ipad: "an iPad" };
 
 /** What a room tells its store. */
 interface RoomEvents { closed: () => void; gone: () => void; listed: () => void }
@@ -473,9 +479,11 @@ export class ChatRoomStore {
     return room.owner === undefined || room.owner === shell;
   }
 
-  /** What to call a chat window's computer. shortcut: no shell tells its name yet, so every remote one reads the same; until the attach carries one. */
+  /** What to call a chat window's device. */
   private device(shell: string): string {
-    return shell === LOCAL_SHELL ? hostname().replace(/\.local$/, "") : "another computer";
+    if (shell === LOCAL_SHELL) return hostname().replace(/\.local$/, "");
+    const kind = this.deps.deviceOf?.(shell);
+    return kind ? DEVICE_NAMES[kind] : "another device";
   }
 
   /** The chat's room, opened from its saved row if it isn't open. Undefined = no such chat; Home always has one. */
@@ -508,8 +516,14 @@ export class ChatRoomStore {
 
   private add(chatId: string, init: RoomInit): ChatRoom {
     const room: ChatRoom = new ChatRoom(chatId, init, this.deps, {
-      closed: () => { if (this.rooms.get(chatId) === room) this.rooms.delete(chatId); },
-      gone: () => this.deps.listChanged?.({ kind: "delete", id: chatId }),
+      closed: () => {
+        if (this.rooms.get(chatId) === room) this.rooms.delete(chatId);
+        this.deps.closed?.(chatId, this.gone.has(chatId));
+      },
+      gone: () => {
+        this.deps.closed?.(chatId, true);
+        this.deps.listChanged?.({ kind: "delete", id: chatId });
+      },
       listed: () => this.listed(chatId),
     });
     this.rooms.set(chatId, room);
@@ -550,6 +564,7 @@ export class ChatRoomStore {
   deleted(chatId: string): void {
     this.gone.add(chatId);
     this.rooms.get(chatId)?.close({ reason: "deleted" });
+    this.deps.closed?.(chatId, true); // a window may work in it with no room open
     this.deps.listChanged?.({ kind: "delete", id: chatId });
   }
 

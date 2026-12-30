@@ -22,8 +22,8 @@ export interface RoomIntentDeps {
   /** 🕶 for the chat of `mountId`; returns why not. */
   incognito: (client: ClientId, mountId: string, on: boolean) => string | undefined;
   /** Ends the follow-ups a chat's delegate card allowed. */
-  revokeGrant: (client: ClientId, mountId: string) => void;
-  cancelChange: (cardId: string, kind: CoordinationCard["kind"], mountId: string) => void;
+  revokeGrant: (chatId: string) => void;
+  cancelChange: (cardId: string, kind: CoordinationCard["kind"], chatId: string) => void;
   react: ReturnType<typeof buildChatReact>;
   /** Home runs on the main conversation's log. */
   mainLogOn: () => boolean;
@@ -98,12 +98,12 @@ export function buildRoomIntents(deps: RoomIntentDeps) {
     }
   };
 
-  const dismiss = (room: ChatRoom, it: ChatItem | undefined, mountId: string): string | undefined => {
+  const dismiss = (room: ChatRoom, it: ChatItem | undefined): string | undefined => {
     if (!it || it.kind === "plan") return NOTHING;
     const no = apply(room, { type: it.kind === "delegate" || it.kind === "sprout" ? it.kind : "card", step: "dismiss", id: it.id });
     if (no !== undefined) return no;
-    if (it.kind === "coordination") deps.cancelChange(it.card.id, it.card.kind, mountId);
-    if (it.kind === "delegate") for (const m of room.viewerIds()) deps.revokeGrant(deps.holder(m)!, m);
+    if (it.kind === "coordination") deps.cancelChange(it.card.id, it.card.kind, room.chatId);
+    if (it.kind === "delegate") deps.revokeGrant(room.chatId);
     return undefined;
   };
 
@@ -120,7 +120,7 @@ export function buildRoomIntents(deps: RoomIntentDeps) {
       case "react":
         return react(room, intent);
       case "cardDismiss":
-        return dismiss(room, room.state.items.find((it) => it.id === intent.cardId), mountId);
+        return dismiss(room, room.state.items.find((it) => it.id === intent.cardId));
       case "cardEdit":
         return apply(room, { type: "card", step: "edit", id: intent.cardId, edits: intent.edits });
       case "retryDismiss": {

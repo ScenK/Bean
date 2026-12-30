@@ -579,6 +579,28 @@ describe("remote attach over the unix socket", () => {
     await a3.closed;
   });
 
+  it("attach device: malformed is refused before anyone is displaced; an older shell says none (#1920)", async () => {
+    const { path, attachments } = await serve();
+    const a = shellOverBridge(path);
+    a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, device: { kind: "windows" } });
+    const { generation } = await a.next((m) => m.type === "attached");
+    expect(attachments.deviceOf(SHELL)).toBe("windows");
+    for (const device of ["mac", null, {}, { kind: "toaster" }, { kind: "mac", name: "Studio" }]) {
+      const x = shellOverBridge(path);
+      x.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, device });
+      expect(await x.next((m) => m.type === "error")).toMatchObject({ message: "malformed device" });
+      await x.closed;
+    }
+    expect(() => attachments.check(generation)).not.toThrow();
+    expect(attachments.deviceOf(OTHER)).toBeUndefined();
+    const b = shellOverBridge(path);
+    b.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+    await b.next((m) => m.type === "attached");
+    expect(attachments.deviceOf(SHELL)).toBeUndefined();
+    b.end();
+    await b.closed;
+  });
+
   // #837: `bean-core update` asks the running core, which answers before it exits.
   it("answers one update request without attaching, and exits only after an \"updated\" answer is out", async () => {
     dir = mkdtempSync(join(tmpdir(), "bean-remote-"));

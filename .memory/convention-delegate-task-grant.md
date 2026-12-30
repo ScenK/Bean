@@ -2,7 +2,7 @@
 
 A confirmed delegate card authorizes one **task**: `delegate-grant.ts` (core, pure, memory-only)
 scopes a follow-up that continues the same agent session without a card to surface + scope key
-(desktop mount / real chatops conversation id) + confirming actor + project, CLI, model, skill and
+(desktop chat id / real chatops conversation id) + confirming actor + project, CLI, model, skill and
 browser, with a 30-minute idle expiry and a generation bumped on every new grant in a scope.
 Omitted request selectors inherit the grant; a named one must match. Any mismatch → the normal
 card plus `GRANT_MISMATCH_TEXT[reason]`. Restart drops grants (fail closed).
@@ -15,10 +15,15 @@ card plus `GRANT_MISMATCH_TEXT[reason]`. Restart drops grants (fail closed).
   non-UUID/new conversation, codex plan, other project, busy thread), and the started session id
   must equal `resume`. Don't add a fresh retry under strict — "never start fresh" is the
   authorization boundary. Verified 2026-11: `claude -p --resume <id>` keeps the same session id.
-- Desktop (#1113): grants live in `host/src/chat-sessions.ts`, one per chat mount, created when a
+- Desktop (#1113): grants live in `host/src/chat-sessions.ts`, one per chat, created when a
   confirmed `delegateStart` reports a valid session (`delegate-tasks` `onSession`), refreshed when
-  a run on it settles, revoked by Dismiss / End (`delegateRevoke`, a REMOTE_OP), dropped at mount
-  release. Busy = `delegateTasks.busy` (a continuation reserves its id from the call, before its
+  a run on it settles, revoked by Dismiss / End (`delegateRevoke`, a REMOTE_OP; `revokeChatGrant` for `roomIntent`).
+  Since #1920 the key is the chat's own id (`chatOf(mount)`; a mount in no chat is its own), never the mount: the grant, the
+  settled runs and epochs below, the sprout threads and the send / sprout-draft / coordination cards outlive a window that
+  leaves, and go when no room and no window has the chat (`chatClosed`), when it is deleted, or as it goes off the record
+  (`dropAllowed`). Three ways out: `reloadClient` keeps the mount; `leaveView` still stops that window's turn, delegates, live
+  sessions and plan; `endPrivate` drops everything. Ask `rooms.endsWith` before `mounts.release`: a released mount has no shell.
+  Busy = `delegateTasks.busy` (a continuation reserves its id from the call, before its
   async checks) or `liveTasks.holds`; `liveResume` refuses a delegate-held id too — check both
   directions. A match starts the run before the chat reply returns (`continuedDelegate`); its
   `started` push also carries the card (`continued`), so a remote shell whose reply was lost still
@@ -28,7 +33,7 @@ card plus `GRANT_MISMATCH_TEXT[reason]`. Restart drops grants (fail closed).
   failure fingerprint of the last follow-up — the same failure again stops; memory-only on the
   grant, a new card resets). `chat-sessions` records a run as followable when it settles done or
   failed on the grant's session (not cancelled, not resume-refused) and no user turn (typed/skill)
-  came since it started (a per-mount epoch); the loopback's `settledTask` takes that record once,
+  came since it started (a per-chat epoch); the loopback's `settledTask` takes that record once,
   bound to the generation it settled on. Admission re-checks the chain and spends the budget in one
   synchronous step, with `strictResume`, and never renews the idle clock (nor does the follow-up's
   settle). The budget note rides `roleNote` (system text, not history). Refusals: another
