@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, describePlanError, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, sproutLoopback,
-  userTargets, validQuote, withReassigned,
+  userLiveFor, userTargets, validQuote, withReassigned,
   type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
   type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type TranscriptEffect, type WatchCheckResult,
 } from "@bean/core";
@@ -16,6 +16,7 @@ import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-t
 import type { PlanAnswer } from "./plan-tasks.js";
 import { cardEnds, createRoomCards, type CardRunner } from "./room-cards.js";
 import { createRoomImages, stagedGone } from "./room-images.js";
+import { createRoomRelay } from "./room-relay.js";
 import { createRoomTurns, type TurnRunner } from "./room-turns.js";
 import { scopedChat, type MountPushKind } from "./shell-ops.js";
 
@@ -34,7 +35,7 @@ export interface LiveRef extends RoomRef, OffRecord {
   /** The words as typed; absent = the text the agent gets. */
   row?: { text: string; display?: string; quote?: ChatQuote; skill?: boolean };
   spinOff?: ChatRequest["spinOff"];
-  /** Whose reply "Let them talk" passes on with this send: it has no user row. */
+  /** Whose reply "Let them talk" passes on with this send: it has no user row. Only apps from before #1947 ask; the core passes them on itself. */
   relayed?: LiveCli;
   /** The images its user's own words name (room-images.ts): the agent gets their paths. */
   staged?: StagedRef[];
@@ -58,6 +59,8 @@ export interface RoomAdapterDeps {
   cards?: CardRunner;
   /** The agent sessions a chat has now, one that still starts included (live-tasks.ts `openIn`); whoever changes one calls `syncLives`. */
   livesIn?: (chatId: string) => OpenSession[];
+  /** Sends to a chat's open session, whichever window has it: what "Let them talk" passes on. */
+  relaySend?: (chatId: string, sessionId: string, text: string, delta: unknown) => LiveSendResult;
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -248,6 +251,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       throw err;
     } finally {
       recheck(room.chatId); // its run may have ended before the card knew its job
+      relay.wake(room); // a plan that didn't start holds nothing up
     }
   };
   const sessionRow = (s: { agent: LiveCli; sessionId: string }, title: string): StatusRow => ({
@@ -324,6 +328,15 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const ahead = new Map<string, Set<LiveCli>>();
   /** Of those, the ones for one agent alone: refused, the send's answer says why, and nothing of it stays in the chat. */
   const alone = new Set<string>();
+  const openTo = (room: ChatRoom): [string, Live][] => [...lives].filter(([, l]) => l.incarnation === room.incarnation);
+  const relay = createRoomRelay({
+    talkers: (room) => openTo(room).flatMap(([, l]) => (l.agent && (l.rows.length > 0 || (l.cli !== undefined && room.state.items.some((it) => it.kind === "user" && userLiveFor(it, l.agent!)?.session === l.cli))) ? [l.agent] : [])),
+    pass: (room, to, from, ask) => {
+      const [id, l] = openTo(room).find(([, x]) => x.agent === to) ?? [];
+      return id === undefined || !l || !deps.relaySend ? { error: "That agent session has ended." } : deliver(room, id, l, to, ask, { relayed: from }, (d, t) => deps.relaySend!(room.chatId, id, t as string, d));
+    },
+    say: status,
+  });
   const showLive = (room: ChatRoom): void => room.setLive([...lives.values()].some((l) => l.incarnation === room.incarnation));
   /** Row `rowId` goes to `agent` too. False = it did before. */
   const address = (room: ChatRoom, rowId: string, l: Pick<Live, "key">, agent: LiveCli, row: NonNullable<LiveRef["row"]>): boolean => {
@@ -361,6 +374,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       id: newId(), tone: "error", text: `${LIVE_AGENT_NAMES[agent]} didn't get this: ${why.trim().replace(/(?<![.\s])[.\s]+$/, "") || "no details"}`,
       ...(all ? {} : { deliveryRetry: { rowId, agent } }),
     } });
+    relay.wake(room); // it waited for that row
     // Nothing was ever said here: not a chat. Bean's own leg may still make it one.
     if (!room.turn && room.state.queue.length === 0 && room.chatId !== HOME_THREAD_ID && room.state.items.every((x) => x.kind === "status" || x.kind === "summary")) rooms.discard(room);
   };
@@ -387,6 +401,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       lives.set(sessionId, l);
     }
     showLive(room);
+    relay.wake(room);
   };
 
   const onLive = (chatId: string, e: LiveUpdate & { mountId?: string; seq?: number }): void => {
@@ -423,6 +438,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const ids = l.batches.filter((b) => b.consumed).flatMap((b) => b.ids);
       l.batches = l.batches.filter((b) => !b.consumed);
       if (!event.failed && !event.interrupted) room.apply({ type: "live", step: "cursor", session: e.sessionId, agent: e.agent, ids, ...(l.cli ? { cli: l.cli } : {}) });
+      relay.turnEnded(room, e.agent, event.failed || event.interrupted ? "" : event.result);
       return;
     }
     if (event.type !== "ended") {
@@ -452,6 +468,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     room.apply({ type: "live", step: "released", agent: e.agent, key: l.key });
     lives.delete(e.sessionId);
     showLive(room);
+    relay.left(room, event.reason);
   };
 
   const onPlan = (k: string, { mountId: _m, ...e }: PlanUpdate & { mountId?: string }): void => {
@@ -467,6 +484,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (key !== undefined) planKeys.set(e.planId, key);
     room.apply({ type: "plan", step: "stateEvent", id: card.id, event: e, rows });
     const now = cardIn(room, "plan", (it) => it.id === card.id);
+    relay.wake(room);
     if (now && planEnded(now) && !now.run?.continuable) { owners.delete(e.planId); planKeys.delete(e.planId); }
   };
   const planCard = (k: string, planId: unknown): { room: ChatRoom; card: Card<"plan"> } | undefined => {
@@ -551,6 +569,48 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       edit: (req.source ?? "typed") === "typed" && !shared && !req.coRecipients?.length, // the agents may join the row only after it starts
     } };
   };
+  /** Text to an open session, with what the agent missed. */
+  const deliver = (room: ChatRoom, sessionId: string, l: Live, agent: LiveCli, text: string, ref: LiveRef | undefined, run: (delta: unknown, text: unknown) => LiveSendResult, unsent?: string): LiveSendResult => {
+    const relayed = isLiveCli(ref?.relayed) ? ref.relayed : undefined;
+    const rowId = ref?.userRowId ?? newId();
+    const { items } = room.state;
+    const cursor = cursorOf(items, agent, l.cli);
+    const d = agentDelta(items, agent, cursor, new Set([...l.batches.flatMap((b) => b.ids), rowId]));
+    const recap = d.lost || (cursor === undefined && l.cli !== undefined && (l.receipt === undefined || l.turns > 0));
+    const passed = relayed ? d.items.findLastIndex((h) => h.role === "reply" && h.agent === relayed) : -1;
+    if (passed >= 0) d.items.push(...d.items.splice(passed, 1)); // last: the size caps keep the newest
+    const batch: Live["batches"][number] = { ids: d.ids, consumed: false, ...(relayed ? { rowless: true } : {}) };
+    try {
+      if (!relayed && !address(room, rowId, l, agent, ref?.row ?? { text })) return { error: `${LIVE_AGENT_NAMES[agent]} already has that message.` };
+    } catch (err) {
+      return { error: errorText(err) };
+    }
+    if (unsent !== undefined) {
+      refuse(room, rowId, agent, unsent);
+      return { error: unsent };
+    }
+    l.batches.push(batch); // before the send: an idle agent picks it up inside it
+    if (!relayed) l.rows.push(rowId);
+    const res = run(d.items.length ? d.items : undefined, text);
+    if ("error" in res) {
+      l.batches = l.batches.filter((b) => b !== batch);
+      l.rows = l.rows.filter((r) => r !== rowId);
+      if (!relayed) refuse(room, rowId, agent, res.error);
+      return res;
+    }
+    if (!relayed) {
+      stamp(room, l, agent, [rowId]);
+      relay.spoke(room);
+    }
+    const framed = res.caughtUp > 0 ? buildDelta(d.items, text) : undefined;
+    const name = LIVE_AGENT_NAMES[agent];
+    if (framed) status(room, relayed ? `${LIVE_AGENT_NAMES[relayed]} → ${name}` : recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
+      : `Caught up on ${plural(res.caughtUp, "message")} → ${name}${res.truncated ? " (trimmed to fit)" : ""}`, "info", { details: "lines" in framed ? framed.lines : [] });
+    const bubble = { type: "live" as const, id: newId(), at: at(), session: sessionId, agent };
+    if (!relayed) room.apply({ ...bubble, step: "delivered", row: rowId });
+    else if (l.batches.includes(batch)) room.apply({ ...bubble, step: "relay" }); // else its turn is over already
+    return res;
+  };
   type Begun = ReturnType<typeof begin>;
   const end = (room: ChatRoom, { op, turn }: Begun, res: ConverseResult): void => {
     if (turn.doc && res.error !== undefined && !res.stopped) {
@@ -589,6 +649,14 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     cards,
     images,
     rejectedReceipts,
+    /** "Let them talk" (#1947). */
+    relay: {
+      ...relay,
+      /** Stop on a turn in `chatId`: the talk waits for the user. */
+      stopped: (chatId: string): void => { const room = rooms.peek(chatId); if (room) relay.pause(room); },
+      /** Off in every chat, each with a line that says so. */
+      stopAll: (why: string): void => { for (const id of rooms.activeIds()) relay.stop(rooms.peek(id)!, why); },
+    },
     /** One row for a message to several (#1945), in its room before any agent is asked: so none of them being refused takes it away from
      * the others. Bean's leg, when there is one, came first. Throws why the chat can't take it. */
     openRow(k: string, chatId: string, rowId: string, agents: readonly LiveCli[], row: NonNullable<LiveRef["row"]>, create: RoomSend["create"]): ChatRoom {
@@ -820,6 +888,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         return res;
       }
       accepted(room);
+      relay.spoke(room);
       if (res.handedOver > 0) {
         const handed = buildHandoff(history, sent.text);
         room.apply({ type: "live", step: "handedOver", after: rowId, row: {
@@ -835,42 +904,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       if (!l?.agent || room?.incarnation !== l.incarnation || typeof text !== "string" || !text.trim()) return ref?.staged?.[0] ? { error: stagedGone(ref.staged[0].label) } : run(delta, text);
       const { agent } = l;
       const sent = images.expand(k, l.chatId, ref?.staged, agent, text);
-      const relayed = isLiveCli(ref?.relayed) ? ref.relayed : undefined;
-      const rowId = ref?.userRowId ?? newId();
-      const { items } = room.state;
-      const cursor = cursorOf(items, agent, l.cli);
-      const d = agentDelta(items, agent, cursor, new Set([...l.batches.flatMap((b) => b.ids), rowId]));
-      const recap = d.lost || (cursor === undefined && l.cli !== undefined && (l.receipt === undefined || l.turns > 0));
-      const passed = relayed ? d.items.findLastIndex((h) => h.role === "reply" && h.agent === relayed) : -1;
-      if (passed >= 0) d.items.push(...d.items.splice(passed, 1)); // last: the size caps keep the newest
-      const batch: Live["batches"][number] = { ids: d.ids, consumed: false, ...(relayed ? { rowless: true } : {}) };
-      try {
-        if (!relayed && !address(room, rowId, l, agent, ref?.row ?? { text })) return { error: `${LIVE_AGENT_NAMES[agent]} already has that message.` };
-      } catch (err) {
-        return { error: errorText(err) };
-      }
-      if ("refused" in sent) {
-        refuse(room, rowId, agent, sent.refused);
-        return { error: sent.refused };
-      }
-      l.batches.push(batch); // before the send: an idle agent picks it up inside it
-      if (!relayed) l.rows.push(rowId);
-      const res = run(d.items.length ? d.items : undefined, sent.text);
-      if ("error" in res) {
-        l.batches = l.batches.filter((b) => b !== batch);
-        l.rows = l.rows.filter((r) => r !== rowId);
-        if (!relayed) refuse(room, rowId, agent, res.error);
-        return res;
-      }
-      if (!relayed) stamp(room, l, agent, [rowId]);
-      const framed = res.caughtUp > 0 ? buildDelta(d.items, sent.text) : undefined;
-      const name = LIVE_AGENT_NAMES[agent];
-      if (framed) status(room, relayed ? `${LIVE_AGENT_NAMES[relayed]} → ${name}` : recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
-        : `Caught up on ${plural(res.caughtUp, "message")} → ${name}${res.truncated ? " (trimmed to fit)" : ""}`, "info", { details: "lines" in framed ? framed.lines : [] });
-      const bubble = { type: "live" as const, id: newId(), at: at(), session: sessionId as string, agent };
-      if (!relayed) room.apply({ ...bubble, step: "delivered", row: rowId });
-      else if (l.batches.includes(batch)) room.apply({ ...bubble, step: "relay" }); // else its turn is over already
-      return res;
+      return deliver(room, sessionId as string, l, agent, "text" in sent ? sent.text : text, ref, run, "refused" in sent ? sent.refused : undefined);
     },
     /** Reopens an ended session; nothing runs, and nothing is staged: the first send brings what it missed. */
     liveResume(k: string, cliId: unknown, delta: unknown, run: (delta: unknown) => LiveResumeResult): LiveResumeResult {
@@ -904,6 +938,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const r = await run();
       const on = "error" in r && r.gone ? planCard(k, planId) : undefined;
       if (on && "error" in r) on.room.apply({ type: "plan", step: "gone", id: on.card.id, planId: planId as string, error: r.error });
+      if (on) relay.wake(on.room);
       return r;
     },
     async planGraduate(k: string, planId: unknown, name: unknown, run: () => Promise<PlanAnswer>): Promise<PlanAnswer> {

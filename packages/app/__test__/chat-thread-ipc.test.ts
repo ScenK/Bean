@@ -126,7 +126,7 @@ const B = "b0000000-0000-4000-8000-000000000002";
 
 type BrainDeps = ChatHandlerDeps & MemoryHandlerDeps & { onChatTurn: (mountId: string) => (error?: string) => void };
 // Every dep a test doesn't give is a no-op: registration only stores handlers.
-const noRooms = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => { // no chat here has a room: every call just runs
+const noRooms = new Proxy({}, { get: (_t, name) => name === "relay" ? { stopped: () => {} } : (...args: unknown[]) => { // no chat here has a room: every call just runs
   if (name === "allows") return true;
   const run = args.at(-1);
   return typeof run === "function" ? run(args[name === "liveSend" ? 3 : name === "liveResume" ? 2 : 1], args[2]) : undefined;

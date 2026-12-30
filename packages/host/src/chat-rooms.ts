@@ -121,6 +121,8 @@ export class ChatRoom {
   /** Bean's running turn and the attached document, as clients see them (#1921). Whoever sets one calls `publish`. */
   turn: RoomMeta["turn"];
   document: RoomDocument | undefined;
+  /** "Let them talk" (room-relay.ts); set as the two above. */
+  relay: RoomMeta["relay"];
   /** A window that works here holds images staged for its agents (room-images.ts), also while its page reloads. */
   staged = false;
   dirty = false;
@@ -248,7 +250,7 @@ export class ChatRoom {
 
   /** Whether letting the room go would lose something besides unsaved text. */
   get held(): boolean {
-    return this.busy || this.staged || this.state.queue.length > 0 || this.liveOpen || this.lives.length > 0 || this.viewers.size > 0 || holdsWork(this.state.items);
+    return this.busy || this.staged || this.relay !== undefined || this.state.queue.length > 0 || this.liveOpen || this.lives.length > 0 || this.viewers.size > 0 || holdsWork(this.state.items);
   }
 
   /** A turn is running, or a message waits for one. */
@@ -343,6 +345,7 @@ export class ChatRoom {
       ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
       ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}), ...(grantCardId !== undefined ? { grantCardId } : {}),
       ...(project ? { project } : {}), ...(lives.length > 0 ? { live: lives } : {}), ...(this.botHeld ? { botHeld: this.botHeld } : {}),
+      ...(this.relay ? { relay: this.relay } : {}),
     };
   }
 

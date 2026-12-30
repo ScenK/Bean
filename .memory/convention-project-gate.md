@@ -1,11 +1,11 @@
 # Project gate: a live agent never launches into an unseen project (#1511)
 
-The desktop chat's live destination is explicit state in `ChatSession` (types + pure `projectGate`
+The desktop chat's live destination is explicit state in `chat/chat-project.ts` (types + pure `projectGate`
 in `chat/agent-mode.ts`):
 
 - `ProjectState` — `established { path }` ("" = scratch) or `unset { suggestion? }`. Established only
   by an explicit pick (strip, inline picker, pill, an offer card's Start, Use Scratch) or by host
-  admission (an accepted `roomAgentSend`, `startSession` after `liveStart` succeeds, a confirmed resume, a plan's `started`). A
+  admission (an accepted `roomAgentSend`, a confirmed resume, a plan's `started`). A
   refused start, `startDelegate` and `switchMode` never establish or overwrite it — they may only
   *suggest* to an unset chat. A suggestion is never launched into (`projectPathOf` → "").
 - Open sessions pin the project separately (`openLives()[0].projectPath`); the gate is `ready`

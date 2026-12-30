@@ -885,6 +885,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
         agent: s.agent, sessionId, ...(s.allowed ? { project: isScratch(s) ? "" : s.projectPath } : {}), turns: s.turns,
         state: s.stopping || s.interrupting ? "stopping" : !s.handle ? "starting" : s.busy || s.queued ? "busy" : "open", // never `unread`: it could hold Stop up (#725)
         ...(s.model ? { model: s.model } : {}), ...(s.effort ? { effort: s.effort } : {}), ...(steers?.sessionId === sessionId ? { steersDiscord: true as const } : {}),
+        ...(s.mountId ? { mountId: s.mountId } : {}),
       }));
     },
 

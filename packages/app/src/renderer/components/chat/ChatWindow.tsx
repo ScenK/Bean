@@ -317,7 +317,6 @@ export function ChatWindow() {
     window.bean.onInterruptedRunNotice((n) => to()?.notices(n));
     window.bean.onDelegateEvent((e) => route(e.mountId)?.delegateEvent(e));
     // A sprout's result goes only to the chat that holds its thread — never the shown one instead.
-    window.bean.onLiveEvent((e) => route(e.mountId)?.liveEvent(e));
     window.bean.onPlanState((e) => route(e.mountId)?.planState(e));
     window.bean.onRoomChanged((m) => { for (const s of sessions.values()) s.roomPush(m); });
     window.bean.onRoomListChanged((e) => onListChangeRef.current(e));

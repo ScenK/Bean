@@ -65,6 +65,7 @@ import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles
 import { buildRoomImageHandler } from "./room-images.js";
 import { buildProjectGate, buildRoomAgentSendHandler } from "./room-agent-send.js";
 import { buildRoomLiveHandler } from "./room-live.js";
+import { buildRoomRelayHandler } from "./room-relay.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
 import type { RoomSubscribed } from "./contract.js";
@@ -259,6 +260,7 @@ export async function createHost(deps: HostDeps) {
     onLost: (by) => {
       schedulerLeaseHeld = false;
       stopScheduler?.();
+      roomAdapters?.relay.stopAll("Let them talk is off: another Bean may be running this data directory."); // before the rooms lock
       chatRooms.leaseLost();
       taskStatus.error("scheduler:lease", {
         kind: "routine", name: "Sprouts", line: by ? "Sprouts and reminders stopped: another Bean took over" : "Sprouts and reminders stopped: couldn't renew the scheduler lease",
@@ -948,6 +950,7 @@ export async function createHost(deps: HostDeps) {
     rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); delegateTasks.forgetChat(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), redeliver: () => void routines.deliverDispatches(),
     runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
+    relaySend: (chatId, sessionId, text, delta) => liveTasks.send({ chatId, clientId: -1, mountId: "" }, sessionId, text, delta),
     // Tracked, so a core update waits for one that started.
     cards: {
       note: (draft, images, stored) => track(notes.save(draft, images, stored)), notes: () => notes.list({ includeArchived: true }), skill: (name, body) => track(saveSkillFile(name, body)),
@@ -1148,6 +1151,7 @@ export async function createHost(deps: HostDeps) {
         isOpen: (chatId, agent) => liveTasks.sessionOf({ chatId, clientId: -1, mountId: "" }, agent) !== undefined,
         projectOf: ranIn,
       }),
+      relay: buildRoomRelayHandler({ rooms: chatRooms, adapters: roomCalls, sessions, relay: roomCalls.relay, refuseStart }),
       agentSend,
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
@@ -1447,7 +1451,7 @@ export async function createHost(deps: HostDeps) {
     bots,
     killChildren,
     coreUpdate: {
-      close: () => { updating = true; },
+      close: () => { updating = true; roomCalls.relay.stopAll("Let them talk is off: Bean is updating."); },
       open: () => { updating = false; roomCalls.turns.resume(); void routines.deliverDispatches(); },
       busy: () => [
         ...busyWork(taskStatus.list(), liveRuns(dir), routineScheduler.runningNames()),

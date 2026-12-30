@@ -153,7 +153,7 @@ describe("a chat window on the core's rooms", () => {
         return { mode: "snapshot", chatId, incarnation: INC, rev: r.rev, meta: r.meta, items: r.items, totalCount: r.items.length, hasMoreBefore: false };
       }),
       roomIntent: vi.fn(async (r: { rev: number }) => ({ accepted: true, rev: r.rev })),
-      roomStageImage: vi.fn(async () => ({ ok: true })), roomLive: vi.fn(async () => ({ ok: true })),
+      roomStageImage: vi.fn(async () => ({ ok: true })), roomLive: vi.fn(async () => ({ ok: true })), roomRelay: vi.fn(async () => ({ ok: true })),
       roomSend: vi.fn(async (r: Sent) => ran(r.chatId)), roomQueue: vi.fn(async () => ({ ok: true })), roomStop: vi.fn(async () => ({ ok: true })),
       homeMarkSeen: vi.fn(async () => ({ pending: 0 })),
       hideChat: vi.fn(), allowChatClose: vi.fn(), claimChatClose: vi.fn(async () => true),
@@ -708,7 +708,7 @@ describe("a chat window on the core's rooms", () => {
     });
 
     it("one another window holds doesn't keep this one: leaving the chat asks nothing and ends nothing", async () => {
-      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+      rooms[CHAT]!.meta = meta({ live: [{ ...claude, mountId: "another" }], project: pinned });
       bean.liveStop = vi.fn() as never;
       await open();
       expect(pill()).not.toBeNull();
@@ -730,7 +730,8 @@ describe("a chat window on the core's rooms", () => {
     it("a reloaded page still holds its own idle session: leaving asks first (#1945)", async () => {
       rooms[CHAT]!.meta = meta({ live: [{ ...claude, state: "open" }], project: pinned });
       await open();
-      await act(async () => { listeners.onLiveEvent!({ sessionId: "s1", agent: "claude", mountId: (bean.roomSubscribe!.mock.calls.at(-1)![1] as { mountId: string }).mountId, seq: 1, type: "turn", result: "done" }); });
+      const { mountId } = bean.roomSubscribe!.mock.calls.at(-1)![1] as { mountId: string };
+      await set({ live: [{ ...claude, state: "open", mountId }], project: pinned });
       await reload();
       await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
       await flush();
@@ -771,7 +772,7 @@ describe("a chat window on the core's rooms", () => {
       let answer!: (r: object) => void;
       bean.roomAgentSend = vi.fn(() => new Promise((r) => { answer = r; })) as never;
       bean.setModelMemory = vi.fn(async () => undefined) as never;
-      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned }); // its session is another window's: only the message holds this one
+      rooms[CHAT]!.meta = meta({ live: [{ ...claude, mountId: "another" }], project: pinned }); // its session is another window's: only the message holds this one
       await open();
       await send("@claude look");
       expect(bean.roomAgentSend!.mock.calls[0]![0]).toEqual({ chatId: CHAT, incarnation: INC, mountId: expect.any(String), clientMsgId: expect.any(String), message: "look", to: ["claude"], projectPath: "/srv/api" });
@@ -804,50 +805,52 @@ describe("a chat window on the core's rooms", () => {
       expect(said()).toContain("Still busy.");
     });
 
-    it("one ended here stays gone though the room still lists it, and its agent waits until it doesn't", async () => {
-      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
-      bean.liveStop = vi.fn() as never;
-      bean.roomAgentSend = vi.fn(async () => ({ refused: "no" })) as never;
+    it("one told to end says Stopping… until the room drops it, also one whose start the core still checks", async () => {
+      rooms[CHAT]!.meta = meta({ live: [{ agent: "claude", sessionId: "s2", state: "starting", turns: 0 }] });
       await open();
+      expect(shown().querySelectorAll(".bean-agent-banner")).toHaveLength(1);
       await click(button("End", pill()!));
-      expect(bean.roomLive!.mock.calls.at(-1)![0]).toMatchObject({ do: "end", sessionIds: ["s1"] });
-      await set({ live: [{ ...claude, state: "stopping" }], project: pinned });
-      expect(pill()).toBeNull();
-      await send("@claude again");
-      expect(bean.roomAgentSend).not.toHaveBeenCalled();
+      expect(bean.roomLive!.mock.calls.at(-1)![0]).toMatchObject({ do: "end", sessionIds: ["s2"] });
+      await set({ live: [{ ...claude, sessionId: "s2", state: "stopping" }], project: pinned });
+      expect(button("Stopping…", pill()!)?.disabled).toBe(true);
       await set({});
-      await send("@claude again");
-      expect(bean.roomAgentSend).toHaveBeenCalledTimes(1);
+      expect(pill()).toBeNull();
     });
 
-    it("a start of this window's is its own: the list never doubles it, nor brings it back when it was ended while starting", async () => {
-      let answer!: (r: object) => void;
-      const started = { chatId: CHAT, incarnation: INC, rev: 2, legs: [{ agent: "claude", state: "starting" }] };
-      bean.roomAgentSend = vi.fn(() => new Promise((r) => { answer = r; })) as never;
-      bean.liveStop = vi.fn() as never;
-      bean.listProjects!.mockResolvedValue([]); // straight to scratch
-      await open();
-      await send("@claude go");
-      expect(bean.roomAgentSend).toHaveBeenCalledTimes(1);
-      await set({ live: [{ ...claude, project: "", state: "starting", turns: 0 }] });
-      expect(shown().querySelectorAll(".bean-agent-banner")).toHaveLength(1);
-      await act(async () => { answer(started); });
-      await flush();
-      await set({ live: [{ ...claude, project: "", state: "open", turns: 1 }] });
-      expect(shown().querySelectorAll(".bean-agent-banner")).toHaveLength(1);
-      expect(button("Stop", pill()!)).toBeUndefined();
-      await click(button("End", pill()!));
-      await set({});
-      await send("@claude again");
-      await click(button("End", pill()!)); // no id yet
-      const second = [{ ...claude, project: "", sessionId: "s2", state: "starting" as const, turns: 0 }];
-      await set({ live: second });
-      expect(pill()).toBeNull();
-      await act(async () => { answer(started); });
-      await flush();
-      await set({ live: second });
-      expect(pill()).toBeNull();
-      expect(bean.roomLive!.mock.calls.at(-1)![0]).toMatchObject({ do: "end", sessionIds: ["s2"] });
+    describe("Let them talk (#1947)", () => {
+      const codex = { ...claude, agent: "codex" as const, sessionId: "s3", state: "open" as const };
+      const both = { live: [claude, codex], project: pinned };
+      const toggle = (): HTMLElement | null => shown().querySelector(".bean-agent-relay");
+
+      it("is offered once two open agents were messaged, and asks the core", async () => {
+        rooms[CHAT]!.items = [{ id: "u1", kind: "user", text: "go", targets: ["claude"] }];
+        rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+        await open();
+        expect(toggle()).toBeNull();
+        await set(both);
+        expect(toggle()).toBeNull(); // nothing was asked of Codex
+        await change(CHAT, [{ op: "put", row: { id: "u2", kind: "user", text: "you too", to: "codex" }, afterId: "u1" }]);
+        expect(toggle()!.textContent).toBe("Let them talk");
+        expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+        await click(toggle());
+        expect(bean.roomRelay!.mock.calls).toEqual([[{ chatId: CHAT, incarnation: INC, mountId: expect.any(String), clientMsgId: expect.any(String), enabled: true }]]);
+        expect(toggle()!.getAttribute("aria-checked")).toBe("false"); // on once the room says so
+      });
+
+      it("shows how far it is, or that it is paused, and turns it off", async () => {
+        rooms[CHAT]!.meta = meta({ ...both, relay: { enabled: true, passed: 3, max: 10 } });
+        await open();
+        expect(toggle()!.textContent).toBe("Let them talk · 3 of 10");
+        expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+        await set({ ...both, relay: { enabled: true, passed: 3, max: 10, paused: true } });
+        expect(toggle()!.textContent).toBe("Let them talk · paused");
+        bean.roomRelay!.mockResolvedValueOnce({ refused: "Not now." });
+        await click(toggle());
+        expect(bean.roomRelay!.mock.calls[0]![0]).toMatchObject({ enabled: false });
+        expect(said()).toContain("Not now.");
+        await set(both);
+        expect(toggle()).toBeNull();
+      });
     });
 
     it("a running plan holds the project too: the picker says so and changes nothing", async () => {

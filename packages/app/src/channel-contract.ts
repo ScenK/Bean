@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomAgentSendGuard, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomLiveGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomAgentSendGuard, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomLiveGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -192,6 +192,7 @@ export const CHANNEL_CONTRACT = {
   roomDocument: core(roomDocumentGuard),
   roomStageImage: core(roomStageImageGuard),
   roomLive: core(roomLiveGuard),
+  roomRelay: core(roomRelayGuard),
   roomAgentSend: core(roomAgentSendGuard),
   roomCard: core(roomCardGuard),
   homeMarkSeen: core(homeMarkSeenGuard),

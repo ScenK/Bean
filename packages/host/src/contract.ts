@@ -284,9 +284,13 @@ export interface RoomMeta {
   live?: {
     agent: LiveCli; sessionId: string; project?: string; projectName?: string; state: "starting" | "open" | "busy" | "stopping"; turns: number;
     model?: string; effort?: string; steersDiscord?: true;
+    /** The window it ends with, unless the chat is linked by then; absent = none (or a core from before #1947). */
+    mountId?: string;
   }[];
   /** The Discord bot runs the linked thread's session; `ended` = it did, and nothing was opened here since. */
   botHeld?: { agent: LiveCli; ended?: true };
+  /** "Let them talk" is on (#1947): `passed` replies of at most `max` went from one agent to the next since the user spoke. `paused` = until the user speaks again. */
+  relay?: { enabled: true; passed: number; max: number; paused?: true };
 }
 export interface RoomQueued {
   id: string; text: string; quote?: ChatQuote; imageCount?: number; pdf?: { name: string; size: number }; coRecipients?: LiveCli[]; unsent?: true;
@@ -371,6 +375,8 @@ export type RoomLiveDo =
   | { do: "end"; sessionIds: string[] } | { do: "interrupt"; sessionId: string; turns: number } | { do: "resume"; rowId: string }
   | { do: "steerDiscord"; sessionId: string; generation: string } | { do: "botSteer"; text: string; generation: string };
 export type RoomLive = RoomKey & { mountId: string; clientMsgId: string } & RoomLiveDo;
+/** "Let them talk" on or off (#1947): it runs in the core, and shows in `RoomMeta.relay`. */
+export type RoomRelay = RoomKey & { mountId: string; clientMsgId: string; enabled: boolean };
 /** Why a session can't open: `cap` = too many are open, `project` = its project isn't the chat's or isn't configured, `gone` = it, or the chat, is no more. */
 export type LiveRefusalCode = "cap" | "project" | "gone";
 /** What changed is in the room (`RoomMeta.live`). */
@@ -445,9 +451,10 @@ export const roomMetaGuard: Guard = shape({
   project: opt(shape({ path: str, name: str, pinned: bool })),
   live: opt(arr(shape({
     agent: (v) => isLiveCli(v), sessionId: str, project: opt(str), projectName: opt(str), state: oneOf("starting", "open", "busy", "stopping"), turns: nat,
-    model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)),
+    model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)), mountId: opt(str),
   }))),
   botHeld: opt(shape({ agent: (v) => isLiveCli(v), ended: opt(oneOf(true)) })),
+  relay: opt(shape({ enabled: oneOf(true), passed: nat, max: nat, paused: opt(oneOf(true)) })),
 });
 const wireRowGuard = shape({ id: str, kind: str, fallbackText: opt(str) });
 const roomChangeGuard = either(
@@ -513,6 +520,7 @@ export const roomLiveGuard: Guard = either(
   exact({ do: oneOf("resume"), ...roomLiveFields, rowId: roomIdGuard }), exact({ do: oneOf("steerDiscord"), ...roomLiveFields, sessionId: roomIdGuard, generation: str }),
   exact({ do: oneOf("botSteer"), ...roomLiveFields, text: str, generation: str }),
 );
+export const roomRelayGuard: Guard = exact({ ...roomLiveFields, enabled: bool });
 /** `liveStop`'s last argument: the user pressed End, so the chat's delegate grant ends too (#1925). */
 export const liveEndGuard: Guard = opt(oneOf(true));
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */

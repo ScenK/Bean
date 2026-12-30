@@ -18,7 +18,7 @@ export type FanSkill = { kind: "unknown"; slug: string } | { kind: "ambiguous"; 
  * while Bean is a recipient (the agents would get nothing); `askFor` = the composed text one leg sends. */
 export function fanBlocker(input: {
   to: readonly AgentId[]; bare: boolean; skill?: FanSkill; images: boolean; pdfNoPath?: boolean; enabled: readonly string[];
-  exiting: (a: LiveCli) => boolean; askFor: (a: LiveCli) => string;
+  askFor: (a: LiveCli) => string;
 }): string | undefined {
   const { to, skill } = input;
   const live = to.filter(isLiveAgent);
@@ -33,15 +33,12 @@ export function fanBlocker(input: {
     if (input.images) return "Send /skills without images — attach them in the next message.";
   }
   if (input.pdfNoPath) return `That document has no file path ${names(live)} can open — message ${AGENT_NAMES.bean} on its own.`;
-  return liveBlocker({ to: live, exiting: input.exiting, askFor: input.askFor });
+  return liveBlocker({ to: live, askFor: input.askFor });
 }
 
-/** What holds any send to live agents (one or several) before it goes: one still stopping, or a
- * composed ask past ASK_LIMIT (`askFor` undefined = not known yet, e.g. a /skill composed later). */
-export function liveBlocker(input: { to: readonly LiveCli[]; exiting: (a: LiveCli) => boolean; askFor: (a: LiveCli) => string | undefined }): string | undefined {
-  const stopping = input.to.filter(input.exiting);
-  if (stopping.length) return `${names(stopping)} ${stopping.length === 1 ? "is" : "are"} still stopping — send that again in a moment.`;
-  const long = input.to.map((a) => input.askFor(a)?.length ?? 0).find((n) => n > ASK_LIMIT);
+/** What holds any send to live agents (one or several) before it goes: a composed ask past ASK_LIMIT. */
+export function liveBlocker(input: { to: readonly LiveCli[]; askFor: (a: LiveCli) => string }): string | undefined {
+  const long = input.to.map((a) => input.askFor(a).length).find((n) => n > ASK_LIMIT);
   return long ? `That message is too long to send (${long} of ${ASK_LIMIT} characters).` : undefined;
 }
 

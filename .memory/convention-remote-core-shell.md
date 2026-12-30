@@ -20,7 +20,7 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   resolves with that id; never re-sent. No `started` within `ORPHAN_START_MS` of the reattach =
   it never ran → reject. Every other in-flight call fails at once on a drop, `roomCard` included: the chat's room says what became of it (#1926, #1927).
 - **An End drops what would open its sessions and still waits for a slot** (#1944, #1945): `liveStart` by `requestId`, `roomLive`'s `resume` and
-  `roomAgentSend` by `clientMsgId`, which is why the window names an opening session by its message's id. A new op that opens a session joins that set.
+  `roomAgentSend` by `clientMsgId`. Since #1947 the window names only sessions the room lists, so nothing unsent is named any more. A new op that opens a session joins that set.
 - **A lost `roomAgentSend` reply** fails like any call: the chat's room says whether the message is there, the window gives the draft back with
   "Delivery unknown", and nobody sends it again.
 - On attach main broadcasts `cliAvailabilityChanged`, so a window that fetched the catalog too early refetches.

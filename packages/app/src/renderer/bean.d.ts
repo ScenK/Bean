@@ -6,7 +6,7 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomAgentSend, RoomAgentSendReply, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomAgentSend, RoomAgentSendReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -283,6 +283,7 @@ declare global {
       roomDocument(req: RoomDocumentRequest): Promise<RoomDocumentReply>;
       roomStageImage(req: RoomStageImage): Promise<RoomStageImageReply>;
       roomLive(req: RoomLive): Promise<RoomLiveReply>;
+      roomRelay(req: RoomRelay): Promise<RoomDone>;
       /** A message to the chat's agents: the core composes it, opens or reopens the ones that aren't, and answers per agent. */
       roomAgentSend(req: RoomAgentSend): Promise<RoomAgentSendReply>;
       /** Confirms a note, skill, send, sprout-draft or coordination card (#1924); what came of it comes as room changes. */

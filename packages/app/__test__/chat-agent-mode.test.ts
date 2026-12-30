@@ -813,7 +813,7 @@ describe("ChatWindow agent mode", () => {
     expect(bean.liveResume).toHaveBeenCalledTimes(1);
     expect(bean.liveResume).toHaveBeenCalledWith("sess-1", expect.any(String));
     expect(bean.liveStart).not.toHaveBeenCalled();
-    expect(root.querySelector(".bean-agent-banner")?.textContent).toContain("Continuing");
+    expect(root.querySelector(".bean-agent-banner")?.textContent).toContain("Claude Code · p");
     // Hidden while the session is live.
     expect([...root.querySelectorAll("button")].some((b) => b.textContent?.includes("Continue live"))).toBe(false);
     // Lazy resume: main's `started` must not open a Working bubble before anything is sent.
@@ -2560,52 +2560,6 @@ describe("ChatWindow agent mode", () => {
     expect(pending()).toEqual([]);
   });
 
-  it("#1451: a fresh start claims only the `started` carrying its own requestId, never an older same-agent one", async () => {
-    let finish!: (v: { sessionId: string; handedOver: number }) => void;
-    bean.liveStart!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
-    await act(async () => { render(h(ChatWindow, {}), root); });
-    await flush();
-    await send("@claude go");
-    const requestId = bean.liveStart!.mock.calls[0]![0].requestId as string;
-    expect(requestId).toEqual(expect.any(String));
-    const ev = async (e: Record<string, unknown>): Promise<void> => {
-      await act(async () => { listeners.onLiveEvent!({ agent: "claude", ...e }); });
-      await flush();
-    };
-    // A remote core's replay of an older claude start: not this one.
-    await act(async () => { chats.replay("onLiveEvent", { agent: "claude", sessionId: "old", seq: 1, type: "started", projectPath: "/p", handedOver: 0, requestId: "stale" }); });
-    await send("more");
-    expect(bean.liveSend).not.toHaveBeenCalled(); // waits for its own session
-    await ev({ sessionId: "s1", seq: 1, type: "started", projectPath: "/p", handedOver: 0, requestId });
-    await ev({ sessionId: "s1", seq: 2, type: "turn", result: "FRESH ANSWER" });
-    expect(root.textContent).toContain("FRESH ANSWER");
-    await act(async () => { finish({ sessionId: "s1", handedOver: 0 }); });
-  });
-
-  it("#1451: a Continue live binds only from its own reply, never an older resume's `started`", async () => {
-    bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }]);
-    let finish!: () => void;
-    bean.liveResume = vi.fn(() => ({ sessionId: "s9", agent: "claude", projectPath: "/p" }));
-    chats.wire.roomLive = (answer) => new Promise((r) => { finish = () => r(answer); });
-    await act(async () => { render(h(ChatWindow, {}), root); });
-    await flush();
-    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
-    await send("hi bean");
-    await click("Delegate");
-    const receipt = { label: "l", command: "c", sessionId: "sess-1", agent: "claude" as const };
-    await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "ok", receipt } satisfies DelegateEvent); });
-    await flush();
-    await click("Continue live");
-    expect(bean.liveResume).toHaveBeenCalledTimes(1);
-    // An older resume's lazy `started` lands first: it must not claim this one.
-    await act(async () => { chats.replay("onLiveEvent", { sessionId: "old", agent: "claude", seq: 1, type: "started", projectPath: "/p", handedOver: 0, waiting: true }); });
-    await flush();
-    await send("what changed?");
-    await act(async () => { finish(); });
-    await flush();
-    expect(bean.liveSend!.mock.calls).toEqual([["s9", "what changed?", expect.any(String), expect.any(Array)]]);
-  });
-
   it("#746/#1452: sibling sessions stay open; each one's consume and end clear only its own rows", async () => {
     bean.availableClis!.mockResolvedValue(["claude", "codex"]);
     await act(async () => { render(h(ChatWindow, {}), root); });
@@ -2712,7 +2666,7 @@ describe("ChatWindow agent mode", () => {
       await click("End");
       await send("@claude too soon");
       expect(root.textContent).toContain("Claude Code is still stopping");
-      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("@claude too soon"); // held before the switch: the draft stays as typed (#1512)
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("too soon"); // the core refused it: back, still to Claude
       await live({ type: "ended", reason: "stopped" });
       await send("@bean bean q");
       await send("@claude more");
@@ -3306,18 +3260,17 @@ describe("ChatWindow agent mode", () => {
       expect(handoff.some((h) => h.text.includes("refused follow-up"))).toBe(false);
     });
 
-    it("End all while two agent starts await admission restores both drafts", async () => {
+    it("End while the core still checks a start gives its draft back; the next one typed goes out", async () => {
       bean.availableClis!.mockResolvedValue(["claude", "codex"]);
-      bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
-      bean.getModelMemory = vi.fn(async (k: string) => (k.startsWith("desktop:live:project:") ? "/p" : undefined));
-      bean.liveStart!.mockImplementation(() => new Promise(() => {}));
+      bean.liveStart!.mockImplementation((req: { agent: string }) => (req.agent === "claude" ? new Promise(() => {}) : Promise.resolve({ sessionId: "s2", handedOver: 0 })));
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude claude draft");
-      await enter();
       await send("@codex codex draft");
-      await click("End all");
-      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("claude draft\n\ncodex draft");
+      expect(bean.liveStart).toHaveBeenCalledTimes(1);
+      await click("End");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("claude draft");
+      expect(bean.liveStart!.mock.calls.map((c) => c[0].agent)).toEqual(["claude", "codex"]);
     });
 
     it("sibling sessions share the chat's pinned project; Stop and End act on the addressed one", async () => {
@@ -3442,6 +3395,8 @@ describe("ChatWindow agent mode", () => {
         expect([...root.querySelectorAll(".bean-agent-roster button")].map((b) => b.textContent).filter((t) => t !== "×")).toEqual(["Stopping…", "Stop", "Let them talk", "End all"]);
         await click("End all");
         expect(bean.liveStop!.mock.calls.map((c) => c[0]).sort()).toEqual(["s1", "s2"]);
+        await act(async () => { for (const [sessionId, agent] of [["s1", "claude"], ["s2", "codex"]]) listeners.onLiveEvent!({ sessionId, agent, seq: 9, type: "ended", reason: "stopped" }); });
+        await flush();
         expect(root.querySelector(".bean-agent-banner")).toBeNull();
       });
 
@@ -3734,7 +3689,7 @@ describe("ChatWindow agent mode", () => {
       expect(row()).toContain(`${AGENT_NAMES.agy} will see Claude Code's reply`);
     });
 
-    it("one agent gets the same checks before the addressee switches: too long or still stopping holds the draft", async () => {
+    it("one agent: too long holds the draft before the addressee switches; still stopping, the core gives it back", async () => {
       await mount();
       const long = `@claude ${"x".repeat(32_001)}`;
       await send(long);
@@ -3748,7 +3703,8 @@ describe("ChatWindow agent mode", () => {
       await send("@bean hi");
       await send("@claude again");
       expect(root.textContent).toContain("Claude Code is still stopping");
-      expect(composer().value).toBe("@claude again");
+      expect(composer().value).toBe("again");
+      expect(composer().placeholder).toContain("Claude Code");
       expect(bean.liveResume ?? vi.fn()).not.toHaveBeenCalled();
     });
 
@@ -3843,7 +3799,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { start(); });
       await flush();
       expect(root.querySelectorAll(".bean-agent-banner")).toHaveLength(1);
-      expect(bean.liveStop).toHaveBeenCalledWith("s-claude", expect.anything(), true);
+      expect(bean.liveStop).toHaveBeenCalledWith(expect.stringMatching(/^checking-/), expect.anything(), true);
       expect(composer().value).toBe("");
     });
 

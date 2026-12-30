@@ -74,7 +74,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const STOP_OPS = new Set(["roomStop", "routineStop", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
 export const isStopCall = (op: string, args: readonly unknown[]): boolean =>
   STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"))
-  || (op === "roomLive" && isObj(args[0]) && (args[0].do === "end" || args[0].do === "interrupt"));
+  || (op === "roomLive" && isObj(args[0]) && (args[0].do === "end" || args[0].do === "interrupt"))
+  || (op === "roomRelay" && isObj(args[0]) && args[0].enabled === false);
 
 /** JSON turns a trailing `undefined` into `null`, which an `opt(...)` guard refuses: drop them (an explicit `null` stays). */
 export function trimTrailingUndefined(args: readonly unknown[]): unknown[] {
@@ -473,7 +474,7 @@ const CHAT_WINDOW_OPS = new Set([
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
   "planGraduate", "chatStageImage",
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
-  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend",
+  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend", "roomRelay",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat

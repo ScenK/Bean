@@ -12,13 +12,12 @@ import { isConnectionLost, stripIpcPrefix, unsupportedCopy } from "../../shared/
 import {
   isLiveAgent, offerAgent, agentStates, stopWho,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
-  projectGate, projectPathOf, SENT, type ProjectState, type ProjectsStatus, type SendVerdict,
-  LABEL_LIMIT, imageLabelNumbers, plainImageLabels,
+  projectGate, SENT, type SendVerdict,
+  imageLabelNumbers, plainImageLabels,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import { beanOnlyDraft, routeOf } from "./mentions.js";
 import { fanBlocker, liveBlocker } from "./fan-out.js";
-import { newRound, newTalk, RELAY_MAX, relayAgents, relayAsk, relayNext, relayWaits, turnEnded } from "./relay.js";
 import type { TabShortcut } from "./TerminalPane.js";
 import { continuedTo, HOME_THREAD_ID, threadTitle } from "./chat-thread.js";
 import { fanFrame, type StatusRow, type TranscriptAction } from "@bean/core/chat-transcript";
@@ -33,11 +32,12 @@ import {
 } from "./chat-cards.js";
 export * from "./chat-cards.js";
 export * from "./chat-session-util.js";
-import { ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, leftDraft, previewOf, noteImageWarnings, type LeaveFlow, type LiveState, type Refill } from "./chat-session-util.js";
+import { ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, leftDraft, previewOf, type LeaveFlow, type Refill } from "./chat-session-util.js";
 import type { ChatDraft, ChatPrompt, ChatSessionProps, ChatTasks, LinkedThread } from "./chat-session-types.js";
 export type * from "./chat-session-types.js";
-import { useLivePool } from "./live-meta.js";
-import { useAgentSends, type AgentSend, type Draft } from "./agent-sends.js";
+import { livesOf, type LiveState } from "./live-meta.js";
+import { useChatProject } from "./chat-project.js";
+import { useAgentSends, type AgentSend } from "./agent-sends.js";
 import { addresseeOf, keepAddressee } from "./room-list.js";
 import { useBeanSends, type BeanSend } from "./bean-sends.js";
 import { DEVICES } from "./card-draft.js";
@@ -47,15 +47,15 @@ import { useHomeSeen } from "./home-seen.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { keepDraft, stagedRefs, takeKeptDraft, useStagedImages, type KeptDraft } from "./staged-images.js";
 import { ADOPT_PREFIX } from "./ChatSidebar.js";
-import { composePrompt, linkedNoteData } from "@bean/core/prompt";
+import { composePrompt } from "@bean/core/prompt";
 import { CARD_LEAD } from "@bean/core/card-record";
 import { beanEfforts } from "@bean/core/models";
-import { dataUrlToAttachment, labelNoteImages } from "../../shared/note-images.js";
+import { dataUrlToAttachment } from "../../shared/note-images.js";
 import type {
-  CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, Project, RouteSuggestion, Skill, WorkRow,
+  CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, RouteSuggestion, Skill, WorkRow,
 } from "@bean/core";
 import { useCoreStatus } from "../../shared/core-status.js";
-import type { DelegateEvent, LiveEvent, LiveResumeResult, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
+import type { DelegateEvent, PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta } from "@bean/host";
 
 /** One chat inside the chat window. A switch evicts an idle one —
@@ -169,7 +169,6 @@ export function ChatSession({
     setLinked(undefined);
   };
   const [linkedNote, setLinkedNote] = useState<LinkedNote | undefined>(undefined);
-  const [projects, setProjects] = useState<Project[]>([]);
   const [lastUsedModels, setLastUsedModels] = useState<Record<string, string>>({});
   const [lastUsedEfforts, setLastUsedEfforts] = useState<Record<string, string>>({});
   const [autoFocusDelegateId, setAutoFocusDelegateId] = useState<string | undefined>(undefined);
@@ -213,38 +212,11 @@ export function ChatSession({
   const setMode = (m: AgentId): void => { modeRef.current = m; setModeState(m); rememberMode(); };
   /** Who a saved chat talks to: a reload restores it. */
   const rememberMode = (): void => { if (rowRef.current && threadRef.current) keepAddressee(threadRef.current.id, unsavableRef.current ? "bean" : modeRef.current); };
-  // The chat's live destination (#1511, .memory/convention-project-gate.md): `established` once a
-  // session was admitted there or you picked it ("" = Bean's scratch workspace); `unset` (maybe with a
-  // last-used suggestion) holds a first launch on the inline picker. Open sessions pin it separately.
-  const [projectState, setProjectStateS] = useState<ProjectState>({ status: "unset" });
-  const projectStateRef = useRef<ProjectState>({ status: "unset" });
-  const setProjectState = (st: ProjectState): void => { projectStateRef.current = st; setProjectStateS(st); };
-  const establishProject = (path: string): void => setProjectState({ status: "established", path });
-  // A suggestion only fills an unset chat: it never overwrites an established destination.
-  const suggestProject = (path: string | undefined): void => {
-    if (projectStateRef.current.status === "unset") setProjectState({ status: "unset", ...(path !== undefined ? { suggestion: path } : {}) });
-  };
+  // Where the chat's agents launch (chat-project.ts).
+  const project = useChatProject({ meta: () => roomMetaRef.current, home: () => homeRef.current, say: (text) => addLocalStatus(text, "info") });
+  const { projects } = project;
   // What the pill and terminal show: the established project, else the suggestion.
-  const agentProject = projectState.status === "established" ? projectState.path : projectState.suggestion ?? "";
-  // The project catalog's load (#1511): a failed or broken registry is not "no projects".
-  const [projectsStatus, setProjectsStatusS] = useState<ProjectsStatus>("loading");
-  const projectsStatusRef = useRef<ProjectsStatus>("loading");
-  const catalogRevRef = useRef(0);
-  // Use Scratch on the error picker: launches go to scratch though the catalog didn't load.
-  const scratchOverrideRef = useRef(false);
-  const loadProjectsCatalog = (): void => {
-    const rev = ++catalogRevRef.current;
-    projectsStatusRef.current = "loading";
-    setProjectsStatusS("loading");
-    // Only the newest request lands: a slow, stale answer never overwrites a later one.
-    const land = (st: ProjectsStatus, list?: Project[]): void => {
-      if (rev !== catalogRevRef.current) return;
-      if (list) setProjects(list);
-      projectsStatusRef.current = st;
-      setProjectsStatusS(st);
-    };
-    window.bean.listProjects().then((list) => land("loaded", list), () => land("error"));
-  };
+  const agentProject = project.state.status === "established" ? project.state.path : project.state.suggestion ?? "";
   // This chat's terminal pane (TerminalPane): folded by default, never persisted.
   const [terminalOpen, setTerminalOpen] = useState(false);
   const toggleTerminal = (): void => setTerminalOpen((o) => !o);
@@ -284,7 +256,9 @@ export function ChatSession({
     };
     setPicksState(picksRef.current);
   };
-  const pool = useLivePool(mountId), { lives, livesRef, knownSessionsRef, overRef, openingRef, openLives, setLive, endLive, adoptLives } = pool;
+  // The chat's agent sessions, one per CLI (#1452), as its room has them now.
+  const livesNow = () => livesOf(roomMetaRef.current);
+  const openLives = (): LiveState[] => Object.values(livesNow());
   // Agent-mode images (#628): `[Image #N]` → the core's file it stands for.
   const images = useStagedImages({
     mountId, cursor: () => room.view()?.cursor, coldChat: () => threadRef.current?.id ?? offRecordThreadRef.current, offRecord: () => offRecord(), items: () => itemsRef.current,
@@ -297,52 +271,9 @@ export function ChatSession({
   const pendingRefillRef = useRef<Refill | undefined>(undefined);
   useEffect(() => { pendingRefillRef.current = undefined; park(); }, [refill]); // the composer has it by now
   // The sessions a close or eviction would end: none in a linked chat — they run on, on the host (#1582) — nor another window's.
-  const heldLives = (): LiveState[] => (bindingRef.current ? [] : openLives().filter((l) => !l.adopted));
-  // Per agent, one batch per send it hasn't finished a turn on (the start's handoff too), oldest first; `consumed` = it picked that one up.
-  // `rowless` = a passed-on reply ("Let them talk"): its pickup clears no user row.
-  type Batch = { consumed: boolean; rowless?: true };
-  const inflightRef = useRef(new Map<LiveCli, Batch[]>());
-  const batches = (agent: LiveCli): Batch[] => {
-    let list = inflightRef.current.get(agent);
-    if (!list) inflightRef.current.set(agent, list = []);
-    return list;
-  };
-  // "Let them talk" (relay.ts). Off for every new or reopened chat.
-  const [relay, setRelay] = useState(false);
-  const talkRef = useRef(newTalk());
-  // A session's own CLI session (receipt): what its cursor belongs to.
-  const cliSession = (l: LiveState): string | undefined => l.receipt?.sessionId ?? l.resumedFrom;
+  const heldLives = (): LiveState[] => (bindingRef.current ? [] : openLives().filter((l) => (l.mountId ?? mountId) === mountId));
   // Agents whose next session isn't their last one reopened: you picked a model or effort, or the last one can't be. Until one is open.
   const freshRef = useRef(new Set<LiveCli>());
-  // Messages typed for a reopen the host hasn't confirmed yet: no one else's history or handoff reads
-  // them until it does (a refusal takes them out of the transcript).
-  // Every message to an agent the host hasn't accepted yet (a start awaiting admission, a send awaiting
-  // its answer, anything sent to a reopen not yet confirmed), with the draft it came from: nothing
-  // shared reads it — handoffs, deltas, the Discord carry — and a refusal takes the row out and puts the draft back (handBack).
-  const unacceptedRef = useRef(new Map<string, Draft>());
-  // A project path as the chat's project state holds it: a configured one, else "" (scratch). A linked Discord
-  // thread's session project (#1588, `binding.project`) counts too, though projects.json may not list it.
-  const threadProjectRef = useRef<string | undefined>(undefined);
-  const known = (p: string): boolean => projects.some((x) => x.path === p) || (p !== "" && p === threadProjectRef.current);
-  const chatProject = (p: string): string => (known(p) ? p : "");
-  // The gate's catalog: projects.json plus that thread's path.
-  const gateProjects = (): readonly Project[] => {
-    const a = threadProjectRef.current;
-    return a && !projects.some((x) => x.path === a) ? [...projects, { name: a, path: a }] : projects;
-  };
-  // A restored destination that's no longer configured drops back to unset, said so — never a silent
-  // fall to scratch. Open sessions keep their pin.
-  useEffect(() => {
-    const st = projectStateRef.current;
-    if (projectsStatus !== "loaded" || st.status !== "established" || st.path === "" || chatProject(st.path) || openLives().length > 0 || pinnedPath() !== undefined) return;
-    setProjectState({ status: "unset" });
-    addLocalStatus(`${st.path} isn't configured anymore — pick another`, "info");
-  }, [projectsStatus, projects, projectState]);
-  /** The core answered `l`'s start or reopen: its room's word on the agent counts again. */
-  const opened = (l: Pick<LiveState, "agent" | "key">): void => {
-    if (openingRef.current.get(l.agent) === l.key) openingRef.current.delete(l.agent);
-    takeLives();
-  };
   const caps = useCapabilities();
   const coreStatus = useCoreStatus();
   const beanName = usePersonaName();
@@ -395,7 +326,7 @@ export function ChatSession({
     // A remote core may be reconnecting when a chat mounts: keep the defaults (a turn's reply still
     // carries the model) rather than throw an unhandled rejection.
     window.bean.getModel().then(setModel, () => {});
-    loadProjectsCatalog();
+    project.load();
     refreshCatalogs();
     // An absent key stays absent (project: keep the window's; model: resolved to first configured).
     // A pick made before the read lands wins over it.
@@ -450,7 +381,7 @@ export function ChatSession({
   const restoreProject = (saved: readonly ChatItem[], isHome: boolean): LiveStamp | undefined => {
     const stamp = saved.map((it) => (it.kind === "user" ? LIVE_AGENTS.map((c) => userLiveFor(it, c)).find(Boolean) : undefined)).findLast(Boolean);
     // Home starts every load unset, offering it as the suggestion (5A); a task chat keeps it.
-    if (stamp) { if (isHome) suggestProject(stamp.project); else establishProject(stamp.project); }
+    if (stamp) { if (isHome) project.suggest(stamp.project); else project.establish(stamp.project); }
     return stamp;
   };
 
@@ -472,8 +403,8 @@ export function ChatSession({
       setHome(homeRef.current);
       onActive(id, homeRef.current);
       reclaim(takeKeptDraft(id));
-      if (!restoreProject(saved, homeRef.current) && meta.binding?.project) establishProject(meta.binding.project);
-      takeLives(); // an open session's project holds over the transcript's
+      if (!restoreProject(saved, homeRef.current) && meta.binding?.project) project.establish(meta.binding.project);
+      project.take(undefined); // an open session's project holds over the transcript's
       const last = addresseeOf(id);
       if (last !== "bean" && modeRef.current === "bean" && !hasDraft() && meta.live?.some((l) => l.agent === last)) switchMode(last);
       void restoreNote(meta.noteSlug);
@@ -507,12 +438,12 @@ export function ChatSession({
   onRoomRef.current = (v, was) => {
     if (goneRef.current) return;
     dispatch({ type: "room", items: v.items });
-    if (was && was.cursor.incarnation !== v.cursor.incarnation) stoppingRef.current.clear(); // a restarted core runs none of them
     // Went off the record while the core was still making or opening it: that holds, even switched off again since.
     const late = !was && unsavableRef.current && !v.meta.notSaved ? { on: incognitoRef.current } : undefined;
     if (v.meta !== was?.meta) takeRoomMeta(v.meta);
     if (late) { void tellRoom({ type: "setIncognito", on: true }); if (!late.on) void tellRoom({ type: "setIncognito", on: false }); }
     bean.onRoom(v, was);
+    agentSends.onRoom(v);
     if (was) moved(v, was);
     // A `/skill` card the chat has by now is the chat's.
     for (const { row } of localRef.current) if (row.kind === "delegate" && v.items.some((it) => it.id === row.id)) { dropLocal(leadOf(row.id)); dropLocal(row.id); slashRef.current.delete(row.id); }
@@ -534,6 +465,11 @@ export function ChatSession({
       if (homeRef.current) { refreshSeeds(); refreshReminders(); } // a Home turn may have planted a seed (#1172)
       if (hiddenRef.current) onUnread();
     }
+    if (JSON.stringify(v.meta.live) !== JSON.stringify(was.meta.live)) {
+      readWorkRef.current();
+      const before = new Map(was.meta.live?.map((l) => [l.sessionId, l.turns]));
+      if (hiddenRef.current && v.meta.live?.some((l) => l.turns > (before.get(l.sessionId) ?? 0))) onUnread(); // an agent finished a turn
+    }
     const had = new Set(was.items.map((it) => it.id));
     // The linked note was saved from a card: its chip shows the new version. Saving links nothing (#1428).
     const linked = linkedNoteRef.current?.slug;
@@ -544,22 +480,6 @@ export function ChatSession({
       void window.bean.getModelMemory(skillName).then((m) => { if (m) setLastUsedModels((prev) => ({ ...prev, [skillName]: m })); }, () => {});
       void window.bean.getModelMemory(`effort:${skillName}`).then((e) => { if (e) setLastUsedEfforts((prev) => ({ ...prev, [skillName]: e })); }, () => {});
     }
-  };
-  /** The chat's sessions and their project as its room has them (live-meta.ts). */
-  const takeLives = (was?: RoomMeta): void => {
-    const m = roomMetaRef.current;
-    if (!m || goneRef.current) return;
-    for (const agent of freshRef.current) if (listed(agent)) freshRef.current.delete(agent);
-    for (const l of adoptLives(m.live ?? []).gone) { inflightRef.current.delete(l.agent); handBack(l); }
-    const left = was?.live?.filter((x) => !m.live?.some((l) => l.sessionId === x.sessionId)).map((x) => x.sessionId);
-    for (const [agent, id] of stoppingRef.current) if (left?.includes(id)) stoppingRef.current.delete(agent);
-    const p = m.project; // neither a start the core may still refuse nor a session this window just ended decides it
-    if (!p && was?.project?.pinned && homeRef.current && openLives().length === 0) setProjectState({ status: "unset", suggestion: was.project.path });
-    if (!p || openingRef.current.size > 0 || (p.pinned && m.live?.length && m.live.every((l) => overRef.current.has(l.sessionId)))) return;
-    if (!p.pinned) { suggestProject(p.path); return; }
-    if (projectStateRef.current.status === "established" && projectStateRef.current.path === p.path) return;
-    establishProject(p.path);
-    if (p.path && !projects.some((x) => x.path === p.path)) loadProjectsCatalog();
   };
   const takeRoomMeta = (m: RoomMeta): void => {
     const before = roomMetaRef.current;
@@ -575,13 +495,14 @@ export function ChatSession({
     if (m.incognito !== incognitoRef.current) { incognitoRef.current = m.incognito; setIncognito(m.incognito); }
     if (m.notSaved) { latchPrivate(); forgetRoomMount(mountId); rememberMode(); }
     if (!m.incognito) dropLocal(removedNoticeRef.current);
-    takeLives(before);
+    for (const l of m.live ?? []) freshRef.current.delete(l.agent);
+    project.take(before);
     const b = m.binding;
     if (b?.delivery.state === "owner-changed") { if (frozenRef.current !== b.generation) freeze(b.generation, linkedOf(b)); return; }
     frozenRef.current = undefined;
     bindingRef.current = b && { generation: b.generation };
     if (b ? !linkedRef.current || !sameDelivery(linkedRef.current.delivery, b.delivery) || linkedRef.current.conversationId !== b.conversationId : linkedRef.current) setLinked(b && linkedOf(b));
-    if (b?.project) threadProjectRef.current = b.project;
+    if (b?.project) project.threadRef.current = b.project;
   };
   onRoomLostRef.current = (err) => {
     if (goneRef.current || isConnectionLost(err)) return; // the next attach views it again
@@ -612,7 +533,7 @@ export function ChatSession({
   // On screen with nothing unsent, it reopens at once; otherwise it stays, with Reopen, so a draft,
   // a queued message or a synced view over it isn't lost.
   const mountGone = (): void => {
-    const unsent = hasDraft() || bean.waiting() || openLives().some((l) => l.queued.length > 0);
+    const unsent = hasDraft() || bean.waiting() || agentSends.pending();
     if (!hiddenRef.current && !unsent && threadRef.current) onSwitch(threadRef.current.id, false);
     else setExpired(true);
   };
@@ -688,20 +609,13 @@ export function ChatSession({
         linkedNoteRef.current = linked;
         setLinkedNote(linked);
       }
-      // An agent never sees linkedNote (that rides Bean turns), so the note goes in the ask, its image refs staged into labels
-      // it can open (#950). Staging awaits, so an End or a switch meanwhile is seen: the note follows the chat to whoever has it.
-      for (let agent = modeRef.current; isLiveAgent(agent); agent = modeRef.current) {
+      // An agent never sees linkedNote (that rides Bean turns), so the core puts the note in the ask, its images with it (#950).
+      const agent = modeRef.current;
+      if (isLiveAgent(agent)) {
         const ask = plainImageLabels(p.prompt);
-        if (roomSends(agent)) { sendToAgent(agent, ask, `▶ ${p.label}`, ask, undefined, linked && { noteSlug: linked.slug }); return; }
-        const staged = linked && await noteForAgent(agent, linked, ask);
-        if (modeRef.current !== agent) continue;
-        staged?.warn();
-        sendToAgent(agent, staged ? `${ask}\n\n${staged.data}` : ask, `▶ ${p.label}`);
+        sendToAgent(agent, ask, `▶ ${p.label}`, ask, undefined, linked && { noteSlug: linked.slug });
         return;
       }
-      if (beanBusy()) return;
-      // Another note added during staging may have relinked the chat: this prompt goes with its own.
-      if (linked) { linkedNoteRef.current = linked; setLinkedNote(linked); }
       sendBean({ text: p.prompt, display: `▶ ${p.label}`, source: "skill" });
     })();
   };
@@ -760,56 +674,16 @@ export function ChatSession({
 
   /** A line only this window shows; a chat's facts are the room's to write. */
   const addLocalStatus = (text: string, tone: "info" | "error", id = newId()): void => addLocal({ kind: "status", id, text, tone });
-  /** Ended here, and its child not known to be gone yet: nothing goes to that agent until then. */
-  const stoppingRef = useRef(new Map<LiveCli, string>());
-  const stillStopping = (agent: LiveCli): boolean => !livesRef.current[agent] && stoppingRef.current.has(agent);
   // End on the core: these sessions, and the chat's delegate task with them, so follow-ups get a card again. A chat with no room yet, or an
-  // older core, takes them one by one.
+  // older core, takes them one by one. The room says each ended, with Continue live, once its child is gone.
   const endOnCore = (ids: readonly string[]): void => {
     if (caps.support("roomLive") !== "yes" || !room.view()) {
-      for (const id of ids.length ? ids : [""]) endLive(id, caps.liveEnd === "yes" || undefined);
+      for (const id of ids.length ? ids : [""]) void (caps.liveEnd === "yes" ? window.bean.liveStop(id, mountId, true) : window.bean.liveStop(id, mountId));
       return;
     }
-    for (const id of ids) overRef.current.add(id);
-    void room.live({ do: "end", sessionIds: [...ids] }).then((no) => {
-      if (!no || goneRef.current) return;
-      // They may still run: the room's list shows them again.
-      for (const id of ids) overRef.current.delete(id);
-      for (const [agent, id] of stoppingRef.current) if (ids.includes(id)) stoppingRef.current.delete(agent);
-      takeLives();
-      if (no.code !== "gone") addLocalStatus(no.refused, "error");
-    });
+    void room.live({ do: "end", sessionIds: [...ids] }).then((no) => { if (no && no.code !== "gone" && !goneRef.current) addLocalStatus(no.refused, "error"); });
   };
-  // This window's side of an End. Answers what the core knows the session by: for one still starting, the id its room lists (else
-  // startSession stops it once its id arrives) and the start's own, by which a remote shell drops it unsent. The room says it ended,
-  // with Continue live, once the child is gone.
-  const letGo = (agent: LiveCli, handBackSelf = true): string[] => {
-    const l = livesRef.current[agent];
-    if (!l) return [];
-    setLive(agent, undefined);
-    // Home's destination lasts while something works there (5A): once the last ends, the next launch asks
-    // again, offering this one.
-    if (homeRef.current && openLives().length === 0) {
-      scratchOverrideRef.current = false;
-      setProjectState({ status: "unset", suggestion: l.projectPath });
-    }
-    inflightRef.current.delete(agent);
-    if (handBackSelf) handBack(l); // what it never accepted goes back to the composer
-    const id = l.sessionId ?? listed(agent)?.sessionId;
-    if (id) stoppingRef.current.set(agent, id);
-    return [...(id ? [id] : []), ...(l.sessionId ? [] : [l.key])];
-  };
-  // End one agent's session (End, a project change, a close).
-  const endSession = (agent: LiveCli): void => { const ids = letGo(agent); if (ids.length) endOnCore(ids); };
-  const endAll = (list = openLives()): void => {
-    // A row several got rides on each of their sessions: each id once. One Bean gets too goes on to Bean.
-    handBackRows([...new Set(list.flatMap((l) => l.rows))].filter((id) => unacceptedRef.current.get(id)?.shared !== "bean"));
-    const ids = list.flatMap((l) => letGo(l.agent, false));
-    if (ids.length) endOnCore(ids);
-  };
-  /** The session of `agent` the chat's room lists, unless it is ending or ended here. */
-  const listed = (agent: LiveCli): NonNullable<RoomMeta["live"]>[number] | undefined =>
-    roomMetaRef.current?.live?.find((x) => x.agent === agent && x.state !== "stopping" && !overRef.current.has(x.sessionId));
+  const endAll = (list = openLives()): void => { if (list.length) endOnCore(list.map((l) => l.sessionId)); };
 
   // Who you talk to (#1452): a switch never ends a sibling session. The chat's project stays pinned
   // while any session is open; otherwise it is the agent's remembered one. Model/effort are per agent.
@@ -823,29 +697,27 @@ export function ChatSession({
     const pick = picksRef.current[next];
     // The chat's project, once a session ran or you picked one, stays put (#1452): a switch restores an
     // agent's remembered project only in a chat that has none yet.
-    const project = openLives().length === 0 ? validProject(projects, pick?.project) : undefined;
-    if (project !== undefined) suggestProject(project);
+    const last = openLives().length === 0 ? validProject(projects, pick?.project) : undefined;
+    if (last !== undefined) project.suggest(last);
     const resolved = resolveAgentSelection(runModels, next, pick?.model, undefined, pick?.efforts);
     setAgentModel(resolved.model ?? "");
     setAgentEffort(resolved.effort);
   };
 
-  // Every open session, and an active plan, runs in the chat's one project (#1453): it is locked until End all, or the plan is over.
-  // false = refused (one opened meanwhile pins the project): the inline picker then sends nothing.
-  const pinnedPath = (): string | undefined => openLives().find((l) => l.projectPath !== undefined)?.projectPath ?? (roomMetaRef.current?.project?.pinned ? roomMetaRef.current.project.path : undefined);
+  // false = refused (a session or plan holds the chat to its project): the inline picker then sends nothing.
   const pickProject = (path: string): boolean => {
-    if (openLives().length > 0 || pinnedPath() !== undefined) return false;
+    if (project.locked()) return false;
     const agent = modeRef.current;
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
     // Even re-picking the shown project is a choice: an agent switch mustn't replace it. Sessions that
-    // ran in the old one don't auto-resume here (sendToAgent compares the recorded project).
-    establishProject(path);
+    // ran in the old one don't auto-resume here (the core compares the recorded project).
+    project.establish(path);
     return true;
   };
   // A session runs on the model/effort it started with: the chip's model/effort controls are disabled meanwhile.
   const pickModel = (model: string): void => {
     const agent = modeRef.current;
-    if (!isLiveAgent(agent) || livesRef.current[agent]) return;
+    if (!isLiveAgent(agent) || livesNow()[agent]) return;
     const same = model === agentModelRef.current;
     const resolved = resolveAgentSelection(
       runModels,
@@ -863,7 +735,7 @@ export function ChatSession({
   const pickEffort = (effort: string | undefined): void => {
     const agent = modeRef.current;
     if (agent === "bean") { setBeanEffort(effort); return; }
-    if (!effort || !isLiveAgent(agent) || livesRef.current[agent]) return;
+    if (!effort || !isLiveAgent(agent) || livesNow()[agent]) return;
     const resolved = resolveAgentSelection(runModels, agent, agentModelRef.current, effort, picksRef.current[agent]?.efforts);
     setAgentEffort(resolved.effort);
     freshRef.current.add(agent);
@@ -884,161 +756,10 @@ export function ChatSession({
     }
   };
 
-  // `relayed` = whose reply "Let them talk" passes on: no user row. What the agent missed (#1452) is the host's to add, from the room.
-  const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string, relayed?: LiveCli): Promise<void> => {
-    const batch: Batch = { consumed: false, ...(relayed ? { rowless: true as const } : {}) };
-    batches(agent).push(batch);
-    const res = await window.bean.liveSend(sessionId, text, mountId, undefined, liveRow(rowId, relayed))
-      .catch(() => ({ error: "Couldn't reach the agent session." }));
-    if ("error" in res) {
-      const list = batches(agent);
-      if (list.includes(batch)) list.splice(list.indexOf(batch), 1);
-      // Refused: the message never reached it — out of the transcript, back to the composer.
-      handBackRows([rowId]);
-      addLocalStatus(res.error, "error");
-      return;
-    }
-    // Accepted once liveSend succeeds — or, for an unconfirmed reopen, mark delivered so `session` accepts only these.
-    const now = livesRef.current[agent];
-    if (!now?.continuing || now.receipt) unacceptedRef.current.delete(rowId);
-    else {
-      const entry = unacceptedRef.current.get(rowId);
-      if (entry) entry.delivered = true;
-    }
-    // A passed-on reply has no row to tell a late answer by: its batch is gone once its turn ended.
-    const over = relayed !== undefined && !batches(agent).includes(batch);
-    const l = livesRef.current[agent];
-    if (l?.sessionId === sessionId && !over) setLive(agent, { ...l, busy: true });
-  };
-
-  // The user rows this window sent, as the host needs them to put them in the chat's room.
-  const sentRowsRef = useRef(new Map<string, Pick<LiveRef, "row" | "staged">>());
-  /** `own` = the user's words in it, whose images go along. */
-  const addUserRow = ({ id, text, display, quote }: Pick<Extract<ChatItem, { kind: "user" }>, "id" | "text" | "display" | "quote">, own: string): void => {
-    const staged = stagedRefs(own, images.labels);
-    sentRowsRef.current.set(id, { row: { text, ...(display ? { display } : {}), ...(quote ? { quote } : {}) }, ...(staged.length ? { staged } : {}) });
-  };
-  const liveRow = (id: string, relayed?: LiveCli): LiveRef => ({ userRowId: id, ...sentRowsRef.current.get(id), ...(relayed ? { relayed } : {}) });
-
   // The chip's model is the addressee's: any other agent starts on its own remembered picks.
   const startPicks = (agent: LiveCli): ReturnType<typeof resolveAgentSelection> => resolveAgentSelection(runModels, agent, agent === modeRef.current ? agentModelRef.current : picksRef.current[agent]?.model,
     agent === modeRef.current ? agentEffortRef.current : undefined, picksRef.current[agent]?.efforts);
 
-  // The opening turn: the transcript so far is handed over (main quotes the tail), then the text.
-  // `display` = the transcript's short label for a composed skill prompt (also main's run-log label).
-  // The picks are remembered once it starts. `typed` = what goes back to the composer if the host refuses the start
-  // (LIVE_CAP_REACHED, a pinned project). Only for a core without `roomAgentSend`: it always starts fresh.
-  const startSession = async (agent: LiveCli, text: string, display: string | undefined, quote: ChatQuote | undefined, typed: string): Promise<void> => {
-    const { model, effort } = startPicks(agent);
-    // The ask carries a quote; the transcript and the run-log label don't.
-    const ask = agentText(text, quote);
-    const label = display ?? (ask !== text ? text.slice(0, LABEL_LIMIT) : undefined);
-    // A sibling's open session pins the project (#1452): its own, never the chip's later picks.
-    const projectPath = launchProject();
-    const l: LiveState = {
-      key: newId(), agent, projectPath, ...(model ? { model } : {}), ...(effort ? { effort } : {}),
-      turns: 0, busy: true, queued: [], rows: [],
-    };
-    openingRef.current.set(agent, l.key);
-    setLive(agent, l);
-    inflightRef.current.set(agent, [{ consumed: false }]);
-    const userId = newId();
-    l.rows.push(userId);
-    talkRef.current = newRound(talkRef.current);
-    unacceptedRef.current.set(userId, { text: typed, ...(quote ? { quote } : {}) });
-    addUserRow({ id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}) }, typed);
-    const chatId = roomChat(label ?? text);
-    const res: LiveStartResult = await viaRoom(chatId, window.bean.liveStart(
-      // requestId = this start's key: a remote shell that loses the reply in a reconnect pairs the start by it.
-      { chatId, ...liveRow(userId), ...spinRef(), ...offRecord(), agent, projectPath, ask, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
-      mountId,
-    ))
-      .catch(() => ({ error: `${AGENT_NAMES[agent]} couldn't start.` }));
-    if ("error" in res) {
-      // Nothing was sent: its messages go back to the composer rather than sit in the transcript. A
-      // crash during startup already reported itself through the ended event.
-      handBack(l);
-      if (livesRef.current[agent]?.key === l.key) {
-        setLive(agent, undefined);
-        inflightRef.current.delete(agent);
-        // A room that goes on says it.
-        if (!room.view()) addLocalStatus(res.error, "error");
-      }
-      opened(l);
-      return;
-    }
-    unacceptedRef.current.delete(userId);
-    knownSessionsRef.current.add(res.sessionId);
-    // Admitted: only now is this the chat's destination (a refused start leaves it as it was).
-    if (projectStateRef.current.status === "unset") establishProject(projectPath);
-    void persistPicks(agent, projectPath, model, effort);
-    const cur = livesRef.current[agent];
-    if (cur?.key !== l.key) { endLive(res.sessionId); opened(l); return; } // ended while starting
-    setLive(agent, { ...cur, sessionId: res.sessionId, queued: [] });
-    opened(l);
-    for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);
-  };
-
-  // Continue live on row `rowId`, an ended session of `agent`: the core checks that it can go on here, and lists it in the chat's
-  // room. Registered before the await, so sends wait for it; nothing runs until the first one. A refusal says so and hands back
-  // what was typed for it.
-  const resumeSession = async (rowId: string, receipt: string, agent: LiveCli, projectPath: string): Promise<boolean> => {
-    const l: LiveState = { key: crypto.randomUUID(), agent, projectPath, turns: 0, busy: false, queued: [], continuing: true, resumedFrom: receipt, rows: [] };
-    openingRef.current.set(agent, l.key);
-    setLive(agent, l);
-    const res = await reopen(rowId, agent, l.key);
-    if ("error" in res) {
-      if (livesRef.current[agent]?.key === l.key) {
-        setLive(agent, undefined);
-        const over = res.code === "gone" || res.code === "project"; // it can't go on here
-        const typed = l.rows.some((id) => unacceptedRef.current.get(id)?.text !== undefined);
-        if (over) freshRef.current.add(agent);
-        addLocalStatus(over ? `${res.error} ${typed ? `Send it again to start a fresh ${AGENT_NAMES[agent]} session.` : `@${agent} starts a fresh one.`}` : res.error, "error");
-      }
-      handBack(l);
-      opened(l);
-      return false;
-    }
-    knownSessionsRef.current.add(res.sessionId);
-    const cur = livesRef.current[agent];
-    if (cur?.key !== l.key) { endLive(res.sessionId); opened(l); return true; } // ended while starting
-    const ran = res.scratch ? "" : res.projectPath;
-    setLive(agent, { ...cur, sessionId: res.sessionId, projectPath: ran, ...(res.model ? { model: res.model } : {}), queued: [] });
-    establishProject(ran); // the chip follows the project it reopened in
-    opened(l);
-    for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);
-    return true;
-  };
-  const reopen = async (rowId: string, agent: LiveCli, id: string): Promise<LiveResumeResult> => {
-    const no = await room.live({ do: "resume", rowId }, id);
-    if (no) return { error: no.refused, ...(no.code ? { code: no.code } : {}) };
-    const chatId = room.view()?.cursor.chatId;
-    if (listed(agent)?.project === undefined && chatId !== undefined) await room.join(chatId, true).catch(() => undefined); // its push, or the one with its project, is still on the way
-    const m = listed(agent);
-    if (!m) return { error: `${AGENT_NAMES[agent]}'s session has ended again.` };
-    return { sessionId: m.sessionId, agent, projectPath: m.project ?? "", ...(m.project ? {} : { scratch: true as const }), ...(m.model ? { model: m.model } : {}) };
-  };
-  // Messages no agent accepted leave the transcript (no handoff may quote them) and go back to the
-  // composer, quote included — by id, not by `pending` (a per-turn CLI reports pickup before it finds a
-  // resumed id refused).
-  // One a reopened session has (`delivered`) is out only if the CLI never took the session up (`never`).
-  const handBackRows = (ids: readonly string[], never = false): void => {
-    const pos = new Map(itemsRef.current.map((it, i) => [it.id, i]));
-    const ordered = [...ids].sort((a, b) => (pos.get(a) ?? Infinity) - (pos.get(b) ?? Infinity));
-    const back = ordered.flatMap((id) => {
-      const draft = unacceptedRef.current.get(id);
-      if (!draft) return [];
-      unacceptedRef.current.delete(id);
-      return draft.delivered && !never ? [] : [{ id, ...draft }];
-    });
-    if (!back.length) return;
-    talkRef.current.paused = true; // the message that started the round never got there
-    const texts = back.flatMap((b) => (b.text !== undefined ? [b.text] : []));
-    const quote = back.find((b) => b.quote)?.quote;
-    if (texts.length) refillComposer(texts.join("\n\n"), quote, back.flatMap((b) => b.images ?? []));
-    const doc = back.find((b) => b.pdf)?.pdf;
-    if (doc && !pdfRef.current) bean.attach(doc); // unless another took its place meanwhile
-  };
   const refillComposer = (text: string, quote?: ChatQuote, images?: ImageAttachment[]): void => {
     const prior = pendingRefillRef.current;
     const mergedQuote = prior?.quote ?? quote;
@@ -1047,14 +768,6 @@ export function ChatSession({
     pendingRefillRef.current = merged;
     setRefill(merged);
   };
-  // A session going away: its unaccepted messages come back, the rest stop waiting.
-  const handBack = (l: LiveState, never = false): void => handBackRows(l.rows.filter((id) => {
-    const shared = unacceptedRef.current.get(id)?.shared;
-    return shared !== "bean" && !(shared && openLives().some((o) => o.rows.includes(id)));
-  }), never);
-
-  // The project a launch from this chat goes to now (an open session's pin, else the chosen one).
-  const launchProject = (): string => openLives().find((l) => l.projectPath !== undefined)?.projectPath ?? projectPathOf(projectStateRef.current);
   // What an agent gets for `text`: the quote ahead of it. The core adds the image paths.
   const agentText = (text: string, quote?: ChatQuote): string => (quote ? agentQuoted(quote, text) : text);
   // A multi-`@` send, pre-flighted (#1512, #1513): one shared row for the live agents and, with `@bean`, Bean. Bean's image chips are
@@ -1105,18 +818,20 @@ export function ChatSession({
     else agentSends.retry(row.deliveryRetry.rowId, row.deliveryRetry.agent);
   };
 
-  /** The core composes and sends what is typed, and opens or reopens the agent. */
-  const roomSends = (agent: LiveCli): boolean => botHeldRef.current !== agent && caps.support("roomAgentSend") === "yes";
   const agentSends = useAgentSends({
-    room, mountId, pool, items: () => itemsRef.current, chatId: () => threadRef.current?.id ?? (bean.busy() ? offRecordThreadRef.current : undefined),
+    room, mountId, items: () => itemsRef.current, chatId: () => threadRef.current?.id ?? (bean.busy() ? offRecordThreadRef.current : undefined),
     chat: (title) => roomChat(title), viaRoom, create: createOf, bean, about: aboutBean,
-    launch: (agent) => {
+    pick: (agent) => {
       const { model, effort } = startPicks(agent);
-      return { projectPath: launchProject(), pick: { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(freshRef.current.has(agent) ? { fresh: true } : {}) } };
+      return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(freshRef.current.has(agent) ? { fresh: true } : {}) };
     },
-    unacceptedRef, batches, spoke: () => { talkRef.current = newRound(talkRef.current); }, handBackRows, handBack, opened, listed, deliver,
-    end: (sessionId) => endOnCore([sessionId]), started: (agent, projectPath, { model, effort }) => void persistPicks(agent, projectPath, model, effort),
-    worksIn: (path) => { if (projectStateRef.current.status === "unset") establishProject(path); },
+    project: project.launch, isOpen: (agent) => livesNow()[agent] !== undefined,
+    handBack: ({ text, quote, images, pdf: doc }) => {
+      if (goneRef.current) return;
+      refillComposer(text, quote, images);
+      if (doc && !pdfRef.current) bean.attach(doc); // unless another took its place meanwhile
+    },
+    started: (agent, projectPath, { model, effort }) => void persistPicks(agent, projectPath, model, effort),
     say: (text) => { if (!goneRef.current) addLocalStatus(text, "error"); },
   });
 
@@ -1144,18 +859,9 @@ export function ChatSession({
       void steerBot(typed).then((no) => { if (no) refuse(no.refused, "error"); });
       return;
     }
-    if (stillStopping(agent)) { refuse(`${AGENT_NAMES[agent]} is still stopping — send that again in a moment.`, "info"); return; }
-    if (roomSends(agent)) { agentSends.send({ to: [agent], text: what?.skill ? typed : text, typed, staged: stagedRefs(typed, images.labels), ...(display !== undefined ? { display } : {}), ...(quote ? { quote } : {}), ...what }); return; }
-    const l = livesRef.current[agent];
-    if (!l) { void startSession(agent, text, display, quote, typed); return; }
-    const rowId = newId();
-    l.rows.push(rowId);
-    talkRef.current = newRound(talkRef.current);
-    unacceptedRef.current.set(rowId, { text: typed, ...(quote ? { quote } : {}) });
-    addUserRow({ id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}) }, typed);
-    const toAgent = agentText(text, quote);
-    if (l.sessionId) void deliver(l.sessionId, agent, toAgent, rowId);
-    else l.queued.push({ text: toAgent, rowId });
+    const blocked = agentSendBlocked();
+    if (blocked !== undefined) { refuse(blocked, "error"); return; }
+    agentSends.send({ to: [agent], text: what?.skill ? typed : text, typed, staged: stagedRefs(typed, images.labels), ...(display !== undefined ? { display } : {}), ...(quote ? { quote } : {}), ...what });
   };
 
   // Commands parse here only — replies, streamed agent text and skill prompts never
@@ -1187,7 +893,6 @@ export function ChatSession({
           : slash?.kind === "ambiguous" ? { kind: "ambiguous", slug: slash.slug, names: slash.names }
             : slash?.kind === "unknown" ? { kind: "unknown", slug: slash.slug } : undefined,
         pdfNoPath: withBean && !!doc && !doc.sent && !doc.path,
-        exiting: stillStopping,
         askFor: (a) => {
           const own = slash?.kind === "skill" ? slash.rest : route.ask;
           return agentText(fanFrame(skill ? composePrompt(skill, own) : own, a, route.to), quote);
@@ -1205,20 +910,18 @@ export function ChatSession({
     if (single) {
       const hint = liveBlocker({
         to: [single],
-        exiting: stillStopping,
         askFor: (a) => composedAsk(a, route.ask, one !== undefined, quote),
       });
       if (hint) return { kind: "held", reason: "blocked", hint };
     }
     const starting = route.bare ? [] : route.to.filter((a): a is LiveCli => isLiveAgent(a) && clis.includes(a));
     const gate = projectGate({
-      liveTargets: starting, openCount: openLives().length, reusingExistingOnly: starting.every((a) => livesRef.current[a] !== undefined),
-      state: projectStateRef.current, projectsStatus: projectsStatusRef.current, projects: gateProjects(), explicitScratchOverride: scratchOverrideRef.current,
+      liveTargets: starting, openCount: openLives().length, reusingExistingOnly: starting.every((a) => livesNow()[a] !== undefined), ...project.gate(),
     });
     if (gate !== "ready") {
       // The picker offers the agent's remembered project first, unless the chat already suggests one.
-      const st = projectStateRef.current;
-      if (st.status === "unset" && st.suggestion === undefined) suggestProject(validProject(projects, picksRef.current[starting[0]!]?.project));
+      const st = project.gate().state;
+      if (st.status === "unset" && st.suggestion === undefined) project.suggest(validProject(projects, picksRef.current[starting[0]!]?.project));
       return { kind: "held", reason: "gate" };
     }
     // Several recipients: one shared row, each agent sent it at once; who you're addressing stays. Its
@@ -1251,14 +954,6 @@ export function ChatSession({
     const text = skill && slash?.kind === "skill" ? composePrompt(skill, slash.rest) : pdfPath ? `${pdfPath} ${ask}` : ask;
     return agentText(text, quote);
   };
-  // The inline picker's Use Scratch on a failed catalog: this chat's launches go to scratch.
-  const useScratch = (): boolean => {
-    if (openLives().length > 0 || pinnedPath() !== undefined) return false;
-    scratchOverrideRef.current = true;
-    establishProject("");
-    return true;
-  };
-
   // A composer submission for the current addressee: a `/skill`, else plain text.
   const sendTyped = (text: string, images?: ImageAttachment[], quote?: ChatQuote): void => {
     const slash = resolveSlash(text, modeRef.current, { skills });
@@ -1295,17 +990,6 @@ export function ChatSession({
     }
   };
 
-  // A note body for an agent: up to MAX_IMAGES_PER_MESSAGE of its images fetched, staged and
-  // swapped for labels; the rest keep their refs, with one status line each for failed and over-cap.
-  // `warn` posts them, called only once the note is really going to that agent.
-  const noteForAgent = async (agent: LiveCli, note: LinkedNote, ask: string): Promise<{ data: string; warn: () => void }> => {
-    const { text, failed, over } = await labelNoteImages(plainImageLabels(note.body), MAX_IMAGES_PER_MESSAGE, async (id) => {
-      const img = dataUrlToAttachment((await window.bean.noteImage(id).catch(() => undefined)) ?? "");
-      return img && await images.stage(img, ask, agent).catch(() => undefined);
-    });
-    return { data: linkedNoteData({ ...note, title: plainImageLabels(note.title), body: text }), warn: () => noteImageWarnings(agent, failed, over).forEach((w) => addLocalStatus(w.text, w.tone)) };
-  };
-
   const withLabels = (text: string, labels: readonly string[]): string => labels.reduce((t, label) => insertDroppedPath(t, label, t.length, t.length).value, text);
   // Bean's pending image chips, carried into an agent: each is staged and appended as a label. No
   // ask yet (a bare `@claude`) = the labels go back to the composer for one.
@@ -1331,8 +1015,7 @@ export function ChatSession({
 
   // Continue live on a finished delegate card or an ended live session's row: only the row's id goes to the core, which reads the
   // session from its own copy of it, and the CLI and project from the recorded run. No handoff — the
-  // agent has its context, and its first send carries what it missed. The button is hidden while that
-  // CLI has a session, which resumeSession registers before its await, so a double click starts one.
+  // agent has its context, and its first send carries what it missed.
   // #1589: Continue live here (the bot still holds it) or Continue live (it ended there): its receipt row's resume —
   // the host moves a bot-held session here first.
   const continueBot = (): void => {
@@ -1345,98 +1028,43 @@ export function ChatSession({
   // #1589: Stop / Esc Esc on the session the bot holds — `stop` in its thread, as typed there.
   const steerBot = (text: string): ReturnType<RoomLink["live"]> => room.live({ do: "botSteer", text, generation: bindingRef.current?.generation ?? "" });
   const stopBotHeld = (): void => void steerBot("stop").then((no) => { if (no) addLocalStatus(no.refused, "error"); });
+  const reopeningRef = useRef(new Set<LiveCli>()); // a double click opens one
   const continueLive = (id: string): void => {
     const item = itemsRef.current.find((it) => it.id === id);
     const receipt = item?.kind === "delegate" ? item.receipt : item?.kind === "status" && !item.exiting ? item.receipt : undefined;
     const sessionId = receipt?.sessionId;
     const agent = receipt?.agent;
-    if (!sessionId || !agent || livesRef.current[agent] || readOnly()) return; // read-only once continued
+    if (!sessionId || !agent || livesNow()[agent] || reopeningRef.current.has(agent) || readOnly()) return; // read-only once continued
     if (caps.support("roomLive") !== "yes") { addLocalStatus(caps.support("roomLive") === "no" ? unsupportedCopy(caps) : "Waiting for the core…", "error"); return; }
     // A session the Discord bot holds (#1589) moves here first: the host asks the bot to release it.
-    // A placeholder until main answers with the recorded project.
-    const projectPath = item?.kind === "delegate" ? item.proposal.projectPath : projectPathOf(projectStateRef.current);
     const prevMode = modeRef.current;
     setMode(agent);
-    // A refused button press leaves you with whoever you were talking to.
-    void resumeSession(id, sessionId, agent, projectPath).then((ok) => { if (!ok && modeRef.current === agent) setMode(prevMode); });
+    reopeningRef.current.add(agent);
+    agentSends.queue(async () => { // a message typed meanwhile waits for it
+      const no = await room.live({ do: "resume", rowId: id });
+      reopeningRef.current.delete(agent);
+      if (!no || goneRef.current) return;
+      const over = no.code === "gone" || no.code === "project"; // it can't go on here
+      if (over) freshRef.current.add(agent);
+      addLocalStatus(over ? `${no.refused} @${agent} starts a fresh one.` : no.refused, "error");
+      if (modeRef.current === agent) setMode(prevMode); // a refused button press leaves you with whoever you were talking to
+    });
   };
 
-  // Stop / Esc Esc: end that agent's running turn, keep the session. Main drops it if that
-  // turn already ended (our `turns` is behind), and a false answer clears Stopping at once.
-  const interruptTurn = async (agent: LiveCli): Promise<void> => {
-    const l = livesRef.current[agent];
-    if (!l?.sessionId || !l.busy || l.stopping) return;
-    talkRef.current.paused = true;
-    setLive(l.agent, { ...l, stopping: true });
-    const ok = caps.support("roomLive") === "yes" ? await room.live({ do: "interrupt", sessionId: l.sessionId, turns: l.turns }) === undefined
-      : await window.bean.liveInterrupt(l.sessionId, mountId, l.turns).catch(() => false); // an older core
-    const cur = livesRef.current[l.agent];
-    if (!ok && cur?.key === l.key && cur.stopping) setLive(l.agent, { ...cur, stopping: false });
+  // Stop / Esc Esc: end that agent's running turn, keep the session. The core drops it if that turn already ended (our `turns` is behind).
+  const interruptTurn = (agent: LiveCli): void => {
+    const l = livesNow()[agent];
+    if (!l?.busy || l.stopping) return;
+    if (caps.support("roomLive") === "yes") void room.live({ do: "interrupt", sessionId: l.sessionId, turns: l.turns });
+    else window.bean.liveInterrupt(l.sessionId, mountId, l.turns).catch(() => {}); // an older core
   };
 
   // Steer from Discord (#1583): this linked chat's `agent` session becomes the one Discord steers.
   const steerFromDiscord = (agent: LiveCli): void => {
     const b = bindingRef.current;
-    const sessionId = livesRef.current[agent]?.sessionId;
+    const sessionId = livesNow()[agent]?.sessionId;
     if (!b || !sessionId) return;
     void room.live({ do: "steerDiscord", sessionId, generation: b.generation }).then((no) => { if (no && !goneRef.current) addLocalStatus(no.refused, "error"); });
-  };
-
-  const onLiveEvent = (e: LiveEvent): void => {
-    if (e.type !== "output" && e.type !== "text") readWorkRef.current();
-    const agent = e.agent;
-    pool.hold(e.sessionId, e.type !== "ended");
-    let l = livesRef.current[agent];
-    if (l?.adopted && l.sessionId === e.sessionId) setLive(agent, l = { ...l, adopted: false }); // told of it = this window holds it
-    // A fresh start claims only its own `started` (requestId = its key), never an older same-agent one
-    // (a remote core's replay). A Continue live binds only from its own liveResume reply (sends queue
-    // until then): its `started` carries no requestId to tell it from an older resume's.
-    if (e.type === "started" && l && !l.sessionId && !l.continuing && e.requestId === l.key) {
-      knownSessionsRef.current.add(e.sessionId);
-      setLive(agent, { ...l, sessionId: e.sessionId });
-    }
-    // The core reopened the agent's last session for a message of this window's.
-    if (e.type === "started" && e.waiting && l && !l.sessionId && !l.continuing) {
-      knownSessionsRef.current.add(e.sessionId);
-      setLive(agent, { ...l, sessionId: e.sessionId, continuing: true });
-    }
-    if (e.type === "ended") { overRef.current.add(e.sessionId); if (stoppingRef.current.get(agent) === e.sessionId) stoppingRef.current.delete(agent); }
-    if (!knownSessionsRef.current.has(e.sessionId)) return;
-    // A Continue live opens lazily — nothing runs until the first send (deliver opens the bubble).
-    if (e.type === "started" && livesRef.current[agent]?.continuing) return;
-    // This CLI's current session, if the event is its own (a late one from an ended session only closes bubbles).
-    const cur = livesRef.current[agent]?.sessionId === e.sessionId ? livesRef.current[agent] : undefined;
-    if (e.type === "consumed") {
-      if (!cur) return;
-      // The sends it picked up — their catch-up belongs to the turn now running.
-      const took = batches(agent).filter((x) => !x.consumed).slice(0, e.count);
-      for (const b of took) b.consumed = true;
-      return;
-    }
-    if (e.type === "turn" && hiddenRef.current) onUnread();
-    if (cur && e.type === "turn") inflightRef.current.set(agent, batches(agent).filter((b) => !b.consumed)); // sends still waiting stay for their own turn
-    if (cur && e.type === "ended") inflightRef.current.delete(agent);
-    const ok = e.type === "turn" && !e.failed && !e.interrupted && cur !== undefined;
-    if (cur && e.type === "turn") talkRef.current = turnEnded(talkRef.current, agent, ok ? e.result : "");
-    if (cur && e.type === "ended" && e.reason !== "ended") talkRef.current.paused = true; // an idle timeout isn't a stop
-    if (!cur) return;
-    const counted = roomMetaRef.current?.live?.some((x) => x.sessionId === e.sessionId); // the room counts them, and told first
-    if (e.type === "turn") setLive(agent, { ...cur, turns: cur.turns + (counted ? 0 : 1), busy: false, stopping: false });
-    // A queued follow-up starts right after the last turn's end: turn-start (or its first output) says so.
-    if ((e.type === "turn-start" || e.type === "output" || e.type === "text") && !cur.busy) setLive(agent, { ...cur, busy: true });
-    if (e.type === "session") {
-      setLive(agent, { ...cur, receipt: e.receipt });
-      // A reopen is confirmed: accept only sends whose own liveSend already succeeded; unresolved follow-ups wait on theirs.
-      for (const id of cur.rows) if (unacceptedRef.current.get(id)?.delivered) unacceptedRef.current.delete(id);
-    }
-    if (e.type !== "ended") return;
-    // An idle timeout or a crash never changes who you're talking to (#1452).
-    setLive(agent, undefined);
-    // A resume that never opened (the host refused its id, RESUME_REJECTED): what was typed for it got
-    // no answer — say so, take it out of the transcript and hand it back; the next send starts fresh.
-    const neverOpened = e.reason === "failed" && cur.continuing === true && !cur.receipt;
-    handBack(cur, neverOpened);
-    if (neverOpened) freshRef.current.add(agent);
   };
 
   // Only a `target: chat` run confirms; ProposalCard keeps any other (restored) one inert.
@@ -1547,7 +1175,7 @@ export function ChatSession({
     confirmCard(id, { edits: { kind: "delegate", prompt, ...choice }, ...(local ? { local } : {}) }, local && item.proposal.instruction);
     // A delegate never moves the chat's live destination: at most it suggests its project to an unset chat
     // (core's absolute scratch path is "" in chat terms).
-    if (openLives().length === 0) suggestProject(chatProject(projectPath));
+    if (openLives().length === 0) project.suggest(project.inChat(projectPath));
   };
 
   /** No converse() turn here, so the card gets the neutral lead-in a bare proposal gets (#978). */
@@ -1729,6 +1357,7 @@ export function ChatSession({
   };
   // The sidebar spinner follows the same work, from state — a live session only while its turn runs
   // (the green bar says it's open; bar without spinner = waiting for you).
+  const lives = livesOf(roomMeta);
   const openNow = Object.values(lives);
   const steered = roomMeta?.live?.find((l) => l.steersDiscord)?.sessionId;
   // The addressed agent's session — the banner, chip and Stop are about it.
@@ -1792,48 +1421,25 @@ export function ChatSession({
   // The session the Discord bot holds (#1589), while addressed: Esc Esc sends it `stop` in its thread.
   const botStop: StopTarget | undefined = botHeld && mode === botHeld ? { key: `bot:${botHeld}`, kind: "live", agent: botHeld, stopping: false } : undefined;
   const stopTarget: StopTarget | undefined = stopLive
-    ? { key: `${stopLive.key}:${stopLive.turns}`, kind: "live", agent: stopLive.agent, stopping: stopLive.stopping === true }
+    ? { key: `${stopLive.sessionId}:${stopLive.turns}`, kind: "live", agent: stopLive.agent, stopping: stopLive.stopping }
     : stopping === "bean" && beanTurn ? { key: `bean:${beanTurn.id}`, kind: "bean", stopping: beanTurn.stopping } : botStop;
   const onStopTurn = (): void => {
     if (stopTarget === botStop) stopBotHeld();
-    else if (stopTarget?.agent) void interruptTurn(stopTarget.agent);
+    else if (stopTarget?.agent) interruptTurn(stopTarget.agent);
     else if (stopTarget?.kind === "bean") bean.stop();
   };
-  // "Let them talk": once every agent is quiet, the newest reply goes to the next one (relay.ts).
-  const talkersOf = (open: LiveState[]): LiveCli[] => relayAgents(items, open.map((l) => ({ agent: l.agent, messaged: l.rows.length > 0, session: cliSession(l) })));
-  const talkers = talkersOf(openNow);
-  const toggleRelay = (): void => {
-    talkRef.current = { ...newRound(talkRef.current), due: true };
-    setRelay(!relay);
-  };
-  useEffect(() => { if (talkers.length < 2) setRelay(false); }, [talkers.length]);
-  useEffect(() => {
-    if (!relay || !talkRef.current.due || talkRef.current.paused) return;
-    // An agent message pauses a running plan, so the talk waits for the user instead.
-    if (readOnly() || activePlan(items)) { talkRef.current.due = false; return; }
-    if (relayWaits(items) || openLives().some((l) => l.busy || l.stopping || !l.sessionId)) return;
-    talkRef.current.due = false;
-    const agents = talkersOf(openLives()); // as open now: one may have ended since this render
-    const next = relayNext(talkRef.current, agents);
-    const names = agents.map((a) => AGENT_NAMES[a]).join(" and ");
-    if (!next) return;
-    if (next === "done") { addLocalStatus(`${names} are done — over to you.`, "info"); return; }
-    if (talkRef.current.passed >= RELAY_MAX) {
-      setRelay(false);
-      addLocalStatus(`${names} paused after ${RELAY_MAX} replies — turn Let them talk back on to continue.`, "info");
-      return;
-    }
-    talkRef.current.passed++;
-    void deliver(livesRef.current[next.to]!.sessionId!, next.to, relayAsk(next.from), newId(), next.from);
-  }, [relay, items, lives]);
+  // "Let them talk" runs in the core (#1947), between open agents the user has messaged.
+  const relay = roomMeta?.relay;
+  const talkers = openNow.filter((l) => items.some((it) => it.kind === "user" && userTargets(it).includes(l.agent)));
+  const toggleRelay = (): void => void room.relay(!relay).then((no) => { if (no !== undefined && !goneRef.current) addLocalStatus(no, "error"); });
   // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
   const endAgent = (agent: LiveCli): void => {
-    const focused = modeRef.current === agent;
-    endSession(agent);
-    if (focused) setMode("bean");
+    const l = livesNow()[agent];
+    if (l) endAll([l]);
+    if (modeRef.current === agent) setMode("bean");
   };
   const endEvery = (): void => {
-    const focused = isLiveAgent(modeRef.current) && livesRef.current[modeRef.current] !== undefined;
+    const focused = isLiveAgent(modeRef.current) && livesNow()[modeRef.current] !== undefined;
     endAll();
     if (focused) setMode("bean");
   };
@@ -1948,7 +1554,6 @@ export function ChatSession({
   sessions.set(mountId, {
     mountId,
     delegateEvent: applyDelegateEvent,
-    liveEvent: onLiveEvent,
     planState: applyPlanState,
     threadId: () => threadRef.current?.id,
     home: () => homeRef.current,
@@ -1958,7 +1563,7 @@ export function ChatSession({
       // A restarted core lost the plan's grant: `status` re-pushes its state, or says it's gone.
       for (const p of [activePlan(itemsRef.current), offeredPlan(itemsRef.current)]) if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
-      loadProjectsCatalog();
+      project.load();
       if (retryRestore()) return;
       room.rejoin()?.then(bean.rejoined, onRoomLostRef.current);
     },
@@ -2029,7 +1634,7 @@ export function ChatSession({
     setLinked({ ...linkedOf(view), title: view.title || title });
     // The session in focus when the chat links is the one Discord steers (#1583); with none, the host's pick.
     const focused = modeRef.current;
-    if (isLiveAgent(focused) && livesRef.current[focused]?.sessionId && caps.support("roomLive") === "yes") steerFromDiscord(focused);
+    if (isLiveAgent(focused) && livesNow()[focused] && caps.support("roomLive") === "yes") steerFromDiscord(focused);
     composerRef.current?.focus();
   };
   // Unlink (#1580), confirmed in the chip menu: the host ends the binding, and the room keeps the
@@ -2160,32 +1765,32 @@ export function ChatSession({
         agentEffort={isLiveAgent(mode) ? resolveAgentSelection(runModels, mode, agentModel, agentEffort, picks[mode]?.efforts).effort : beanEffort}
         beanEfforts={beanEfforts(runModels, model)}
         openAgents={openNow.map((l) => l.agent)}
-        roster={openNow.map((l) => ({ agent: l.agent, projectPath: l.projectPath, model: l.model, effort: l.effort, busy: l.busy, continuing: l.continuing, stopping: l.stopping,
+        roster={openNow.map((l) => ({ agent: l.agent, projectPath: l.projectPath, model: l.model, effort: l.effort, busy: l.busy, stopping: l.stopping,
           // A linked chat's sessions run on the host (#1583); `steers` is unknown until the host says which one Discord steers.
-          ...(bindingRef.current ? { onMac: true, ...(steered && l.sessionId ? { steers: l.sessionId === steered } : {}) } : {}) }))}
+          ...(bindingRef.current ? { onMac: true, ...(steered ? { steers: l.sessionId === steered } : {}) } : {}) }))}
         onSteerFromDiscord={bindingRef.current && caps.support("roomLive") === "yes" ? steerFromDiscord : undefined}
-        agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, freshRef.current, chatProject(launchProject()))}
-        live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, continuing: live.continuing, stopping: live.stopping } : undefined}
+        agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, freshRef.current, project.inChat(project.launch()))}
+        live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, stopping: live.stopping } : undefined}
         offerLaunch={(offerPath) => {
           const agent = offerAgent(clis);
           // A pinned project: the offer starts there.
-          return agent ? { ...offerLaunch(offerPath, agent, picks, projects, runModels), ...(pinnedPath() !== undefined ? { projectPath: pinnedPath()! } : {}) } : { projectPath: offerPath };
+          return agent ? { ...offerLaunch(offerPath, agent, picks, projects, runModels), ...(project.pinned() !== undefined ? { projectPath: project.pinned()! } : {}) } : { projectPath: offerPath };
         }}
         onPickAgent={switchMode}
         onPickProject={pickProject} projectPinned={roomMeta?.project?.pinned}
-        projectState={projectState}
-        projectsStatus={projectsStatus}
-        onRetryProjects={loadProjectsCatalog}
-        onUseScratch={useScratch}
+        projectState={project.state}
+        projectsStatus={project.catalog}
+        onRetryProjects={project.load}
+        onUseScratch={project.useScratch}
         onPickModel={pickModel}
         onPickEffort={pickEffort}
         onEndAgent={endAgent}
         onEndAll={endEvery}
         stopTarget={stopTarget}
         onStopTurn={onStopTurn}
-        onStopAgent={(agent) => void interruptTurn(agent)}
+        onStopAgent={interruptTurn}
         relay={relay}
-        onToggleRelay={talkers.length > 1 ? toggleRelay : undefined}
+        onToggleRelay={(relay || talkers.length > 1) && caps.support("roomRelay") === "yes" ? toggleRelay : undefined}
         onConfirm={confirmProposal}
         onCancel={dismissCard}
         onCardConfirm={confirmCard}
@@ -2255,7 +1860,7 @@ export function ChatSession({
         botEnded={botEnded}
         onBotContinue={continueBot}
         onBotStop={stopBotHeld}
-        terminalProject={threadProjectRef.current}
+        terminalProject={project.threadRef.current}
         onReopen={expired && threadRef.current ? () => onSwitch(threadRef.current!.id, false) : undefined}
         onLinkAction={() => void linkAgain()}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}

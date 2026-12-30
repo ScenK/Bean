@@ -69,7 +69,7 @@ export const botEndedText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · en
 export interface StopTarget { key: string; kind: "live" | "bean"; agent?: LiveCli; stopping: boolean }
 
 /** One open agent session, for the banner (one) or the roster strip (two or more, #1453). */
-export interface RosterAgent { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean;
+export interface RosterAgent { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; stopping?: boolean;
   /** A linked chat's session (#1583): it runs on the host. `steers` = it is (or isn't) the one Discord steers; absent = not known. */
   onMac?: true; steers?: boolean }
 
@@ -259,7 +259,7 @@ export function ChatPanel({
   stopTarget,
   onStopTurn,
   onStopAgent,
-  relay = false,
+  relay,
   onToggleRelay,
 }: {
   /** A chat kept mounted in the background while another one is shown. */
@@ -427,7 +427,7 @@ export function ChatPanel({
   /** The effort the next fresh start uses (undefined when the model declares none). */
   agentEffort?: string;
   /** `model`/`effort` = what the running session launched with. */
-  live?: { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean };
+  live?: { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; stopping?: boolean };
   /** Every CLI with an open session in this chat (#1452) — Continue live is offered only for the others. */
   openAgents?: readonly LiveCli[];
   /** The chat's open sessions: one = the banner, two or more = the roster strip. */
@@ -461,8 +461,8 @@ export function ChatPanel({
   onSteerFromDiscord?: (agent: LiveCli) => void;
   /** Stop one agent's running turn (banner / roster chip); its session stays. */
   onStopAgent: (agent: LiveCli) => void;
-  /** "Let them talk" (relay.ts): the roster's switch, there once two agents the user messaged are open. */
-  relay?: boolean;
+  /** "Let them talk" as the core runs it, and the roster's switch for it: there once two agents the user messaged are open. */
+  relay?: RoomMeta["relay"];
   onToggleRelay?: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1773,7 +1773,6 @@ export function ChatPanel({
           return (
             <div class="bean-agent-banner">
               <span class="bean-agent-banner-dot" aria-hidden="true">●</span>
-              {r.continuing ? <span>Continuing</span> : null}
               <AgentAvatar agent={r.agent} size={16} />
               <span>
                 {AGENT_NAMES[r.agent]}{r.projectPath !== undefined ? ` · ${placeName(r.projectPath)}` : ""}
@@ -1820,10 +1819,10 @@ export function ChatPanel({
             {stopTarget?.agent ? agentEscHint(stopTarget.agent) : null}
             {multiBusyHint ? <span class="bean-agent-banner-hint" role="status">Several agents working — stop each in the roster</span> : null}
             {onToggleRelay ? (
-              <button type="button" role="switch" class="bean-agent-relay" aria-checked={relay} onClick={onToggleRelay}
+              <button type="button" role="switch" class="bean-agent-relay" aria-checked={relay !== undefined} onClick={onToggleRelay}
                 title="Each finished reply goes to the next agent, until they have nothing to add. Stop pauses it.">
                 <span class="bean-switch" aria-hidden="true" />
-                Let them talk
+                Let them talk{relay ? ` · ${relay.paused ? "paused" : `${relay.passed} of ${relay.max}`}` : ""}
               </button>
             ) : null}
             <button type="button" class="bean-status-action" onClick={onEndAll}>End all</button>

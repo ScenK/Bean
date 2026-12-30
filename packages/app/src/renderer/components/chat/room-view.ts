@@ -1,5 +1,5 @@
 import { reduceTranscript, type TranscriptAction } from "@bean/core/chat-transcript";
-import type { RoomCursor, RoomIntent, RoomLiveDo, RoomLiveReply, RoomMeta, RoomPush, WireRow } from "@bean/host";
+import type { RoomCursor, RoomDone, RoomIntent, RoomLiveDo, RoomLiveReply, RoomMeta, RoomPush, WireRow } from "@bean/host";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import type { ChatItem } from "../../shared/chat-types.js";
 import { loadAgentImages, type LoadedImage } from "./agent-images.js";
@@ -82,6 +82,8 @@ export interface RoomLink {
   intent: (intent: RoomIntent) => Promise<string | undefined>;
   /** A control on the chat's agent sessions. `id` = its request id. Returns why it wasn't done, or undefined. */
   live: (what: RoomLiveDo, id?: string) => Promise<Extract<RoomLiveReply, { refused: string }> | undefined>;
+  /** "Let them talk" on or off (`RoomMeta.relay`). Returns why it wasn't done, or undefined. */
+  relay: (enabled: boolean) => Promise<string | undefined>;
   /** Pictures this window has for a row: the wire only counts them. */
   picture: (rowId: string, images: readonly (string | LoadedImage)[]) => void;
   leave: () => void;
@@ -179,6 +181,14 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
         const r = await window.bean.roomLive({ chatId, incarnation, mountId, clientMsgId: id, ...what });
         return "refused" in r ? r : undefined;
       } catch (err) { return { refused: stripIpcPrefix(err) }; }
+    },
+    relay: async (enabled) => {
+      if (!view) return NOT_OPEN;
+      const { chatId, incarnation } = view.cursor;
+      try {
+        const r: RoomDone = await window.bean.roomRelay({ chatId, incarnation, mountId, clientMsgId: crypto.randomUUID(), enabled });
+        return "refused" in r ? r.refused : undefined;
+      } catch (err) { return stripIpcPrefix(err); }
     },
     picture,
     leave: () => { left = true; },

@@ -605,7 +605,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     liveSend: (client: ClientId, mountId: unknown, sessionId: unknown, text: unknown, delta?: unknown, ref?: LiveRef) => {
       const o = liveOwner(client, mountId);
-      steer(o?.mountId);
+      if (ref?.relayed === undefined) steer(o?.mountId); // passed on by an older app: not the user's
       if (!o) return { error: NOT_LIVE };
       const run = (d: unknown, t: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(ownerIn(client, o.mountId), sessionId, t, d);
       return deps.rooms.liveSend(o.mountId, sessionId, text, delta, ref, run);
@@ -622,7 +622,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     liveInterrupt: (client: ClientId, mountId: unknown, sessionId: unknown, turns: unknown) => {
       const o = liveOwner(client, mountId);
       steer(o?.mountId);
-      return o ? deps.liveTasks.interrupt(o, sessionId, turns) : false;
+      if (!o || !deps.liveTasks.interrupt(o, sessionId, turns)) return false;
+      deps.rooms.relay.stopped(o.chatId);
+      return true;
     },
     /** A linked chat's mount takes back its detached sessions (#1582) and learns every open one it holds. */
     liveBoundAttach: (client: ClientId, mountId: unknown): LiveBoundSnapshot => {

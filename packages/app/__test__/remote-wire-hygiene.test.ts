@@ -51,6 +51,7 @@ describe("remote call wire hygiene (#1531)", () => {
     expect(isStopCall("chatopsStart", ["discord"])).toBe(false);
     for (const [what, stop] of [["end", true], ["interrupt", true], ["resume", false], ["botSteer", false]] as const) expect(isStopCall("roomLive", [{ do: what }])).toBe(stop);
     expect(isStopCall("roomLive", [])).toBe(false);
+    for (const enabled of [true, false]) expect(isStopCall("roomRelay", [{ enabled }])).toBe(!enabled);
     const { core, calls, send } = await attachedCore();
     // The last slot is the stops' own.
     for (let i = 0; i < MAX_IN_FLIGHT - 1; i++) void core.call("getModel", []).catch(() => {});

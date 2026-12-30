@@ -1416,7 +1416,7 @@ describe("sessions belong to the chat (#1943)", () => {
       onChange: (c) => { seen.push(`${c}:${h.live.liveOf(c).map((l) => l.state).join()}`); },
     });
     const starting = h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go", model: "opus" });
-    expect(h.live.liveOf("chat-1")).toEqual([{ agent: "claude", sessionId: "s1", state: "starting", turns: 0, model: "opus" }]); // no project before the check
+    expect(h.live.liveOf("chat-1")).toEqual([{ agent: "claude", sessionId: "s1", state: "starting", turns: 0, model: "opus", mountId: A.mountId }]); // no project before the check
     expect(h.live.openIn("chat-1")).toMatchObject([{ sessionId: "s1", started: false }]);
     expect(h.live.attachBound(A)).toEqual({ sessions: [] });
     expect(h.live.send(OTHER, "s1", "hi")).toEqual({ error: "Claude Code is still starting. Try again in a moment." });
