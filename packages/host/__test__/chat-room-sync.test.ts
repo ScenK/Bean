@@ -27,6 +27,9 @@ const post = (id: string, batch?: string, text = id): ChatItem => ({ kind: "post
 const say = (id: string, text = id): TranscriptAction => ({ type: "live", step: "appendUserTargets", row: { kind: "user", id, text, source: "typed" } });
 const stream = (id: string, text: string): TranscriptAction =>
   ({ type: "live", step: "streamEvent", id, at: AT, event: { sessionId: "s1", agent: "claude", type: "text", text } });
+const working = (turn: string, id: string): TranscriptAction => ({ type: "bean", step: "working", id, text: "Thinking", user: { kind: "user", id: turn, text: turn } });
+const answer = (id: string, reply: string): TranscriptAction =>
+  ({ type: "bean", step: "reply", id: `${reply}.x`, working: id, turn: "", owners: [], reply: { kind: "reply", id: reply, text: "answer" } });
 const note = (id: string): ChatItem => ({ kind: "note", id, note: { title: id, body: "" }, state: "pending" });
 const canonical = (room: ChatRoom): WireRow[] => room.state.items.map(wireRow);
 
@@ -37,6 +40,7 @@ class Client {
   meta: RoomMeta | undefined;
   hasMoreBefore = false;
   stale = false;
+  lost = false;
   modes: string[] = [];
   constructor(readonly mountId: string, readonly tailLimit?: number) {}
   private apply(ops: RoomChange[]): void {
@@ -54,6 +58,7 @@ class Client {
       }
       this.rows.splice(after + 1, 0, op.row);
     }
+    if (this.rows.length === 0 && this.hasMoreBefore) this.stale = this.lost = true; // nothing left to page from
   }
   take(m: RoomPush): void {
     expect(roomPushGuard(m)).toBe(true);
@@ -63,7 +68,8 @@ class Client {
     this.cursor = { ...this.cursor, rev: m.rev };
   }
   sync(chatId = A): void {
-    const c = this.cursor;
+    const c = this.lost ? undefined : this.cursor;
+    this.stale = this.lost = false;
     const r = structuredClone(store.subscribe(chatId, {
       mountId: this.mountId, ...(c ? { sinceIncarnation: c.incarnation, sinceRev: c.rev } : {}), ...(this.tailLimit ? { tailLimit: this.tailLimit } : {}),
     }));
@@ -82,7 +88,7 @@ class Client {
       }
     }
     this.cursor = { chatId: r.chatId, incarnation: r.incarnation, rev: r.rev };
-    this.stale = false;
+    if (this.lost) this.sync(chatId);
   }
 }
 
@@ -110,9 +116,9 @@ test("whatever is dropped and whenever a client subscribes again, it ends with e
     const chat = `a0000000-0000-4000-8000-0000000001${String(seedNo).padStart(2, "0")}`;
     seed(chat, Array.from({ length: 12 }, (_, i) => user(`old${i}`)));
     const room = store.open(chat)!;
-    const clients = [new Client("full"), new Client("tail", 5)];
-    const up = new Map([["full", true], ["tail", true]]);
-    const delivered = new Map([["full", true], ["tail", true]]); // false = sent, but lost on the way
+    const clients = [new Client("full"), new Client("tail", 5), new Client("last", 1)];
+    const up = new Map([["full", true], ["tail", true], ["last", true]]);
+    const delivered = new Map([["full", true], ["tail", true], ["last", true]]); // false = sent, but lost on the way
     onPush = (id, m) => {
       if (!up.get(id)) return false;
       if (delivered.get(id)) clients.find((c) => c.mountId === id)!.take(m);
@@ -125,6 +131,8 @@ test("whatever is dropped and whenever a client subscribes again, it ends with e
       () => { room.apply(say(`u${n++}`)); },
       () => { room.apply(stream(`b${n++}`, "word ")); },
       () => { for (let i = rand(300); i > 0; i--) room.apply(stream(`b${n++}`, "burst ")); },
+      () => { room.apply(working(`u${n++}`, `w${n}`)); },
+      () => { const id = ids("working").at(-1); if (id) room.apply(answer(id, `r${n++}`)); },
       () => { room.apply({ type: "card", step: "propose", cards: [note(`n${n++}`)] }); },
       () => { const id = ids("note").at(-1); if (id) room.apply({ type: "card", step: "dismiss", id }); },
       () => { room.apply({ type: "appendSystem", row: { id: `s${n++}`, text: "status", tone: "info" } }); },
@@ -140,9 +148,9 @@ test("whatever is dropped and whenever a client subscribes again, it ends with e
       },
       () => { vi.advanceTimersByTime(rand(2) ? ROOM_PUSH_MS : THREAD_SAVE_MS); },
       () => { for (let i = rand(400); i > 0; i--) { room.setLive(true); room.setLive(false); } }, // past the ring at times
-      () => { const c = clients[rand(2)]!; up.set(c.mountId, rand(2) === 0); },
-      () => { const c = clients[rand(2)]!; delivered.set(c.mountId, false); },
-      () => { const c = clients[rand(2)]!; up.set(c.mountId, true); delivered.set(c.mountId, true); c.sync(chat); },
+      () => { const c = clients[rand(3)]!; up.set(c.mountId, rand(2) === 0); },
+      () => { const c = clients[rand(3)]!; delivered.set(c.mountId, false); },
+      () => { const c = clients[rand(3)]!; up.set(c.mountId, true); delivered.set(c.mountId, true); c.sync(chat); },
     ];
     for (let step = 0; step < 60; step++) acts[rand(acts.length)]!();
     vi.advanceTimersByTime(THREAD_SAVE_MS);
@@ -253,7 +261,10 @@ test("a page keeps to its count and bytes, says what came before it, and never s
 
   const big = Array.from({ length: 5 }, (_, i) => user(`u${i}`, { text: "x".repeat(ROOM_PAGE_BYTES * 0.4) }));
   expect(pageBefore(big, 5, 5).items.map((r) => r.id)).toEqual(["u3", "u4"]);
-  expect(pageBefore([user("huge", { text: "x".repeat(ROOM_PAGE_BYTES * 2) })], 1, 5).items).toHaveLength(1);
+  // A row over the bytes on its own says so in its place, and still pages on.
+  const huge = [user("a"), user("huge", { text: "x".repeat(ROOM_PAGE_BYTES * 2) })];
+  expect(pageBefore(huge, 2, 5).items).toEqual([{ id: "huge", kind: "status", tone: "error", text: expect.stringMatching(/too long/) }]);
+  expect(pageBefore(huge, 1, 5).items).toMatchObject([{ id: "a" }]);
 });
 
 test("a batch over the bytes is cut under a notice, and its rest is the next page", () => {
@@ -261,7 +272,7 @@ test("a batch over the bytes is cut under a notice, and its rest is the next pag
   const page = pageBefore([user("a"), ...batch], 7, 2);
   expect(page.hasMoreBefore).toBe(true);
   expect(page.items.map((r) => r.id)).toEqual(["trim:p3", "p3", "p4", "p5"]);
-  expect(Buffer.byteLength(JSON.stringify(page.items))).toBeLessThan(ROOM_PAGE_BYTES * 1.01);
+  expect(Buffer.byteLength(JSON.stringify(page.items))).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
   store.create(A, { title: "x" });
   const room = store.peek(A)!;
   room.apply({ type: "restore", id: "r", items: [user("a"), ...batch] });
@@ -284,12 +295,38 @@ test("older rows need a view that still follows: this opening, a kept rev, a row
   expect(room.loadOlder(start, "b", 1)).toEqual({ mode: "snapshotRequired", cursor: room.cursor });
 });
 
+test("a tail of one row follows a Bean turn to its reply, and starts over when its only row goes", () => {
+  seed(A, [user("a")]);
+  const room = store.open(A)!;
+  room.apply(working("u", "w"));
+  const last = new Client("last", 1);
+  onPush = (_id, m) => { last.take(m); return true; };
+  last.sync();
+  expect(last.rows.map((r) => r.id)).toEqual(["w"]);
+  room.apply(answer("w", "r"));
+  expect(last).toMatchObject({ stale: false, rows: [{ id: "r", text: "answer" }] });
+  room.apply({ type: "clearTransient", id: "r" });
+  expect(last.stale).toBe(true);
+  last.sync();
+  expect(last).toMatchObject({ rows: [{ id: "u" }], hasMoreBefore: true, modes: ["snapshot", "snapshot"] });
+});
+
+test("a cut batch leaves room for its notice", () => {
+  // Two posts that fill the page exactly but for the notice.
+  const room = ROOM_PAGE_BYTES - Buffer.byteLength(JSON.stringify([post("p1", "b", ""), post("p2", "b", "")].map(wireRow)));
+  const half = Math.floor(room / 2) - 510; // each row repeats 500 characters as fallbackText
+  const page = pageBefore([post("p0", "b"), post("p1", "b", "x".repeat(half)), post("p2", "b", "x".repeat(half))], 3, 1);
+  expect(page.items.map((r) => r.id)).toEqual(["trim:p2", "p2"]);
+  expect(Buffer.byteLength(JSON.stringify(page.items))).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+});
+
 test("moves, inserts and removals come out as few changes that rebuild the order", () => {
   const [a, b, c, d] = ["a", "b", "c", "d"].map((id) => user(id)) as [ChatItem, ChatItem, ChatItem, ChatItem];
   expect(rowChanges([a, b], [a, b, c])).toEqual([{ op: "put", row: wireRow(c), afterId: "b" }]);
   expect(rowChanges([a, b, c], [a, c])).toEqual([{ op: "remove", id: "b" }]);
   const b2 = { ...b, text: "new" } as ChatItem;
   expect(rowChanges([a, b, c], [a, b2, c])).toEqual([{ op: "put", row: wireRow(b2) }]);
+  expect(rowChanges([a, b, c], [a, d, c])).toEqual([{ op: "put", row: wireRow(d), afterId: "b" }, { op: "remove", id: "b" }]);
   expect(rowChanges([a, b], [d, a, b])).toEqual([{ op: "put", row: wireRow(d), afterId: null }]);
 });
 

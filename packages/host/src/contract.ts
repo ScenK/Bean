@@ -266,7 +266,8 @@ export interface RoomMeta {
  * kind shows. A `summary` row has none and is never drawn: it only carries the model history's context. */
 export interface WireRow { id: string; kind: string; fallbackText?: string; [field: string]: unknown }
 /** `put` without `afterId` replaces the row where it is; with it, the row goes right after that one (null = first), leaving
- * its old place. A client holding only the tail ignores a put or remove whose place is above what it holds. */
+ * its old place. A client holding only the tail ignores a put or remove whose place is above what it holds; one
+ * left with no rows while there are some above has nothing to page from, and subscribes afresh (no `since…`). */
 export type RoomChange = { op: "put"; row: WireRow; afterId?: string | null } | { op: "remove"; id: string } | { op: "meta"; meta: RoomMeta };
 /** What took the room from `rev - 1` to `rev`. */
 export interface RoomDelta extends RoomCursor { ops: RoomChange[] }

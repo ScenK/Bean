@@ -24,6 +24,7 @@ renderer's `chatThreadSave` stays the single writer. Never run both on one chat.
 - **Rows go out by an allowlist per kind** (`WIRE_FIELDS`): a new `ChatItem` field is invisible until listed there. Never list bytes.
 - **The ring** holds 256 revs and at most a frame's worth of bytes: what it lost is a snapshot (subscribe) or `reset: true` (push).
   Room pushes aren't in the attachment's replay buffer; a client that sees a gap subscribes again.
+- **`rowChanges` puts before it removes**: a reply goes after the working line it replaces, or a client holding only the tail would drop it.
 - A `summary` row is on the wire (the renderer still builds model history until #1873) but uncounted, never drawn, no `fallbackText`.
 - A room lets go only at its last viewer's leave (`evict` refuses while work, a pending card, a viewer or unsaved text holds it): one whose
   work ends with no viewer stays open in memory until it is next viewed and left.

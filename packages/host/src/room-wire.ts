@@ -47,20 +47,25 @@ export function wireRow(it: ChatItem): WireRow {
   return fallbackText === undefined ? row : { ...row, fallbackText };
 }
 
-/** The changes from `prev` to `next`, in order. Items are immutable: the same object is the same row. */
+/** The changes from `prev` to `next`, in order. Items are immutable: the same object is the same row. Removals go last, so a
+ * row that takes another's place (a reply its working line's) is put after it: a client holding only the tail knows that one. */
 export function rowChanges(prev: readonly ChatItem[], next: readonly ChatItem[]): RoomChange[] {
   if (prev === next) return [];
   const before = new Map(prev.map((it) => [it.id, it]));
   const kept = new Set(next.map((it) => it.id));
-  const ops: RoomChange[] = prev.filter((it) => !kept.has(it.id)).map((it) => ({ op: "remove", id: it.id }));
-  const order = prev.flatMap((it) => (kept.has(it.id) ? [it.id] : [])); // what a client's rows look like by now
-  next.forEach((it, i) => {
-    if (order[i] !== it.id) {
-      if (before.has(it.id)) order.splice(order.indexOf(it.id, i), 1);
-      order.splice(i, 0, it.id);
-      ops.push({ op: "put", row: wireRow(it), afterId: next[i - 1]?.id ?? null });
+  const ops: RoomChange[] = [];
+  const order = prev.map((it) => it.id); // what a client's rows look like by now
+  let at = 0;
+  for (const it of next) {
+    while (at < order.length && !kept.has(order[at]!)) at++;
+    if (order[at] !== it.id) {
+      if (before.has(it.id)) order.splice(order.indexOf(it.id, at), 1);
+      ops.push({ op: "put", row: wireRow(it), afterId: order[at - 1] ?? null });
+      order.splice(at, 0, it.id);
     } else if (before.get(it.id) !== it) ops.push({ op: "put", row: wireRow(it) });
-  });
+    at++;
+  }
+  for (const it of prev) if (!kept.has(it.id)) ops.push({ op: "remove", id: it.id });
   return ops;
 }
 
@@ -72,12 +77,15 @@ export const countRows = (items: readonly ChatItem[]): number => items.filter((i
 const TRIM_ID = "trim:";
 const trimRow = (before: string): WireRow =>
   ({ id: `${TRIM_ID}${before}`, kind: "status", tone: "info", text: "Earlier posts of this update didn't fit here — load older messages to see them." });
+/** Stands in for a row that alone is over a page's bytes: it says so, and keeps its id to page on from. */
+const tooBigRow = (it: ChatItem): WireRow => (it.kind === "summary" ? { id: it.id, kind: it.kind, text: "" }
+  : { id: it.id, kind: "status", tone: "error", text: "This message is too long to show here." });
 /** The row a page's first row stands for, for a client asking what is before it. */
 export const pageAnchor = (id: string): string => (id.startsWith(TRIM_ID) ? id.slice(TRIM_ID.length) : id);
 
-/** The rows just before index `end`: at most `limit` and ROOM_PAGE_BYTES, but always one. Posts drained together (`batch`)
- * stay together, even past `limit`; only a batch over the bytes is cut, its oldest left for the next page under a notice
- * row (dropped by the client once that page is in). */
+/** The rows just before index `end`, at most `limit` and ROOM_PAGE_BYTES. Posts drained together (`batch`) stay together, even
+ * past `limit`; only a batch over the bytes is cut, its oldest left for the next page under a notice row (dropped by the
+ * client once that page is in). */
 export function pageBefore(items: readonly ChatItem[], end: number, limit: number): RoomRows {
   let start = end;
   let count = 0;
@@ -91,19 +99,23 @@ export function pageBefore(items: readonly ChatItem[], end: number, limit: numbe
     let wire = unit.map(wireRow);
     const n = countRows(unit);
     let size = jsonBytes(wire);
-    if (count > 0 && ((n > 0 && count + n > limit) || bytes + size > ROOM_PAGE_BYTES)) break;
+    if ((n > 0 && count > 0 && count + n > limit) || (start < end && bytes + size > ROOM_PAGE_BYTES)) break;
     const whole = unit.length;
-    while (unit.length > 1 && size > ROOM_PAGE_BYTES) {
+    const notice = (): WireRow[] => (unit.length < whole ? [trimRow(unit[0]!.id)] : []);
+    while (size + jsonBytes(notice()) > ROOM_PAGE_BYTES) {
+      if (unit.length === 1) {
+        wire = [tooBigRow(unit[0]!)];
+        break;
+      }
       size -= jsonBytes(wire[0]) + 1;
       unit = unit.slice(1);
       wire = wire.slice(1);
     }
-    const cut = unit.length < whole;
-    rows = [...(cut ? [trimRow(unit[0]!.id)] : []), ...wire, ...rows];
+    rows = [...notice(), ...wire, ...rows];
     start -= unit.length;
     count += n;
     bytes += size;
-    if (cut) break;
+    if (unit.length < whole) break;
   }
   const at = newestAt(items.slice(0, start));
   return { items: rows, hasMoreBefore: start > 0, ...(at !== undefined ? { newestAtBefore: at } : {}) };
