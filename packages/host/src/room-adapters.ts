@@ -72,6 +72,8 @@ interface Live {
   batches: { ids: string[]; consumed: boolean; rowless?: true }[];
   /** A reopened CLI session: nothing it was sent counts until it reports itself (`receipt`). */
   reopened?: true;
+  /** By row, what keeps a message for its Retry should it never report itself (`ifNeverOpened`). */
+  keeps?: Map<string, () => void>;
   /** Its `started` came: from here on only its `ended` lets it go. */
   started?: true;
 }
@@ -415,6 +417,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     }
     if (event.type === "session") {
       l.receipt = event.receipt;
+      delete l.keeps;
       l.cli = event.receipt.sessionId;
       stamp(room, l, e.agent, l.rows);
       return;
@@ -440,7 +443,11 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const sent = room.state.items.filter((it) => it.kind === "user" && l.rows.includes(it.id));
       const own = sent.filter((it) => it.kind === "user" && userTargets(it).every((a) => a === e.agent)).map((it) => it.id);
       room.apply({ type: "live", step: "handBack", ids: own });
-      for (const it of sent) if (!own.includes(it.id)) refuse(room, it.id, e.agent, event.error ?? "");
+      for (const it of sent) {
+        if (own.includes(it.id)) continue;
+        l.keeps?.get(it.id)?.();
+        refuse(room, it.id, e.agent, event.error ?? "");
+      }
     }
     const [text, tone]: [string, StatusRow["tone"]] = neverOpened ? [`${event.error ?? `${name} couldn't reopen that session.`} Send it again to start a fresh ${name} session.`, "error"]
       : event.reason === "failed" ? [`${name} stopped unexpectedly: ${event.error ?? "no details"}.`, "error"]
@@ -601,6 +608,11 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     rowDone: (rowId: string): void => { alone.delete(rowId); },
     /** `agent` won't get row `rowId`; nothing when that was told already. */
     refuseLeg: refuse,
+    /** Session `sessionId` took row `rowId`; reopened, it may still fail before it reports itself: `keep` runs then, as the row offers Retry. */
+    ifNeverOpened: (sessionId: string, rowId: string, keep: () => void): void => {
+      const l = lives.get(sessionId);
+      if (l?.reopened && !l.receipt) (l.keeps ??= new Map()).set(rowId, keep);
+    },
     /** Bean won't, though agents may have. */
     refuseBean: (room: ChatRoom, rowId: string, why: string): void => status(room, `${deps.beanName()} didn't get this: ${why}`, "error", { deliveryRetry: { rowId, agent: "bean" } }),
     /** Bean's leg goes once more: its Retry is used. */

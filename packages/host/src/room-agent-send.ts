@@ -22,7 +22,7 @@ const LABEL_MAX = 2000; // live-tasks LABEL_LIMIT
 
 export interface RoomAgentSendDeps {
   rooms: Pick<ChatRoomStore, "open" | "peek" | "allows">;
-  adapters: Pick<RoomAdapters, "chatOf" | "rejectedReceipts" | "openRow" | "rowDone" | "refuseLeg" | "refuseBean" | "retriedBean" | "unknownLeg" | "say" | "images"> & { turns: Pick<RoomAdapters["turns"], "send" | "docGone"> };
+  adapters: Pick<RoomAdapters, "chatOf" | "rejectedReceipts" | "openRow" | "rowDone" | "refuseLeg" | "ifNeverOpened" | "refuseBean" | "retriedBean" | "unknownLeg" | "say" | "images"> & { turns: Pick<RoomAdapters["turns"], "send" | "docGone"> };
   sessions: Pick<ChatSessions, "key" | "liveStart" | "liveSend" | "liveResume">;
   gate: ProjectGate;
   refuseStart: () => string | undefined;
@@ -174,7 +174,9 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
       }
       out = true;
       const r = sessions.liveSend(client, mountId, to, text, undefined, ref);
-      return "error" in r ? no(r.error) : { agent, state: way.to === "session" && way.busy ? "queued" : "sent" };
+      if ("error" in r) return no(r.error);
+      adapters.ifNeverOpened(to!, rowId, () => keep(room, rowId, agent, { leg }));
+      return { agent, state: way.to === "session" && way.busy ? "queued" : "sent" };
     } catch (err) {
       if (!out) return no(errorText(err));
       adapters.unknownLeg(room, rowId, agent, errorText(err));

@@ -312,6 +312,36 @@ it("a refused agent leg keeps the row for the others, and its Retry sends it onc
   expect(offered()).toEqual([]);
 });
 
+it("a reopened session that fails before it reports itself: each shared message's Retry works, and the others aren't asked again", async () => {
+  const offered = () => items().flatMap((it) => (it.kind === "status" && it.deliveryRetry ? [it.deliveryRetry] : []));
+  receipt("r1", "cli-claude-1", "claude", "/p");
+  const [one, two] = [randomUUID(), randomUUID()];
+  expect(legs(await ask({ clientMsgId: one, message: "first", to: ["claude", "codex"] }))).toEqual(["claude:sent", "codex:starting"]);
+  expect(legs(await ask({ clientMsgId: two, message: "second", to: ["claude", "codex"] }))).toEqual(["claude:queued", "codex:queued"]);
+  expect(await retry(one, "claude")).toEqual({ refused: RETRY_GONE, code: "gone" }); // it may have it
+  cbs[0]!.onExit(new Error("No conversation found"));
+  expect(offered()).toEqual([{ rowId: one, agent: "claude" }, { rowId: two, agent: "claude" }]);
+  sent = [];
+  expect(legs(await retry(one, "claude"))).toEqual(["claude:starting"]);
+  expect(started.map((r) => r.cli)).toEqual(["claude", "codex", "claude"]);
+  expect(started[2]).not.toHaveProperty("resume");
+  expect(started[2]!.prompt).toContain("first");
+  expect(legs(await retry(two, "claude"))).toEqual(["claude:queued"]);
+  expect(sent).toEqual([expect.stringContaining("second")]); // Codex got nothing twice
+  expect(row(one)!.targets).toEqual(["codex", "claude"]);
+  expect(offered()).toEqual([]);
+});
+
+it("a reopened session that reported itself keeps nothing for a Retry", async () => {
+  receipt("r1", "cli-claude-1", "claude", "/p");
+  const id = randomUUID();
+  await ask({ clientMsgId: id, to: ["claude", "codex"] });
+  cbs[0]!.onSessionId!("cli-claude-1");
+  cbs[0]!.onExit(new Error("crashed"));
+  expect(items().some((it) => it.kind === "status" && it.deliveryRetry)).toBe(false);
+  expect(await retry(id, "claude")).toEqual({ refused: RETRY_GONE, code: "gone" });
+});
+
 it("every agent refused: nothing of it stays, whatever the order", async () => {
   await ask({ to: ["claude", "codex"] });
   takes = false;

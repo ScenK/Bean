@@ -176,6 +176,7 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
   message shows only once the agent has started.
 - **One agent alone, refused, leaves nothing in the chat**: the answer says why and the draft goes back. With others on the row it gets a Retry, whose
   input is in room memory only (`RETRIES_KEPT`), so after a restart it can only be sent again.
+  A reopened session holds what it took until it reports itself (`ifNeverOpened`): failing before that, those messages get their Retry too.
 - **Delivery unknown is a row and stays one**: never retried by itself.
 - **In the window** `agent-sends.ts` shows the agent as opening until the answer, and keeps the chat mounted meanwhile. A message to a reopened session
   comes back only if the CLI never took the session up. Fan-out, offers and "Let them talk" still use the old calls (#1946, #1947), as does an older core.
