@@ -36,7 +36,7 @@ describe("synced chat IPC", () => {
     // Every dep the test doesn't give is a no-op: registration only stores handlers.
     const fallback = <T extends object>(given: Partial<T>): T =>
       new Proxy(given, { get: (t, k) => (k in t ? t[k as keyof typeof t] : vi.fn()) }) as T;
-    const chats = createChatSessions(fallback<Parameters<typeof createChatSessions>[0]>({ isChatClient, synced }));
+    const chats = createChatSessions(fallback<Parameters<typeof createChatSessions>[0]>({ isChatClient, synced, memory: { open: vi.fn() } as never }));
     const host = fallback<HostHandlers>({ chat: chats });
     registerIpc(ipcMain as never, fallback<RegisterDeps>({ host, isChatClient }));
     const invoke = (ch: string, sender: unknown, ...args: unknown[]): unknown => handles.get(ch)!({ sender }, ...args);

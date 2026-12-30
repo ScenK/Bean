@@ -66,17 +66,17 @@ test("auto memory: a quiet chat is remembered silently with Persona's Undo, clos
   }
 });
 
-// #177 PR 2: with ≥5 memories saved since the last dream (none yet), the close that saves the
+// #177 PR 2: with ≥5 memories saved since the last dream (none yet), the quiet chat that saves the
 // next batch also dreams; the digest shows as a bubble and Persona's "Last dream" row undoes it.
-test("dream: a due close tidies memory in the background and Undo last dream restores it", async () => {
+test("dream: a due save tidies memory in the background and Undo last dream restores it", async () => {
   const home = await makeBeanHome();
   const file = dbFile(join(home.homeDir, ".bean"));
   await appendMemories(file, ["a", "b", "c", "d", "e"].map((id) => ({ id, text: `seed fact ${id}`, createdAt: "2026-08-01T00:00:00.000Z" })));
   const stub = await startStubOpenAI();
   stub.queue({ content: "Noted!" });
-  stub.queue({ toolCall: { name: "remember", args: { text: "Prefers pnpm over npm" } } }); // the close episode
+  stub.queue({ toolCall: { name: "remember", args: { text: "Prefers pnpm over npm" } } }); // the episode
   stub.queue({ toolCall: { name: "drop_memory", args: { id: "a" } } }); // the dream pass
-  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
+  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url, BEAN_EPISODE_IDLE_MS: "500" });
   try {
     const avatar = await app.firstWindow();
     const chat = await openChat(app);

@@ -18,8 +18,8 @@ export interface ChatWorkDeps {
   now?: () => Date;
 }
 
-/** Records agents' turns on their chat's work (#1792). A turn can begin before its chat's first save:
- * it waits here, with its times, until `saved` — and goes with the chat when that is never saved (off the record). */
+/** Records agents' turns on their chat's work (#1792). One in a chat with no saved row (off the record) is never written,
+ * and goes with its window. */
 export function createChatWork(deps: ChatWorkDeps) {
   const now = deps.now ?? (() => new Date());
   const turns = new Map<string, ChatTurnStart & { startedAt: Date; legId?: string; sessionId?: string; end?: ChatTurnEnd & { at: Date } }>();
@@ -88,10 +88,6 @@ export function createChatWork(deps: ChatWorkDeps) {
       plans.set(progress.planId, entry.id);
       setProject(entry.workId, projectPath);
     }),
-    /** The chat was saved: its turns so far go on record. */
-    saved(mountId: string): void {
-      for (const [runId, t] of [...turns]) if (!t.legId && "mountId" in t.at && t.at.mountId === mountId) write(runId);
-    },
     /** The chat is gone: turns that never got on record go with it. */
     release(mountId: string): void {
       for (const [runId, t] of [...turns]) if (!t.legId && "mountId" in t.at && t.at.mountId === mountId) turns.delete(runId);

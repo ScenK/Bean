@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult } from "@bean/core";
+import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoom } from "../src/chat-rooms.js";
 import { createDelegateTasks } from "../src/delegate-tasks.js";
 import { REMOTE_OPS } from "../src/remote.js";
@@ -28,7 +29,8 @@ const make = (): RoomAdapters => {
   let n = 0;
   return createRoomAdapters({
     rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
-    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged } as never,
+    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holderOf: () => undefined, logged: vi.fn() } as never,
+    setIncognito: (_k, on) => { offRecord = on; },
   });
 };
 beforeEach(() => {
@@ -78,6 +80,11 @@ describe("a Bean turn", () => {
     expect(items()).toEqual([user, { kind: "reply", id: "t1:reply", text: "hello", at: NOW, target: "desktop:t1:reply" }]);
     expect(room().activity).toEqual(IDLE);
     expect(saved()).toMatchObject([{ id: "t1" }, { id: "t1:reply", text: "hello" }]);
+  });
+
+  test("a skill's message names the chat by what was typed, not by its composed prompt", async () => {
+    await adapters.chat(M, req("# deploy\nSteps: …", "t1", { display: "/deploy fix X" }), says("ok"));
+    expect(getDesktopChat(file, A)).toMatchObject({ title: "/deploy fix X" });
   });
 
   test("history, summary and delta come from the room, not from what the client sent", async () => {
@@ -162,24 +169,26 @@ describe("cards", () => {
     await turn({ proposedNote: { title: "Plan", body: "- a" }, proposedSkill: { name: "tidy", body: "x" } });
     expect(room().activity).toEqual(ASKS);
     const ref = { chatId: A, cardId: card("note").id };
-    await expect(adapters.note(ref, "Plan", async () => { throw new Error("disk"); })).rejects.toThrow("disk");
+    await expect(adapters.note("local", ref, "Plan", async () => { throw new Error("disk"); })).rejects.toThrow("disk");
+    await expect(adapters.note("local", ref, "Plan", async () => { throw new Error("Plan changed since Bean read it"); })).rejects.toThrow("changed since");
+    expect(JSON.stringify(items())).toContain("This note changed since Bean read it — ask again to redraft.");
     expect(card("note").state).toBe("pending");
     const { rev } = room();
     const slug = deferred<string>();
-    const first = adapters.note(ref, "Plan", () => slug.promise);
+    const first = adapters.note("local", ref, "Plan", () => slug.promise);
     expect(card("note").state).toBe("saving");
     const second = vi.fn(async () => "s");
-    await expect(adapters.note(ref, "Plan", second)).rejects.toThrow(/already used/);
+    await expect(adapters.note("local", ref, "Plan", second)).rejects.toThrow(/already used/);
     expect(second).not.toHaveBeenCalled();
     slug.resolve("plan");
     expect(await first).toBe("plan");
     expect(card("note").state).toBe("saved");
     expect(items().at(-1)).toMatchObject({ kind: "status", tone: "done", text: '✓ Saved to Notes — "Plan"' });
     expect(room().rev).toBeGreaterThan(rev);
-    await adapters.skill({ chatId: A, cardId: card("skill").id }, "tidy", async () => undefined);
+    await adapters.skill("local", { chatId: A, cardId: card("skill").id }, "tidy", async () => undefined);
     expect(card("skill").state).toBe("saved");
     expect(room().activity).toEqual(IDLE);
-    await expect(adapters.note({ chatId: A, cardId: "gone" }, "Plan", second)).rejects.toThrow(/isn't in this chat/);
+    await expect(adapters.note("local", { chatId: A, cardId: "gone" }, "Plan", second)).rejects.toThrow(/isn't in this chat/);
   });
 
   test("a skill run's card is claimed by the turn it starts", async () => {
@@ -338,7 +347,7 @@ describe("sprout and todo cards", () => {
   test("admitted by job id, ended by it; the end reaches a chat nobody has open", async () => {
     await turn({ sproutRun: plan });
     const ref = { chatId: A, cardId: card("sprout").id };
-    await adapters.sproutRun(ref, async () => ({ jobId: "j1" }));
+    await adapters.sproutRun(M, ref, async () => ({ jobId: "j1" }));
     expect(card("sprout")).toMatchObject({ state: "running", jobId: "j1" });
     expect(room().activity).toEqual(BUSY);
     adapters.release(M);
@@ -350,32 +359,32 @@ describe("sprout and todo cards", () => {
 
   test("an end that beats the start's answer isn't lost", async () => {
     await turn({ sproutRun: plan });
-    await adapters.sproutRun({ chatId: A, cardId: card("sprout").id }, async () => { adapters.sproutEnded(A, end("j1")); return { jobId: "j1" }; });
+    await adapters.sproutRun(M, { chatId: A, cardId: card("sprout").id }, async () => { adapters.sproutEnded(A, end("j1")); return { jobId: "j1" }; });
     expect(card("sprout").state).toBe("done");
   });
 
   test("held is offered again; refused is over", async () => {
     await turn({ sproutRun: plan });
     const ref = { chatId: A, cardId: card("sprout").id };
-    await adapters.sproutRun(ref, async () => ({ reason: "held", blocked: { on: "ready", text: "held", canForce: true } }));
+    await adapters.sproutRun(M, ref, async () => ({ reason: "held", blocked: { on: "ready", text: "held", canForce: true } }));
     expect(card("sprout").state).toBe("pending");
-    await adapters.sproutRun(ref, async () => ({ reason: "Paused" }));
+    await adapters.sproutRun(M, ref, async () => ({ reason: "Paused" }));
     expect(card("sprout")).toMatchObject({ state: "done", result: "Paused" });
   });
 
   test("Check now and Schedule settle without a run", async () => {
     await turn({ sproutRun: plan });
-    await adapters.sproutCheck({ chatId: A, cardId: card("sprout").id }, async () => ({ newItems: 0 }) as never);
+    await adapters.sproutCheck("local", { chatId: A, cardId: card("sprout").id }, async () => ({ newItems: 0 }) as never);
     expect(card("sprout").state).toBe("done");
     await turn({ sproutRun: { name: "daily", mode: "once", at: NOW } as never }, "t2");
     const once = items().findLast((it) => it.kind === "sprout")!;
-    await adapters.sproutOnce({ chatId: A, cardId: once.id }, async () => ({ status: "scheduled", at: NOW }) as never);
+    await adapters.sproutOnce("local", { chatId: A, cardId: once.id }, async () => ({ status: "scheduled", at: NOW }) as never);
     expect(items().find((it) => it.id === once.id)).toMatchObject({ state: "scheduled" });
   });
 
   test("a todo queues, then its run's end settles it", async () => {
     await turn({ proposedTodo: { routine: "drain", text: "fix" } as never });
-    await adapters.todo({ chatId: A, cardId: card("todo").id }, "queue", async () => ({ jobId: "j2", outcome: "queued", ahead: 2 }) as never);
+    await adapters.todo(M, { chatId: A, cardId: card("todo").id }, "queue", async () => ({ jobId: "j2", outcome: "queued", ahead: 2 }) as never);
     expect(card("todo")).toMatchObject({ state: "queued", jobId: "j2", result: "Queued · 2 ahead — I'll report here when it runs." });
     adapters.sproutEnded(A, end("j2"));
     expect(card("todo").state).toBe("done");
@@ -399,6 +408,22 @@ describe("live agents", () => {
     expect(users[0]).toMatchObject({ id: "u1", text: "look" });
     expect([...(users[0] as { targets: string[] }).targets].sort()).toEqual(["bean", "claude", "codex"]);
     expect(room().activity.live).toBe(true);
+  });
+
+  test("a reopened session that never opens gives back what only it was asked, and offers Retry on a shared message", async () => {
+    await start("codex").res; // u1, shared below
+    adapters.liveResume(M, "cli-old", undefined, () => ({ sessionId: "s-re", agent: "claude", projectPath: "/p", scratch: false }) as never);
+    const ok = () => ({ ok: true }) as never;
+    adapters.liveSend(M, "s-re", "look", undefined, { chatId: A, userRowId: "u1", row: { text: "look" } } as never, ok);
+    adapters.liveSend(M, "s-re", "just you", undefined, { chatId: A, userRowId: "u2", row: { text: "just you" } } as never, ok);
+    expect(items().some((it) => it.id === "u2")).toBe(true);
+    event("s-re", "claude", { type: "ended", reason: "failed", error: "Couldn't reopen that session." });
+    expect(items().some((it) => it.id === "u2")).toBe(false);
+    expect(items().find((it) => it.id === "u1")).not.toHaveProperty("targets", expect.arrayContaining(["claude"]));
+    expect(items().filter((it) => it.kind === "status").slice(-2)).toMatchObject([
+      { text: expect.stringMatching(/^Claude Code didn't get this: Couldn't reopen/), deliveryRetry: { rowId: "u1", agent: "claude" } },
+      { text: "Couldn't reopen that session. Send it again to start a fresh Claude Code session." },
+    ]);
   });
 
   test("a turn streams, lands and moves the agent's cursor; the end closes the session", async () => {
@@ -472,6 +497,16 @@ describe("a plan", () => {
     expect(room().activity).toEqual(IDLE);
   });
 
+  test("an interrupted plan's rest, offered by the window alone, joins the chat once it starts; a malformed one never does", async () => {
+    await turn();
+    const cardId = "again-1";
+    await adapters.planStart(M, async () => ({ error: "bad plan" }), { plan: { steps: "x" }, cardId });
+    expect(items().some((it) => it.kind === "plan")).toBe(false);
+    const plan = { projectPath: "/p", steps: [{ id: "s1", kind: "delegate", cli: "claude", instruction: "go" }] };
+    await adapters.planStart(M, async () => ({ planId: "pl2" }), { plan, cardId });
+    expect(card("plan")).toMatchObject({ id: cardId, planId: "pl2", plan });
+  });
+
   test("a start that's refused offers it again", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [] } } as never });
     await adapters.planStart(M, async () => ({ error: "busy" }));
@@ -479,12 +514,65 @@ describe("a plan", () => {
   });
 });
 
+describe("a window's chat (#1890)", () => {
+  test("a spun-off chat opens with the gathered context, told to Bean once", async () => {
+    const run = vi.fn(says("ok"));
+    const spinOff = { title: "Fix login", brief: "They want SSO." };
+    await adapters.chat(M, req("hi", "t1", { spinOff }), run);
+    expect(items()[0]).toMatchObject({ kind: "summary", text: expect.stringContaining("They want SSO.") });
+    expect((run.mock.calls[0]![0 as never] as ChatRequest).summary).toContain("They want SSO.");
+    await adapters.chat(M, req("more", "t2", { spinOff }), says("ok"));
+    expect(items().filter((it) => it.kind === "summary")).toHaveLength(1);
+  });
+
+  test("a reload takes only the view: the turn goes on, and the same mount views it again", async () => {
+    const answer = deferred<ConverseResult>();
+    const done = adapters.chat(M, req("hi", "t1"), () => answer.promise);
+    rooms.subscribe(A, { mountId: M });
+    expect(adapters.leaveView(M)).toBe(true);
+    expect(room().viewerIds()).toEqual([]);
+    answer.resolve({ reply: "hello" });
+    await done;
+    expect(rooms.subscribe(A, { mountId: M })).toMatchObject({ items: [{ id: "t1" }, { id: "t1:reply", text: "hello" }] });
+    expect(adapters.leaveView("c0000000-0000-4000-8000-000000000009")).toBe(false); // no chat to come back to
+  });
+
+  test("a link's rows: refused thread, then linked, then unlinked with what the thread leaves", async () => {
+    await turn();
+    adapters.linked(M, { unlinked: true } as never, "ops");
+    expect(items().at(-1)).toMatchObject({ kind: "status", link: { action: "retry" } });
+    adapters.linked(M, { linked: { title: "ops", conversationId: "c1" } } as never);
+    expect(items().filter((it) => it.kind === "status" && it.link)).toMatchObject([{ text: "Linked to Discord · #ops", link: { action: "open", conversationId: "c1" } }]);
+    adapters.unlinked(M, { summary: "They shipped it.", reason: "unlinked", title: "ops" });
+    expect(items().find((it) => it.kind === "summary")).toMatchObject({ text: "They shipped it." });
+    adapters.adopted(A, { agent: "claude", sessionId: "s-123456" }, "ops");
+    expect(items().at(-1)).toMatchObject({ kind: "status", text: "Claude Code session from #ops", receipt: { sessionId: "s-123456" } });
+  });
+});
+
+// #1891: no op says a chat went off the record before it has a room, so its first message does.
+describe("a chat private from its first message", () => {
+  test("a live agent's or a delegate's start makes it in memory only; turned off again it still isn't saved", async () => {
+    await adapters.delegate(M, { projectPath: "/p", prompt: "go", instruction: "go", chatId: A, cardId: "d1", incognito: true } as never, async () => "task-1");
+    expect(rooms.peek(A)).toMatchObject({ ephemeral: true, incognito: true });
+    offRecord = false; // another window's
+    await adapters.chat("c0000000-0000-4000-8000-000000000002", req("hi", "t1", { chatId: B, notSaved: true }), says("hello"));
+    expect(rooms.peek(B)).toMatchObject({ ephemeral: true, incognito: false });
+    expect([getDesktopChat(file, A), getDesktopChat(file, B)]).toEqual([undefined, undefined]);
+  });
+});
+
+test("an open chat is kept about as long as a saved one", async () => {
+  await turn();
+  for (let i = 0; i < THREAD_ITEMS_MAX + THREAD_LIVE_SLACK + 5; i++) room().apply({ type: "appendSystem", row: { kind: "status", id: `s${i}`, text: "x" } });
+  expect(items().length).toBeLessThanOrEqual(THREAD_ITEMS_MAX + THREAD_LIVE_SLACK);
+  expect(items().at(-1)).toMatchObject({ id: `s${THREAD_ITEMS_MAX + THREAD_LIVE_SLACK + 4}` });
+});
+
 // #1886: a client asks for things to happen; only the host says what became of the chat.
-test("no remote op or handler takes a transcript action, and the headless core has no rooms yet", () => {
+test("no remote op or handler takes a transcript action", () => {
   const src = (name: string): string => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
   expect(Object.keys(REMOTE_OPS).filter((k) => /mutate|transcript/i.test(k))).toEqual([]);
   for (const f of ["remote.ts", "contract.ts"]) expect(src(f), f).not.toMatch(/TranscriptAction|roomMutate|room\.apply|roomAdapters/);
   expect(Object.keys(buildRoomHandlers(rooms, { key: () => M, holder: () => 1 })).filter((k) => /mutate|apply/i.test(k))).toEqual([]);
-  // The switch: off in production until the cutover (#1891).
-  for (const f of ["bean-core.ts", "headless.ts"]) expect(src(f), f).not.toMatch(/chatRooms/);
 });

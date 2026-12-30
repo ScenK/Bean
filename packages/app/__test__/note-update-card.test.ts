@@ -4,6 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
+import { roomBean } from "./room-bean.js";
 
 // #1428: Bean drafts an update to a note it read this turn — the card names the note and the version
 // change and lists the changed lines; saving never links an unlinked chat (Home included).
@@ -42,8 +43,7 @@ describe("note update card", () => {
       availableClis: vi.fn(async () => ["claude"]),
       availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => [{ id: LINKED, title: "trip planning", updatedAt: new Date().toISOString(), agents: [], starred: false }]),
-      chatThreadSave: vi.fn(async (t: { id: string; title: string }) => ({ id: t.id, title: t.title, updatedAt: new Date().toISOString() })),
-      chatThreadGet: vi.fn(async (id: string) => (id === LINKED
+      savedChat: vi.fn(async (id: string) => (id === LINKED
         ? { id: LINKED, title: "trip planning", items: [{ kind: "reply", id: "item-1", text: "restored reply" }], noteSlug: "trip" }
         : { id, title: "Bean", items: [], noteSlug: null })),
       listNotes: vi.fn(async () => [note()]),
@@ -56,9 +56,7 @@ describe("note update card", () => {
         },
       })),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
-    });
+    roomBean(bean);
     root = document.createElement("div");
     document.body.appendChild(root);
   });

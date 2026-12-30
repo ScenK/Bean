@@ -124,6 +124,53 @@ const latestSummary = (items: readonly ChatItem[]): number => items.findLastInde
  * transcript read — a summary is never episode evidence, and what it covers isn't re-read. */
 export const sinceSummary = (items: ChatItem[]): ChatItem[] => items.slice(latestSummary(items) + 1);
 
+/** Whether the user typed this themselves, to Bean or to an agent: only that starts a memory episode. */
+export const isTypedItem = (it: ChatItem): boolean => it.kind === "user" && chatTurns([it], { memory: true })[0]!.source === "typed";
+
+/** The memory cursor (#1888) that goes with a save of `next` over `prev`, both as saved. A chat without one (null) gets it
+ * with its first new typed message: the item before that, so nothing older is ever reviewed. One whose item was removed
+ * (Edit & resend, a dismissed row) falls back to the item before it. */
+export function cursorForSave(was: string | null, prev: readonly ChatItem[], next: readonly ChatItem[]): string | null {
+  if (was === null) {
+    const had = new Set(prev.map((it) => it.id));
+    const first = next.findIndex((it) => !had.has(it.id) && isTypedItem(it));
+    return first < 0 ? null : next[first - 1]?.id ?? "";
+  }
+  const kept = new Set(next.map((it) => it.id));
+  if (was === "" || kept.has(was)) return was;
+  const at = prev.findIndex((it) => it.id === was);
+  return prev.slice(0, Math.max(at, 0)).findLast((it) => kept.has(it.id))?.id ?? was;
+}
+
+/** The newest turns one memory episode reads. */
+export const EPISODE_TURNS = 100;
+
+/** What memory hasn't reviewed in a chat yet: everything after `cursor` ("" = the whole chat). A cursor whose item was
+ * trimmed away starts after the latest summary, else at the oldest item. Undefined = nothing new was typed. Earlier turns
+ * ride as context, and so does one whose words made Bean forget something. `known` = facts forgotten or undone here,
+ * never to be saved again; `through` = the cursor once this is reviewed. */
+export function episodeOf(items: readonly ChatItem[], cursor: string): { turns: ChatTurn[]; known: string[]; through: string } | undefined {
+  const recent = latestSummary(items) + 1;
+  const at = items.findIndex((it) => it.id === cursor);
+  const first = cursor === "" ? 0 : at < 0 ? recent : at + 1;
+  if (!items.slice(first).some(isTypedItem)) return undefined;
+  const context = new Set(items.slice(0, first).map((it) => it.id));
+  const known: string[] = [];
+  items.forEach((it, i) => {
+    if (it.kind === "memory" && it.state === "undone") known.push(...it.saved.map((m) => m.text));
+    if (it.kind !== "forgot") return;
+    known.push(it.text);
+    // Bean's reply names the turn that asked (`<turn>:reply`); a turn that ended without one is the last message.
+    const before = items.slice(0, i);
+    const asked = before.findLast((x) => x.kind === "reply" && x.id.endsWith(":reply"))?.id.slice(0, -":reply".length);
+    const turn = asked !== undefined && items.some((x) => x.id === asked) ? asked : before.findLast((x) => x.kind === "user")?.id;
+    if (turn !== undefined) context.add(turn);
+  });
+  const turns = items.slice(Math.min(first, recent)).flatMap((it) => chatTurns([it], { memory: true })
+    .map(({ id: _i, ...t }): ChatTurn => (t.source === "typed" && context.has(it.id) ? { ...t, source: undefined } : t)));
+  return { turns: turns.slice(-EPISODE_TURNS), known, through: items.at(-1)!.id };
+}
+
 /** A Bean turn's history (#975): the latest summary's text and the turns of the items after it.
  * `owners[i]` = the item turn i came from, so a reply's new summary lands after what it covers. */
 export function modelHistory(items: ChatItem[]): { summary?: string; turns: HistoryTurn[]; owners: string[] } {

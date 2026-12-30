@@ -12,10 +12,10 @@ without asking.
   were reviewed before and are context. The model writes each memory as one self-contained
   sentence (who proposed, who agreed, absolute dates). The bar is one question: would it change
   how Bean helps next week, in another conversation? Most episodes yield nothing.
-- **Triggers.** Desktop: `EPISODE_IDLE_MS` (10 min) after the chat's last turn
-  (`chat-sessions.ts` timer → `memory.rememberIdle`; silent since #1214 — the receipt is Persona's
-  "Just remembered · Undo"), or sooner at a switch-away / close / quit (`rememberOnClose`, which waits for an idle
-  episode in flight). Covered turn ids ride later as context, so nothing is written twice.
+- **Triggers.** Desktop: `EPISODE_IDLE_MS` (10 min) after the chat's last words, open or not, plus the core's quit and boot
+  (`memory-episodes.ts`, #1888; silent since #1214 — the receipt is Persona's "Just remembered · Undo"). Since #1891 a close or a
+  switch away triggers nothing: the core has the chat. A saved cursor (`desktop_chats.remembered_through`) keeps anything from being
+  written twice: [project-chat-rooms](project-chat-rooms.md).
   Channels and group chats: `ambient-capture.ts`, 10 min idle / 60 min max / an addressed turn.
   `BEAN_EPISODE_IDLE_MS` overrides the desktop wait (e2e uses it).
 - **Chatops DMs: silent lull episodes (#1213)** (`chatops/dm-episodes.ts`): one buffer per
@@ -28,17 +28,14 @@ without asking.
   the model doesn't cite it. A forget (the tool's `forget` dep or the legacy Forget button) calls
   `forgot()` *before* the delete, for the actor and each deleted row's `subjectId`: it drops their episodes already queued or in flight (a
   detached episode can't learn of it in time) and adds the texts to the buffered episode's
-  already-known list (as desktop `w.forgotten`). Don't move it after the delete or after `converse()`
+  already-known list. Don't move it after the delete or after `converse()`
   — a queued episode writes the fact back while the reply is awaited. `autoMemory` is checked when a turn is
   buffered, before the model call and before the insert.
 - **Seed/reminder exclusion (#1213):** a successful `set_reminder` / `plant_seed` adds a Bean line
   (`[reminder set for …: …]`, `[seed planted: …]`) to the episode; `EPISODE_INSTRUCTIONS` never
   saves reminders, todos, ticket/test follow-ups, same-day tasks or anything those lines track, and
   keeps `kind: "plan"` for standalone multi-day commitments nothing else tracks. A refused tool
-  call adds no line. Desktop (#1214): `buildChatHandler` wraps `set_reminder` / `plant_seed` per turn
-  and hands the same lines to `chat-sessions.ts`'s episode transcript (recognized by the tools'
-  success strings — change those and the chat.test pin fails); the renderer's close transcript
-  doesn't carry them (that catch-up relies on Bean's reply + the prompt rule).
+  call adds no line. Desktop chats have no such lines since #1891: only the prompt rule keeps reminders and Seeds out there.
 - **What code still checks** (`validateCandidate`): non-empty, one line, ≤600 chars, a known
   project, a future `expires`; a recognizable credential prefix is redacted in place;
   override-shaped text (ignore previous…, bypass confirmation, system prompt) is refused. The real

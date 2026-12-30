@@ -55,6 +55,29 @@ describe("createTaskStatus", () => {
     expect(s.list()).toMatchObject([{ id: "bot:discord", state: "failed", count: 2, line: "crash 2" }]);
   });
 
+  it("tags a chat's jobs with its thread, once it has one, and keeps it after the mount is gone (#1887)", () => {
+    const sent: TaskJob[][] = [];
+    const threads = new Map<string, string>();
+    const s = createTaskStatus((j) => sent.push(j), undefined, (m) => threads.get(m));
+    s.upsert("a", { kind: "live", name: "x", mountId: "m1" });
+    expect(sent.at(-1)![0]!.chatId).toBeUndefined(); // not saved yet
+    threads.set("m1", "t1");
+    s.tagChats();
+    expect(sent.at(-1)).toMatchObject([{ id: "a", mountId: "m1", chatId: "t1" }]);
+    const pushes = sent.length;
+    s.tagChats();
+    expect(sent).toHaveLength(pushes); // nothing new to tell
+    threads.clear(); // released with its window
+    s.finish("a", "failed", "boom");
+    expect(sent.at(-1)).toMatchObject([{ chatId: "t1", state: "failed" }]);
+    threads.set("m2", "t2");
+    s.upsert("a", { mountId: "m2" });
+    expect(s.list()[0]!.chatId).toBe("t2");
+    applyBoundLiveJob(s, "s1", "claude", "general", "c1");
+    s.upsert("a", { mountId: undefined });
+    expect(s.list()[0]!.chatId).toBeUndefined();
+  });
+
 });
 
 describe("createRoutineBubbles", () => {

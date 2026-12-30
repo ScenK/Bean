@@ -349,17 +349,19 @@ export interface ChatRequest {
   /** A desk chat bound to a Discord thread (#1576): the binding generation the shell holds. Only the
    * current one runs the turn on the thread's log; stale or missing = the shell's history, `unbound`. */
   bindingGeneration?: string;
-  // Core-owned rooms only (#1886); any other host ignores these, and a room's own items replace `history`, `summary`, `delta` and `gap`.
+  // Desktop chats only (#1886): a room's own items replace `history`, `summary`, `delta` and `gap`.
   /** The chat this message is for, minted by the client; its first accepted message creates it. */
   chatId?: string;
+  /** With `chatId`, a new chat that was off the record before its first message: never saved, even with `incognito` off again (#1891). */
+  notSaved?: boolean;
   /** The skill card this turn runs. */
   cardId?: string;
   /** A sprout outcome turn (`source: "loopback"`): the run it answers. */
   jobId?: string;
   /** The user row's short label, and the message it replies to. */
   display?: string; quote?: ChatQuote;
-  /** A task chat's first message: Home gets a link to it. `title` = the gathered one. */
-  spinOff?: { title?: string };
+  /** A task chat's first message: Home gets a link to it. `title`, `brief` = the gathered ones; a late brief may come with a later message. */
+  spinOff?: { title?: string; brief?: string };
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");

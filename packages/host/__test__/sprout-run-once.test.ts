@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { conversationDispatches, createRoutineScheduler, listPendingHomePosts, type Routine, type RoutineState, type RunOnceOrigin } from "@bean/core";
+import { conversationDispatches, createRoutineScheduler, getDesktopChat, HOME_THREAD_ID, type Routine, type RoutineState, type RunOnceOrigin } from "@bean/core";
 import { buildRoutineHandlers, REMOTE_OPS, type RoutineHandlerDeps } from "../src/index.js";
 import { createHost } from "../src/host.js";
 
@@ -110,7 +110,7 @@ test("a standby host refuses to delete a sprout with a pending run, touching nei
 test("over the wire the origin is the host's own: Home (#1760)", async () => {
   const runOnce = vi.fn();
   await REMOTE_OPS.routinesRunOnce!.run({ handlers: { routines: { runOnce } } } as never, -1 as never, "brief", { at: "x" });
-  expect(runOnce).toHaveBeenCalledWith("brief", { at: "x" }, { surface: "desktop" }, undefined);
+  expect(runOnce).toHaveBeenCalledWith("brief", { at: "x" }, { surface: "desktop" }, undefined, -1);
 });
 
 /** Boots the real host with "brief" pending since `ago` ms and ticks once. */
@@ -133,13 +133,16 @@ async function boot(origin: RunOnceOrigin, ago: number, check: (dir: string, db:
     vi.useRealTimers();
   }
 }
+/** What the saved Home shows of its posts. */
+const homePosts = (db: string): Record<string, unknown>[] =>
+  (JSON.parse(getDesktopChat(db, HOME_THREAD_ID)?.itemsJson ?? "[]") as Record<string, unknown>[]).filter((it) => it.kind === "post");
 const outbox = (dir: string): Record<string, unknown>[] => {
   try { return readdirSync(join(dir, "outbox")).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(join(dir, "outbox", f), "utf8")) as Record<string, unknown>); } catch { return []; }
 };
 
 test("scheduled from the desktop: the result is one Home post, and no dispatch (#1760)", async () => {
   await boot(home, 0, async (dir, db) => {
-    expect(listPendingHomePosts(db)).toEqual([expect.objectContaining({ sprout: "brief", body: expect.stringMatching(/^brief .*\n\n[^]*hello/) })]);
+    expect(homePosts(db)).toEqual([expect.objectContaining({ sprout: "brief", text: expect.stringMatching(/^brief .*\n\n[^]*hello/) })]);
     expect(conversationDispatches(db, "desktop")).toEqual([]);
     expect(outbox(dir)).toEqual([]);
   });
@@ -150,13 +153,13 @@ test("scheduled from Teams: one dispatch to the owner's DM, posted once, nothing
     expect(conversationDispatches(db, "teams")).toEqual([expect.objectContaining({ routine: "brief", actor: "u", status: expect.any(String), deliveredAt: expect.any(String) })]);
     expect(outbox(dir)).toEqual([expect.objectContaining({ transport: "teams", sprout: "brief", body: expect.stringContaining("hello") })]);
     expect(outbox(dir)[0]).not.toHaveProperty("channel");
-    expect(listPendingHomePosts(db)).toEqual([]);
+    expect(homePosts(db)).toEqual([]);
   });
 });
 
 test("too late: nothing runs and Home says why once (#1760)", async () => {
   await boot(home, 11 * 60_000, async (dir, db) => {
-    expect(listPendingHomePosts(db)).toEqual([expect.objectContaining({ kind: "reminder", body: expect.stringMatching(/^I didn't run \*\*brief\*\* .*because I was closed or asleep at that time\./) })]);
+    expect(homePosts(db)).toEqual([expect.objectContaining({ postKind: "reminder", text: expect.stringMatching(/^I didn't run \*\*brief\*\* .*because I was closed or asleep at that time\./) })]);
     expect((JSON.parse(readFileSync(join(dir, "routines", ".state.json"), "utf8")) as Record<string, RoutineState>).brief).toEqual({ history: [] });
   });
 });

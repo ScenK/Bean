@@ -1,4 +1,6 @@
 import { test, expect } from "@playwright/test";
+import { startStubOpenAI } from "./fixtures/stub-openai.js";
+import { startTaskChat } from "./fixtures/task-chat.js";
 import { launchBean } from "./fixtures/launch-app.js";
 import { EARLIER_RUN, makeBeanHome, seedWorks } from "./fixtures/bean-home.js";
 
@@ -114,10 +116,12 @@ test("status bubbles grow the avatar around a fixed bean and collapse when jobs 
 
 // #379, #1795: a finished routine bubble is one click to what its run did — it dismisses itself and opens
 // the run's work, or the run in its sprout's History when it has none; an already-open Dashboard follows the next click.
-test("a finished routine bubble opens the work of its run in the Dashboard", async () => {
-  const home = await makeBeanHome({ disabledClis: ["claude", "codex", "opencode", "agy"] });
+// #1887: a chat task's bubble opens its chat even after the window that ran it closed.
+test("a finished routine bubble opens the work of its run in the Dashboard, a failed turn's its chat", async () => {
+  const home = await makeBeanHome({ disabledClis: ["claude", "codex", "opencode", "agy"], autoMemory: false });
   await seedWorks(home);
-  const app = await launchBean({ HOME: home.homeDir });
+  const stub = await startStubOpenAI();
+  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
   try {
     const page = await app.firstWindow();
     await expect(page.locator(".bean-orb-body")).toBeAttached();
@@ -160,7 +164,28 @@ test("a finished routine bubble opens the work of its run in the Dashboard", asy
       window.dispatchEvent(new MouseEvent("mouseup"));
     });
     await expect(page.locator('.bean-petal--menu[data-kind="dashboard"] .bean-petal-badge')).toHaveText(waiting!);
-  } finally { await app.close(); await home.cleanup(); }
+
+    // A real failed turn, its chat closed and Home shown since: the click opens that chat in a new window.
+    const openChat = async () => {
+      const [chat] = await Promise.all([app.waitForEvent("window"),
+        page.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat"))]);
+      return chat;
+    };
+    const chat = await openChat();
+    await startTaskChat(chat);
+    stub.queue({ status: 400 });
+    await chat.locator(".bean-chat:not([hidden]) .bean-input--composer").fill("which chat was it");
+    await chat.locator(".bean-chat:not([hidden]) .bean-send").click();
+    const failedTurn = page.locator('.bean-bubble[data-id^="chat:error:"]');
+    await expect(failedTurn).toBeAttached();
+    await expect(chat.locator(".bean-chat-sidebar-row")).toContainText("which chat was it"); // saved
+    const closed = chat.waitForEvent("close");
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });
+    await closed;
+    const [again] = await Promise.all([app.waitForEvent("window"), failedTurn.dispatchEvent("click")]);
+    await expect(again.locator(".bean-chat-sidebar-row--active")).toContainText("which chat was it");
+    await expect(again.locator(".bean-chat:not([hidden]) .bean-bubble--user")).toContainText("which chat was it");
+  } finally { await Promise.allSettled([app.close(), stub.close(), home.cleanup()]); }
 });
 
 // #965: Stop's pill keeps one width — "Stopping…" under a held pointer mustn't grow it leftward over

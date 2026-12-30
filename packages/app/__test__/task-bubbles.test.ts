@@ -130,18 +130,18 @@ test("a Bean turn's bubble opens its chat: running stays, a failed one is dismis
   document.body.append(box);
   const onChat = vi.fn(), onDismiss = vi.fn();
   const b = createTaskBubbles(box, () => {}, onDismiss, () => {}, () => {}, onChat);
-  const turn = job("chat:1", { kind: "chat", steps: undefined, line: "Thinking…", mountId: "m1" });
+  const turn = job("chat:1", { kind: "chat", steps: undefined, line: "Thinking…", mountId: "m1", chatId: "t1" });
   b.update([turn, job("chat:old", { kind: "chat", steps: undefined })]); // no mount: expands as before
   const el = (id: string): HTMLElement => box.querySelector<HTMLElement>(`.bean-bubble[data-id="${id}"]`)!;
   expect(el("chat:1").title).toBe("Open chat");
   expect(el("chat:old").getAttribute("aria-expanded")).toBe("false");
   el("chat:1").click();
-  expect(onChat).toHaveBeenCalledExactlyOnceWith("m1");
+  expect(onChat).toHaveBeenCalledExactlyOnceWith("m1", "t1");
   expect(onDismiss).not.toHaveBeenCalled();
   b.update([job("chat:error:m1", { kind: "chat", steps: undefined, state: "failed", line: "boom", mountId: "m1" })]);
   el("chat:error:m1").click();
   expect(onDismiss).toHaveBeenCalledExactlyOnceWith("chat:error:m1");
-  expect(onChat).toHaveBeenLastCalledWith("m1");
+  expect(onChat).toHaveBeenLastCalledWith("m1", undefined);
 });
 
 test("a live session waiting on the user has no caret and doesn't count as running", () => {

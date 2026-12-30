@@ -4,6 +4,7 @@ import { buildChatThreadHandlers, type OfferedSession } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import { createBotHeld, HAND_OVER_REFUSED } from "../src/bot-held.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "../src/delegate-tasks.js";
+import { noRooms } from "./no-rooms.js";
 
 const CLIENT = 1;
 const A = "a0000000-0000-4000-8000-000000000001";
@@ -31,11 +32,13 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
   };
   const liveTasks = { stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
   const threads = buildChatThreadHandlers({
-    dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
+    blocksDelete: () => undefined,
+    dbFile: "x", getDesktopChat: () => undefined, deleteDesktopChat: () => {},
     starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
     renameDesktopChatGroup: () => [], listDesktopChats: () => [],
   });
   const sessions = createChatSessions({
+    rooms: noRooms(),
     isChatClient: (c) => c === CLIENT,
     chat: (async (_req: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession, note?: string) => {
       offeredTo.push(active);
@@ -43,7 +46,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
       await gate;
       return structuredClone(reply);
     }) as never,
-    memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
+    memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn() } as never,
     threads,
     delegateTasks,
     liveTasks,
@@ -60,7 +63,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     return opts;
   };
   return {
-    sessions, starts, offeredTo, notes, busy, held, delegateTasks, liveTasks,
+    sessions, threads, starts, offeredTo, notes, busy, held, delegateTasks, liveTasks,
     answer: (r: ConverseResult) => { reply = r; },
     /** Holds the next model turns until the returned release. */
     hold: (): (() => void) => { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = undefined; open(); }; },
@@ -75,14 +78,14 @@ it("the off-the-record switch reaches both agent registries, never from Home (#1
   const forgetLive = vi.fn();
   Object.assign(t.delegateTasks, { forgetMount: forgetDelegates });
   Object.assign(t.liveTasks, { forgetMount: forgetLive });
-  t.sessions.incognito(CLIENT, A, false);
+  t.sessions.setPrivate(A, false);
   expect(forgetDelegates).not.toHaveBeenCalled();
-  t.sessions.incognito(CLIENT, A, true);
+  t.sessions.setPrivate(A, true);
   expect(forgetDelegates).toHaveBeenCalledExactlyOnceWith(A);
   expect(forgetLive).toHaveBeenCalledExactlyOnceWith(A);
   t.sessions.attach(CLIENT, B);
-  t.sessions.threadSave(CLIENT, B, { id: HOME_THREAD_ID, title: "Home", items: [{ kind: "user", id: "u1", text: "hi" }] });
-  t.sessions.incognito(CLIENT, B, true);
+  t.threads.bind(B, HOME_THREAD_ID);
+  t.sessions.setPrivate(B, true);
   expect(forgetDelegates).toHaveBeenCalledOnce();
 });
 
@@ -387,35 +390,5 @@ describe("desktop automatic follow-up (#1132)", () => {
     expect(card.proposedDelegate?.continue).toBeUndefined();
     expect(card.delegateNotice).toBe(GRANT_MISMATCH_TEXT.skill);
     expect(t2.starts).toHaveLength(1);
-  });
-});
-
-describe("idle memory transcript (#1507)", () => {
-  it("caps a delegate loopback turn at MEMORY_LOOPBACK_CHARS; typed turns stay whole", async () => {
-    vi.useFakeTimers();
-    try {
-      const rememberIdle = vi.fn(async () => []);
-      const sessions = createChatSessions({
-        isChatClient: (c) => c === CLIENT,
-        chat: (async () => ({ reply: "ok" })) as never,
-        memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => true, rememberIdle } as never,
-        threads: buildChatThreadHandlers({
-          dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
-          starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
-          renameDesktopChatGroup: () => [], listDesktopChats: () => [],
-        }),
-        delegateTasks: { start: vi.fn(), cancelMount: vi.fn(), busy: () => false } as never,
-        liveTasks: { stopMount: vi.fn(), holds: () => false } as never,
-        push: vi.fn(),
-      });
-      sessions.attach(CLIENT, A);
-      const typedLong = "t".repeat(MEMORY_LOOPBACK_CHARS + 100);
-      await sessions.chat(CLIENT, A, typed(typedLong));
-      await sessions.chat(CLIENT, A, { history: [], message: "d".repeat(MEMORY_LOOPBACK_CHARS + 100), source: "loopback" });
-      await vi.runOnlyPendingTimersAsync();
-      const turns = rememberIdle.mock.calls.at(-1)![1] as { content: string; source?: string }[];
-      expect(turns.find((x) => x.source === "typed")!.content).toBe(typedLong);
-      expect(turns.find((x) => x.source === "loopback")!.content.length).toBe(MEMORY_LOOPBACK_CHARS);
-    } finally { vi.useRealTimers(); }
   });
 });
