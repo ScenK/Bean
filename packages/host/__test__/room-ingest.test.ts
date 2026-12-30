@@ -112,6 +112,36 @@ describe("Home", () => {
     expect([countPendingHomePosts(file), getDesktopChat(file, HOME_THREAD_ID)]).toEqual([1, undefined]);
   });
 
+  test("more than a saved Home can hold: what doesn't fit waits until the rest is seen, and none is lost", () => {
+    const ids = Array.from({ length: 50 }, (_, i) => post(`${i} ${"字".repeat(19_990)}`));
+    const inHome = (): string[] => items(HOME_THREAD_ID).flatMap((it) => (it.kind === "post" ? [it.postId] : []));
+    const read: string[] = [];
+    for (let round = 0; read.length < 50 && round < 5; round++) {
+      ingest.home();
+      ingest.home(); // the next poll changes nothing while they are unread
+      const unseen = unseenHomePosts(file);
+      expect(unseen.length).toBeGreaterThan(0);
+      expect(inHome()).toEqual(expect.arrayContaining(unseen));
+      expect(read.length + unseen.length + countPendingHomePosts(file)).toBe(50);
+      read.push(...unseen);
+      markHomeSeen(file, unseen.at(-1)!);
+    }
+    expect(read).toEqual(ids);
+  });
+
+  test("a post that newer messages pushed out of Home leaves the badge", () => {
+    cutover();
+    post("old");
+    ingest.home();
+    for (let i = 0; i < 510; i++) {
+      store.append(MAIN_CONVERSATION_ID, { role: "user", content: owns(`m${i}`) }, { surface: "discord" });
+      if (i % 150 === 149) ingest.home();
+    }
+    ingest.home();
+    expect(texts(HOME_THREAD_ID)).not.toContain("old");
+    expect(unseenHomePosts(file)).toEqual([]);
+  });
+
   test("seen up to a post clears it and the older ones; an id not on the list changes nothing", () => {
     const [a, b, c] = [post("a"), post("b"), post("c")];
     ingest.home();

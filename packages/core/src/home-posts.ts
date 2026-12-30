@@ -164,9 +164,12 @@ const setUnseen = (file: string, ids: readonly string[]): void => void openDb(fi
   "INSERT INTO memory_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
 ).run(HOME_UNSEEN_KEY, JSON.stringify(ids));
 
-/** Adds freshly drained posts, in the drain's transaction. As many are kept as may wait undrained. */
-export function addUnseenHomePosts(file: string, ids: readonly string[]): void {
-  if (ids.length > 0) setUnseen(file, [...unseenHomePosts(file), ...ids].slice(-HOME_PENDING_CAP));
+/** Adds freshly drained posts, in the drain's transaction, and drops those the saved transcript (`kept`) no longer
+ * holds: nobody could ever see them. As many are listed as may wait undrained. */
+export function addUnseenHomePosts(file: string, ids: readonly string[], kept: ReadonlySet<string>): void {
+  const was = unseenHomePosts(file);
+  const next = [...was, ...ids].filter((id) => kept.has(id)).slice(-HOME_PENDING_CAP);
+  if (ids.length > 0 || next.length !== was.length) setUnseen(file, next);
 }
 
 /** Home was shown up to post `upTo`: it and the older ones are seen. An id not on the list (seen already, on another
