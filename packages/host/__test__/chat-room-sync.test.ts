@@ -173,6 +173,7 @@ test("whatever is dropped and whenever a client subscribes again, it ends with e
       }
       expect(c.rows).toEqual(all);
     }
+    for (const c of clients) store.releaseMount(c.mountId); // a mount views one chat
   }
 });
 

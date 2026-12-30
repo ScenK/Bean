@@ -198,6 +198,28 @@ test("another window of the same computer is off the record as soon as it views 
   expect(host.handlers.threads.offRecord(M3)).toBe(true);
 });
 
+test("a window has one chat: it can't view or write to a second, so its private mode never hits the wrong one", async () => {
+  saved();
+  saved(B);
+  host.handlers.chat.attach(LOCAL, M2);
+  view();
+  expect(() => view(B)).toThrow(/different one/);
+  view(B, LOCAL, M2);
+  expect(await intent(on, LOCAL, B)).toMatchObject({ accepted: true });
+  expect(getDesktopChat(db, A)).toBeDefined();
+  expect(getDesktopChat(db, B)).toBeUndefined();
+  expect([M, M2].map((m) => host.handlers.chat.isIncognito(m))).toEqual([false, true]);
+  await expect(host.handlers.chat.stageImage(LOCAL, M2, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(() => view(B)).toThrow(/different one/); // private now, and still not this window's
+  const NEW = "b0000000-0000-4000-8000-000000000003";
+  for (const chatId of [B, NEW, NEW]) await expect(say("hi", { chatId, incognito: true })).rejects.toThrow(/different one/);
+  // Nor one that works in a chat without viewing it.
+  host.handlers.chat.attach(LOCAL, M3);
+  await say("psst", { chatId: NEW, incognito: true }, LOCAL, M3);
+  expect(() => view(A, LOCAL, M3)).toThrow(/different one/);
+  expect(view()).toMatchObject({ mode: "snapshot" }); // its own chat again is fine
+});
+
 test("a row that can't be deleted: the chat stays off the record and says so; asking again finishes it", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   saved();

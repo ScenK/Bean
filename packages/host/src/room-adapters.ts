@@ -9,7 +9,7 @@ import {
 import { threadTitle } from "@bean/core/chat-transcript";
 import { argsOk, uuidGuard } from "./contract.js";
 import type { buildChatThreadHandlers } from "./chat.js";
-import { ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
+import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
 import type { DelegateStartRequest } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
@@ -89,8 +89,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (!room.incognito) deps.setIncognito(k, false); // off again, but still never saved
   };
   const bind = (k: string, room: ChatRoom): void => {
-    const was = chats.get(k);
-    if (was !== undefined && was !== room.chatId) throw new Error("This window's chat is a different one.");
+    const was = chats.get(k) ?? rooms.viewedBy(k)?.chatId;
+    if (was !== undefined && was !== room.chatId) throw new Error(OTHER_CHAT);
     if (!room.ephemeral) threads.bind(k, room.chatId);
     else syncPrivate(k, room);
     chats.set(k, room.chatId);
@@ -131,7 +131,10 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       if (room.unreadable) throw new Error("This chat's saved messages can't be read.");
       if (room.readOnly) throw new Error("Another Bean runs this data directory, so this chat is read-only here.");
     } catch (err) {
-      if (!open) { room.close(); chats.delete(k); }
+      if (!open) {
+        room.close();
+        if (chats.get(k) === chatId) chats.delete(k);
+      }
       throw err;
     }
     if (!open && first.spinOff && !offRecord) spun.set(chatId, title);
@@ -429,10 +432,12 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         deps.forget?.(room.chatId);
       });
     },
-    /** `k` views a room now. */
-    viewing: (k: string): void => {
-      const room = rooms.viewedBy(k);
-      if (room) syncPrivate(k, room);
+    /** `k` starts to view `chatId`: only the chat it works in, and with that room's 🕶. */
+    view: <T>(k: string, chatId: string, subscribe: () => T): T => {
+      if ((chats.get(k) ?? chatId) !== chatId) throw new Error(OTHER_CHAT);
+      const answer = subscribe();
+      syncPrivate(k, rooms.peek(chatId)!);
+      return answer;
     },
     /** A chat window's chat is gone. What still runs keeps its own way to the room. */
     release: (k: string): void => {

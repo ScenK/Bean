@@ -30,6 +30,7 @@ const RING_MAX_BYTES = MAX_FRAME_BYTES - 1024;
 /** The shell id of this computer's own chat windows. */
 export const LOCAL_SHELL = "local";
 export const ROOM_GONE = "That chat isn't here any more.";
+export const OTHER_CHAT = "This window's chat is a different one.";
 
 /** An async operation a room is waiting on, answered once through `ChatRoomStore.settle`. */
 export interface RoomOp { chatId: string; incarnation: string; opId: string }
@@ -618,6 +619,8 @@ export class ChatRoomStore {
   subscribe(chatId: string, opts: RoomSubscribe): RoomSubscribed {
     const room = this.open(chatId);
     if (!room || !this.allows(room, opts.mountId)) throw new Error(ROOM_GONE);
+    // One mount, one chat: what a mount does (its private mode too) goes to the room it views.
+    if ((this.viewedBy(opts.mountId) ?? room) !== room) throw new Error(OTHER_CHAT);
     return room.subscribe(opts);
   }
 
@@ -686,8 +689,8 @@ export interface RoomHandlerDeps {
   key: (client: ClientId, mountId: unknown) => string;
   /** The client a chat is attached to now. */
   holder: (mountId: string) => ClientId | undefined;
-  /** `mountId` views a room from now on, before the client hears so. */
-  viewing?: (mountId: string) => void;
+  /** Wraps a mount's `subscribe`: may refuse it, and makes the mount fit the room before the client hears. */
+  view?: <T>(mountId: string, chatId: string, subscribe: () => T) => T;
 }
 
 /** What a client may ask of rooms (#1885): read them, never change one. Registered as channels and remote ops from #1890. */
@@ -697,9 +700,8 @@ export function buildRoomHandlers(rooms: ChatRoomStore, deps: RoomHandlerDeps) {
     subscribe: (client: ClientId, chatId: string, opts: RoomSubscribe): RoomSubscribed => {
       check(argsOk([uuidGuard, roomSubscribeGuard], [chatId, opts]));
       const mountId = deps.key(client, opts.mountId);
-      const answer = rooms.subscribe(chatId, { ...opts, mountId });
-      deps.viewing?.(mountId);
-      return answer;
+      const subscribe = (): RoomSubscribed => rooms.subscribe(chatId, { ...opts, mountId });
+      return deps.view ? deps.view(mountId, chatId, subscribe) : subscribe();
     },
     /** Only for a client that views the room; to any other it is as good as gone. */
     loadOlder: (client: ClientId, cursor: RoomCursor, beforeItemId: string, limit: number): RoomPage => {

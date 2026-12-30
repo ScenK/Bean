@@ -1051,7 +1051,7 @@ export async function createHost(deps: HostDeps) {
     threads,
     /** Core-owned chat rooms, as clients read them; absent until the cutover (#1891). */
     rooms: chatRooms && {
-      ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, viewing: (k) => roomAdapters?.viewing(k) }),
+      ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, ...(roomAdapters ? { view: roomAdapters.view } : {}) }),
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeGrant,
         cancelChange: (id, kind, k) => { coordination.cancel(id, kind, k); }, react, mainLogOn: () => mainLog() !== undefined,
