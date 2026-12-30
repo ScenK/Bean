@@ -269,7 +269,10 @@ export function createRoomCards(deps: {
     if (latched !== undefined) return no(latched);
     const find = (): ChatItem | undefined => room?.state.items.find((x) => x.id === req.cardId);
     const from = isRest(req.local) ? req.local.fromCardId : undefined;
-    const it = find() ?? (from === undefined ? checked?.card : runner && room && restCard(runner, room, req.cardId, from));
+    const there = find();
+    // The chat's own card says what runs; naming a source for it would only look checked.
+    if (from !== undefined && there && "state" in there && there.state === "pending") return no("That card is in this chat already — start it as it is.");
+    const it = there ?? (from === undefined ? checked?.card : runner && room && restCard(runner, room, req.cardId, from));
     if (!it && from !== undefined) return no("That plan can't go on from here any more — ask Bean for a new one.");
     if (!it && !req.local) return no("That card isn't in this chat any more.");
     // The others have calls of their own: a skill run is a message (`roomSend`).

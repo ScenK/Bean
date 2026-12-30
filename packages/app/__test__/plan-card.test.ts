@@ -119,17 +119,20 @@ describe("PlanCard (#1456)", () => {
     }
   });
 
-  it("says when a waiting plan ends, in a warning tone for its last hour", () => {
+  it("the bar and the card say when a waiting plan ends, in a warning tone for its last hour", () => {
     vi.useFakeTimers({ now: new Date(2026, 11, 26, 9, 14) });
     try {
       const expiresAt = new Date(2026, 11, 27, 9, 14).getTime();
-      const root = barOf(card({ state: "started", planId: "p1", run: runOf(ev({ state: "checkpoint", stepIndex: 2, active: undefined, expiresAt })) }));
-      expect(root.querySelector(".bean-plan-expiry")?.textContent).toBe("expires tomorrow 9:14");
+      const on = (state: PlanStateEvent["state"]) => card({ state: "started", planId: "p1", run: runOf(ev({ state, stepIndex: 2, active: undefined, expiresAt })) });
+      const roots = [barOf(on("checkpoint")), mount(on("checkpoint")), mount(on("paused"))];
+      const all = (selector: string) => roots.map((root) => root.querySelector(selector)?.textContent);
+      expect(all(".bean-plan-expiry")).toEqual(Array(3).fill("expires tomorrow 9:14"));
       act(() => { vi.advanceTimersByTime(22 * 3_600_000); });
-      expect(root.querySelector(".bean-plan-expiry")?.textContent).toBe("expires today 9:14");
-      expect(root.querySelector(".bean-plan-expiry--soon")).toBeNull();
+      expect(all(".bean-plan-expiry")).toEqual(Array(3).fill("expires today 9:14"));
+      expect(all(".bean-plan-expiry--soon")).toEqual(Array(3).fill(undefined));
       act(() => { vi.advanceTimersByTime(3_660_000); });
-      expect(root.querySelector(".bean-plan-expiry--soon")?.textContent).toBe("expires today 9:14");
+      expect(all(".bean-plan-expiry--soon")).toEqual(Array(3).fill("expires today 9:14"));
+      expect(mount(on("interrupted")).querySelector(".bean-plan-expiry")).toBeNull(); // over: nothing left to expire
     } finally { vi.useRealTimers(); }
   });
 

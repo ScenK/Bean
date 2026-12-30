@@ -192,6 +192,7 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, blocked,
       ) : null}
       {run?.reason && planEnded(item) ? <div class="bean-status bean-status--info">{run.reason}</div> : null}
       {item.actedBy && item.state !== "pending" ? <div class="bean-offer-ask" role="note">{`Started on ${DEVICES[item.actedBy]}`}</div> : null}
+      {run?.expiresAt !== undefined && (run.state === "checkpoint" || run.state === "paused") ? <div class="bean-offer-ask"><PlanExpiry at={run.expiresAt} /></div> : null}
       {blocked && (item.state === "pending" || planOffered(item)) ? <div class="bean-offer-ask" role="note">{blocked}</div> : null}
       {item.error ? <div class="bean-status bean-status--error">{item.error}</div> : null}
       {item.state === "pending" ? (

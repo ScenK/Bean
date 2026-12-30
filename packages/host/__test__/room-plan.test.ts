@@ -178,6 +178,8 @@ describe("Pause and approval", () => {
     const what = { do: "approve" as const, planId: "plan-1", stepId: "b", generation: (await waiting()).generation };
     expect(await ask(what, M2)).toEqual({ ok: true });
     expect(await ask(what)).toEqual({ refused: expect.any(String), actedBy: "ios" });
+    const { do: act, planId, stepId, generation } = what;
+    expect(await ask({ generation, stepId, planId, do: act })).toMatchObject({ actedBy: "ios" }); // in any order of its fields
     expect(await ask({ ...what, stepId: "a" })).toEqual({ refused: expect.any(String) }); // not the same tap
   });
 });
@@ -298,9 +300,22 @@ describe("the rest of an interrupted plan", () => {
     await flush();
     expect(card("rest")).toMatchObject({ state: "pending", error: expect.any(String) });
     allow = Promise.resolve(true);
-    expect(await go()).toMatchObject({ accepted: true });
+    // It is the chat's card now: a source named for it, true or not, is refused.
+    for (const fromCardId of ["card", "nope"]) expect(await go({ local: { fromCardId } })).toMatchObject({ accepted: false });
+    expect(starts).toHaveBeenCalledOnce();
+    expect(await tap({ cardId: "rest" })).toMatchObject({ accepted: true });
     await flush();
     expect(at()).toMatchObject({ cardId: "rest", state: "running" });
+  });
+
+  it("never runs another plan the chat offers", async () => {
+    old();
+    cut();
+    propose({}, "other");
+    for (const fromCardId of ["nope", "card"]) expect(await go({ cardId: "other", local: { fromCardId } })).toMatchObject({ accepted: false });
+    await flush();
+    expect(starts).not.toHaveBeenCalled();
+    expect(card("other")?.state).toBe("pending");
   });
 
   it.each<[string, () => void, Partial<RoomCard>?]>([

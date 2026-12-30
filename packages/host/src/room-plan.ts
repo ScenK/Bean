@@ -4,6 +4,7 @@ import { roomPlanGuard, type RoomPlan, type RoomPlanDo, type RoomPlanReply } fro
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import type { RoomAdapters } from "./room-adapters.js";
 import { fencedCalls, type FenceDeps } from "./room-live.js";
+import { saidBy } from "./room-turns.js";
 
 // The controls on a chat's plan (#1949), from any window in the chat. The grant in plan-tasks.ts decides; what changed reaches every
 // window through the plan's card and `RoomMeta.plan`. See .memory/project-interactive-plans.md.
@@ -39,7 +40,7 @@ export function buildRoomPlanHandler({ plans, refuseStart, ...deps }: RoomPlanDe
     }
   };
 
-  return fencedCalls<RoomPlan, RoomPlanReply>(deps, roomPlanGuard, async (_client, k, room, { mountId: _m, clientMsgId: _i, ...req }) => {
+  return fencedCalls<RoomPlan, RoomPlanReply>(deps, roomPlanGuard, async (_client, k, room, req) => {
     // These always go through: during a core update and in a chat that can't be written.
     if (req.do !== "stop" && req.do !== "pause" && req.do !== "status") {
       if (room.refusal) return { refused: "This chat can't be changed right now." };
@@ -47,7 +48,7 @@ export function buildRoomPlanHandler({ plans, refuseStart, ...deps }: RoomPlanDe
       if (latched !== undefined) return { refused: latched };
     }
     if (req.do === "stop" && "cardId" in req && !room.state.items.some((it) => it.kind === "plan" && it.id === req.cardId)) return { refused: "That plan isn't in this chat any more." };
-    const what = JSON.stringify(req);
+    const what = saidBy(req);
     const r = await act(k, room.chatId, req);
     if ("ok" in r || (req.do === "stop" && r.gone)) {
       if (last.get(room)?.what !== what) last.set(room, { what, by: rooms.deviceOf(k) });
