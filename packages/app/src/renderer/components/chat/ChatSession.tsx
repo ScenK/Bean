@@ -80,7 +80,7 @@ export function ChatSession({
   const onRoomLostRef = useRef<(err: unknown) => void>(() => {});
   const [busy, setBusy] = useState(false);
   const [model, setModel] = useState("model");
-  const [status, setStatus] = useState<"idle" | "working" | "done" | "error">("idle");
+  const [status, setStatus] = useState<"idle" | "working" | { failed: string }>("idle"); // `failed`: that turn's call; its reply may still come (#1915)
   const [leaveFlow, setLeaveFlow] = useState<LeaveFlow>(null);
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
@@ -877,7 +877,7 @@ export function ChatSession({
         if (source === "typed" && !sharedRow) refillComposer(message, quote, images);
         if (isConnectionLost(err)) lostRef.current = { id: turnId, text: message, images, quote };
       }
-      setStatus("error");
+      setStatus({ failed: turnId });
     } finally {
       // A queued turn keeps the chat busy until the effect below hands it off, so nothing sent
       // meanwhile overtakes it.
@@ -2726,7 +2726,7 @@ export function ChatSession({
         busy={busy}
         canQueue={!isLiveAgent(mode)}
         model={model}
-        status={status}
+        status={typeof status === "string" ? status : items.some((it) => it.id === `${status.failed}:reply`) ? "idle" : "error"}
         prefillUrl={prefillUrl}
         refill={refill}
         linkedNote={linkedNote}
