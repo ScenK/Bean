@@ -14,7 +14,8 @@ adapter runs them before a handler (`registerIpc` → `guardIpc`: an invoke reje
 and before a push is delivered (`createPush`). Object payloads use `shape({...})` — each required
 field's type, optional ones in `opt(…)`, unlisted fields pass through — not a bare `obj` (a bare
 `obj` let `saveConfig({})` blank the API key). The handlers still validate ids, paths and enums. A wrong guard breaks the feature silently (dropped send), so match the
-preload's types exactly; optional trailing args are `opt(…)`.
+preload's types exactly; optional trailing args are `opt(…)`. An optional arg skipped
+before a given one goes as its empty value (`withRef` in the preload): over SSH, JSON makes `undefined` null, which `opt` refuses.
 
 Split a channel whose handler does both host and shell work rather than classifying it twice. The
 chat-mount checks (`chats.key`) are authorization, not shell work.
@@ -22,6 +23,13 @@ chat-mount checks (`chats.key`) are authorization, not shell work.
 The handshake (`IPC.handshake`, `@bean/host` `buildHandshake`/`checkHandshake`) carries
 `CONTRACT_VERSION`, the core version, platform and capabilities; bump `CONTRACT_VERSION` on any
 breaking argument/result/event change (v2 = #975's chat `summary`, see
-[project-desktop-chat-compaction](project-desktop-chat-compaction.md); v3 = #976 dropped Home's `home.until`). `checkHandshake` reports a version mismatch as `reason:
+[project-desktop-chat-compaction](project-desktop-chat-compaction.md); v3 = #976 dropped Home's `home.until`; v11 = #1891, core-owned chats, and v10 isn't served). `checkHandshake` reports a version mismatch as `reason:
 "version"`, apart from a malformed reply, and drops capabilities it doesn't know (#838) — so a new
 capability is additive and needs no `CONTRACT_VERSION` bump. The renderer reads it through `useCapabilities()` ([convention-capability-gated-ui](convention-capability-gated-ui.md)).
+
+**Ranges (#1883):** a peer speaks `minContract..maxContract` (`CONTRACT_RANGE`; absent on the wire = `contract`
+alone). `negotiateContract` picks the newest version both speak, or names the older peer; `attached` carries the
+negotiated one in `handshake.contract`. Lower `MIN_CONTRACT_VERSION` below `CONTRACT_VERSION` only when the build
+really serves both. When the *shell* is older, the mismatch never offers `bean-core update` — it can't help.
+The `--version` line (`contract 11` / `contract 11..12`) has three parsers: `checkCorePreflight`,
+`install.sh` and `core-store.ts`. Builds from before #1883 refuse a range line and any contract but their own.

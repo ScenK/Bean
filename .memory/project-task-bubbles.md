@@ -25,8 +25,11 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
   delegate/live event) makes the click call `openChatMount` → main focuses the chat window and pushes
   `showChatMount` → `ChatWindow` opens that mount's thread like a sidebar pick (a hidden chat with
   work is just shown). Running bubbles stay; finished ones dismiss on the click. An evicted owner reopens via
-  `evictedRef` (mount → thread); a mounted owner with no thread yet (fresh `runPrompt` chat) can't be
-  targeted — known gap. No mountId = the old expand behavior. Guard: the hidden-delegate step in `e2e/chat-history.e2e.ts`.
+  `evictedRef` (mount → thread); a mounted owner with no thread yet (fresh `runPrompt` chat) is
+  switched to by its mount. The mount dies with its window, so a job also carries `chatId` (#1887), the thread its mount writes: the host tags it
+  (`chatOf`; a new chat has one from its first save, `tagChats`), a remote shell learns it from the saves and loads passing through
+  (`remote-core.ts`); both remember it after the release, as a quick run can end before its chat's first save. With one, the click (and a plan/run notification's, `showChatOf` in `main.ts`) is a stored target the window claims, so it works in a window
+  opened by that click; the mount still wins while the window holds it. Off-the-record chats never get one. Guard: `e2e/task-bubbles.e2e.ts`. No mountId = the old expand behavior. Guard: the hidden-delegate step in `e2e/chat-history.e2e.ts`.
 - **Failures are sticky; done lingers 10s.** `finish(..., "failed")` keeps the bubble until the
   user clicks it open then clicks again (`bean:dismiss-task` → `dismiss()`); a user Stop passes
   `sticky=false`. Standalone errors go through `error(id, …)` with a stable id (`bot:discord`,

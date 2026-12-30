@@ -23,7 +23,7 @@ export const isNoCore = (err: unknown): boolean => err instanceof Error && err.m
  * it, so this safe attach didn't take it — `working` = it has work running, `activeAt` = when its user was
  * last active (ms), `staleTakeover` = a Take over named a machine that has since changed; no automatic
  * reconnect), `mismatch` (contract version differs; blocking). `message` is the last ssh error; `command` the one-time setup to run in a terminal
- * (on a mismatch: the core's own update). `cli` runs a `bean-core` subcommand on the core's machine
+ * (on a mismatch: the core's own update, unless this shell is the older side). `cli` runs a `bean-core` subcommand on the core's machine
  * from a terminal here (`ssh me@box`), for the About window's recovery hints (#838). */
 export type CoreStatus =
   | { kind: "local" }
@@ -138,7 +138,6 @@ export const IPC = {
   chat: "bean:chat",
   // chat window → main: Stop / Esc Esc for Bean's own running turn (that mount + turnId only).
   chatStop: "bean:chat-stop",
-  chatImageProgress: "bean:chat-image-progress",
   chatStageImage: "bean:chat-stage-image",
   listSkills: "bean:list-skills",
   listProjects: "bean:list-projects",
@@ -216,30 +215,27 @@ export const IPC = {
   updateMemoryCategory: "bean:update-memory-category",
   renameMemoryCategory: "bean:rename-memory-category",
   memoryOwnerIds: "bean:memory-owner-ids",
-  rememberOnClose: "bean:remember-on-close",
-  // main → chat window: a per-turn capture saved these facts (the Undo receipt row).
-  memoryUpdated: "bean:memory-updated",
   // chat window → main: a chat session (mount id) starts/ends inside the window; per-chat requests
   // name an attached mount (ipc.ts buildChatMounts).
   chatAttach: "bean:chat-attach",
   chatRelease: "bean:chat-release",
-  // chat window → main: its 🕶 chip changed (gates per-turn capture already in flight).
-  chatIncognito: "bean:chat-incognito",
-  // chat window → main: write-through of a chat's transcript (desktop chat history), and the thread
-  // a chat picked in the sidebar restores.
-  chatThreadSave: "bean:chat-thread-save",
+  // chat window → main: what a saved chat's row says before its room opens (a thread it can link back to).
   chatThreadGet: "bean:chat-thread-get",
-  // Home on the main log (#1000): the owner's DM rows past a cursor; main pushes `chatMainChanged`
-  // (the mount id, never text) when a bot wrote the log.
-  chatMainSince: "bean:chat-main-since",
-  // A desk chat bound to a Discord thread (#1576): its thread rows past a cursor, for one binding generation.
-  chatBoundSince: "bean:chat-bound-since",
   chatUnbind: "bean:chat-unbind",
   chatReconnect: "bean:chat-reconnect",
   chatAdopt: "bean:chat-adopt",
   chatGatherContext: "bean:chat-gather-context",
   chatReact: "bean:chat-react",
-  chatMainChanged: "bean:chat-main-changed",
+  // chat window → main: a core-owned chat room (#1890), read and changed by its views; main pushes its changes, its sidebar
+  // row's, and that it is gone.
+  roomSubscribe: "bean:room-subscribe",
+  roomLoadOlder: "bean:room-load-older",
+  roomUnsubscribe: "bean:room-unsubscribe",
+  roomIntent: "bean:room-intent",
+  homeMarkSeen: "bean:home-mark-seen",
+  roomChanged: "bean:room-changed",
+  roomListChanged: "bean:room-list-changed",
+  roomDeleted: "bean:room-deleted",
   // chat window's history sidebar → main: list/delete/star/rename/group saved threads.
   chatThreadList: "bean:chat-thread-list",
   chatThreadSearch: "bean:chat-thread-search",

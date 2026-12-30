@@ -8,7 +8,7 @@ import { createPush, PUSH_ROUTES } from "../src/push.js";
 const A = "a0000000-0000-4000-8000-000000000001";
 const B = "b0000000-0000-4000-8000-000000000002";
 const live = (n: number) => ({ sessionId: "s", agent: "claude", mountId: A, seq: n, type: "turn-start" });
-const saved = { saved: [{ id: "1", text: "t" }], mountId: B };
+const ran = { type: "done", taskId: "t", result: "ok", mountId: B };
 
 describe("push routing (#801)", () => {
   it("classifies every channel the preload subscribes to", () => {
@@ -27,10 +27,10 @@ describe("push routing (#801)", () => {
     mounts.attach(2, B);
     push.send(A, IPC.liveEvent, live(1));
     mounts.release(2, B);
-    push.send(B, IPC.memoryUpdated, saved); // a receipt for a chat switched away from
+    push.send(B, IPC.delegateEvent, ran); // a run's end, for a chat switched away from
     push.send("never-attached", IPC.liveEvent, live(2));
     expect(one.send.mock.calls).toEqual([[IPC.liveEvent, live(1)]]);
-    expect(two.send.mock.calls).toEqual([[IPC.memoryUpdated, saved]]);
+    expect(two.send.mock.calls).toEqual([[IPC.delegateEvent, ran]]);
     two.destroyed = true;
     push.broadcast(IPC.themeChanged, "graphite");
     push.send(B, IPC.liveEvent, live(3));

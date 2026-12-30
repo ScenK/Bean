@@ -9,7 +9,7 @@
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
   before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
   attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
-  `{type:"attach", shellId, contract, ifFree?, takeoverGeneration?}` — nothing runs before it. The
+  `{type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?}` — nothing runs before it. The
   two options are optional (still contract 6) and validated in `remote.ts` before `attach()`
   (`ifFree: true` + a generation, or `ifFree: false` without one, fail); a `busy` answer is sent as
   `{type:"busy", generation, working, idleS?}` and the socket closed. Heartbeats carry `idleS?`
@@ -20,7 +20,10 @@
   if one is saved) and `saveConfig` is a patch, so the key is write-only; `saveProjects` checks a new
   typed path is an absolute directory on the core. A new remote op = one entry + its guards (same order
   as the IPC channel) — and its name in `legacy-ops.ts` `SHELL_REMOTE_OPS` (a test holds them equal).
-- **Additive discovery, still v9 (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
+- **v11 cutover (#1891):** the core owns every chat, so `MIN_CONTRACT_VERSION` = `CONTRACT_VERSION` = 11: a v10 shell would keep chats this core never
+  sees, and is told to update the *shell* (never `bean-core update`). `chatThreadSave`, `chatMainSince`, `chatBoundSince`, `rememberOnClose` and
+  `chatIncognito` are gone; `LEGACY_V9_OPS` still names them and stays frozen. A later row kind reaches a v11 shell as its `fallbackText`, drawn inertly.
+- **Additive discovery (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
   `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740), `workRows` (#1786); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
   `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
@@ -66,9 +69,7 @@
   round-trip, 1..10 MiB; the shell adapter encodes a ≤10 MiB `Uint8Array`). A note card's chat images are stored one
   `saveNoteImage` at a time before the save (`uploadNoteImages`, ids cached per card so a retry never stores twice), so
   `saveNote` carries refs, never ~53 MiB of base64. The `noteLink` feature: a shell that announces it gets `update_note`
-  turns and `chatThreadSave` without `keepNote` (it links/unlinks); an older v9 shell keeps `keepNote: true`. A restored
-  chat whose `listNotes` failed keeps sending its saved `noteSlug` (`unresolvedNoteSlugRef`) — a failed read isn't
-  "the note is gone". `savePersona`'s `personaChanged` broadcast is the shell adapter's (`onPersonaSaved`), not the core's.
+  turns; the link itself is the room's (#1891). `savePersona`'s `personaChanged` broadcast is the shell adapter's (`onPersonaSaved`), not the core's.
 - **The signals board is its own bounded read (#1668):** `boardList` pages one section (≤100 rows, ≤256 KiB, cursor ≤512 bytes);
   `routinesState` carries only a ≤1 KiB `standing` per sprout, since it's polled every 5 s with full history. `boardSet` answers
   `{ conflict, current }` instead of throwing. `force` on `routinesRunNow`/`CheckNow`/`RetryLast` is a trailing optional argument an older core

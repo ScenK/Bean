@@ -811,8 +811,6 @@ export function forgetChatWork(db: DatabaseSync, threadId: string): void {
   db.prepare("DELETE FROM works WHERE thread_id = ?").run(threadId);
 }
 
-export const hasChatWork = (file: string, threadId: string): boolean => openDb(file).prepare("SELECT 1 FROM works WHERE thread_id = ?").get(threadId) !== undefined;
-
 // A plain sprout's runs (#1778): no task, so the run itself gets the leg.
 
 /** Opens the `running` legs of a run without a task: on the `works` it retries, on those the `handoffs` that started it carry,

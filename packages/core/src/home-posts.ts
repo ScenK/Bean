@@ -5,7 +5,6 @@
 import { randomUUID } from "node:crypto";
 import { THREAD_TEXT_MAX } from "./chat-transcript.js";
 import { openDb } from "./db.js";
-import { saveDesktopChat, type DesktopChatInput } from "./desktop-chats.js";
 import { insertTurn } from "./chatops/conversation.js";
 import { MAIN_CONVERSATION_ID, postTurnKey } from "./main-conversation.js";
 import { postTurn } from "./prompt.js";
@@ -132,31 +131,50 @@ export function markHomePostsDrained(file: string, ids: readonly string[], now: 
   return n;
 }
 
-/** Saves a Home transcript and marks the posts it now holds drained, in one transaction: a failed
- * save leaves them pending, and a crash can't drain a post the transcript doesn't hold. Returns the
- * stored title and `updated_at`. `mainLog` (after the cutover, #997): each drained post is also appended to the main
- * conversation's log, keyed by its id — a re-run drain appends it once. */
-export function saveDesktopChatDraining(
-  file: string, chat: DesktopChatInput, drained: readonly string[], now: Date = new Date(), opts: { mainLog?: boolean } = {},
-): { title: string; updatedAt: string } {
+/** Drains `ids` inside the caller's transaction, with the save that puts them in Home's transcript: marked drained and,
+ * with `mainLog`, appended to the main conversation's log. Returns the ones this call drained: a replayed drain must
+ * not re-add a turn compaction already folded away. */
+export function drainHomePosts(file: string, ids: readonly string[], now: Date, opts: { mainLog?: boolean } = {}): string[] {
   const db = openDb(file);
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const saved = saveDesktopChat(file, chat, now);
-    // Only posts this save drains: a replayed drain must not re-add one compaction already folded away.
-    const get = db.prepare("SELECT sprout, body, kind FROM home_posts WHERE id = ? AND drained_at IS NULL");
-    const fresh = opts.mainLog ? drained.flatMap((id) => {
-      const p = get.get(id) as { sprout: string; body: string; kind: string } | undefined;
-      return p ? [{ id, ...p }] : [];
-    }) : [];
-    markHomePostsDrained(file, drained, () => now);
-    for (const p of fresh) {
-      insertTurn(db, MAIN_CONVERSATION_ID, homePostTurn(postKind(p.kind), p.sprout, p.body), { surface: "desktop", turnKey: postTurnKey(p.id) });
-    }
-    db.exec("COMMIT");
-    return saved;
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
+  const get = db.prepare("SELECT sprout, body, kind FROM home_posts WHERE id = ? AND drained_at IS NULL");
+  const fresh = [...new Set(ids)].flatMap((id) => {
+    const p = get.get(id) as { sprout: string; body: string; kind: string } | undefined;
+    return p ? [{ id, ...p }] : [];
+  });
+  markHomePostsDrained(file, ids, () => now);
+  if (opts.mainLog) for (const p of fresh) {
+    insertTurn(db, MAIN_CONVERSATION_ID, homePostTurn(postKind(p.kind), p.sprout, p.body), { surface: "desktop", turnKey: postTurnKey(p.id) });
   }
+  return fresh.map((p) => p.id);
+}
+
+// The posts core put in Home's transcript that no device has shown yet (#1887), oldest first (memory_meta, plain KV):
+// drained means "in the transcript", so the Home badge needs its own list.
+const HOME_UNSEEN_KEY = "homeUnseenPosts";
+
+export function unseenHomePosts(file: string): string[] {
+  const row = openDb(file).prepare("SELECT value FROM memory_meta WHERE key = ?").get(HOME_UNSEEN_KEY) as { value: string } | undefined;
+  let ids: unknown;
+  try { ids = JSON.parse(row?.value ?? "[]"); } catch { ids = []; }
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+}
+
+const setUnseen = (file: string, ids: readonly string[]): void => void openDb(file).prepare(
+  "INSERT INTO memory_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+).run(HOME_UNSEEN_KEY, JSON.stringify(ids));
+
+/** Adds freshly drained posts, in the drain's transaction, and drops those the saved transcript (`kept`) no longer
+ * holds: nobody could ever see them. As many are listed as may wait undrained. */
+export function addUnseenHomePosts(file: string, ids: readonly string[], kept: ReadonlySet<string>): void {
+  const was = unseenHomePosts(file);
+  const next = [...was, ...ids].filter((id) => kept.has(id)).slice(-HOME_PENDING_CAP);
+  if (ids.length > 0 || next.length !== was.length) setUnseen(file, next);
+}
+
+/** Home was shown up to post `upTo`: it and the older ones are seen. An id not on the list (seen already, on another
+ * device, or never one) changes nothing. */
+export function markHomeSeen(file: string, upTo: string): void {
+  const ids = unseenHomePosts(file);
+  const at = ids.indexOf(upTo);
+  if (at >= 0) setUnseen(file, ids.slice(at + 1));
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Dispatch, TriggerOutcome } from "@bean/core";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { noRooms } from "./no-rooms.js";
 
 const CLIENT = 1;
 const A = "a0000000-0000-4000-8000-000000000001";
@@ -13,34 +14,35 @@ const OTHER = "c0000000-0000-4000-8000-000000000002";
 function setup() {
   const saved = new Map<string, string>();
   const threads = buildChatThreadHandlers({
+    blocksDelete: () => undefined,
     dbFile: "x",
-    saveDesktopChat: (_f, c) => { saved.set(c.id, c.itemsJson); return { title: c.title, updatedAt: "" }; },
     getDesktopChat: (_f, id) => (saved.has(id) ? { id, title: "t", itemsJson: saved.get(id)!, noteSlug: null } as never : undefined),
     deleteDesktopChat: (_f, id) => { saved.delete(id); },
     starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
     renameDesktopChatGroup: () => [], listDesktopChats: () => [],
   });
+  /** The chats a window shows, and which. */
+  const viewing = new Map<string, string>();
   const incognito = new Set<string>();
   const push = vi.fn();
   const sproutRun = vi.fn(async (_name: string, _origin: { channel?: string; keepBrief?: boolean }) =>
     ({ status: "started" as const, done: new Promise<TriggerOutcome>(() => {}), jobId: "job-1" }));
   const todoDispatch = vi.fn(async (_t: { routine: string; text: string }, _mode: "run" | "queue", _origin: { channel: string; keepBrief: boolean }) =>
     ({ jobId: "job-1", outcome: "next" as const }));
-  const sproutOutcomes = vi.fn((_thread: string) => [{ jobId: "job-1", status: "ok" as const, text: "digest finished ✓" }]);
   const sessions = createChatSessions({
+    rooms: noRooms({ has: (id) => viewing.has(id), viewing: (id) => viewing.get(id) }),
     isChatClient: (c) => c === CLIENT,
     chat: (async () => ({ reply: "ok" })) as never,
-    memory: { release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: vi.fn() } as never,
+    memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: vi.fn() } as never,
     threads,
     delegateTasks: { start: vi.fn(), cancelMount: vi.fn() },
     liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
     push,
     sproutRun: sproutRun as never,
     todoDispatch,
-    sproutOutcomes: sproutOutcomes as never,
     sproutWork: () => ({ open: { work: "w1" }, asks: true as const }),
   });
-  return { sessions, saved, incognito, push, sproutRun, todoDispatch, sproutOutcomes };
+  return { sessions, threads, saved, viewing, incognito, push, sproutRun, todoDispatch };
 }
 
 const ended = (over: Partial<Dispatch> = {}): Dispatch => ({
@@ -69,17 +71,18 @@ describe("a desktop chat's sprout run (#921)", () => {
     t.sessions.attach(CLIENT, B);
     await t.sessions.sproutRun(CLIENT, A, "digest", THREAD);
     await expect(t.sessions.sproutRun(CLIENT, B, "digest", THREAD)).rejects.toThrow(/different chat thread/);
-    t.sessions.threadSave(CLIENT, B, { id: OTHER, title: "b", items: [] });
+    t.threads.bind(B, OTHER);
     await expect(t.sessions.sproutRun(CLIENT, B, "digest", THREAD)).rejects.toThrow(/different chat thread/);
     await expect(t.sessions.sproutRun(CLIENT, "a0000000-0000-4000-8000-00000000000f", "digest", THREAD)).rejects.toThrow();
     expect(t.sproutRun).toHaveBeenCalledTimes(1);
   });
 
-  it("the result reaches the chat that started it — even unsaved — and only that chat", async () => {
+  it("the result reaches the window that shows its chat — even an off-the-record one — and only that one", async () => {
     const t = setup();
     t.sessions.attach(CLIENT, A);
     t.sessions.attach(CLIENT, B); // a new chat opened mid-run
     await t.sessions.sproutRun(CLIENT, A, "digest", THREAD);
+    t.viewing.set(THREAD, A);
     t.push.mockClear(); // the admission
     expect(t.sessions.deliverSprout(ended())).toBe(true);
     expect(t.push).toHaveBeenCalledTimes(1);
@@ -91,16 +94,15 @@ describe("a desktop chat's sprout run (#921)", () => {
   it("with no chat open it stays owed while history has the thread, and goes to the chat that reopens it", async () => {
     const t = setup();
     t.sessions.attach(CLIENT, A);
-    t.sessions.threadSave(CLIENT, A, { id: THREAD, title: "a", items: [] });
+    t.saved.set(THREAD, "[]");
     await t.sessions.sproutRun(CLIENT, A, "digest", THREAD);
-    t.sessions.release(CLIENT, A);
     t.push.mockClear(); // the admission
+    expect(t.sessions.deliverSprout(ended())).toBe(false); // its page is reloading: the mount alone can't take it
+    t.sessions.release(CLIENT, A);
     expect(t.sessions.deliverSprout(ended())).toBe(false);
     expect(t.push).not.toHaveBeenCalled();
     t.sessions.attach(CLIENT, B);
-    const restored = t.sessions.threadGet(CLIENT, B, THREAD);
-    expect(restored).toMatchObject({ id: THREAD, sprouts: [{ jobId: "job-1", status: "ok" }] });
-    expect(t.sproutOutcomes).toHaveBeenCalledWith(THREAD);
+    t.viewing.set(THREAD, B);
     expect(t.sessions.deliverSprout(ended())).toBe(true);
     expect(t.push).toHaveBeenCalledWith(B, "sprout", expect.objectContaining({ mountId: B }));
   });
@@ -122,6 +124,7 @@ describe("a desktop todo card's Run now / Queue (#923)", () => {
     t.sessions.attach(CLIENT, A);
     expect(await t.sessions.todoDispatch(CLIENT, A, "nightly", "fix it", "run", THREAD)).toEqual({ jobId: "job-1", outcome: "next" });
     expect(t.todoDispatch).toHaveBeenCalledWith({ routine: "nightly", text: "fix it" }, "run", { channel: THREAD, keepBrief: true });
+    t.viewing.set(THREAD, A);
     expect(t.sessions.deliverSprout(ended({ todoId: "todo-1" }))).toBe(true);
     expect(t.push).toHaveBeenLastCalledWith(A, "sprout", expect.objectContaining({ mountId: A, jobId: "job-1", status: "ok" }));
     await expect(t.sessions.todoDispatch(CLIENT, A, "nightly", "fix it", "later", THREAD)).rejects.toThrow(/run or queue/);

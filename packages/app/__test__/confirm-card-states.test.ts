@@ -8,6 +8,7 @@ import { SkillCard } from "../src/renderer/components/chat/SkillCard.js";
 import { SendCard } from "../src/renderer/components/chat/SendCard.js";
 import { RoutineDraftCard } from "../src/renderer/components/chat/RoutineDraftCard.js";
 import { isConnectionLost } from "../src/renderer/shared/remote-refusal.js";
+import { roomBean } from "./room-bean.js";
 
 // #1540: a confirm card takes one tap ("saving"), a connection lost after the tap went out settles it
 // "may have gone through" (never offered again), and an op the core doesn't run disables it.
@@ -66,6 +67,7 @@ describe("confirm card states (#1540)", () => {
 
 describe("confirm card taps in the chat (#1540)", () => {
   let bean: Record<string, ReturnType<typeof vi.fn>>;
+  let chats: ReturnType<typeof roomBean>;
   let root: HTMLDivElement;
   const flush = async (): Promise<void> => { await act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); }); };
   const shown = (): Element => root.querySelector(".bean-chat:not([hidden])")!;
@@ -96,38 +98,32 @@ describe("confirm card taps in the chat (#1540)", () => {
       listNotes: vi.fn(async () => []),
       chat: vi.fn(async () => ({ reply: "Here:", model: "m", proposedNote: { title: "T", body: "B" }, sendCard, routineDraft: draft })),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
-    });
+    chats = roomBean(bean);
     root = document.createElement("div");
     document.body.appendChild(root);
   });
   afterEach(() => { render(null, root); document.body.innerHTML = ""; localStorage.clear(); });
 
-  it("a double tap saves once; a connection lost after it went out never offers the card again", async () => {
-    let fail: (e: Error) => void = noop;
-    bean.saveNote = vi.fn(() => new Promise((_r, reject) => { fail = reject; }));
-    bean.sendToDestination = vi.fn(async () => { throw LOST; });
-    bean.routineDraftSave = vi.fn(async () => { throw LOST; });
+  it("a double tap saves once; an answer lost on its way back shows what the core did, never the card again", async () => {
+    let done!: (slug: string) => void;
+    bean.saveNote = vi.fn(() => new Promise((r) => { done = r; }));
+    bean.sendToDestination = vi.fn(async () => ({ ok: true }));
+    bean.routineDraftSave = vi.fn(async () => ({ ok: true }));
+    for (const call of ["saveNote", "sendToDestination", "routineDraftSave"]) chats.wire[call] = () => { throw LOST; };
     await mount();
     const save = button("Save note")!;
     await act(async () => { save.click(); save.click(); });
     await flush();
     expect(bean.saveNote).toHaveBeenCalledTimes(1);
     expect(button("Save note")).toBeUndefined();
-    await act(async () => { fail(LOST); });
+    await act(async () => { done("t"); });
     await flush();
-    expect(shown().textContent).toContain("May have gone through — check Notes.");
-    expect(button("Save note")).toBeUndefined();
-
     await act(async () => { button("Send")!.click(); });
     await flush();
-    expect(shown().textContent).toContain("May have gone through — check the channel.");
-    expect(button("Send")).toBeUndefined();
     await act(async () => { button("Save")!.click(); });
     await flush();
-    expect(shown().textContent).toContain("May have gone through — check Sprouts.");
-    expect(button("Save")).toBeUndefined();
+    for (const label of ["Save note", "Send", "Save"]) expect(button(label), label).toBeUndefined();
+    expect(chats.items().flatMap((it) => (it.kind === "note" || it.kind === "send" || it.kind === "routine" ? [it.state] : []))).toEqual(["saved", "sent", "saved"]);
     expect(shown().textContent).not.toContain("Couldn't");
   });
 
@@ -162,12 +158,13 @@ describe("confirm card taps in the chat (#1540)", () => {
       expect(button("Set")).toBeUndefined();
     });
 
-    it("a lost connection is unknown, never offered again; Cancel tells the core", async () => {
+    it("an answer lost on its way back shows what the core did, never the card again; Cancel tells the core", async () => {
       reply({ coordinationCard: signal });
-      bean.chatBoardConfirm = vi.fn(async () => { throw LOST; });
+      bean.chatBoardConfirm = vi.fn(async () => ({ done: true }));
+      chats.wire.chatBoardConfirm = () => { throw LOST; };
       await mount();
       await tap("Set");
-      expect(shown().textContent).toContain("May have gone through — check Signals");
+      expect(shown().querySelector(".bean-card [role=status]")?.textContent).toBe("Set");
       expect(button("Set")).toBeUndefined();
       reply({ coordinationCard: { ...signal, id: "g1", kind: "group", action: "pause", title: "Pause Work" } });
       bean.chatGroupPauseConfirm = vi.fn(async () => ({ done: true }));

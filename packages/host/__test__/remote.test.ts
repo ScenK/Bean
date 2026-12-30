@@ -227,11 +227,11 @@ describe("chat history, model preferences, mount-owned cards and staging over a 
     await run(h, "sendToDestination", "p1", "0", "m1");
     await run(h, "routineDraftSave", "d1", "m1");
     await run(h, "planGraduate", "plan", "Nightly", "m1");
-    await run(h, "chatStageImage", "aGk=", "image/png", "m1");
+    await run(h, "chatStageImage", "aGk=", "image/png", true, "m1");
     expect(chat.sendToDestination).toHaveBeenCalledWith(-1, "m1", "p1", "0");
     expect(chat.routineDraftSave).toHaveBeenCalledWith(-1, "m1", "d1");
     expect(chat.planGraduate).toHaveBeenCalledWith(-1, "m1", "plan", "Nightly");
-    expect(chat.stageImage).toHaveBeenCalledWith(-1, "m1", "aGk=", "image/png");
+    expect(chat.stageImage).toHaveBeenCalledWith(-1, "m1", "aGk=", "image/png", true);
     expect(ok("sendToDestination", "p1", "0")).toBe(false);
     expect(ok("routineDraftSave", "d1")).toBe(false);
   });
@@ -300,7 +300,7 @@ describe("Persona, memories and notes over a remote attach (#1541)", () => {
     const draft = { title: "T", body: "B", slug: "s1", expectedVersion: 3, source: "manual" };
     await run(h, "listNotes", { includeArchived: true });
     await run(h, "saveNote", draft);
-    expect(notes.save).toHaveBeenCalledWith(draft, undefined);
+    expect(notes.save).toHaveBeenCalledWith(draft, undefined, undefined, -1);
     await run(h, "archiveNote", "s1");
     await run(h, "restoreNote", "s1");
     await run(h, "purgeNote", "s1");
@@ -314,17 +314,6 @@ describe("Persona, memories and notes over a remote attach (#1541)", () => {
     expect(ok("starNote", "s1", "yes")).toBe(false);
     expect(ok("saveNote", { ...draft, expectedVersion: "3" })).toBe(false);
     expect(ok("saveNoteImage", new Uint8Array(PNG))).toBe(false);
-  });
-
-  it("chatThreadSave links and unlinks for a noteLink shell; an older v9 shell keeps the saved link", async () => {
-    const threadSave = vi.fn();
-    const h = { chat: { threadSave } } as unknown as HostHandlers;
-    const req = { id: "t1", title: "T", items: [] };
-    for (const linked of [true, false]) {
-      const d = { handlers: h, attachments: { hasFeature: (_c: unknown, f: string) => linked && f === "noteLink" } } as unknown as RemoteDeps;
-      await REMOTE_OPS.chatThreadSave!.run(d, -1 as never, req, "m1");
-      expect(threadSave).toHaveBeenLastCalledWith(-1, "m1", req, { keepNote: !linked });
-    }
   });
 
   it("saveNoteImage takes only canonical padded base64 of 1..10 MiB, checked in one linear pass", () => {
@@ -449,7 +438,6 @@ describe("remote attach over the unix socket", () => {
     const send = attachments.push(() => {});
     push = send;
     const getModel = vi.fn(() => "gpt-test");
-    const saved: unknown[] = [];
     const handlers = {
       chat: {
         attach: (c: number, m: string) => { mounts.set(m, c); },
@@ -460,12 +448,7 @@ describe("remote attach over the unix socket", () => {
         },
         threadGet: (c: number, m: string, id: string) => {
           if (mounts.get(m) !== c) throw new Error("not your chat");
-          return { id: id === "home" ? "home-id" : id, title: "Home", items: [], noteSlug: null, home: { posts: [], log: true } };
-        },
-        threadSave: (c: number, m: string, req: { id: string; title: string; turns?: unknown[] }, opts?: unknown) => {
-          if (mounts.get(m) !== c) throw new Error("not your chat");
-          saved.push({ ...req, opts });
-          return { id: req.id, title: req.title, updatedAt: "now", home: true };
+          return { id: id === "home" ? "home-id" : id, title: "Home" };
         },
       },
       getConfig,
@@ -483,7 +466,7 @@ describe("remote attach over the unix socket", () => {
     } as unknown as HostHandlers;
     const server = await listenRemote(dir, { handshake: buildHandshake("1.0.0", "linux", []), attachments, handlers, ...extra });
     close = server.close;
-    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, saved, working };
+    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, working };
   }
 
   // #1378: safe attach — ask before taking over a core another machine holds.
@@ -635,7 +618,7 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("coreUpdateApply", false)).toMatchObject({ ok: true, value: { status: "busy", busy: ["delegate bean", "sprout nightly"] } });
     expect(onUpdated).not.toHaveBeenCalled();
     expect(await shell.call("coreUpdateApply", true)).toMatchObject({ ok: true, value: { status: "updated", version: "1.1.0", stopped: ["sprout nightly"] } });
-    expect(update.mock.calls).toEqual([[false, CONTRACT_VERSION], [true, CONTRACT_VERSION]]);
+    expect(update.mock.calls).toEqual([[false, { min: 11, max: 11 }], [true, { min: 11, max: 11 }]]);
     await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
     await shell.closed;
   });
@@ -676,7 +659,7 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("chat", { history: [], message: "hi", settledTask: 1 }, "m1"))
       .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
     // #1508: an additive `coRecipients` hint — distinct allowlisted live CLIs, at most 4 — added under v9.
-    expect(CONTRACT_VERSION).toBe(10);
+    expect(CONTRACT_VERSION).toBe(11);
     // An older v9 peer's guard has no coRecipients field: shape() passes the unlisted field through.
     expect(guard.shape({ history: guard.arr(guard.obj), message: guard.str })({ history: [], message: "hi", coRecipients: ["claude"] })).toBe(true);
     expect(await shell.call("chat", { history: [], message: "hi", coRecipients: ["claude", "codex", "opencode", "agy"] }, "m1")).toMatchObject({ ok: true });
@@ -691,19 +674,13 @@ describe("remote attach over the unix socket", () => {
     await shell.closed;
   });
 
-  it("opens and saves Home over the wire (#997): the main-log flag out, keyed turns in", async () => {
-    const { path, saved } = await serve();
+  it("opens Home over the wire for the client that holds the chat only", async () => {
+    const { path } = await serve();
     const shell = shellOverBridge(path);
     shell.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
     await shell.next((m) => m.type === "attached");
     await shell.call("chatAttach", "m1");
-    expect(await shell.call("chatThreadGet", "home", "m1")).toMatchObject({ ok: true, value: { home: { log: true } } });
-    const turns = [{ key: "r1", role: "assistant", content: "[card: note — saved]" }];
-    expect(await shell.call("chatThreadSave", { id: "home-id", title: "Home", items: [], turns }, "m1")).toMatchObject({ ok: true, value: { home: true } });
-    expect(saved).toEqual([expect.objectContaining({ turns, opts: { keepNote: true } })]); // an older v9 shell: never unlinks
-    expect(await shell.call("chatThreadSave", { id: "home-id", title: "Home", items: [], turns: [{ key: "x", role: "system", content: "" }] }, "m1"))
-      .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
-    // Another client's mount is refused by the handler, never served.
+    expect(await shell.call("chatThreadGet", "home", "m1")).toMatchObject({ ok: true, value: { id: "home-id", title: "Home" } });
     expect(await shell.call("chatThreadGet", "home", "m-other")).toMatchObject({ ok: false });
     shell.send({ type: "detach" });
     await shell.closed;
@@ -764,6 +741,38 @@ describe("remote attach over the unix socket", () => {
     await shell.closed;
   });
 
+  it("negotiates an overlapping contract range, and refuses a disjoint or malformed one before any attach (#1883)", async () => {
+    const update = vi.fn(async (): Promise<CoreUpdateResult> => ({ status: "up-to-date", version: "1.0.0" }));
+    const { path, attachments } = await serve({
+      handshake: { ...buildHandshake("1.0.0", "linux", []), contract: 12, minContract: 11, maxContract: 12 }, update, updateStatus: vi.fn(),
+    });
+    const attach = vi.spyOn(attachments, "attach");
+    const refused = async (range: Record<string, unknown>) => {
+      const x = shellOverBridge(path);
+      x.send({ type: "attach", shellId: SHELL, ...range });
+      const e = await x.next((m) => m.type === "error");
+      await x.closed;
+      return e;
+    };
+    expect(await refused({ contract: 10 })).toMatchObject({
+      message: expect.stringMatching(/The shell is older: update the Bean app/), handshake: { contract: 12, minContract: 11, maxContract: 12 },
+    });
+    expect(await refused({ contract: 14, minContract: 13, maxContract: 14 })).toMatchObject({ message: expect.stringMatching(/The core is older/) });
+    for (const bad of [
+      {}, { contract: "11" }, { contract: 11, minContract: 12 }, { contract: 11, minContract: 0 }, { contract: 11, minContract: 10, maxContract: 12 },
+    ]) expect(await refused(bad)).toEqual({ type: "error", message: "malformed contract range" });
+    expect(attach).not.toHaveBeenCalled();
+
+    const shell = shellOverBridge(path);
+    shell.send({ type: "attach", shellId: SHELL, contract: 11, minContract: 10, maxContract: 11 });
+    expect(await shell.next((m) => m.type === "attached")).toMatchObject({ handshake: { contract: 11, minContract: 11, maxContract: 12 } });
+    // The shell's own range, not the core's, is what a new core must overlap.
+    expect(await shell.call("coreUpdateApply", false)).toMatchObject({ ok: true });
+    expect(update).toHaveBeenCalledWith(false, { min: 10, max: 11 });
+    shell.end();
+    await shell.closed;
+  });
+
   it("requires the handshake as the first frame and a matching contract", async () => {
     const { path } = await serve();
     const a = shellOverBridge(path);
@@ -775,7 +784,7 @@ describe("remote attach over the unix socket", () => {
     expect(await b.next((m) => m.type === "error")).toMatchObject({ handshake: { contract: CONTRACT_VERSION } });
     await b.closed;
     // A v9 shell (pre-#1576: it would send a bound chat's history and miss the thread's log) is refused, as a v8 one.
-    expect(CONTRACT_VERSION).toBe(10);
+    expect(CONTRACT_VERSION).toBe(11);
     for (const contract of [9, 8]) {
       const c = shellOverBridge(path);
       c.send({ type: "attach", shellId: SHELL, contract });

@@ -8,20 +8,21 @@ import {
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, DESKTOP_LEASE_LABEL, enqueueOutbox, countOutbox,
-  answerRoutineTrigger, answerTodoRun, createCoordinationCards, getDispatch, getTodo, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, openOfDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
+  answerRoutineTrigger, answerTodoRun, createCoordinationCards, getDispatch, getTodo, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, openOfDispatch, enqueueDispatchNotice, threadDispatches, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
   applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
   deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, sproutWorkProject, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
-  isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
-  deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
+  isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, getDesktopChat,
+  deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, insertHomePost, countPendingHomePosts, unseenHomePosts, markHomeSeen, MAIN_CONVERSATION_ID, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, deliverOwnerNotice, dispatchNotice, runOnceSkipText, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
   type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
-  type LiveCli, projectForFolder, hasChatWork,
+  type LiveCli, projectForFolder,
+  type NoteDraft,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -44,6 +45,8 @@ import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
 import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
+import { createMemoryEpisodes } from "./memory-episodes.js";
+import { buildRoomIntents } from "./room-intents.js";
 import { buildTranslate } from "./translate.js";
 import { buildGatherContext } from "./task-context.js";
 import { startMemoryDigest } from "./memory-digest.js";
@@ -58,6 +61,9 @@ import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
+import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
+import { buildRoomHandlers, ChatRoomStore, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, UPDATING, type CoreLatch } from "./core-update.js";
@@ -85,6 +91,16 @@ export interface HostDeps {
    * (the service manager restarts the process, which then stands by), and missed sprouts get a
    * notice and are rebased to their next slot — there is no Run-now button to clear them. */
   headless?: { onLeaseLost: () => void };
+  /** Where this machine's own chat windows hear of their rooms (#1891). Absent = it has none (`bean-core`). */
+  chatRooms?: RoomShell;
+}
+
+/** Where rooms' pushes go on this machine. */
+export interface RoomShell {
+  /** A local window's room change, and any chat's sidebar row change; a remote shell gets both over its attachment. */
+  push: (mountId: string, m: Parameters<NonNullable<ChatRoomDeps["push"]>>[1]) => void;
+  listChanged: NonNullable<ChatRoomDeps["listChanged"]>;
+  roomDeleted: NonNullable<ChatRoomDeps["roomDeleted"]>;
 }
 
 export const DREAM_FIRST_CHECK_MS = 10 * 60_000;
@@ -146,7 +162,9 @@ export async function createHost(deps: HostDeps) {
   const { dir, builtinDir: projectDir } = deps;
   const db = dbFile(dir);
   // What Bean is working on, and what failed (design 2a).
-  const taskStatus = createTaskStatus(deps.onJobs);
+  /** The thread a chat (mount) writes, or wrote: what its bubbles and notifications open (#1887). */
+  let chatOf: (mountId: string) => string | undefined = () => undefined; // set once `threads` exists
+  const taskStatus = createTaskStatus(deps.onJobs, undefined, (mountId) => chatOf(mountId));
   // A core update's admission latch (#837, core-update.ts): closed from its busy check until the
   // process exits (or the update is refused / fails). Closed = no new starts, no scheduled fires.
   let updating = false;
@@ -177,7 +195,13 @@ export async function createHost(deps: HostDeps) {
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
     working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
   });
-  const push = attachments.push(deps.push);
+  let roomAdapters: RoomAdapters | undefined;
+  let roomIngest: RoomIngest | undefined;
+  const pushOut = attachments.push(deps.push);
+  const push: HostPush = (mountId, kind, payload) => {
+    roomAdapters?.observe(mountId, kind, payload); // the room first: a client that hears of it can already read it
+    pushOut(mountId, kind, payload);
+  };
   const isChatClient = (c: ClientId): boolean => deps.isChatClient(c) || attachments.isClient(c);
 
   // Finder-launched Electron gets a minimal PATH missing whatever the user's shell profile
@@ -203,9 +227,10 @@ export async function createHost(deps: HostDeps) {
   // hold the same bean.db lease. Refused = standby with a notice; this host takes over (and starts
   // the sprout scheduler) once the holder quits or its heartbeat expires. Lost = stop, relaunch.
   let schedulerLeaseHeld = false;
+  let episodes: ReturnType<typeof createMemoryEpisodes> | undefined;
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
-  const schedulerLease = holdSchedulerLease({
+  const lease = holdSchedulerLease({
     file: db, label: deps.headless ? "bean-core" : DESKTOP_LEASE_LABEL,
     onAcquired: () => {
       schedulerLeaseHeld = true;
@@ -219,6 +244,7 @@ export async function createHost(deps: HostDeps) {
     onLost: (by) => {
       schedulerLeaseHeld = false;
       stopScheduler?.();
+      chatRooms.leaseLost();
       taskStatus.error("scheduler:lease", {
         kind: "routine", name: "Sprouts", line: by ? "Sprouts and reminders stopped: another Bean took over" : "Sprouts and reminders stopped: couldn't renew the scheduler lease",
         detail: by
@@ -228,10 +254,29 @@ export async function createHost(deps: HostDeps) {
       deps.headless?.onLeaseLost();
     },
   });
+  const roomShell = deps.chatRooms;
+  const chatRooms: ChatRoomStore = new ChatRoomStore({
+    dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), saved: (room) => roomIngest?.changed(room), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    push: (mountId, m) => {
+      const sent = attachments.room(mountId, m);
+      if (sent === undefined) roomShell?.push(mountId, m);
+      return sent ?? true;
+    },
+    roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell?.roomDeleted(mountId, e); },
+    shellOf: attachments.shellOf,
+    listChanged: (e) => {
+      roomShell?.listChanged(e);
+      attachments.event("threads", e);
+    },
+  });
+  // The rooms' last saves need the lease, on every way out (the update relaunch stops it without the quit hooks).
+  const schedulerLease = { ...lease, stop: () => { chatRooms.closeAll(); lease.stop(); } };
   deps.onQuit(() => schedulerLease.stop());
   // The avatar's Home bubble (#961); set once the chat threads exist. Declared before the reminder
   // loop, whose Home posts (#1344) recount it; one landing earlier is counted by the bubble's boot refresh.
   let homeBubble: ReturnType<typeof createHomeBubble> | undefined;
+  /** What nobody has seen in Home: still to go in, or in it already. */
+  const homePending = (): number => countPendingHomePosts(db) + unseenHomePosts(db).length;
   // Lease holder only (the reminder loop's canRun, the scheduler), like Pulse's posts.
   const ownerPost = {
     reach: () => sinkRecipients(dir),
@@ -613,19 +658,20 @@ export async function createHost(deps: HostDeps) {
   // holder (quit/crash) — fail it visibly (retryable). A standby host must not touch them: the
   // current holder is still running them.
   // The lease holder also runs the one-conversation cutover (#999): it holds the API key in remote
-  // setups. A failure, a source written mid-fold, or a Home open meanwhile (it runs on the shell's
-  // history until reopened) leaves everything dark; the next boot retries.
-  let homeHolder: (() => string | undefined) | undefined; // wired once the thread handlers exist
+  // setups. A failure, a source written mid-fold, or a Home in use (mid-turn, #1887) leaves everything dark; the next boot retries.
   const cutover = (): void => {
     if (mainCutover(db)) return;
     void loadChatopsOwners(dir)
       .then((owners) => runMainCutover(db, owners, { chat: runtime.converse, model: runtime.getModel() }, {
-        inUse: () => homeHolder?.() !== undefined,
+        inUse: () => chatRooms.peek(HOME_THREAD_ID)?.hasInFlightTurn() === true,
       }))
-      .then((r) => { if (r === "changed") console.warn("bean: main conversation cutover deferred to the next boot: Home was open or a history changed mid-fold"); })
+      .then((r) => { if (r === "changed") console.warn("bean: main conversation cutover deferred to the next boot: Home was in use or a history changed mid-fold"); })
       .catch((err: unknown) => console.error("bean: main conversation cutover failed", err));
   };
-  startScheduler = () => { void routines.start(); cutover(); };
+  const recoverEpisodes = (): void => {
+    episodes?.recover().catch((err: unknown) => console.error("bean: reading unreviewed chats failed", err));
+  };
+  startScheduler = () => { void routines.start(); cutover(); recoverEpisodes(); };
   stopScheduler = () => routineScheduler.stop();
   if (schedulerLeaseHeld) startScheduler();
   deps.onQuit(() => routineScheduler.stop());
@@ -668,6 +714,8 @@ export async function createHost(deps: HostDeps) {
     },
     onMemoryFailure: () => taskStatus.error("memory:error", { kind: "memory", name: "Memory", line: "Couldn't update memory" }),
   });
+  episodes = createMemoryEpisodes({ dbFile: db, remember: memory.rememberEpisode });
+  if (schedulerLeaseHeld) recoverEpisodes(); // else once the lease is won
 
   const sends = buildSendHandlers({
     dbFile: db, listDestinations: (file) => listDestinations(file), destinationLabel, matchDestination,
@@ -769,7 +817,7 @@ export async function createHost(deps: HostDeps) {
       imagesDir: imagesDir(dir),
       saveNoteImage: (bytes) => saveNoteImage(db, bytes),
       onStart: (mountId) => {
-        if (mountId !== undefined) push(mountId, "imageProgress", mountId);
+        if (mountId !== undefined) roomAdapters?.painting(mountId);
         const turnId = mountId === undefined ? undefined : chatTurnIds.get(mountId);
         if (turnId) taskStatus.upsert(turnId, { line: "Drawing an image…" });
       },
@@ -777,23 +825,31 @@ export async function createHost(deps: HostDeps) {
   });
   // Desktop chat history: per-chat thread pins and incognito latches.
   const threads = buildChatThreadHandlers({
-    dbFile: db, saveDesktopChat, getDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, searchDesktopChats,
+    dbFile: db, getDesktopChat, searchDesktopChats,
+    // Each tells the other viewers' sidebars (#1885).
+    starDesktopChat: (file, id, starred) => { const at = starDesktopChat(file, id, starred); if (at !== undefined) chatRooms.listed(id); return at; },
+    renameDesktopChat: (file, id, title) => { const name = renameDesktopChat(file, id, title); if (name !== undefined) chatRooms.renamed(id, name); return name; },
+    groupDesktopChats: (file, ids, name) => { const moved = groupDesktopChats(file, ids, name); if (moved.length > 0) chatRooms.relisted(); return moved; },
+    renameDesktopChatGroup: (file, from, to) => { const moved = renameDesktopChatGroup(file, from, to); if (moved.length > 0) chatRooms.relisted(); return moved; },
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
-    deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); },
-    listDesktopChats: (file) => { const list = listDesktopChats(file); liveTasks.sweepBound(); return list; }, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
+    deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); chatRooms.deleted(id); },
+    blocksDelete: chatRooms.blocksDelete.bind(chatRooms),
+    listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms.activeIds()); liveTasks.sweepBound(); return list; },
     mainLog,
     mirror: homeMirror,
     discordOwner: () => chatopsOwnerSync(dir, "discord"),
     // `bots` is set further down; until then (and if the read fails) a bound chat reads as reachable.
     discordDelivery: (conversationId) => ({ offline: !bots.status().discord.running, waiting: countOutbox(outboxDir(dir), "discord", conversationId) }),
-    onDrained: () => homeBubble?.refresh(),
-    onSaved: chatWork.saved,
-    hasWork: (id) => hasChatWork(db, id),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
   });
-  homeHolder = () => threads.holderOf(HOME_THREAD_ID);
+  chatOf = threads.threadOf;
+  roomIngest = createRoomIngest({
+    rooms: chatRooms, dbFile: db, threads, beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    outcomes: (chatId) => threadDispatches(db, chatId).map((d) => (d.status === undefined ? { jobId: d.id } : { jobId: d.id, status: d.status, text: dispatchContext(d), ...sproutWork(d) })),
+  });
   homeBubble = createHomeBubble({
-    count: () => countPendingHomePosts(db),
+    drain: roomIngest.home,
+    count: homePending,
     nextExpiry: () => nextHomePostExpiry(db),
     name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     status: taskStatus,
@@ -845,7 +901,13 @@ export async function createHost(deps: HostDeps) {
     isDesktopRun: (cliId) => "run" in findDelegateRun(db, cliId, undefined, "desktop"),
     deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
   });
+  // Before anything can start in a chat (#1886).
+  const roomCalls = roomAdapters = createRoomAdapters({
+    rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => episodes?.forget(id), relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
+  });
   const sessions = createChatSessions({
+    rooms: roomCalls,
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
@@ -882,7 +944,8 @@ export async function createHost(deps: HostDeps) {
       },
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
-    onRelease: (k) => { chatWork.release(k); deps.onChatRelease?.(k); },
+    onReload: (k) => deps.onChatRelease?.(k),
+    onRelease: (k) => { chatWork.release(k); chatRooms.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
     track,
     // Lease holder only, like a bot's tap: the holder's start closes any other host's open dispatch.
@@ -915,11 +978,6 @@ export async function createHost(deps: HostDeps) {
           ...(held ? { blocked: held } : {}) };
     },
     sproutWork,
-    sproutOutcomes: (thread) => threadDispatches(db, thread).map((d) => {
-      if (d.status === undefined) return { jobId: d.id };
-      markDispatchDelivered(db, d.id);
-      return { jobId: d.id, status: d.status, text: dispatchContext(d), ...sproutWork(d) };
-    }),
     onChatTurn: (mountId) => {
       const id = `chat:${randomUUID()}`;
       chatTurnIds.set(mountId, id);
@@ -964,11 +1022,40 @@ export async function createHost(deps: HostDeps) {
     routineBubbles.stopping(name, run);
     routineScheduler.stopRuns(name, run);
   };
+  const notes = buildNotesHandlers({ loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote, loadNoteHistory, saveNoteImage, loadNoteImage, dbFile: db });
+  const saveSkillFile = buildSaveSkillHandler(paths);
+  /** The shell a card's tap came from: another one's off-the-record card is refused (#1889). */
+  const tapShell = (client: ClientId | undefined): string | undefined => (client === undefined ? undefined : attachments.installOf(client));
+  /** `ref` = the chat card a Check now or Schedule is on (#1886). */
+  const withRoomCards = (r: ReturnType<typeof buildRoutineHandlers>) => ({
+    ...r,
+    checkNow: (name: string, force?: unknown, ref?: RoomRef, client?: ClientId) => {
+      const run = () => r.checkNow(name, force);
+      return roomCalls.sproutCheck(tapShell(client), ref, run);
+    },
+    runOnce: (name: unknown, request: unknown, origin: RunOnceOrigin, ref?: RoomRef, client?: ClientId) => {
+      const run = () => r.runOnce(name, request, origin);
+      return roomCalls.sproutOnce(tapShell(client), ref, run);
+    },
+  });
   const handlers = {
     chat: sessions,
     threads,
+    /** Core-owned chat rooms, as clients read them. */
+    rooms: {
+      ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view }),
+      intent: buildRoomIntents({
+        rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeGrant,
+        cancelChange: (id, kind, k) => { coordination.cancel(id, kind, k); }, react, mainLogOn: () => mainLog() !== undefined,
+        deleteMemories: memory.delete, restoreMemory: (row) => memory.append([row]),
+      }),
+    },
     memory,
-    notes: buildNotesHandlers({ loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote, loadNoteHistory, saveNoteImage, loadNoteImage, dbFile: db }),
+    /** `ref` = the chat card a save confirms (#1886). */
+    notes: { ...notes, save: (draft: NoteDraft, images?: unknown, ref?: RoomRef, client?: ClientId): Promise<string> => {
+      const run = (): Promise<string> => notes.save(draft, images);
+      return roomCalls.note(tapShell(client), ref, draft.title, run);
+    } },
     // A rename re-labels the avatar's bubble now, not at its next recount (#1001).
     persona: {
       ...personaHandlers,
@@ -978,7 +1065,8 @@ export async function createHost(deps: HostDeps) {
       },
     },
     listSkills: buildListSkillsHandler({ ...paths, loadRoutines: () => loadRoutines(routinesPath, true) }),
-    saveSkill: buildSaveSkillHandler(paths),
+    saveSkill: (name: string, body: string, ref?: RoomRef, client?: ClientId): Promise<void> =>
+      roomCalls.skill(tapShell(client), ref, name, () => saveSkillFile(name, body)),
     deleteSkill: buildDeleteSkillHandler(paths),
     // Strict: a broken projects.json reaches the chat's project gate as an error, not as "none".
     listProjects: buildListProjectsHandler({ ...paths, loadProjects: loadProjectsStrict }),
@@ -1016,7 +1104,7 @@ export async function createHost(deps: HostDeps) {
         return job !== undefined;
       },
     }),
-    routines: buildRoutineHandlers({
+    routines: withRoomCards(buildRoutineHandlers({
       loadRoutines: () => loadRoutines(routinesPath),
       // Model check only when enabling/enabled: pausing must never be blocked by a model that
       // has since left clis.json (the run itself refuses either way).
@@ -1079,7 +1167,7 @@ export async function createHost(deps: HostDeps) {
         },
         builds: routineBuilder,
       },
-    }),
+    })),
     seeds: buildSeedHandlers({ dbFile: db }),
     reminders: buildReminderHandlers({ remindersFile: remindersFile(dir) }),
     todos: buildTodoHandlers({
@@ -1110,7 +1198,14 @@ export async function createHost(deps: HostDeps) {
     cancelDelegate: delegateTasks.cancel,
     dismissTask: taskStatus.dismiss,
     /** Today's pending Home posts (#961): a remote shell's bubble and dot poll this. */
-    homePending: (): number => countPendingHomePosts(db),
+    homePending,
+    /** Home was shown up to this post, on some device (#1887). */
+    homeMarkSeen: (upToPostId: unknown): { pending: number } => {
+      if (typeof upToPostId !== "string") throw new Error("post id must be a string");
+      markHomeSeen(db, upToPostId);
+      homeBubble?.refresh();
+      return { pending: homePending() };
+    },
     /** A chat bubble's in-place Translate (#1322): stateless text in, text out. */
     translate: buildTranslate(runtime),
     /** A chat's live-session project (mount key) — what a relative Cmd+click path resolves against. */
@@ -1135,29 +1230,26 @@ export async function createHost(deps: HostDeps) {
   // Last: a replayed autostart may answer a sprout tap at once, so the scheduler must exist.
   const bots = await startBots({
     ...deps.bots,
-    // A bot wrote the main log (#998): a text-free ping to the chat holding Home on it, which pulls
-    // the owner's DM rows (#1000) — over SSH too. Not a sidebar row, so never a synced-chat event.
     // Every bot state change also reaches an attached remote shell (#1330), not just the local one.
     onEvent: (e) => {
       deps.bots.onEvent(e);
       attachments.event("chatops", e);
       // The Discord bot started or stopped (#1581): every bound chat re-reads its delivery.
-      if (e.bot === "discord") for (const k of threads.boundMounts()) push(k, "main", k);
+      if (e.bot === "discord") roomIngest?.relink();
     },
-    onSynced: (e) => routeSynced(e, threads, {
+    onSynced: (e) => routeSynced(e, {
       sidebar: (ev) => {
         deps.bots.onSynced(ev);
         attachments.event("synced", ev); // a remote shell's sidebar too (#1331)
       },
-      ping: (k) => push(k, "main", k),
+      saved: (id) => { if (id === MAIN_CONVERSATION_ID) roomIngest?.home(); else roomIngest?.saved(id); },
     }),
     // A bound thread mirror's outcome (#1578): the chats bound to it hear of a delivery change.
-    onMirrorStatus: (s) => { for (const k of threads.mirrorStatus(s)) push(k, "main", k); },
-    // A `/new` ended a desk chat's binding (#1580): the chat holding it pulls, and reads the tombstone.
-    onBindingEnded: (e) => {
+    onMirrorStatus: (s) => { if (threads.mirrorStatus(s)) roomIngest?.relink(); },
+    // A `/new` ended a desk chat's binding (#1580): the chat holding it reads the tombstone.
+    onBindingEnded: () => {
       liveTasks.sweepBound();
-      const k = threads.holderOf(e.desktopId);
-      if (k !== undefined) push(k, "main", k);
+      roomIngest?.relink();
     },
     // Discord steers and stops a linked chat's host-held session (#1585): ids in, the text read from the log here.
     onBoundReady: () => liveTasks.republishBound(),
@@ -1226,6 +1318,7 @@ export async function createHost(deps: HostDeps) {
   return {
     handlers,
     taskStatus,
+    chatOf: (mountId: string): string | undefined => chatOf(mountId),
     runtime,
     resolvedPath,
     cliModels,
@@ -1237,6 +1330,9 @@ export async function createHost(deps: HostDeps) {
     liveTasks,
     attachments,
     schedulerLease,
+    chatRooms,
+    /** The core quits, after its teardown: the last memory episodes, for a bounded time. */
+    rememberOnQuit: episodes.quit,
     bots,
     killChildren,
     coreUpdate: {

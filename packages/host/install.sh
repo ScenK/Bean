@@ -182,7 +182,7 @@ install_core() {
   case $node in */.nvm/*) say "warning: $node is an nvm Node; the service breaks if that version is removed. Re-run this installer after switching Node." >&2 ;; esac
 
   vline=$("$node" "$src/$ENTRY" --version) || die "$src/$ENTRY --version failed."
-  ver=$(printf '%s' "$vline" | sed -n 's/^bean-core \([0-9A-Za-z][0-9A-Za-z.+_-]*\) contract [0-9][0-9]*$/\1/p')
+  ver=$(printf '%s' "$vline" | sed -n 's/^bean-core \([0-9A-Za-z][0-9A-Za-z.+_-]*\) contract [0-9][0-9]*\(\.\.[0-9][0-9]*\)\{0,1\}$/\1/p')
   [ -n "$ver" ] || die "unexpected --version output: $vline"
 
   [ -n "$tz" ] || tz=$(detect_tz)

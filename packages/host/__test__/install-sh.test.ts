@@ -38,12 +38,12 @@ function setup(os: "Darwin" | "Linux", nodeVersion?: string): { home: string; ro
 }
 
 /** An extracted bean-core-<ver>/ whose bundle prints `--version` and a boot line naming its version. */
-function tarball(ver: string): string {
+function tarball(ver: string, contract = "1"): string {
   const dir = join(t, `bean-core-${ver}`);
   mkdirSync(join(dir, dirname(ENTRY)), { recursive: true });
   cpSync(script, join(dir, "install.sh"));
   writeFileSync(join(dir, ENTRY),
-    `if (process.argv[2] === "--version") { console.log("bean-core ${ver} contract 1"); process.exit(0); }\nconsole.log("bean-core on: ${ver}");\n`);
+    `if (process.argv[2] === "--version") { console.log("bean-core ${ver} contract ${contract}"); process.exit(0); }\nconsole.log("bean-core on: ${ver}");\n`);
   return join(dir, "install.sh");
 }
 
@@ -69,7 +69,7 @@ describe("install.sh", { timeout: 30_000 }, () => {
     const wrapper = join(sys, "usr/local/bin/bean-core");
     expect(spawnSync(wrapper, ["--version"], { encoding: "utf8" }).stdout).toBe("bean-core 1.0.0 contract 1\n");
 
-    const second = run(tarball("2.0.0"), "--tz", "America/Toronto");
+    const second = run(tarball("2.0.0", "11..12"), "--tz", "America/Toronto");
     expect(second.status).toBe(0);
     expect(second.stdout).toContain("bean-core on: 2.0.0");
     expect(readlinkSync(join(root, "current"))).toBe("versions/2.0.0");

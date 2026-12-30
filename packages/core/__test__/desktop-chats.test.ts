@@ -4,14 +4,20 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { searchChatExcerpts, searchChatsTool } from "../src/chat-search.js";
 import { closeDb, openDb } from "../src/db.js";
+import { loadMemories } from "../src/memory/store.js";
 import { recordDelegateSession } from "../src/delegate-runs.js";
 import { openChatLeg, setChatLegSession } from "../src/work-store.js";
 import {
+  chatForMemory,
+  commitEpisode,
+  createDesktopChat,
   DESKTOP_CHAT_MAX_BYTES,
   deleteDesktopChat,
   getDesktopChat,
   groupDesktopChats,
+  desktopChatListing,
   listDesktopChats,
+  rememberableChats,
   renameDesktopChat,
   renameDesktopChatGroup,
   HOME_THREAD_ID,
@@ -19,6 +25,7 @@ import {
   searchDesktopChats,
   searchExcerpt,
   starDesktopChat,
+  updateDesktopChat,
 } from "../src/desktop-chats.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -83,6 +90,8 @@ test("lists each thread's live agents once, ignoring Bean and unparseable rows",
   saveDesktopChat(file, { id: A, title: "a", itemsJson: JSON.stringify(items) }, day(2));
   saveDesktopChat(file, { id: B, title: "b", itemsJson: "not json" }, day(1));
   expect(listDesktopChats(file, day(3)).map((c) => [c.id, [...c.agents].sort()])).toEqual([[A, ["claude", "codex"]], [B, []]]);
+  expect(desktopChatListing(file, A)).toEqual(listDesktopChats(file, day(3))[0]);
+  expect(desktopChatListing(file, "a0000000-0000-4000-8000-0000000000ff")).toBeUndefined();
 });
 
 test("listing prunes only threads untouched for more than 90 days, and never delegate_runs", () => {
@@ -195,6 +204,7 @@ test("a pre-star bean.db gains desktop_chats.starred and group_name on open", as
       `INSERT INTO desktop_chats VALUES ('${A}', 'old', '${day(20).toISOString()}', '${day(20).toISOString()}', '[]', NULL);`,
   );
   legacy.close();
+  expect(openDb(file).prepare("SELECT remembered_through AS c FROM desktop_chats").get()).toEqual({ c: null }); // never backfilled (#1888)
   expect(listDesktopChats(file, day(21))).toEqual([{ id: A, title: "old", updatedAt: day(20).toISOString(), agents: [], starred: false, groupName: null }]);
   expect(starDesktopChat(file, A, true, day(21))).toBe(day(20).toISOString());
   expect(listDesktopChats(file, day(21))[0]!.starred).toBe(true);
@@ -406,4 +416,46 @@ test("search_chats frames its result as data nothing in it can close, and says w
   expect(await tool.run({ query: "zebra" })).toMatch(/^No saved chat matched.*current chat wasn't searched.*don't guess/);
   expect(await searchChatsTool(file, () => A).run({ query: "router" })).toMatch(/^No saved chat matched/);
   expect(await tool.run({})).toMatch(/^error/);
+});
+
+test("a room's create inserts once; its update never inserts, renames or, untouched, reorders (#1884)", () => {
+  const file = tmpDb();
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[]", noteSlug: null }, day(1))).toEqual({ updated: false });
+  expect(getDesktopChat(file, A)).toBeUndefined();
+  expect(createDesktopChat(file, { id: A, title: " first ", itemsJson: "[1]" }, day(1))).toEqual({ title: "first", updatedAt: day(1).toISOString() });
+  expect(() => createDesktopChat(file, { id: A, title: "again", itemsJson: "[]" }, day(2))).toThrow();
+  renameDesktopChat(file, A, "renamed");
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[1,2]", noteSlug: "n1" }, day(2), false)).toEqual({ updated: true, title: "renamed", updatedAt: day(1).toISOString() });
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[1,2,3]", noteSlug: "n1" }, day(3))).toMatchObject({ updatedAt: day(3).toISOString() });
+  expect(getDesktopChat(file, A)).toMatchObject({ itemsJson: "[1,2,3]", noteSlug: "n1" });
+  deleteDesktopChat(file, A);
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[]", noteSlug: null })).toEqual({ updated: false });
+  expect(getDesktopChat(file, A)).toBeUndefined();
+  const big = JSON.stringify("x".repeat(DESKTOP_CHAT_MAX_BYTES));
+  expect(() => createDesktopChat(file, { id: A, title: "t", itemsJson: big })).toThrow(/too large/);
+  expect(() => updateDesktopChat(file, { id: "nope", itemsJson: "[]", noteSlug: null })).toThrow(/UUID/);
+});
+
+test("the memory cursor: a new chat has one, an older one none until a save gives it; it moves with the memories or not at all (#1888)", async () => {
+  const file = tmpDb();
+  saveDesktopChat(file, { id: A, title: "old", itemsJson: "[]" }, day(1));
+  createDesktopChat(file, { id: B, title: "new", itemsJson: "[]" }, day(1));
+  expect(rememberableChats(file)).toEqual([B]);
+  expect(chatForMemory(file, A)).toBeUndefined();
+  expect(chatForMemory(file, B)).toEqual({ itemsJson: "[]", cursor: "" });
+  updateDesktopChat(file, { id: A, itemsJson: "[1]", noteSlug: null }, day(2));
+  expect(chatForMemory(file, A)).toBeUndefined();
+  updateDesktopChat(file, { id: A, itemsJson: "[1]", noteSlug: null }, day(2), true, (was) => (was === null ? "i1" : "no"));
+  expect(chatForMemory(file, A)?.cursor).toBe("i1");
+
+  const memory = { id: "m1", text: "likes tea", createdAt: day(2).toISOString() };
+  expect(commitEpisode(file, { chatId: A, from: "stale", through: "i2", memories: [memory] })).toBe(false);
+  expect(await loadMemories(file)).toEqual([]);
+  expect(commitEpisode(file, { chatId: A, from: "i1", through: "i2", memories: [memory] })).toBe(true);
+  expect(commitEpisode(file, { chatId: A, from: "i1", through: "i2", memories: [memory] })).toBe(false);
+  // A failed insert leaves the cursor where it was.
+  expect(() => commitEpisode(file, { chatId: A, from: "i2", through: "i3", memories: [memory] })).toThrow(/UNIQUE/);
+  expect(chatForMemory(file, A)?.cursor).toBe("i2");
+  expect((await loadMemories(file)).map((m) => m.text)).toEqual(["likes tea"]);
+  expect(getDesktopChat(file, A)?.updatedAt).toBe(day(2).toISOString());
 });

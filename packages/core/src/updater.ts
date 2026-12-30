@@ -74,15 +74,21 @@ export function checkForCoreUpdate(currentVersion: string, release: GithubReleas
   return { status: "available", version, tarUrl: tar.browserDownloadUrl, sigUrl: sig.browserDownloadUrl };
 }
 
-/** Checks an unpacked core's `--version` line (`bean-core <ver> contract <n>`) before anything
- * switches to it: the version the release promised, and — when `contract` is given (a shell's
- * update, which must reattach afterwards) — the same contract. Returns why not, or undefined. */
-export function checkCorePreflight(output: string, expect: { version: string; contract?: number }): string | undefined {
-  const m = /^bean-core (\S+) contract (\d+)$/.exec(output.trim());
-  if (!m) return `The new core's --version printed ${JSON.stringify(output.trim().slice(0, 200))}.`;
+/** The contract versions a peer speaks, both ends included. */
+export interface ContractRange { min: number; max: number }
+/** `10`, or `10..11` — as `bean-core --version` prints it. */
+export const contractText = ({ min, max }: ContractRange): string => (min === max ? `${min}` : `${min}..${max}`);
+
+/** Checks an unpacked core's `--version` line (`bean-core <ver> contract <n>` or `<min>..<max>`) before
+ * anything switches to it: the version the release promised, and — when `contract` is given (a shell's
+ * update, which must reattach afterwards) — an overlapping contract range. Returns why not, or undefined. */
+export function checkCorePreflight(output: string, expect: { version: string; contract?: ContractRange }): string | undefined {
+  const m = /^bean-core (\S+) contract (\d+)(?:\.\.(\d+))?$/.exec(output.trim());
+  const range = { min: Number(m?.[2]), max: Number(m?.[3] ?? m?.[2]) };
+  if (!m || range.min < 1 || range.min > range.max) return `The new core's --version printed ${JSON.stringify(output.trim().slice(0, 200))}.`;
   if (m[1] !== expect.version) return `The new core reports version ${m[1]}, not ${expect.version}.`;
-  if (expect.contract !== undefined && Number(m[2]) !== expect.contract) {
-    return `The new core speaks contract v${m[2]}, this one v${expect.contract}; update both the shell and the core.`;
+  if (expect.contract && (range.min > expect.contract.max || range.max < expect.contract.min)) {
+    return `The new core speaks contract v${contractText(range)}, this shell v${contractText(expect.contract)}; update both the shell and the core.`;
   }
   return undefined;
 }

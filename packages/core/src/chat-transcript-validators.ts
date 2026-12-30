@@ -1,5 +1,6 @@
 // Node-free, part of `@bean/core/chat-transcript`: what a saved transcript's quotes, reactions, agent images and
 // report names must look like to be kept, and the quotes a chat offers.
+import { THREAD_TEXT_MAX } from "./chat-transcript.js";
 import type { ChatItem, ChatQuote, ReactionName } from "./chat-transcript.js";
 import { LIVE_AGENT_NAMES } from "./handoff.js";
 import type { MindItem } from "./mind-store.js";
@@ -63,6 +64,41 @@ export function withReaction<T extends Reactable>(it: T, r: ReactionName, on: bo
   const { reactions: _r, ...base } = it;
   return (next.length ? { ...base, reactions: next } : base) as T;
 }
+
+/** 👍❤️👎: inert toggles, a second click takes the pick back. The rest are one-shot actions. */
+export const FEEDBACK: readonly ReactionName[] = ["thumbs_up", "heart", "thumbs_down"];
+export const isFeedback = (r: ReactionName): boolean => FEEDBACK.includes(r);
+
+/** What a reaction on `it` reaches the core as: a Home post by its post key, Bean's reply by its
+ * main-log turn key (`target`, set as the reply lands), Bean's DM reply by its log seq (#1309; the core
+ * re-reads its text). Undefined = it takes no reactions (a live
+ * agent's turn, a reply still streaming, an older reply saved before #1287). */
+export function reactionRequest(it: ChatItem): { messageId: string; text: string } | undefined {
+  if (it.kind === "post") return { messageId: `post:${it.postId}`, text: it.text.slice(0, THREAD_TEXT_MAX) };
+  if (it.kind === "dm") return it.role === "bean" && it.gen === undefined ? { messageId: `main:${it.seq}`, text: it.text.slice(0, THREAD_TEXT_MAX) } : undefined;
+  if (it.kind !== "reply" || !it.target || it.streaming || (it.agent && it.agent !== "bean")) return undefined;
+  return { messageId: it.target, text: it.text.slice(0, THREAD_TEXT_MAX) };
+}
+
+/** The bar's emoji for `it`, in order: 👍❤️👎 except on a reminder post (the core takes no feedback
+ * there), 🌱 off the record never, ✅ only on a check-in that showed exactly one Seed, ⏰ only on a
+ * fired reminder's Home post (#1345). Empty = no bar. */
+export function offeredReactions(it: ChatItem, incognito: boolean): ReactionName[] {
+  if (!reactionRequest(it)) return [];
+  const reminder = it.kind === "post" && it.postKind === "reminder";
+  return [
+    ...(reminder ? [] : FEEDBACK),
+    ...(incognito ? [] : (["seedling"] as const)),
+    ...(it.kind === "post" && it.postKind === "pulse" && it.seed ? (["check"] as const) : []),
+    ...(reminder ? (["alarm"] as const) : []),
+  ];
+}
+
+/** Whether the core's answer means an action took (or already had, `replay`): its pill stays. */
+export const actionTook = (out: unknown): boolean => {
+  const o = out as { done?: unknown; ignored?: unknown } | null;
+  return typeof o === "object" && o !== null && (o.done === true || o.ignored === "replay");
+};
 
 /** Saved `agentImages`, validated on restore: absolute paths only, at most 4 (the core's own cap). */
 export function validAgentImages(v: unknown): { agentImages?: string[] } {

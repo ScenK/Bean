@@ -1,4 +1,4 @@
-import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
+import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type ContractRange, type RoutineWatch } from "@bean/core";
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -19,10 +19,13 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // piping stdio to that socket (`ssh <host> bean-core attach`, or `… docker exec -i <c> bean-core
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
-//   shell → core: {type:"attach", shellId, contract, ifFree?, takeoverGeneration?, features?} first, then
+//   shell → core: {type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?, features?} first, then
 //                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
 //                 the attachment's {type:"push"…} / {type:"revoked"}, and {type:"error", message} before a close
+//
+// `minContract..maxContract` (#1883): the versions the shell speaks, `contract` = the newest; absent = only
+// `contract`. `attached` names the negotiated one in `handshake.contract`; no overlap is refused.
 //
 // `features` (#1531, still v9): what the shell can do beyond the base contract (SHELL_FEATURES; unknown
 // names ignored), kept per connection. The handshake's `ops` lists what this core runs.
@@ -36,7 +39,7 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // `bean-core update` (#837) sends {type:"update", force} as its first frame instead — no attachment,
 // so it never displaces a shell — and gets one {type:"update", result} back before the close. An
 // attached shell updates through the coreUpdateStatus / coreUpdateApply ops (#838): no arguments
-// beyond `force` (no URL, path or key), the new core must speak this contract, and an "updated"
+// beyond `force` (no URL, path or key), the new core's contract range must overlap the shell's, and an "updated"
 // answer is flushed before the core exits.
 //
 // Only the operations in REMOTE_OPS run (default deny): every non-push `core` channel since #1541, never raw
@@ -108,21 +111,16 @@ const chatRequest = shape({
   history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
   linkedNote: opt(obj), images: opt(arr(shape({ data: str, mimeType: str }))), documents: opt(arr(() => true)), turnId: opt(str),
   delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
+  ...chatRefFields,
 });
-// Home over SSH (#997): its open and its saves, so a remote shell reaches the main conversation too.
-const threadSave = shape({
-  id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
-  bindingGeneration: opt(str), bindingCursor: opt(num),
-});
-const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
-const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
+const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields, ...offRecordFields });
 const botSurface = oneOf("discord", "teams");
 const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)), requestId: opt(str),
+  history: opt(arr(handoffItem)), requestId: opt(str), ...liveRefFields,
 });
 const deskContinueLink = shape({
   channelId: str, title: str, summary: opt(str), turns: opt(arr(keyedTurn)), lastAsk: opt(str), lastFinal: opt(str), threadAgent: opt(str),
@@ -273,19 +271,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatRelease: op((h, c, mountId) => h.chat.release(c, mountId), str),
   chat: op((h, c, req, mountId) => h.chat.chat(c, mountId, req), chatRequest, str),
   chatStop: op((h, c, mountId, turnId) => h.chat.stop(c, mountId, turnId), str, str),
-  chatIncognito: op((h, c, on, mountId) => h.chat.incognito(c, mountId, on), bool, str),
-  // Mount-checked like every chat op: a chat's thread pin and Home's drain are the host's, per mount.
-  // keepNote: an older v9 shell can't look notes up, so its save never unlinks one; a `noteLink` shell (#1541)
-  // links and unlinks like a local window.
-  chatThreadSave: {
-    args: [threadSave, str],
-    run: (d, c, req, mountId) => d.handlers.chat.threadSave(c, mountId, req, { keepNote: !d.attachments.hasFeature(c, "noteLink") }),
-  },
+  // Mount-checked like every chat op.
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
-  // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
-  chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
-  // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.
-  chatBoundSince: op((h, c, cursor, generation, mountId) => h.chat.boundSince(c, mountId, cursor, generation), num, str, str),
   // Unlink a bound chat (#1580): mount-checked; a stale generation is refused.
   chatUnbind: op((h, c, generation, mountId) => h.chat.unbind(c, mountId, generation), str, str),
   // Reconnect an older plain-continued chat to its thread (#1581): mount-checked; the host checks the saved pointer.
@@ -295,15 +282,14 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
   chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
-  rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
-  chatSproutRun: op((h, c, name, thread, mountId, force) => h.chat.sproutRun(c, mountId, name, thread, force), str, str, str, opt(bool)),
-  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
+  chatSproutRun: op((h, c, name, thread, mountId, force, cardId) => h.chat.sproutRun(c, mountId, name, thread, force, cardId), str, str, str, opt(bool), opt(roomIdGuard)),
+  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force, cardId) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force, cardId), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
   delegateCancel: op((h, _c, taskId) => h.cancelDelegate(taskId), str),
   // A delegate card's Dismiss / the agent session's End (epic #1111): the chat's task grant ends.
   delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),
   liveStart: op((h, c, req, mountId) => h.chat.liveStart(c, mountId, req), liveStart, str),
-  liveSend: op((h, c, sessionId, text, mountId, delta) => h.chat.liveSend(c, mountId, sessionId, text, delta), str, str, str, opt(arr(handoffItem))),
+  liveSend: op((h, c, sessionId, text, mountId, delta, ref) => h.chat.liveSend(c, mountId, sessionId, text, delta, ref), str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
   liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveBotSteer: op((h, c, text, mountId) => h.chat.liveBotSteer(c, mountId, text), str, str),
@@ -314,7 +300,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveBoundSelect: op((h, c, sessionId, generation, mountId) => h.chat.liveBoundSelect(c, mountId, sessionId, generation), str, str, str),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
   // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home.
-  planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
+  planStart: op((h, c, plan, mountId, cardId) => h.chat.planStart(c, mountId, plan, cardId), obj, str, opt(str)),
   planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
     str, oneOf(...PLAN_CONTROLS), num, str, str),
   // Another agent for the step whose agent failed (#1849): the host checks the agent and the step.
@@ -328,11 +314,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // A signal / group-pause card's answer (#1673): only in the chat whose turn built it.
   chatBoardConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "signal", answer), cardAnswerGuard, str),
   chatGroupPauseConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "group", answer), cardAnswerGuard, str),
-  chatStageImage: op((h, c, data, mime, mountId) => h.chat.stageImage(c, mountId, data, mime), str, str, str),
+  chatStageImage: op((h, c, data, mime, offRecord, mountId) => h.chat.stageImage(c, mountId, data, mime, offRecord), str, str, bool, str),
   // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
   chatThreadList: op((h, c) => h.chat.history(c).list()),
   chatThreadSearch: op((h, c, query) => h.chat.history(c).search(query), str),
-  chatThreadDelete: op((h, c, id) => h.chat.history(c).delete(id), str),
+  chatThreadDelete: op((h, c, id, opts) => h.chat.history(c).delete(id, opts), str, opt(shape({ force: opt(bool) }))),
   chatThreadStar: op((h, c, id, starred) => h.chat.history(c).star(id, starred), str, bool),
   chatThreadRename: op((h, c, id, title) => h.chat.history(c).rename(id, title), str, str),
   chatThreadGroup: op((h, c, ids, name) => h.chat.history(c).group(ids, name), arr(str), nullable(str)),
@@ -388,7 +374,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Notes (#1541): slugs, versions (`expectedVersion`) and image limits are the handlers'. A shell sends a note's
   // images one saveNoteImage at a time and refs in the body, so a multi-image save never nears the frame cap.
   listNotes: op((h, _c, opts) => h.notes.list(opts), opt(shape({ includeArchived: opt(bool) }))),
-  saveNote: op((h, _c, draft, images) => h.notes.save(draft, images), noteDraft, opt(arr(image))),
+  saveNote: op((h, c, draft, images, ref) => h.notes.save(draft, images, ref, c), noteDraft, opt(arr(image)), opt(cardRefGuard)),
   archiveNote: op((h, _c, slug) => h.notes.archive(slug), str),
   restoreNote: op((h, _c, slug) => h.notes.restore(slug), str),
   purgeNote: op((h, _c, slug) => h.notes.purge(slug), str),
@@ -399,6 +385,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   noteImage: op((h, _c, id) => h.notes.image(id), str),
   // A count only (#961): the remote shell's Home bubble and dot.
   homePending: op((h) => h.homePending()),
+  roomSubscribe: op((h, c, chatId, opts) => h.rooms.subscribe(c, chatId, opts), uuidGuard, roomSubscribeGuard),
+  roomLoadOlder: op((h, c, cursor, beforeItemId, limit) => h.rooms.loadOlder(c, cursor, beforeItemId, limit), roomCursorGuard, roomIdGuard, roomLimitGuard),
+  roomUnsubscribe: op((h, c, key, mountId) => h.rooms.unsubscribe(c, key, mountId), roomKeyGuard, str),
+  roomIntent: op((h, c, req) => h.rooms.intent(c, req), roomIntentGuard),
+  homeMarkSeen: op((h, _c, upToPostId) => h.homeMarkSeen(upToPostId), homeMarkSeenGuard),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
   translate: op((h, _c, text) => h.translate(text), str),
   // Never the key itself: `apiKeySet` says whether one is saved.
@@ -408,7 +399,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   listSkills: op((h) => h.listSkills()),
   // Skills and retro proposals (#1537): the name check, built-in protection (delete touches only the user layer),
   // serialized writes and the proposals' stale-hash checks are the handlers', same as the local IPC.
-  saveSkill: op((h, _c, name, body) => h.saveSkill(name, body), str, str),
+  saveSkill: op((h, c, name, body, ref) => h.saveSkill(name, body, ref, c), str, str, opt(cardRefGuard)),
   deleteSkill: op((h, _c, name) => h.deleteSkill(name), str),
   skillProposalsList: op((h) => h.skillProposals.list()),
   skillProposalsApprove: op((h, _c, id) => h.skillProposals.approve(id), str),
@@ -432,7 +423,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // A dated pause (#1565): a state change in the sprout's lane, refused on a standby host.
   routinesPause: op((h, _c, name, opts) => h.routines.pause(name, opts), str, pauseGuard),
   // A one-time run (#1760): set or cancelled in the sprout's lane; its result goes to Home.
-  routinesRunOnce: op((h, _c, name, request) => h.routines.runOnce(name, request, { surface: "desktop" }), str, runOnceGuard),
+  routinesRunOnce: op((h, c, name, request, ref) => h.routines.runOnce(name, request, { surface: "desktop" }, ref, c), str, runOnceGuard, opt(cardRefGuard)),
   // Signals, handoffs and refused writes in bounded pages, the owner's edit, a held run's Drop (#1668).
   boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
   boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
@@ -452,7 +443,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     return h.routines.save(routine);
   }, routineGuard),
   routinesDelete: op((h, _c, name) => h.routines.remove(name), str),
-  routinesCheckNow: op((h, _c, name, force) => h.routines.checkNow(name, force), str, opt(bool)),
+  routinesCheckNow: op((h, c, name, force, ref) => h.routines.checkNow(name, force, ref, c), str, opt(bool), opt(cardRefGuard)),
   routinesPreviewWatch: op((h, _c, watch: RoutineWatch) => {
     const error = describeWatchError(watch);
     if (error) throw new Error(error);
@@ -495,16 +486,18 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   shiftReminder: op((h, _c, id, action, at) => h.reminders.shift(id, action, at), str, oneOf("skip", "resume"), str),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
-  coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, CONTRACT_VERSION)) },
+  coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, d.shellContract ?? CONTRACT_RANGE)) },
 };
 
 export interface RemoteDeps {
   handshake: Handshake;
   attachments: Pick<Attachments, "attach" | "run" | "heartbeat" | "resume" | "detach" | "hasFeature">;
   handlers: HostHandlers;
-  /** The core self-update (`bean-core update`, and a shell's coreUpdateApply with its `contract`);
+  /** The core self-update (`bean-core update`, and a shell's coreUpdateApply with the shell's `contract` range);
    * absent = refused like any unknown first frame. */
-  update?: (force: boolean, contract?: number) => Promise<CoreUpdateResult>;
+  update?: (force: boolean, contract?: ContractRange) => Promise<CoreUpdateResult>;
+  /** The attached shell's contract range: set per connection by `serveConnection`. */
+  shellContract?: ContractRange;
   /** A shell's coreUpdateStatus (#838). */
   updateStatus?: () => Promise<CoreUpdateStatus>;
   /** An "updated" result has been written out: exit now, so the service manager starts the new version. */
@@ -517,7 +510,7 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 
 /** One shell connection: the attach handshake first, then calls, heartbeats, resume and detach. */
 export function serveConnection(sock: Socket, deps: RemoteDeps): void {
-  let attached: { generation: number; clientId: ClientId } | undefined;
+  let attached: { generation: number; clientId: ClientId; deps: RemoteDeps } | undefined;
   let inFlight = 0;
   // Set on a refusal, detach or revocation: frames already read (same chunk) are ignored after it.
   let closed = false;
@@ -547,8 +540,11 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
   const hello = (msg: unknown): void => {
     if (isObj(msg) && msg.type === "update" && deps.update) return update(msg.force === true, deps.update);
     if (!isObj(msg) || msg.type !== "attach") return fail("The first frame must be the attach handshake.");
-    if (msg.contract !== CONTRACT_VERSION) {
-      send({ type: "error", handshake: deps.handshake, message: `Contract version mismatch: the core speaks v${CONTRACT_VERSION}.` });
+    const shellContract = contractRange(msg);
+    if (!shellContract || msg.contract !== shellContract.max) return fail("malformed contract range");
+    const agreed = negotiateContract(contractRange(deps.handshake) ?? CONTRACT_RANGE, shellContract);
+    if (!agreed.ok) {
+      send({ type: "error", handshake: deps.handshake, message: agreed.message });
       return close();
     }
     const { ifFree, takeoverGeneration } = msg;
@@ -577,8 +573,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
       send({ type: "busy", ...result.busy });
       return close();
     }
-    attached = { generation: result.generation, clientId: result.clientId };
-    send({ type: "attached", handshake: deps.handshake, ...attached });
+    const { generation, clientId } = result;
+    attached = { generation, clientId, deps: { ...deps, shellContract } };
+    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract }, generation, clientId });
   };
   const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>): void => {
     const id = msg.id;
@@ -593,7 +590,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
     if (!Array.isArray(args) || !argsOk(remote.args, args)) return reply({ ok: false, error: `Malformed arguments for ${name}.` });
     if (inFlight >= MAX_IN_FLIGHT) return reply({ ok: false, error: "Too many calls in flight." });
     inFlight++;
-    deps.attachments.run(a.generation, () => remote.run(deps, a.clientId, ...args))
+    deps.attachments.run(a.generation, () => remote.run(a.deps, a.clientId, ...args))
       .then((value) => {
         reply({ ok: true, value });
         // The answer is out: close and exit, so the service manager starts the new version.

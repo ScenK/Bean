@@ -602,3 +602,106 @@ describe("bindingEndedItems (#1580)", () => {
     expect(items).toEqual([expect.objectContaining({ kind: "status", text: "#desk chat was reset with /new in Discord — this chat is no longer linked." })]);
   });
 });
+
+describe("hydrateTranscript (#1884)", () => {
+  const hydrate = (items: unknown): ChatItem[] => {
+    const r = core.hydrateTranscript(JSON.stringify(items), counter("fresh"));
+    if (!r.ok) throw new Error(r.reason);
+    return r.items;
+  };
+  const LEFT_ALONE = "same";
+  // state → what it opens as; every state of every kind is listed (the type and the length check below).
+  const TABLE: { [K in keyof typeof STATES]: Record<(typeof STATES)[K][number], string> } = {
+    proposal: { pending: "expired", confirmed: LEFT_ALONE, cancelled: LEFT_ALONE, expired: LEFT_ALONE },
+    delegate: { pending: "expired", starting: "interrupted", running: "interrupted", done: LEFT_ALONE, failed: LEFT_ALONE, cancelled: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE, interrupted: LEFT_ALONE },
+    note: { pending: "expired", saving: "unknown", saved: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    skill: { pending: "expired", saving: "unknown", saved: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    offer: { pending: "expired", started: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    todo: { pending: "expired", sending: "done", queued: LEFT_ALONE, running: "done", done: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    sprout: { pending: "expired", sending: "done", scheduled: LEFT_ALONE, running: "done", done: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    send: { pending: "expired", sending: "unknown", sent: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    routine: { pending: "expired", sending: "unknown", saved: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    coordination: { pending: "expired", sending: "unknown", done: LEFT_ALONE, failed: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    plan: { pending: "expired", starting: "expired", started: LEFT_ALONE, cancelled: LEFT_ALONE, expired: LEFT_ALONE },
+    memory: { saved: "kept", undoing: "kept", undone: LEFT_ALONE, kept: LEFT_ALONE },
+    forgot: { saved: "kept", undoing: "kept", restored: LEFT_ALONE, error: "kept", kept: LEFT_ALONE },
+  };
+  const byId = new Map(hydrate(ITEMS).map((it) => [it.id, it]));
+
+  it.each(Object.entries(TABLE).flatMap(([kind, states]) => Object.entries(states).map(([state, to]) => [kind, state, to === LEFT_ALONE ? state : to])))(
+    "%s %s opens as %s", (kind, state, to) => {
+      expect(byId.get(`${kind}-${state}`)).toMatchObject({ kind, state: to });
+    });
+
+  it("recovers what goes with the state: task ids, results, jobs and plan steps", () => {
+    expect(byId.get("delegate-running")).toMatchObject({ tail: [] });
+    expect(byId.get("delegate-running")).not.toHaveProperty("taskId");
+    expect(byId.get("todo-sending")).toMatchObject({ result: core.SPROUT_UNKNOWN });
+    expect(byId.get("todo-running")).toMatchObject({ result: core.SPROUT_UNKNOWN });
+    expect(byId.get("sprout-running")).toMatchObject({ result: core.SPROUT_UNKNOWN });
+    // A tap never answered may also have scheduled a one-time run (#1763).
+    expect(byId.get("sprout-sending")).toMatchObject({ result: "May have been scheduled, check Sprouts" });
+    // With a job id the host's record settles it later.
+    expect(byId.get("sprout-run-ok")).toMatchObject({ state: "running", jobId: "job-ok" });
+    expect(byId.get("todo-running-job")).toMatchObject({ state: "running", jobId: "job-todo" });
+    const plan = byId.get("plan-run-running");
+    expect(plan).toMatchObject({ state: "started", ranAs: "p-running", run: { state: "interrupted", steps: [{ status: "passed" }, { status: "interrupted" }, { status: "pending" }] } });
+    expect(plan).not.toHaveProperty("planId");
+    expect(byId.get("plan-run-done")).toMatchObject({ run: { state: "done" } });
+  });
+
+  it("keeps valid ids, their references and a user turn's source; opening it again changes nothing", () => {
+    const items = hydrate(ITEMS);
+    const kept = new Set(ITEMS.map((it) => it.id));
+    expect(items.every((it) => kept.has(it.id))).toBe(true);
+    expect(byId.get("user-typed")).toMatchObject({ source: "typed" });
+    expect(byId.get("user-quote-reply")).toMatchObject({ quote: { id: "reply-bean" } });
+    expect(byId.get("user-quote-gone")).toMatchObject({ quote: { id: "" } });
+    expect(byId.get("reply-agent")).toMatchObject({ cursor: { anchor: "user-live", seen: ["user-fan"] } });
+    expect(hydrate(normalizeForSave(items))).toEqual(items);
+  });
+
+  it("gives only a malformed or repeated id a fresh one, never one already taken", () => {
+    const u = (id: unknown, text: string) => ({ kind: "user", id, text });
+    const items = hydrate([u("a", "1"), u("a", "2"), u("", "3"), u(7, "4"), { kind: "user", text: "5" }, u("x".repeat(201), "6"), u("fresh-2", "7")]);
+    expect(items.map((it) => it.id)).toEqual(["a", "fresh-1", "fresh-3", "fresh-4", "fresh-5", "fresh-6", "fresh-2"]);
+  });
+
+  it.each([
+    ["cut JSON", '[{"kind":"user"'], ["not JSON", ""], ["an object", '{"kind":"user"}'], ["null", "null"], ["a null entry", "[null]"], ["a string entry", '["hi"]'],
+    ["an array entry", "[[]]"], ["no kind", '[{"id":"a"}]'], ["a non-string kind", '[{"id":"a","kind":1}]'], ["a message without its text", '[{"id":"a","kind":"user"}]'],
+  ])("%s is corrupt", (_name, raw) => {
+    expect(core.hydrateTranscript(raw, counter("fresh"))).toEqual({ ok: false, reason: "corrupt" });
+  });
+
+  it("an empty chat isn't corrupt", () => expect(hydrate([])).toEqual([]));
+});
+
+it("every kind a client may not know has a short plain fallback; the ones it draws, and the hidden summary, have none (#1885)", () => {
+  const drawn = new Set(["user", "reply", "working", "status", "summary"]);
+  const kinds = new Set<string>();
+  for (const it of ITEMS as ChatItem[]) {
+    kinds.add(it.kind);
+    const text = core.fallbackTextOf(it);
+    if (drawn.has(it.kind)) expect(text).toBeUndefined();
+    else {
+      expect(text, it.kind).toMatch(/\S/);
+      expect(text!.length).toBeLessThanOrEqual(core.FALLBACK_TEXT_MAX);
+    }
+  }
+  expect(kinds.size).toBe(22);
+  const long = core.fallbackTextOf({ kind: "post", id: "p", postId: "p", sprout: "s", at: "2026-12-01T10:00:00.000Z", text: "x".repeat(5000) })!;
+  expect(long).toHaveLength(core.FALLBACK_TEXT_MAX);
+  expect(core.fallbackTextOf({ kind: "note", id: "n", note: { title: "secret", body: "secret" }, state: "saving" })).toBe("[card: note — sending]");
+});
+
+it("the newest message and time skip a reply still streaming and rows without one", () => {
+  const items: ChatItem[] = [
+    { kind: "user", id: "u", text: "hi", source: "typed", at: "2026-12-01T10:00:00+02:00" },
+    { kind: "reply", id: "r", text: "", display: "half", streaming: true },
+    { kind: "status", id: "s", text: "x", tone: "info" },
+  ];
+  expect(core.newestConversationalId(items)).toBe("u");
+  expect(core.newestAt(items)).toBe("2026-12-01T08:00:00.000Z");
+  expect(core.newestAt(items.slice(1))).toBeUndefined();
+});

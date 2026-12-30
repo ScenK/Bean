@@ -463,7 +463,8 @@ CREATE TABLE IF NOT EXISTS desktop_chats (
   items_json TEXT NOT NULL,
   note_slug  TEXT,
   starred    INTEGER NOT NULL DEFAULT 0,
-  group_name TEXT
+  group_name TEXT,
+  remembered_through TEXT
 );
 CREATE INDEX IF NOT EXISTS desktop_chats_updated ON desktop_chats(updated_at);
 
@@ -783,6 +784,9 @@ export function openDb(file: string): DatabaseSync {
     ["desktop_chats", "starred", "INTEGER NOT NULL DEFAULT 0"],
     // Named groups of starred desktop chats (#763): NULL = ungrouped.
     ["desktop_chats", "group_name", "TEXT"],
+    // The last transcript item memory has reviewed (#1888): '' = none yet, NULL = a chat from before
+    // core-owned rooms, whose history is never reviewed.
+    ["desktop_chats", "remembered_through", "TEXT"],
     // One conversation, several writers (#996): which surface wrote a turn (NULL = unknown/legacy)
     // and its idempotency key (NULL = none; unique per conversation via chatops_turns_key below).
     ["chatops_turns", "surface", "TEXT"],
