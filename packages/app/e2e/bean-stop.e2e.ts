@@ -102,7 +102,7 @@ test("Bean's turn: the row's Stop and Esc Esc end it, the next send answers; a s
   }
 });
 
-test("Stop while Bean reads a PDF: no read-failure text, the PDF is unpinned, and the next send answers without it", async () => {
+test("Stop while Bean reads a PDF: no read-failure text, the PDF is unpinned, and the next send answers without it; two waiting messages keep their captions clear", async () => {
   const home = await makeBeanHome({ autoMemory: false });
   const stub = await startStubOpenAI();
   const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
@@ -132,6 +132,24 @@ test("Stop while Bean reads a PDF: no read-failure text, the PDF is unpinned, an
     await composer.press("Enter");
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("Hello again.");
     expect(JSON.stringify(stub.requests.at(-1))).not.toContain("input_file");
+
+    // #1899: with two messages waiting, the second's outline (3px out) stays clear of the first's caption.
+    stub.queue({ hang: true });
+    for (const text of ["one more", "first waiting", "second waiting"]) {
+      await composer.fill(text);
+      await composer.press("Enter");
+    }
+    const captions = chat.locator(".bean-pending-caption");
+    await expect(captions).toHaveCount(2);
+    await expect(captions.first()).toBeVisible();
+    await expect(captions.last()).toBeVisible();
+    const gap = await chat.evaluate(() => {
+      const [first, second] = document.querySelectorAll(".bean-pending");
+      return second!.getBoundingClientRect().top - 3 - first!.querySelector(".bean-pending-caption")!.getBoundingClientRect().bottom;
+    });
+    expect(gap).toBeGreaterThanOrEqual(0);
+    await working.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(captions).toHaveCount(0);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
