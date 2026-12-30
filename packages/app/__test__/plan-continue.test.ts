@@ -4,8 +4,9 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { InteractivePlan } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
+import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 const listeners: Record<string, (e: unknown) => void> = {}; // kept across tests: core status subscribes once per module
 
@@ -14,6 +15,7 @@ describe("continuing an expired plan in the chat window", () => {
   let bean: Record<string, ReturnType<typeof vi.fn>>;
   let root: HTMLDivElement;
   let mountId: string;
+  let rig: ReturnType<typeof roomBean>;
   const plan: InteractivePlan = { projectPath: "/dev/bean", steps: [
     { kind: "command", id: "test", command: "pnpm test" },
     { kind: "command", id: "ship", command: "make ship", checkpoint: "push" },
@@ -46,6 +48,7 @@ describe("continuing an expired plan in the chat window", () => {
   beforeEach(async () => {
     let starts = 0;
     bean = {
+      ...LOCAL_CORE as never as typeof bean,
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -60,10 +63,12 @@ describe("continuing an expired plan in the chat window", () => {
       hideChat: vi.fn(),
       showChatForReview: vi.fn(),
     };
-    roomBean(bean, listeners);
+    rig = roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
     await act(async () => { render(h(ChatWindow, {}), root); });
+    await act(async () => { listeners.onCoreStatus!({ kind: "none" }); });
+    await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
     await flush();
     await say("ship it");
     await click(button("Start"));
@@ -74,12 +79,12 @@ describe("continuing an expired plan in the chat window", () => {
 
   it("pressing it asks the core, and the card and bar follow the plan that replaces it", async () => {
     await click(button(OFFER));
-    expect(bean.planControl).toHaveBeenCalledExactlyOnceWith("p1", "continueExpired", 3, "", mountId);
+    expect(bean.planControl).toHaveBeenCalledExactlyOnceWith("p1", "continueExpired", 3);
     await push({ planId: "p2", replaces: "p1", generation: 4, cause: "user" });
     expect(button(OFFER)).toBeUndefined();
     expect(shown().querySelector(".bean-plan-bar")?.textContent).toContain("Step 2 of 2 · Waiting for approval");
     await click(button("Continue"));
-    expect(bean.planControl).toHaveBeenLastCalledWith("p2", "approve", 4, "ship", mountId);
+    expect(bean.planControl).toHaveBeenLastCalledWith("p2", "approve", 4, "ship");
   });
 
   it("a refusal shows why and keeps the button", async () => {
@@ -102,7 +107,7 @@ describe("continuing an expired plan in the chat window", () => {
     await click(root.querySelector(".bean-chat-sidebar-new"));
     await click(root.querySelector(".bean-chat-sidebar-row .bean-chat-sidebar-open"));
     await click(button(OFFER));
-    expect(bean.planControl).toHaveBeenCalledWith("p1", "continueExpired", 3, "", mountId);
+    expect(bean.planControl).toHaveBeenCalledWith("p1", "continueExpired", 3);
   });
 
   it("a newer plan in the chat takes the button away", async () => {
@@ -112,14 +117,22 @@ describe("continuing an expired plan in the chat window", () => {
     expect(button(OFFER)).toBeUndefined();
   });
 
-  it("a reattach asks for its state; a core that lost the plan takes the button away without a word", async () => {
+  it("a core that lost the plan takes the button away", async () => {
     bean.planControl!.mockResolvedValue({ error: "This plan isn't running on the core any more.", gone: true });
-    await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
-    await flush();
-    expect(bean.planControl).toHaveBeenCalledExactlyOnceWith("p1", "status", 3, "", mountId);
+    await click(button(OFFER));
     expect(button(OFFER)).toBeUndefined();
     expect(shown().textContent).toContain("Expired at step 2");
-    expect(shown().textContent).not.toContain("isn't running on the core");
+  });
+
+  it("another device was first: says which", async () => {
+    await click(button(OFFER));
+    await push({ planId: "p2", replaces: "p1", generation: 4, cause: "user" });
+    vi.spyOn(rig.rooms, "deviceOf").mockReturnValue("ipad");
+    const { cursor } = rig.room();
+    await (window as never as { bean: { roomPlan: (r: object) => Promise<unknown> } }).bean.roomPlan({ chatId: cursor.chatId, incarnation: cursor.incarnation, mountId, clientMsgId: crypto.randomUUID(), do: "approve", planId: "p2", stepId: "ship", generation: 4 });
+    bean.planControl!.mockResolvedValue({ error: "That step was already approved." });
+    await click(button("Continue"));
+    expect(shown().textContent).toContain("Approved on iPad");
   });
 
   it("a plan the core lost goes on as a new card, which starts nothing by itself (#1793)", async () => {
@@ -127,11 +140,7 @@ describe("continuing an expired plan in the chat window", () => {
     const payload = { planId: "p1", steps: [{ id: "test", who: "command" }, { id: "ship", who: "command" }], statuses: ["passed", "interrupted"], rounds: [1, 0], current: 1, state: "interrupted" };
     bean.workGet = vi.fn(async () => ({ work, entries: [{ id: "e1", kind: "plan", payload }], older: 0, children: [], files: [] }));
     bean.planControl!.mockResolvedValue({ error: "This plan isn't running on the core any more.", gone: true });
-    // Through "none", so the window reads this core's handshake (it is kept module-wide).
-    bean.handshake = vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] }));
-    await act(async () => { listeners.onCoreStatus!({ kind: "none" }); });
-    await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
-    await flush();
+    bean.planProgress = vi.fn(() => payload);
     await click(button(OFFER));
     expect(shown().textContent).toContain("Step 2 may already have done some of this.");
     await click(button("Continue from step 2"));
@@ -139,6 +148,7 @@ describe("continuing an expired plan in the chat window", () => {
     expect(bean.planStart).toHaveBeenCalledTimes(1); // the first plan's own
     await click(button("Start"));
     expect(bean.planStart).toHaveBeenLastCalledWith({ ...plan, steps: [plan.steps[1]] }, mountId, expect.any(String));
+    expect(shown().querySelectorAll(".bean-plan-card")).toHaveLength(2); // the chat's own card took over
   });
 });
 
@@ -172,7 +182,7 @@ describe("Use another agent in the chat window", () => {
       chatThreadList: vi.fn(async () => []), syncedChatList: vi.fn(async () => []), chatRelease: vi.fn(),
       chat: vi.fn(async () => ({ reply: "Here's a plan:", model: "m", proposedPlan: { plan } })),
       planStart: vi.fn(async (_p: unknown, m: string) => { mountId = m; return { planId: "p1" }; }),
-      planControl: vi.fn(async () => ({ ok: true })), planReassign: vi.fn(async () => ({ ok: true })),
+      planControl: vi.fn(async () => ({ ok: true })),
       handshake: vi.fn(async () => core.handshake),
     };
     roomBean(bean, listeners);
@@ -191,7 +201,7 @@ describe("Use another agent in the chat window", () => {
     await click([...shown().querySelectorAll("button")].find((b) => b.textContent === "Start"));
     await push();
   };
-  const local = { status: { kind: "local" }, handshake: { contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] } };
+  const local = { status: { kind: "local" }, handshake: { contract: 11, core: "1.0.0", platform: "darwin", capabilities: ["ops"], ops: [...SHELL_REMOTE_OPS] } };
   afterEach(() => { render(null, root); document.body.innerHTML = ""; localStorage.clear(); });
 
   it("lists the other agents; Cancel changes nothing; the keyboard focus follows", async () => {
@@ -206,7 +216,7 @@ describe("Use another agent in the chat window", () => {
     expect(bar().textContent).toContain("Codex also did step 1.");
     expect(document.activeElement).toBe(button("Cancel"));
     await click(button("Cancel"));
-    expect(bean.planReassign).not.toHaveBeenCalled();
+    expect(bean.planControl).not.toHaveBeenCalled();
     expect(button("Resume")).toBeDefined();
     expect(document.activeElement).toBe(menu());
   });
@@ -214,11 +224,11 @@ describe("Use another agent in the chat window", () => {
   it("confirming twice sends one call; the bar, row and card then name the new agent", async () => {
     await open(["claude", "opencode"], local);
     let answer = (_: unknown): void => {};
-    bean.planReassign!.mockImplementation(() => new Promise((r) => { answer = r; }));
+    bean.planControl!.mockImplementation(() => new Promise((r) => { answer = r; }));
     await pick("opencode");
     await click(button("Run with opencode"));
     await click(button("Run with opencode"));
-    expect(bean.planReassign).toHaveBeenCalledExactlyOnceWith("p1", "impl", "opencode", 2, mountId);
+    expect(bean.planControl).toHaveBeenCalledExactlyOnceWith("p1", "reassign", 2, "impl", "opencode");
     await push({ planId: "p2", replaces: "p1", generation: 3, state: "running", reassignable: undefined, reason: undefined, cause: "user",
       active: { kind: "delegate", agent: "opencode" }, reassigned: [{ stepId: "impl", from: "claude", cli: "opencode" }] });
     await act(async () => { answer({ ok: true }); });
@@ -229,7 +239,7 @@ describe("Use another agent in the chat window", () => {
 
   it("an error shows and keeps the plan paused; a moved plan closes the question", async () => {
     await open(["claude", "opencode"], local);
-    bean.planReassign!.mockResolvedValue({ error: "opencode is still working on a turn" });
+    bean.planControl!.mockResolvedValue({ error: "opencode is still working on a turn" });
     await pick("opencode");
     await click(button("Run with opencode"));
     expect(shown().textContent).toContain("opencode is still working on a turn");
@@ -242,7 +252,7 @@ describe("Use another agent in the chat window", () => {
 
   it("a core that lost the plan ends the card", async () => {
     await open(["claude", "opencode"], local);
-    bean.planReassign!.mockResolvedValue({ error: "This plan isn't running on the core any more.", gone: true });
+    bean.planControl!.mockResolvedValue({ error: "This plan isn't running on the core any more.", gone: true });
     await pick("opencode");
     await click(button("Run with opencode"));
     expect(shown().querySelector(".bean-plan-bar")).toBeNull();
@@ -261,14 +271,15 @@ describe("Use another agent in the chat window", () => {
     expect(menu()).toBeNull();
   });
 
-  it("hidden on a remote core that doesn't list planReassign", async () => {
-    const remote = (ops: string[]) => ({ status: { kind: "remote", host: "me@box", state: "attached" }, handshake: { ...local.handshake, ops } });
-    await open(["claude", "opencode"], remote(["roomSend", "planStart", "planControl"]));
-    expect(button("Resume")).toBeDefined();
-    expect(menu()).toBeNull();
+  it("on a remote core that doesn't run roomPlan its Start says so", async () => {
+    const remote = (without?: string) => ({ status: { kind: "remote", host: "me@box", state: "attached" }, handshake: { ...local.handshake, ops: SHELL_REMOTE_OPS.filter((op) => op !== without) } });
+    await open(["claude", "opencode"], remote());
+    expect(menu()).not.toBeNull();
     render(null, root);
     root.remove();
-    await open(["claude", "opencode"], remote(["roomSend", "planStart", "planControl", "planReassign"]));
-    expect(menu()).not.toBeNull();
+    await expect(open(["claude", "opencode"], remote("roomPlan"))).resolves.toBeUndefined();
+    expect(shown().querySelector(".bean-plan-bar")).toBeNull();
+    expect(bean.planStart).not.toHaveBeenCalled();
+    expect(([...shown().querySelectorAll("button")].find((b) => b.textContent === "Start") as HTMLButtonElement).disabled).toBe(true);
   });
 });

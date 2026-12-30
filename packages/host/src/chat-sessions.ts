@@ -687,14 +687,14 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       deps.rooms.linked(k, r);
       return r;
     },
-    /** A confirmed PlanCard (#1455): the host validates the plan again and holds its grant; never Home. */
-    planStart: (client: ClientId, mountId: unknown, plan: unknown, cardId?: string): Promise<{ planId: string } | { error: string }> => {
+    /** Start from an app before `roomPlan`. What runs is the plan on the stored card, not the one it sends (#1949). */
+    planStart: (client: ClientId, mountId: unknown, _plan: unknown, cardId?: string): Promise<{ planId: string } | { error: string }> => {
       const k = key(client, mountId);
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = deps.refuseStart?.();
       if (refused) return Promise.resolve({ error: refused });
       const { plans } = deps;
-      return deps.rooms.planStart(k, () => plans.start(chatOf(k), plan), { plan, ...(cardId !== undefined ? { cardId } : {}) });
+      return deps.rooms.planStart(k, cardId, (plan, id) => plans.start(chatOf(k), plan, id));
     },
     /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note / Continue an expired one on this chat's plan. */
     planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {

@@ -170,7 +170,7 @@ export type TranscriptAction =
   | { type: "live"; step: "legRetry"; id: string }
   // Interactive plans. A plan is proposed as a card (`card` `propose`). `starting` = Start was pressed; then `started`
   // (it runs as `planId`) or `error` (offered again, with why).
-  | { type: "plan"; step: "starting"; id: string }
+  | { type: "plan"; step: "starting"; id: string; actedBy?: DeviceKind }
   | { type: "plan"; step: "started"; id: string; planId: string }
   | { type: "plan"; step: "error"; id: string; error: string }
   /** A plan's push, for card `id`; `rows` = what it adds to the chat (planRows). */
@@ -669,12 +669,12 @@ function planStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     case "starting": {
       if (it.state !== "pending") return same;
       const { error: _e, ...rest } = it;
-      return to(put({ ...rest, state: "starting" }));
+      return to(put({ ...rest, state: "starting", ...(action.actedBy ? { actedBy: action.actedBy } : {}) }));
     }
     case "started": // its first push may have beaten the answer
       return it.planId === undefined ? to(adoptPlan(items, it.id, action.planId)) : same;
     case "error":
-      return it.state === "starting" && it.planId === undefined ? to(put({ ...it, state: "pending", error: action.error })) : same;
+      return it.state === "starting" && it.planId === undefined ? to(put({ ...it, state: "pending", error: action.error, actedBy: undefined })) : same;
     case "stateEvent": {
       const { planId, command: _c, ...run } = action.event;
       const known = it.planId === planId;

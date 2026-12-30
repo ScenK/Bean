@@ -1,8 +1,9 @@
-import { COORDINATION_CHANGED, composePrompt, OFF_RECORD_TODO, runOnceResultText, sproutCheckText, type CardEdit, type CardOutcome, type ChatItem, type CoordinationAnswer, type CoordinationCard, type ImageAttachment, type Note, type NoteDraft, type ProposedDelegate, type ProposedNote, type ProposedTodo, type Skill, type SproutRunOnceResult, type SproutRunPlan, type StatusRow, type TranscriptAction, type WatchCheckResult } from "@bean/core";
+import { activePlan, COORDINATION_CHANGED, describePlanError, HOME_THREAD_ID, planAgain, composePrompt, OFF_RECORD_TODO, runOnceResultText, sproutCheckText, type CardEdit, type CardOutcome, type ChatItem, type CoordinationAnswer, type CoordinationCard, type ImageAttachment, type InteractivePlan, type Note, type NoteDraft, type PlanProgress, type ProposedDelegate, type ProposedNote, type ProposedTodo, type Skill, type SproutRunOnceResult, type SproutRunPlan, type StatusRow, type TranscriptAction, type WatchCheckResult } from "@bean/core";
 import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
 import { argsOk, roomCardGuard, type RoomCard, type RoomCardReply } from "./contract.js";
 import type { DelegateStartRequest } from "./delegate-tasks.js";
 import type { SproutRunAnswer, TodoDispatchAnswer } from "./chat-sessions.js";
+import { HOME_PLAN_REFUSED, PLAN_UNSAVED } from "./plan-tasks.js";
 import type { SendResult } from "./destinations.js";
 import type { RoutineDraftResult } from "./routine-drafts.js";
 import { hashOf, saidBy, SENDS_KEPT } from "./room-turns.js";
@@ -34,13 +35,18 @@ export interface CardRunner {
   sproutRun: (k: string, chatId: string, routine: string, keepBrief: boolean, force: boolean) => Promise<SproutRunAnswer>;
   sproutCheck: (routine: string, force: boolean) => Promise<WatchCheckResult>;
   sproutOnce: (routine: string, once: { at: string; replaces?: string }) => Promise<SproutRunOnceResult>;
+  /** Runs card `cardId`'s plan. From the call on until it answers, a Stop for that card cancels it. */
+  plan: (chatId: string, plan: InteractivePlan, cardId: string) => Promise<{ planId: string } | { error: string }>;
+  /** How far the chat's last plan got. */
+  planProgress: (chatId: string) => PlanProgress | undefined;
   /** `force` = past a hold: true for a new task, else the job id of the one this card queued. */
   todo: (k: string, chatId: string, todo: { routine: string; text: string }, mode: "run" | "queue", force?: true | string) => Promise<TodoDispatchAnswer | { reason: string }>;
 }
 
-type Card = Extract<ChatItem, { kind: "note" | "skill" | "send" | "routine" | "coordination" | "delegate" | "sprout" | "todo" | "offer" }>;
-const KINDS: ReadonlySet<ChatItem["kind"]> = new Set<Card["kind"]>(["note", "skill", "send", "routine", "coordination", "delegate", "sprout", "todo", "offer"]);
+type Card = Extract<ChatItem, { kind: "note" | "skill" | "send" | "routine" | "coordination" | "delegate" | "sprout" | "todo" | "offer" | "plan" }>;
+const KINDS: ReadonlySet<ChatItem["kind"]> = new Set<Card["kind"]>(["note", "skill", "send", "routine", "coordination", "delegate", "sprout", "todo", "offer", "plan"]);
 type DelegateCard = Extract<ChatItem, { kind: "delegate" }>;
+type PlanCard = Extract<ChatItem, { kind: "plan" }>;
 /** What a delegate's start was checked for, before its card is claimed: `problem` = it can't. `card` = the one a `/skill` tap makes. */
 export interface Checked { problem?: string; card?: DelegateCard }
 export type OfferChoice = Omit<Extract<CardEdit, { kind: "offer" }>, "kind">;
@@ -96,13 +102,18 @@ export const cardEnds = (said: Said) => {
     offerStarted: (id: string, r: object): TranscriptAction[] =>
       [r && "error" in r ? { type: "card", step: "retry", id, error: String(r.error) } : settled(id, { kind: "offer", state: "started" })],
     offerFailed: (id: string, why: string): TranscriptAction[] => [{ type: "card", step: "retry", id, error: why }],
+    planStarted: (id: string, r: { planId: string } | { error: string }): TranscriptAction[] =>
+      ["error" in r ? { type: "plan", step: "error", id, error: r.error } : { type: "plan", step: "started", id, planId: r.planId }],
+    planFailed: (id: string, error: string): TranscriptAction[] => [{ type: "plan", step: "error", id, error }],
     todoFailed: (id: string, why: string): TranscriptAction[] => [offered(id), said(`Couldn't hand over the task: ${why}`, "error")],
   };
 };
 
+const isRest = (local: RoomCard["local"]): local is { fromCardId: string } => local !== undefined && "fromCardId" in local;
+
 /** What the card confirms can't be read from the request: only a card's own fields can be edited, only a note takes options. */
 const problemWith = (it: Card, { do: act, edits, asNew, includeImages, local, create }: RoomCard, ephemeral: boolean): string | undefined => {
-  if ((act === "queue" && it.kind !== "todo") || (act === "force" && it.kind !== "todo" && it.kind !== "sprout") || (edits && edits.kind !== it.kind) || (it.kind !== "delegate" && (local || create)) || (it.kind !== "note" && (asNew !== undefined || includeImages !== undefined))) return "That isn't something this card takes.";
+  if ((act === "queue" && it.kind !== "todo") || (act === "force" && it.kind !== "todo" && it.kind !== "sprout") || (edits && edits.kind !== it.kind) || create && it.kind !== "delegate" || (local && it.kind !== (isRest(local) ? "plan" : "delegate")) || (it.kind !== "note" && (asNew !== undefined || includeImages !== undefined))) return "That isn't something this card takes.";
   if (it.kind === "send") {
     const pick = edits?.kind === "send" ? edits.pick : it.card.pick;
     return pick === undefined ? "Pick a destination first." : it.card.options.some((o) => o.id === pick) ? undefined : "That destination wasn't on this card.";
@@ -210,24 +221,35 @@ export function createRoomCards(deps: {
       }
       case "offer":
         return deps.work(room, () => runner.offer(client, k, room.chatId, req.edits as OfferChoice, it.offer.instruction), (r) => ends.offerStarted(id, r), (why) => ends.offerFailed(id, why));
+      case "plan":
+        return deps.work(room, () => runner.plan(room.chatId, it.plan, id), (r) => ends.planStarted(id, r), (why) => ends.planFailed(id, why));
       case "coordination":
         return deps.work(room, () => runner.coordination(it.card.id, it.card.kind, room.chatId), (r) => ends.coordinated(id, r), (why) => ends.coordinationFailed(id, why));
     }
   };
 
   /** The card a `/skill` tap makes, from the core's own copy of the skill. */
-  const skillCard = async (runner: CardRunner, req: RoomCard, { skillName, rest }: NonNullable<RoomCard["local"]>): Promise<Checked> => {
+  const skillCard = async (runner: CardRunner, req: RoomCard, { skillName, rest }: { skillName: string; rest: string }): Promise<Checked> => {
     const skill = await runner.terminalSkill(skillName);
     if (!skill) return { problem: `There's no skill "${skillName}" that runs as a background agent.` };
     const instruction = `${skill.name}${rest ? ` — ${rest}` : ""}`;
     return { card: { kind: "delegate", id: req.cardId, state: "pending", tail: [], proposal: { projectPath: "", instruction, skillName: skill.name, composedPrompt: composePrompt(skill, rest) } } };
   };
   const check = async (runner: CardRunner, req: RoomCard, it: DelegateCard | undefined): Promise<Checked> => {
-    const made: Checked = it || !req.local ? {} : await skillCard(runner, req, req.local);
+    const made: Checked = it || !req.local || isRest(req.local) ? {} : await skillCard(runner, req, req.local);
     const card = it ?? made.card;
     if (!card) return made;
     const problem = await runner.delegateRefusal(choiceOf(card, req));
     return problem === undefined ? made : { problem };
+  };
+
+  /** The card for what is left of the interrupted plan on card `from`, from what the core has of it; undefined = it can't go on. */
+  const restCard = (runner: CardRunner, room: ChatRoom, id: string, from: string): PlanCard | undefined => {
+    const { items } = room.state;
+    const it = items.find((x): x is PlanCard => x.kind === "plan" && x.id === from);
+    if (!it || activePlan(items) || describePlanError(it.plan) !== null) return undefined;
+    const again = planAgain(it, items, runner.planProgress(room.chatId));
+    return again && describePlanError(again.plan) === null ? { kind: "plan", id, plan: again.plan, state: "pending", ...(again.note ? { note: again.note } : {}) } : undefined;
   };
 
   /** Synchronous up to the claim, so a second tap finds the card used. A delegate's start is checked first, which waits: then all
@@ -246,7 +268,9 @@ export function createRoomCards(deps: {
     const latched = deps.refuse();
     if (latched !== undefined) return no(latched);
     const find = (): ChatItem | undefined => room?.state.items.find((x) => x.id === req.cardId);
-    const it = find() ?? checked?.card;
+    const from = isRest(req.local) ? req.local.fromCardId : undefined;
+    const it = find() ?? (from === undefined ? checked?.card : runner && room && restCard(runner, room, req.cardId, from));
+    if (!it && from !== undefined) return no("That plan can't go on from here any more — ask Bean for a new one.");
     if (!it && !req.local) return no("That card isn't in this chat any more.");
     // The others have calls of their own: a skill run is a message (`roomSend`).
     const takes = (x: ChatItem | undefined): x is Card | undefined => x === undefined || KINDS.has(x.kind);
@@ -255,6 +279,11 @@ export function createRoomCards(deps: {
     if (it && it.state !== "pending" && !(it.kind === "todo" && it.state === "queued" && req.do === "force")) return no(USED, it.actedBy);
     const problem = it && problemWith(it, req, room?.ephemeral === true);
     if (problem !== undefined) return no(problem);
+    if (it?.kind === "plan") {
+      if (req.incarnation === undefined) return no(ROOM_GONE);
+      if (req.chatId === HOME_THREAD_ID) return no(HOME_PLAN_REFUSED);
+      if (room?.ephemeral) return no(PLAN_UNSAVED);
+    }
     if (it?.kind === "offer") {
       if (req.incarnation === undefined) return no(ROOM_GONE);
       if (req.edits?.kind !== "offer") return no("Pick an agent first."); // the card shows which, so the tap says it
@@ -281,6 +310,9 @@ export function createRoomCards(deps: {
       if (made) claims.push({ type: "delegate", step: "propose", id: it.id, lead: deps.lead(), proposal: it.proposal });
       const { prompt, ...choice } = choiceOf(it, req);
       claims.push({ type: "delegate", step: "starting", id: it.id, prompt, choice, ...by });
+    } else if (it.kind === "plan") {
+      if (made) claims.push({ type: "card", step: "propose", cards: [it] });
+      claims.push({ type: "plan", step: "starting", id: it.id, ...by });
     } else if (it.kind === "sprout") claims.push({ type: "sprout", step: "claim", id: it.id, ...by });
     else claims.push({ type: "card", step: "claim", id: it.id, ...by, ...(req.edits ? { edits: req.edits } : {}) });
     const r = room.ephemeral ? claims.map((a) => room!.apply(a)).at(-1)! : room.commit(claims, () => {});

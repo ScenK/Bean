@@ -75,6 +75,7 @@ const STOP_OPS = new Set(["roomStop", "routineStop", "liveStop", "liveInterrupt"
 export const isStopCall = (op: string, args: readonly unknown[]): boolean =>
   STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"))
   || (op === "roomLive" && isObj(args[0]) && (args[0].do === "end" || args[0].do === "interrupt"))
+  || (op === "roomPlan" && isObj(args[0]) && (args[0].do === "stop" || args[0].do === "pause"))
   || (op === "roomRelay" && isObj(args[0]) && args[0].enabled === false);
 
 /** JSON turns a trailing `undefined` into `null`, which an `opt(...)` guard refuses: drop them (an explicit `null` stays). */
@@ -474,7 +475,7 @@ const CHAT_WINDOW_OPS = new Set([
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
   "planGraduate", "chatStageImage",
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
-  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend", "roomRelay",
+  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend", "roomRelay", "roomPlan",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat

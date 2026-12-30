@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type LiveRef, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
+  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type LiveRef, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomPlan, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -534,6 +534,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.roomStageImage, (e, req: RoomStageImage) => host.rooms.stageImage(e.sender.id, req));
   ipcMain.handle(IPC.roomLive, (e, req: RoomLive) => host.rooms.live(e.sender.id, req));
   ipcMain.handle(IPC.roomRelay, (e, req: RoomRelay) => host.rooms.relay(e.sender.id, req));
+  ipcMain.handle(IPC.roomPlan, (e, req: RoomPlan) => host.rooms.plan(e.sender.id, req));
   ipcMain.handle(IPC.roomAgentSend, (e, req: RoomAgentSend) => host.rooms.agentSend(e.sender.id, req));
   ipcMain.handle(IPC.homeMarkSeen, (e, upToPostId: unknown) => {
     if (!deps.isChatClient(e.sender.id)) throw new Error("Home is seen in the chat window.");

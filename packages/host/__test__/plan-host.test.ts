@@ -30,7 +30,7 @@ test("a waiting plan is told by its chat, counted apart from a running one, and 
     const room = host.chatRooms.open(A)!;
     const plan: InteractivePlan = { projectPath: project, steps: [{ kind: "command", id: "a", command: "true" }, { kind: "command", id: "b", command: "sleep 30", checkpoint: "push" }] };
     room.apply({ type: "card", step: "propose", cards: [{ kind: "plan", id: "card", plan, state: "pending" } as ChatItem] });
-    expect(await chat.planStart(1, M, plan)).toEqual({ planId: expect.any(String) });
+    expect(await chat.planStart(1, M, { projectPath: "/elsewhere", steps: [] }, "card")).toEqual({ planId: expect.any(String) });
     await vi.waitFor(() => expect(room.activity.plan).toBe("checkpoint"));
     expect(room.activity).toMatchObject({ working: false, awaiting: true, planNotice: { stepId: "b", step: 2, state: "checkpoint", cause: "system" } });
     const [chatId, at] = moves.at(-1)!;

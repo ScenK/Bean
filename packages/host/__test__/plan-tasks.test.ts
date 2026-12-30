@@ -831,8 +831,14 @@ describe("continuing an expired plan (#1643)", () => {
       expect(t.pushes).toHaveLength(n + 1);
       expect(t.last()).toMatchObject({ planId: "plan-2", state: "checkpoint" });
     }
-    for (const action of ["stop", "skip", "resume", "pause"]) expect(await t.plans.control(K, "plan-1", action, gen, "")).toMatchObject({ gone: true });
+    for (const action of ["skip", "resume", "pause"]) expect(await t.plans.control(K, "plan-1", action, gen, "")).toMatchObject({ gone: true });
     expect(t.last()).toMatchObject({ planId: "plan-2", state: "checkpoint" });
+    // A window that hasn't seen the swap yet still pauses what it sees, and stops it.
+    expect(t.plans.pause(K, "plan-1", { generation: gen, state: "checkpoint", stepId: "ship" })).toMatchObject({ error: expect.stringMatching(/moved on/) });
+    const { generation, stepId } = t.last();
+    expect(t.plans.pause(K, "plan-1", { generation, state: "checkpoint", stepId: stepId! })).toEqual({ ok: true });
+    expect(await t.plans.stop(K, { planId: "plan-1" })).toEqual({ ok: true });
+    expect(t.last()).toMatchObject({ planId: "plan-2", state: "stopped" });
   });
 
   it("offered after a pause at the checkpoint, never after one mid-step", async () => {
@@ -1352,7 +1358,7 @@ describe("another agent for a step whose agent failed (#1849)", () => {
     const using = (re: RegExp): string[] => readdirSync(src, { recursive: true, encoding: "utf8" })
       .filter((f) => f.endsWith(".ts") && re.test(readFileSync(new URL(f, src), "utf8"))).sort();
     expect(using(/reassignPlanStep/)).toEqual(["plan-tasks.ts"]);
-    expect(using(/\.reassign\(/)).toEqual(["chat-sessions.ts"]);
+    expect(using(/\.reassign\(/)).toEqual(["chat-sessions.ts", "room-plan.ts"]);
     expect(using(/\.planReassign\(/)).toEqual(["remote.ts"]);
   });
 });

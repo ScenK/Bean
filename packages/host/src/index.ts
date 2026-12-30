@@ -14,6 +14,7 @@ export { buildRoomImageHandler, PRIVATE_IMAGE_REFUSED, STAGED_IMAGES_MAX } from 
 export { buildRoomCardHandler } from "./room-cards.js";
 export { buildProjectGate, buildRoomAgentSendHandler } from "./room-agent-send.js";
 export { buildRoomLiveHandler } from "./room-live.js";
+export { buildRoomPlanHandler } from "./room-plan.js";
 export { buildRoomRelayHandler } from "./room-relay.js";
 export { buildRoomTurnHandlers, ROOM_RETAINED_BYTES } from "./room-turns.js";
 export * from "./chat-sessions.js";

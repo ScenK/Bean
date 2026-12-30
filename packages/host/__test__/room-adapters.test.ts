@@ -549,7 +549,7 @@ describe("a plan", () => {
   test("start, checkpoint and end move its card, whichever of the push and the answer comes first", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [{ id: "s1", kind: "agent", cli: "claude", instruction: "go", checkpoint: true }] } } as never });
     expect(room().activity).toEqual(ASKS);
-    await adapters.planStart(M, async () => { adapters.observePlan(A, state({})); return { planId: "pl1" }; });
+    await adapters.planStart(M, card("plan")!.id, async () => { adapters.observePlan(A, state({})); return { planId: "pl1" }; });
     expect(card("plan")).toMatchObject({ planId: "pl1", run: { state: "running" } });
     expect(room().activity.working).toBe(true);
     expect(room().meta.plan).toMatchObject({ planId: "pl1", state: "running", stepId: "s1", stepIndex: 0, totalSteps: 1 });
@@ -577,19 +577,9 @@ describe("a plan", () => {
     expect(room().activity).toEqual(IDLE);
   });
 
-  test("an interrupted plan's rest, offered by the window alone, joins the chat once it starts; a malformed one never does", async () => {
-    await turn();
-    const cardId = "again-1";
-    await adapters.planStart(M, async () => ({ error: "bad plan" }), { plan: { steps: "x" }, cardId });
-    expect(items().some((it) => it.kind === "plan")).toBe(false);
-    const plan = { projectPath: "/p", steps: [{ id: "s1", kind: "delegate", cli: "claude", instruction: "go" }] };
-    await adapters.planStart(M, async () => ({ planId: "pl2" }), { plan, cardId });
-    expect(card("plan")).toMatchObject({ id: cardId, planId: "pl2", plan });
-  });
-
   test("a start that's refused offers it again", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [] } } as never });
-    await adapters.planStart(M, async () => ({ error: "busy" }));
+    await adapters.planStart(M, card("plan")!.id, async () => ({ error: "busy" }));
     expect(room().activity).toEqual(ASKS);
   });
 });

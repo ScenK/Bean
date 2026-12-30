@@ -1,6 +1,6 @@
 import type { DraftImage, KeptDraft } from "./staged-images.js";
 import type { AvailableModel, CliName, DesktopChatListing, ImageAttachment, LiveCli, TaskContext } from "@bean/core";
-import type { BoundDelivery, DelegateEvent, PlanStateEvent, RoomDeleted, RoomPush } from "@bean/host";
+import type { BoundDelivery, DelegateEvent, RoomDeleted, RoomPush } from "@bean/host";
 import type { ChatDrop } from "../../../channels.js";
 import type { InterruptedRunNotice } from "../../../ipc.js";
 import type { ChatQuote, PinnedPdf } from "../../shared/chat-types.js";
@@ -32,8 +32,6 @@ export interface ChatDraft { text: string; images?: ImageAttachment[]; quote?: C
 export interface ChatSessionApi {
   mountId: string;
   delegateEvent: (e: DelegateEvent) => void;
-  /** A plan in this chat moved (#1456). */
-  planState: (e: PlanStateEvent) => void;
   /** The thread this chat writes, once it has one. */
   threadId: () => string | undefined;
   /** It holds Home (#960). */

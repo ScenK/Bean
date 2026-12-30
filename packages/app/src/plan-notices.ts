@@ -1,16 +1,10 @@
-import { planNoticeOf, type PlanNotice, type PlanUpdate } from "@bean/core";
+import { planClock, planNoticeOf, type PlanNotice, type PlanUpdate } from "@bean/core";
 import { roomListChangeGuard, type DelegateEvent, type PlanStateEvent, type RoomListChange } from "@bean/host";
 
 type Notice = { key: string; body: string };
 /** The chat a notice is about: by its id, or (one with none, or from an older core) by the window's mount in it. */
 export interface NoticeChat { chatId?: string; mountId?: string }
 type NoticeDeps = { focused: (chat: NoticeChat) => boolean; show: (chat: NoticeChat, body: string) => void };
-
-/** "today 21:14" / "tomorrow 9:14": a plan waits at most a day. */
-function clock(at: number, now: Date): string {
-  const d = new Date(at);
-  return `${d.toDateString() === now.toDateString() ? "today" : "tomorrow"} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
 
 /** A plan that waits for the user or expired (#1948) — fixed wording only: no agent output, command output or note body ever
  * reaches the OS notification center. Never on their own Pause or steering. */
@@ -19,7 +13,7 @@ export function waitingNotice(n: PlanNotice, now = new Date()): Notice | undefin
   // Once per stop: its push, its row and a replay of either tell the same one.
   const key = `${n.planId}:${n.generation}:${n.stepId}:${n.state}`;
   if (n.state === "expired") return { key, body: `Plan expired at step ${n.step} — continue it from its card.` };
-  const until = n.expiresAt === undefined ? "" : ` · expires ${clock(n.expiresAt, now)}`;
+  const until = n.expiresAt === undefined ? "" : ` · expires ${planClock(n.expiresAt, now)}`;
   return { key, body: `${n.state === "checkpoint" ? "Plan waiting for approval" : "Plan paused"} at step ${n.step}${until}` };
 }
 

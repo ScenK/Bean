@@ -1,12 +1,14 @@
 import type { RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { InteractivePlan, LiveCli, PlanProgress, PlanStep, PlanStepStatus } from "@bean/core";
-import { interruptedText, isPlanStateOver, restOfPlan } from "@bean/core/plan-progress";
+import type { DeviceKind, LiveCli, PlanProgress, PlanStep, PlanStepStatus } from "@bean/core";
+import type { RoomMeta, RoomPlanDo } from "@bean/host";
+import { interruptedText, isPlanStateOver, planClock } from "@bean/core/plan-progress";
 import { cardHead, cardStatus, type CardTone } from "./CardBubble.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import type { ChatItem } from "../../shared/chat-types.js";
-import { planEnded, planOffered, type PlanItem } from "./chat-cards.js";
+import { DEVICES } from "./card-draft.js";
+import { planEnded, planOffered, type PlanAgain, type PlanItem } from "./chat-cards.js";
 
 // Renderer copy of core's DEFAULT_GATE_ROUNDS (routine-graph.ts) — the renderer imports core types only.
 const GATE_ROUNDS = 3;
@@ -22,19 +24,45 @@ export function withProgress(it: PlanItem, p: PlanProgress | undefined): PlanIte
   } };
 }
 
-/** A new plan that goes on from an interrupted one (#1793). `label` = its button, `note` = what to know first. */
-export interface PlanAgain { plan: InteractivePlan; label: string; note: string }
+export type PlanAction = "pause" | "resume" | "skip" | "stop" | "approve" | "oneMore" | "continueExpired" | "undoNote";
 
-/** What `it` offers: only the chat's last plan, once it was cut off, and not when its card can still be picked up as it is. */
-export function planAgain(it: PlanItem, items: readonly ChatItem[], p: PlanProgress | undefined): PlanAgain | undefined {
-  if (!p || (it.planId ?? it.ranAs) !== p.planId || (p.state !== "interrupted" && p.state !== "failed") || planOffered(it) || !it.plan.steps[p.current]) return undefined;
-  const at = items.findIndex((x) => x.id === it.id);
-  if (items.some((x, i) => i > at && x.kind === "plan" && x.state !== "cancelled" && x.state !== "expired")) return undefined;
-  const { plan, why } = restOfPlan(it.plan, p.current);
-  const step = `step ${p.current + 1}`;
-  // A step that only waited for approval never ran.
-  const partly = p.statuses[p.current] === "pending" ? undefined : `S${step.slice(1)} may already have done some of this.`;
-  return { plan, label: why ? "Run the whole plan again" : `Continue from ${step}`, note: [why, partly].filter(Boolean).join(" ") };
+/** What a press asks the core, with what this window shows: the core refuses it once the plan moved on. Undefined = there is nothing to ask. */
+export function planAsk({ id, plan, planId, run }: PlanItem, action: PlanAction): RoomPlanDo | undefined {
+  if (planId === undefined) return action === "stop" ? { do: "stop", cardId: id } : undefined; // still starting
+  if (action === "stop") return { do: "stop", planId };
+  if (!run) return undefined;
+  const { generation, state, note } = run;
+  const stepId = run.stepIndex === null ? null : plan.steps[run.stepIndex]?.id ?? null;
+  if (action === "undoNote") return note && { do: "undoNote", planId, version: note.version };
+  if (action === "pause") return state === "running" || state === "checkpoint" ? { do: "pause", planId, generation, state, stepId } : undefined;
+  if (action === "approve") return stepId === null ? undefined : { do: "approve", planId, stepId, generation };
+  return { do: action, planId, generation };
+}
+
+const DID: Partial<Record<RoomPlanDo["do"], string>> = { approve: "Approved", resume: "Resumed", skip: "Skipped", oneMore: "Continued", reassign: "Reassigned" };
+/** Another device was first with the same press. */
+export const didOn = (act: RoomPlanDo["do"], by: DeviceKind): string => `${DID[act] ?? "Done"} on ${DEVICES[by]}`;
+
+/** The agents a waiting plan goes on with whose sessions ended meanwhile: it reopens them itself. `open` = the ones with a session. */
+export function endedAgents({ plan, run }: PlanItem, open: readonly LiveCli[]): LiveCli[] {
+  if (!run || (run.state !== "checkpoint" && run.state !== "paused") || run.stepIndex === null) return [];
+  const { steps } = plan;
+  const back = steps.slice(run.stepIndex).flatMap((s) => (typeof s.gate?.onFail === "object" ? [steps.findIndex((x) => x.id === (s.gate!.onFail as { goto: string }).goto)] : []));
+  const next = steps.slice(Math.max(0, Math.min(run.stepIndex, ...back)));
+  const ran = new Set(steps.flatMap((s, i) => (s.kind === "delegate" && ((run.steps[i]?.status ?? "pending") !== "pending" || (run.steps[i]?.rounds ?? 0) > 0) ? [s.cli] : [])));
+  return [...new Set(next.flatMap((s) => (s.kind === "delegate" && ran.has(s.cli) && !open.includes(s.cli) ? [s.cli] : [])))];
+}
+
+const SOON_MS = 3_600_000;
+/** When a waiting plan ends, in a warning tone for its last hour. */
+function PlanExpiry({ at }: { at: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => { // the tone changes, and "tomorrow" becomes "today", while it is shown
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const soon = at - Math.max(now, Date.now()) <= SOON_MS;
+  return <span class={`bean-plan-expiry${soon ? " bean-plan-expiry--soon" : ""}`}>expires {planClock(at)}</span>;
 }
 
 /** The plan's card state as a dot and a word (null while it still waits on Start). */
@@ -81,12 +109,16 @@ export function stepWord(step: PlanStep, s: { status: PlanStepStatus; rounds: nu
 /** Bean's propose_plan (#1456): a compact numbered checklist — never StepFlow — that updates in place
  * while the host runs it. Edits go through a reply to Bean (a new card), so there is no inline editor.
  * Commands show in full, verbatim: they run exactly as shown. */
-export function PlanCard({ item, projectName, canOpenNote, canGraduate, again, onAgain, onStart, onCancel, onContinue, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
+export function PlanCard({ item, projectName, canOpenNote, canGraduate, blocked, starting, again, onAgain, onStart, onCancel, onContinue, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
   item: PlanItem;
   projectName: string;
   /** The core lists notes, so the note receipt offers Open. */
   canOpenNote: boolean;
-  /** The core runs `planGraduate`, so a finished plan offers Save as Sprout. */
+  /** Why nothing here can be asked of the core now. */
+  blocked?: string | undefined;
+  /** Its Start is on the way. */
+  starting?: boolean;
+  /** The core can save a finished plan as a sprout. */
   canGraduate: boolean;
   /** It was cut off: a new card can go on from there. `onAgain` adds that card; nothing starts. */
   again?: PlanAgain | undefined;
@@ -155,14 +187,16 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, again, o
         <div class="bean-status bean-status--done bean-plan-receipt">
           Note saved
           {canOpenNote ? <>{" · "}<button type="button" class="bean-status-action" onClick={onOpenNote}>Open</button></> : null}
-          {item.planId ? <>{" · "}<button type="button" class="bean-status-action" onClick={onUndoNote}>Undo</button></> : null}
+          {item.planId && blocked === undefined ? <>{" · "}<button type="button" class="bean-status-action" onClick={onUndoNote}>Undo</button></> : null}
         </div>
       ) : null}
       {run?.reason && planEnded(item) ? <div class="bean-status bean-status--info">{run.reason}</div> : null}
+      {item.actedBy && item.state !== "pending" ? <div class="bean-offer-ask" role="note">{`Started on ${DEVICES[item.actedBy]}`}</div> : null}
+      {blocked && (item.state === "pending" || planOffered(item)) ? <div class="bean-offer-ask" role="note">{blocked}</div> : null}
       {item.error ? <div class="bean-status bean-status--error">{item.error}</div> : null}
       {item.state === "pending" ? (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" onClick={onStart}>Start</button>
+          <button type="button" class="bean-btn" disabled={starting || blocked !== undefined} onClick={onStart}>Start</button>
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancel}>Cancel</button>
         </div>
       ) : null}
@@ -170,7 +204,7 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, again, o
         <>
           <div class="bean-offer-ask" role="note">The project may have changed since the earlier steps ran.</div>
           <div class="bean-card-actions">
-            <button type="button" class="bean-btn" disabled={continuing}
+            <button type="button" class="bean-btn" disabled={continuing || blocked !== undefined}
               onClick={() => { setContinuing(true); void onContinue().finally(() => setContinuing(false)); }}>Continue from step {(run?.expired?.stepIndex ?? 0) + 1}…</button>
           </div>
         </>
@@ -243,20 +277,24 @@ export function reassignAsk({ plan, run }: PlanItem, at: number, from: LiveCli, 
 }
 
 /** The bar above the composer while a plan is on (#1456): where it is and its controls. */
-export function PlanBar({ item, agents, onReassign, onControl }: {
+export function PlanBar({ item, at: now, blocked, agents, onReassign, onControl }: {
   item: PlanItem;
+  /** Where the core says it is. */
+  at: NonNullable<RoomMeta["plan"]>;
+  /** Why the core can't be asked now. */
+  blocked?: string | undefined;
   /** The turned-on live agents a failed step can go to; empty when the core can't do that. */
   agents: readonly LiveCli[];
   /** Resolves once the core answered. */
   onReassign: (stepId: string, cli: LiveCli) => Promise<void>;
-  onControl: (action: "pause" | "resume" | "skip" | "stop" | "approve" | "oneMore") => void;
+  onControl: (action: PlanAction) => void;
 }) {
   const run = item.run;
   const bar = useRef<HTMLDivElement>(null);
   const [pick, setPick] = useState<{ cli: LiveCli; generation: number } | undefined>(undefined);
   const [sending, setSending] = useState(false);
   const cancelled = useRef(false);
-  const at = run?.stepIndex ?? 0;
+  const at = now.stepIndex ?? run?.stepIndex ?? 0;
   const step = item.plan.steps[at];
   const others = run?.reassignable && step?.kind === "delegate" ? agents.filter((a) => a !== step.cli) : [];
   // A pick is for the pause it was made on: any move of the plan drops it.
@@ -267,11 +305,18 @@ export function PlanBar({ item, agents, onReassign, onControl }: {
     else if (cancelled.current) bar.current?.querySelector<HTMLElement>(".bean-chip-menu-trigger")?.focus();
     cancelled.current = false;
   }, [asked]);
-  if (!run || item.planId === undefined || isPlanStateOver(run.state)) return null;
+  if (run && isPlanStateOver(run.state)) return null;
   const where = `Step ${at + 1} of ${item.plan.steps.length}`;
   const btn = (label: string, action: Parameters<typeof onControl>[0]) => (
-    <button type="button" class="bean-status-action" onClick={() => onControl(action)}>{label}</button>
+    <button type="button" class="bean-status-action" disabled={blocked !== undefined} title={blocked} onClick={() => onControl(action)}>{label}</button>
   );
+  if (!run || now.state === "starting") return (
+    <div ref={bar} class="bean-agent-banner bean-plan-bar" role="status">
+      <span class="bean-agent-banner-dot" aria-hidden="true">●</span>
+      <span>Starting the plan…</span>{btn("Stop", "stop")}
+    </div>
+  );
+  const expiry = now.expiresAt === undefined ? null : <> · <PlanExpiry at={now.expiresAt} /></>;
   const who = run.active?.kind === "delegate" ? `${AGENT_NAMES[run.active.agent]} working`
     : run.active?.kind === "command" ? "Running a check"
     : run.active?.kind === "review" ? "Bean is reviewing"
@@ -283,7 +328,7 @@ export function PlanBar({ item, agents, onReassign, onControl }: {
       {run.state === "running" ? (
         <><span>{where} · {who}</span>{btn("Pause", "pause")}{btn("Stop", "stop")}</>
       ) : run.state === "checkpoint" ? (
-        <><span>{where} · Waiting for approval</span>{btn("Continue", "approve")}{btn("Stop", "stop")}</>
+        <><span>{where} · Waiting for approval{expiry}</span>{btn("Continue", "approve")}{btn("Stop", "stop")}</>
       ) : asked && step?.kind === "delegate" ? (
         <>
           <span class="bean-plan-ask">{reassignAsk(item, at, step.cli, asked)}</span>
@@ -294,12 +339,12 @@ export function PlanBar({ item, agents, onReassign, onControl }: {
         </>
       ) : pausedKind(item) === "exhausted" ? (
         // The fix loop ran out of rounds: One more goes back to the fix step for exactly one more loop.
-        <><span>{where} · {run.reason ?? "Out of rounds"}</span>{btn("One more", "oneMore")}{btn("Skip", "skip")}{btn("End", "stop")}</>
+        <><span>{where} · {run.reason ?? "Out of rounds"}{expiry}</span>{btn("One more", "oneMore")}{btn("Skip", "skip")}{btn("End", "stop")}</>
       ) : (
         <>
           <span>
             {where} · {run.reason ?? "Paused"}
-            {pausedKind(item) === "command" ? " — the check may have finished meanwhile; Run again repeats it" : ""}
+            {pausedKind(item) === "command" ? " — the check may have finished meanwhile; Run again repeats it" : ""}{expiry}
           </span>
           {btn(pausedKind(item) === "failed" ? "Retry" : pausedKind(item) === "command" ? "Run again" : "Resume", "resume")}{btn("Skip", "skip")}{btn("Stop", "stop")}
           {others.length ? (

@@ -55,8 +55,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
 **Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
-(`roomSend.cardId`) and plans, which still have calls of their own. An offer's tap (#1945, #1946) names the room's `incarnation` and, in its `edits`, the
-agent, project and model the card showed; `liveStart` with an offer's `cardId` (an app from before) is refused. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
+(`roomSend.cardId`), which has a call of its own. A plan's tap (#1949, [project-interactive-plans](project-interactive-plans.md)) names the room's `incarnation`,
+and so does an offer's (#1945, #1946). That one also names, in its `edits`, the agent, project and model the card showed; `liveStart` with an offer's `cardId` (an app from before) is refused. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.

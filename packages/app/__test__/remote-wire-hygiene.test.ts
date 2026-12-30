@@ -52,19 +52,20 @@ describe("remote call wire hygiene (#1531)", () => {
     for (const [what, stop] of [["end", true], ["interrupt", true], ["resume", false], ["botSteer", false]] as const) expect(isStopCall("roomLive", [{ do: what }])).toBe(stop);
     expect(isStopCall("roomLive", [])).toBe(false);
     for (const enabled of [true, false]) expect(isStopCall("roomRelay", [{ enabled }])).toBe(!enabled);
+    for (const [what, stop] of [["stop", true], ["pause", true], ["approve", false], ["status", false]] as const) expect(isStopCall("roomPlan", [{ do: what }])).toBe(stop);
     const { core, calls, send } = await attachedCore();
     // The last slot is the stops' own.
     for (let i = 0; i < MAX_IN_FLIGHT - 1; i++) void core.call("getModel", []).catch(() => {});
     void core.call("listSkills", []).catch(() => {});
     void core.call("liveStop", ["s1", MOUNT]).catch(() => {});
     void core.call("roomStop", [{ chatId: MOUNT, turnId: "t1" }]).catch(() => {});
-    void core.call("planControl", ["p", "stop", 1, "s", MOUNT]).catch(() => {});
+    void core.call("roomPlan", [{ do: "stop", planId: "p", chatId: MOUNT, incarnation: MOUNT, mountId: MOUNT, clientMsgId: MOUNT }]).catch(() => {});
     await tick();
     expect(calls()).toHaveLength(MAX_IN_FLIGHT);
     expect(calls().at(-1)!.op).toBe("liveStop");
     for (let id = 1; id <= 4; id++) send({ type: "result", id, ok: true, value: "m" });
     await tick();
-    expect(calls().slice(MAX_IN_FLIGHT - 1).map((f) => f.op)).toEqual(["liveStop", "roomStop", "planControl", "listSkills"]);
+    expect(calls().slice(MAX_IN_FLIGHT - 1).map((f) => f.op)).toEqual(["liveStop", "roomStop", "roomPlan", "listSkills"]);
     core.detach();
   });
 });

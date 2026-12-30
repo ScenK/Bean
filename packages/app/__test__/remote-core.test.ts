@@ -476,6 +476,7 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.liveStop, ["s", MOUNT]], [IPC.planReassign, ["p", "fix", "codex", 2, MOUNT]],
       [IPC.roomSend, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, message: "hi", source: "typed" }]], [IPC.roomStop, [{ chatId: MOUNT, turnId: "t" }]],
       [IPC.roomQueue, [{ chatId: MOUNT, id: "t", do: "cancel" }]], [IPC.roomDocument, [{ chatId: MOUNT, mountId: MOUNT, pin: null }]], [IPC.roomCard, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, cardId: "c", do: "confirm" }]],
+      [IPC.roomPlan, [{ chatId: MOUNT, incarnation: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, do: "stop", planId: "p" }]],
       [IPC.roomStageImage, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, do: "invalidate" }]]] as const) {
       await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args))).rejects.toThrow(/only for the chat window/);
     }

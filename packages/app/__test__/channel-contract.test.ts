@@ -26,14 +26,14 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143, #1942: 144, #1944: 145, #1945: 146, #1947: 147); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143, #1942: 144, #1944: 145, #1945: 146, #1947: 148); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "liveEvent", "planState", "cliAvailabilityChanged",
       "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
       "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(147);
+    expect(core).toHaveLength(148);
     // The rooms took these over (#1891, #1928).
     for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito",
       "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",

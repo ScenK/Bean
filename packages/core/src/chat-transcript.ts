@@ -231,7 +231,7 @@ export type ChatItem =
   // A propose_plan card (#1456): Start hands the plan to the host, which runs it (plan-tasks.ts). `planId` =
   // the grant it got — dropped on restore: a reloaded chat never controls a plan again. `run` = its latest
   // state push; `error` = a refused Start or control; `sprout` = the name it was saved as (Save as Sprout).
-  | { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
+  | Acted & { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
       /** The id it ran under, kept when `planId` goes: only to find its saved progress (#1793). */
       ranAs?: string;
       /** On a card that goes on from an interrupted plan: what to know before Start. */

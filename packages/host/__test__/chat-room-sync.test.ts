@@ -343,10 +343,9 @@ test("a row carries only its kind's listed fields: no picture bytes, no deleted 
   expect(rows).toMatchObject([{ imageCount: 2 }, { agentImages: ["/a.png"] }, { imageCount: 1, fallbackText: "[card: note — pending]" }, { fallbackText: "Forgot — fact" }]);
 });
 
-test("a card says where it was acted on, but for a plan (#1920)", () => {
+test("a card says where it was acted on (#1920)", () => {
   const wire = (kind: string) => wireRow({ kind, id: "c", state: "pending", actedBy: "ipad", note: {}, skill: {}, todo: {}, plan: { steps: [] }, card: {}, run: {}, proposal: {}, offer: {}, tail: [] } as never);
-  for (const kind of ["proposal", "delegate", "note", "skill", "send", "routine", "todo", "sprout", "coordination", "offer"]) expect(wire(kind), kind).toMatchObject({ actedBy: "ipad" });
-  expect(wire("plan")).not.toHaveProperty("actedBy");
+  for (const kind of ["proposal", "delegate", "note", "skill", "send", "routine", "todo", "sprout", "coordination", "offer", "plan"]) expect(wire(kind), kind).toMatchObject({ actedBy: "ipad" });
 });
 
 test("letting go of a view closes only a room nothing holds", () => {

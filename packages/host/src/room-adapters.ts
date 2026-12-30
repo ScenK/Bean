@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, describePlanError, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
+  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, sproutLoopback,
   userLiveFor, userTargets, validQuote, withReassigned,
   type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
@@ -925,19 +925,13 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
     },
 
-    /** Start on the chat's pending plan card, or on `again`: an interrupted plan's rest, which the client offers on a card of its own. */
-    async planStart(k: string, run: () => Promise<{ planId: string } | { error: string }>, again?: { plan: unknown; cardId?: string }): Promise<{ planId: string } | { error: string }> {
+    /** Start from an app before `roomPlan`: only ever the plan on the chat's own pending card `cardId`, never one the app sends. */
+    async planStart(k: string, cardId: string | undefined, run: (plan: InteractivePlan, cardId: string) => Promise<{ planId: string } | { error: string }>): Promise<{ planId: string } | { error: string }> {
       const room = roomOf(k);
-      let id = room && cardIn(room, "plan", (it) => it.state === "pending" && (again?.cardId === undefined || it.id === again.cardId))?.id;
-      if (room && !id && again?.cardId !== undefined && describePlanError(again.plan) === null && !room.state.items.some((it) => it.id === again.cardId)) {
-        id = again.cardId;
-        room.apply({ type: "card", step: "propose", cards: [{ kind: "plan", id, plan: again.plan as InteractivePlan, state: "pending" }] });
-      }
-      if (!room || !id) return run();
-      return tap(room, { type: "plan", step: "starting", id }, run, (r) => {
-        if ("error" in r) return [{ type: "plan", step: "error", id, error: r.error }];
-        return [{ type: "plan", step: "started", id, planId: r.planId }];
-      }, (error) => [{ type: "plan", step: "error", id, error }]);
+      const card = room && cardId !== undefined ? cardIn(room, "plan", (it) => it.state === "pending" && it.id === cardId) : undefined;
+      if (!room || !card) return { error: "That plan isn't in this chat any more — ask Bean for a new one." };
+      const { id, plan } = card;
+      return tap(room, { type: "plan", step: "starting", id }, () => run(plan, id), (r) => ends.planStarted(id, r), (error) => ends.planFailed(id, error));
     },
     /** A control on a plan the core holds no more: its card is over. */
     async planControl(k: string, planId: unknown, run: () => Promise<PlanAnswer>): Promise<PlanAnswer> {

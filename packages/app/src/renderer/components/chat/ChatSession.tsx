@@ -24,10 +24,10 @@ import { fanFrame, type StatusRow, type TranscriptAction } from "@bean/core/chat
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
-import { planAgain, PlanBar, PlanCard, withProgress } from "./PlanCard.js";
+import { didOn, endedAgents, planAsk, PlanBar, PlanCard, withProgress, type PlanAction } from "./PlanCard.js";
 import {
   activePlan, continueRefusal, executingPlan, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  offeredPlan, planCardFor, planEnded, railPlan, retryRow, runAgainCardId, waitingPlan,
+  offeredPlan, planAgain, railPlan, retryRow, runAgainCardId, waitingPlan,
   type PlanItem,
 } from "./chat-cards.js";
 export * from "./chat-cards.js";
@@ -55,8 +55,7 @@ import type {
   CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, RouteSuggestion, Skill, WorkRow,
 } from "@bean/core";
 import { useCoreStatus } from "../../shared/core-status.js";
-import type { DelegateEvent, PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
-import type { DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta } from "@bean/host";
+import type { DelegateEvent, DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta, RoomPlanDo } from "@bean/host";
 
 /** One chat inside the chat window. A switch evicts an idle one —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
@@ -445,8 +444,8 @@ export function ChatSession({
     bean.onRoom(v, was);
     agentSends.onRoom(v);
     if (was) moved(v, was);
-    // A `/skill` card the chat has by now is the chat's.
-    for (const { row } of localRef.current) if (row.kind === "delegate" && v.items.some((it) => it.id === row.id)) { dropLocal(leadOf(row.id)); dropLocal(row.id); slashRef.current.delete(row.id); }
+    // A `/skill` card or a plan's rest the chat has by now is the chat's.
+    for (const { row } of localRef.current) if ((row.kind === "delegate" || row.kind === "plan") && v.items.some((it) => it.id === row.id)) { dropLocal(leadOf(row.id)); dropLocal(row.id); slashRef.current.delete(row.id); }
     // A post (a check-in above all) may come with new Seeds (#1159).
     const post = v.items.findLast((it) => it.kind === "post")?.id;
     if (homeRef.current && post !== undefined && was && post !== was.items.findLast((it) => it.kind === "post")?.id) { refreshSeeds(); refreshReminders(); }
@@ -469,6 +468,10 @@ export function ChatSession({
       readWorkRef.current();
       const before = new Map(was.meta.live?.map((l) => [l.sessionId, l.turns]));
       if (hiddenRef.current && v.meta.live?.some((l) => l.turns > (before.get(l.sessionId) ?? 0))) onUnread(); // an agent finished a turn
+    }
+    if (JSON.stringify(v.meta.plan) !== JSON.stringify(was.meta.plan)) {
+      readWorkRef.current();
+      if (hiddenRef.current && v.meta.plan?.state !== "running" && v.meta.plan?.state !== "starting") onUnread();
     }
     const had = new Set(was.items.map((it) => it.id));
     // The linked note was saved from a card: its chip shows the new version. Saving links nothing (#1428).
@@ -1079,80 +1082,47 @@ export function ChatSession({
     localRef.current.map((l) => l.row).find((it): it is Extract<ChatItem, { kind: K }> => it.kind === kind && pred(it as Extract<ChatItem, { kind: K }>));
   const dismissCard = (id: string): void => void dispatch({ type: "card", step: "dismiss", id });
 
-  // Interactive plans (#1456): the host runs a confirmed plan; its state pushes update the card in place.
-  // One plan per chat, and only this chat starts one: a push for a plan no card knows yet is the start in
-  // flight (it beats planStart's reply) or one whose reply a remote reconnect lost (`lostStartsRef`).
-  const lostStartsRef = useRef(new Set<string>());
-  const planCard = (pred: (it: PlanItem) => boolean): PlanItem | undefined =>
-    (itemsRef.current.find((it): it is PlanItem => it.kind === "plan" && pred(it)) ?? localCard("plan", pred));
-  function applyPlanState(e: PlanStateEvent): void {
-    let card = planCardFor(itemsRef.current, e);
-    if (!card) {
-      if (e.replaces !== undefined) return; // continues a plan no card holds any more: not the start in flight
-      const starting = itemsRef.current.findLast((it): it is PlanItem => it.kind === "plan" && it.planId === undefined
-        && (it.state === "starting" || lostStartsRef.current.has(it.id)));
-      if (!starting) return;
-      lostStartsRef.current.delete(starting.id);
-      card = starting;
-    }
-    readWorkRef.current();
-    if (hiddenRef.current && e.state !== "running") onUnread();
-  }
-  const startPlan = async (id: string): Promise<void> => {
-    const card = planCard((it) => it.id === id);
-    const mine = localCard("plan", (it) => it.id === id) !== undefined; // a continued plan, in the room once it starts
-    if (!card || readOnly() || (mine ? card.state !== "pending" : !dispatch({ type: "plan", step: "starting", id }))) return;
-    if (mine) patchLocal(id, { state: "starting" });
-    let lost = false;
-    const r = await window.bean.planStart(card.plan, mountId, id).catch((err: unknown) => { lost = true; return { error: ipcError(err) }; });
-    // Already adopted from its first push: nothing more to do.
-    if (planCard((it) => it.id === id)?.planId !== undefined) return;
-    if ("error" in r) {
-      // No answer (a remote drop) may still have started it: its replayed push claims this card.
-      if (lost) lostStartsRef.current.add(id);
-      patchLocal(id, { state: "pending", error: r.error });
-      if (lost) addLocalStatus(`${r.error} — if it started, this card picks it up when the core is back.`, "error");
-    }
+  // Interactive plans (#1456): the core runs a confirmed plan, and the room shows where it is.
+  const planSupport = caps.support("roomPlan");
+  const planBlocked = planSupport === "yes" ? undefined : planSupport === "no" ? unsupportedCopy(caps) : "Waiting for the core…";
+  const planCard = (id: string): PlanItem | undefined =>
+    itemsRef.current.find((it): it is PlanItem => it.kind === "plan" && it.id === id) ?? localCard("plan", (it) => it.id === id);
+  const startPlan = (id: string): void => {
+    const local = slashRef.current.get(id);
+    if (!readOnly() && !planBlocked) confirmCard(id, local ? { local } : {});
   };
-  /** An interrupted plan goes on as a new card (#1793), confirmed like any plan. */
+  /** An interrupted plan goes on as a new card (#1793), confirmed like any plan. The core makes its own of it then. */
   const continuePlan = (id: string): void => {
-    const card = planCard((it) => it.id === id);
+    const card = planCard(id);
     const again = card && planAgain(card, withLocalRows(itemsRef.current, localRef.current), planProgress);
     if (!again || readOnly()) return;
     const next: ChatItem = { kind: "plan", id: newId(), plan: again.plan, state: "pending", ...(again.note ? { note: again.note } : {}) };
+    slashRef.current.set(next.id, { fromCardId: id });
     addLocal(next);
   };
-  const cancelPlan = (id: string): void => { dropLocal(id); dispatch({ type: "plan", step: "cancel", id }); };
-  const controlPlan = async (id: string, action: PlanControl): Promise<void> => {
-    const card = planCard((it) => it.id === id);
-    if (!card?.planId) return;
-    const at = card.run?.stepIndex;
-    // An approval names the checkpoint it was pressed on; every control the state the user saw.
-    const stepId = action === "approve" && at != null ? card.plan.steps[at]?.id ?? "" : "";
-    const r = await window.bean.planControl(card.planId, action, card.run?.generation ?? 0, stepId, mountId).catch((err: unknown) => ({ error: ipcError(err) }));
-    planAnswered(card, r, action === "status");
+  const cancelPlan = (id: string): void => {
+    if (confirmingRef.current.has(id)) return; // it may be starting already
+    dropLocal(id);
+    slashRef.current.delete(id);
+    dispatch({ type: "plan", step: "cancel", id });
+  };
+  const askPlan = async (what: RoomPlanDo | undefined): Promise<void> => {
+    const r = what && await room.plan(what);
+    if (!r || goneRef.current) return;
+    addLocalStatus(r.actedBy ? didOn(what.do, r.actedBy) : r.refused, r.actedBy ? "info" : "error");
+    readWorkRef.current(); // the core may hold it no more: then its card can go on as a new one
+  };
+  const controlPlan = async (id: string, action: PlanAction): Promise<void> => {
+    const card = planCard(id);
+    if (card) await askPlan(planAsk(card, action));
   };
   const reassignPlan = async (id: string, stepId: string, cli: LiveCli): Promise<void> => {
-    const card = planCard((it) => it.id === id);
-    if (!card?.planId) return;
-    planAnswered(card, await window.bean.planReassign(card.planId, stepId, cli, card.run?.generation ?? 0, mountId).catch((err: unknown) => ({ error: ipcError(err) })));
-  };
-  /** The core's answer to a control pressed on `card`; `quiet` = nobody pressed anything (a reattach's status). */
-  const planAnswered = (card: PlanItem, r: PlanAnswer, quiet = false): void => {
-    if (!("error" in r)) return;
-    // The core holds no grant for it (restarted, or the chat was released there): the card is over.
-    if ("gone" in r && r.gone) {
-      readWorkRef.current();
-      if (planEnded(card) && !quiet) addLocalStatus(r.error, "error");
-      return;
-    }
-    if (!quiet) addLocalStatus(r.error, "error");
+    const card = planCard(id);
+    if (card?.planId && card.run) await askPlan({ do: "reassign", planId: card.planId, stepId, cli, generation: card.run.generation });
   };
   const graduatePlan = async (id: string, name: string): Promise<string | undefined> => {
-    const card = planCard((it) => it.id === id);
-    if (!card?.planId) return "This plan isn't this chat's anymore.";
-    const r = await window.bean.planGraduate(card.planId, name, mountId).catch((err: unknown) => ({ error: ipcError(err) }));
-    return "error" in r ? r.error : undefined;
+    const planId = planCard(id)?.planId;
+    return planId ? (await room.plan({ do: "graduate", planId, name }))?.refused : "This plan isn't this chat's anymore.";
   };
 
   /** A delegate card's Start: the core checks it, claims it and runs it. A `/skill` card only this window has gets its chat with that. */
@@ -1269,10 +1239,11 @@ export function ChatSession({
     if (chatId === undefined) return;
     const create = title === undefined ? undefined : createOf();
     const offer = options.edits?.kind === "offer" ? options.edits : undefined;
-    const at = offer && room.view()?.cursor.incarnation;
+    const planned = planCard(cardId) !== undefined;
+    const at = (offer || planned) && room.view()?.cursor.incarnation;
     const asked = window.bean.roomCard({ chatId, ...(at ? { incarnation: at } : {}), mountId, clientMsgId: crypto.randomUUID(), cardId, do: "confirm", ...options, ...(create ? { create } : {}) });
     const told = (title === undefined ? asked : viaRoom(chatId, asked)).then((r) => {
-      if (!r.accepted) addLocalStatus(r.actedBy ? `Confirmed on ${DEVICES[r.actedBy]}` : r.reason, r.actedBy ? "info" : "error");
+      if (!r.accepted) addLocalStatus(r.actedBy ? `${planned ? "Started" : "Confirmed"} on ${DEVICES[r.actedBy]}` : r.reason, r.actedBy ? "info" : "error");
       else if (offer) { // you talk to the agent it starts; its picks are the card's, not remembered
         setMode(offer.cli);
         setAgentModel(offer.model ?? "");
@@ -1362,14 +1333,13 @@ export function ChatSession({
   const steered = roomMeta?.live?.find((l) => l.steersDiscord)?.sessionId;
   // The addressed agent's session — the banner, chip and Stop are about it.
   const live = isLiveAgent(mode) ? lives[mode] : undefined;
-  const plan = activePlan(items);
+  const planAt = roomMeta?.plan;
+  const plan = planAt && items.find((it): it is PlanItem => it.kind === "plan" && it.id === planAt.cardId);
   const railIdRef = useRef<string | undefined>(undefined);
   const rail = railPlan(items, railIdRef.current);
   railIdRef.current = rail?.id;
-  // The plan card's note Open needs Notes on this core, its Save as Sprout `planGraduate` (#1540).
+  // The plan card's note Open needs Notes on this core, everything else `roomPlan` (#1949).
   const canOpenNote = caps.support("listNotes") === "yes";
-  const canGraduate = caps.support("planGraduate") === "yes";
-  const canReassign = caps.support("planReassign") === "yes";
   // This chat's work in the Dashboard (#1792), read while the chat is on screen: looking at it is what marks
   // an agent's finished turn as seen, and the header's Done closes it.
   const [work, setWork] = useState<WorkRow | undefined>(undefined);
@@ -1541,7 +1511,7 @@ export function ChatSession({
     if (left || !workStays()) for (const it of activeDelegates()) cancelDelegateTask(it.id);
     // A plan ends with its chat's release too; Stop now waits for its command to be reaped (#1456).
     const p = activePlan(itemsRef.current);
-    if (p?.planId) await controlPlan(p.id, "stop");
+    if (p && !planBlocked) await controlPlan(p.id, "stop");
     // The session dies with its chat anyway (main's stopMount/stopOwner); stopping now is just
     // sooner, and leaves its Continue live row in the transcript. A linked chat's runs on (#1582).
     endAll(heldLives());
@@ -1554,14 +1524,11 @@ export function ChatSession({
   sessions.set(mountId, {
     mountId,
     delegateEvent: applyDelegateEvent,
-    planState: applyPlanState,
     threadId: () => threadRef.current?.id,
     home: () => homeRef.current,
     renamed: (title) => { if (threadRef.current) threadRef.current = { ...threadRef.current, title }; },
     // Pulls that failed while connecting (#1095) run again: catalogs, projects, a failed restore; else the room is viewed afresh.
     reattached: () => {
-      // A restarted core lost the plan's grant: `status` re-pushes its state, or says it's gone.
-      for (const p of [activePlan(itemsRef.current), offeredPlan(itemsRef.current)]) if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
       project.load();
       if (retryRestore()) return;
@@ -1801,7 +1768,8 @@ export function ChatSession({
         reactFailed={reactFailed}
         onTodoDismiss={dismissCard}
         onSproutDismiss={dismissSprout}
-        planBar={plan ? <PlanBar key={plan.id} item={plan} agents={canReassign ? clis.filter(isLiveAgent) : []} onReassign={(stepId, cli) => reassignPlan(plan.id, stepId, cli)} onControl={(action) => void controlPlan(plan.id, action)} /> : null}
+        endedAgents={plan ? endedAgents(plan, openNow.map((l) => l.agent)) : []}
+        planBar={plan && planAt ? <PlanBar key={plan.id} item={plan} at={planAt} blocked={planBlocked} agents={planBlocked ? [] : clis.filter(isLiveAgent)} onReassign={(stepId, cli) => reassignPlan(plan.id, stepId, cli)} onControl={(action) => void controlPlan(plan.id, action)} /> : null}
         rail={rail}
         renderPlan={(it) => (
           <PlanCard
@@ -1810,8 +1778,10 @@ export function ChatSession({
             onAgain={() => continuePlan(it.id)}
             projectName={projects.find((x) => x.path === it.plan.projectPath)?.name ?? it.plan.projectPath}
             canOpenNote={canOpenNote}
-            canGraduate={canGraduate}
-            onStart={() => void startPlan(it.id)}
+            canGraduate={!planBlocked}
+            blocked={planBlocked}
+            starting={confirming.has(it.id)}
+            onStart={() => startPlan(it.id)}
             onCancel={() => cancelPlan(it.id)}
             onContinue={() => controlPlan(it.id, "continueExpired")}
             onUndoNote={() => void controlPlan(it.id, "undoNote")}

@@ -158,7 +158,7 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     const shown = chat.locator(".bean-chat:not([hidden])");
     await shown.getByRole("button", { name: "Start", exact: true }).click({ timeout: 15_000 });
     // It waits for the user (#1948): the sidebar says so instead of spinning, and the chat can't be deleted from under it.
-    await expect(shown.locator(".bean-plan-bar")).toContainText("Step 2 of 3 · Waiting for approval", { timeout: 15_000 });
+    await expect(shown.locator(".bean-plan-bar")).toContainText(/Step 2 of 3 · Waiting for approval · expires (today|tomorrow) \d/, { timeout: 15_000 });
     const planChat = chat.locator(".bean-chat-sidebar-row").filter({ hasText: "ship the release" });
     await expect(planChat.getByRole("img", { name: "Awaiting your OK" })).toBeVisible();
     await expect(planChat.getByRole("img", { name: "Working" })).toHaveCount(0);
@@ -201,6 +201,17 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await expect(card.last().locator(".bean-plan-step")).toHaveCount(1);
     await expect(card.last().getByRole("button", { name: "Start" })).toBeVisible();
     expect(await planRuns()).toBe("run\n"); // nothing ran by itself
+    // #1949: Start runs only what is left, as the core worked it out; Pause and Stop reach it there.
+    await card.last().getByRole("button", { name: "Start" }).click();
+    const restBar = reopened.locator(".bean-chat:not([hidden]) .bean-plan-bar");
+    await expect(restBar).toContainText("Step 1 of 1", { timeout: 15_000 });
+    await expect.poll(planRuns, { timeout: 15_000 }).toBe("run\nrun\n");
+    await expect(card).toHaveCount(2);
+    await restBar.getByRole("button", { name: "Pause" }).click();
+    await expect(restBar).toContainText("Paused by you");
+    await restBar.getByRole("button", { name: "Stop" }).click();
+    await expect(restBar).toHaveCount(0);
+    await expect(card.last()).toContainText("Stopped");
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }

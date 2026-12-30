@@ -349,11 +349,12 @@ export interface RoomSend {
 export type RoomSendReply = (RoomCursor & { state: "running" | "queued" }) | { refused: string; actedBy?: DeviceKind };
 /** A confirm card's tap (#1924), for every card the core runs itself. `edits` = what the card's own fields said; `asNew` and
  * `includeImages` are a note's. `local` = a `/skill` card only the window has yet (#1925): the core makes it, from its own copy of
- * the skill. Only that one may start a chat, with `create`. `do`: `queue` is a todo's, `force` runs a held sprout or todo once anyway.
- * `incarnation` = the room the window has; an offer's tap must name it. */
+ * the skill. Only that one may start a chat, with `create`. Or it is the rest of the interrupted plan on card `fromCardId` (#1949): the
+ * core works that out itself, from the stored card and how far it got. `do`: `queue` is a todo's, `force` runs a held sprout or todo once anyway.
+ * `incarnation` = the room the window has; an offer's or a plan's tap must name it. */
 export interface RoomCard {
   chatId: string; incarnation?: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm" | "queue" | "force"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
-  local?: { skillName: string; rest: string }; create?: RoomSend["create"];
+  local?: { skillName: string; rest: string } | { fromCardId: string }; create?: RoomSend["create"];
 }
 /** `accepted` = the card is claimed; what came of it is a room change. A refusal names no cursor when the caller can't see
  * the chat, or none was made; `actedBy` = the device that used the card first. */
@@ -380,6 +381,19 @@ export type RoomLiveDo =
 export type RoomLive = RoomKey & { mountId: string; clientMsgId: string } & RoomLiveDo;
 /** "Let them talk" on or off (#1947): it runs in the core, and shows in `RoomMeta.relay`. */
 export type RoomRelay = RoomKey & { mountId: string; clientMsgId: string; enabled: boolean };
+/** A control on the chat's plan (#1949). `generation` = the one the window saw, so a late tap never acts on a plan that moved on. `stop` names
+ * the plan, or the card while it is starting; one that ended already is fine. `pause` also says what the window saw it doing.
+ * `version` = the saved note's. `graduate` = Save as Sprout. */
+export type RoomPlanDo =
+  | { do: "stop"; planId: string } | { do: "stop"; cardId: string }
+  | { do: "pause"; planId: string; generation: number; state: "running" | "checkpoint"; stepId: string | null }
+  | { do: "approve"; planId: string; stepId: string; generation: number }
+  | { do: "resume" | "retry" | "skip" | "oneMore" | "continueExpired"; planId: string; generation: number }
+  | { do: "reassign"; planId: string; stepId: string; cli: LiveCli; generation: number }
+  | { do: "graduate"; planId: string; name: string } | { do: "undoNote"; planId: string; version: number } | { do: "status"; planId: string };
+export type RoomPlan = RoomKey & { mountId: string; clientMsgId: string } & RoomPlanDo;
+/** `actedBy` = the device that did just this first. What changed is in the room. */
+export type RoomPlanReply = RoomDone & { actedBy?: DeviceKind };
 /** Why a session can't open: `cap` = too many are open, `project` = its project isn't the chat's or isn't configured, `gone` = it, or the chat, is no more. */
 export type LiveRefusalCode = "cap" | "project" | "gone" | "botHeld";
 /** What changed is in the room (`RoomMeta.live`). */
@@ -509,7 +523,7 @@ export const roomSendGuard: Guard = exact({
 });
 export const roomCardGuard: Guard = exact({
   chatId: uuidGuard, incarnation: opt(uuidGuard), mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm", "queue", "force"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
-  local: opt(exact({ skillName: str, rest: str })), create: opt(roomCreateGuard),
+  local: opt(either(exact({ skillName: str, rest: str }), exact({ fromCardId: roomIdGuard }))), create: opt(roomCreateGuard),
 });
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
 export const roomQueueGuard: Guard = exact({ chatId: uuidGuard, id: roomIdGuard, do: oneOf("cancel", "resend") });
@@ -528,6 +542,16 @@ export const roomLiveGuard: Guard = either(
   exact({ do: oneOf("botSteer"), ...roomLiveFields, text: str, generation: str }),
 );
 export const roomRelayGuard: Guard = exact({ ...roomLiveFields, enabled: bool });
+const roomPlanFields = { ...roomLiveFields, planId: roomIdGuard };
+export const roomPlanGuard: Guard = either(
+  exact({ do: oneOf("stop"), ...roomPlanFields }), exact({ do: oneOf("stop"), ...roomLiveFields, cardId: roomIdGuard }),
+  exact({ do: oneOf("pause"), ...roomPlanFields, generation: nat, state: oneOf("running", "checkpoint"), stepId: nullable(roomIdGuard) }),
+  exact({ do: oneOf("approve"), ...roomPlanFields, stepId: roomIdGuard, generation: nat }),
+  exact({ do: oneOf("resume", "retry", "skip", "oneMore", "continueExpired"), ...roomPlanFields, generation: nat }),
+  exact({ do: oneOf("reassign"), ...roomPlanFields, stepId: roomIdGuard, cli: isLiveCli, generation: nat }),
+  exact({ do: oneOf("graduate"), ...roomPlanFields, name: str }), exact({ do: oneOf("undoNote"), ...roomPlanFields, version: nat }),
+  exact({ do: oneOf("status"), ...roomPlanFields }),
+);
 /** `liveStop`'s last argument: the user pressed End, so the chat's delegate grant ends too (#1925). */
 export const liveEndGuard: Guard = opt(oneOf(true));
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */

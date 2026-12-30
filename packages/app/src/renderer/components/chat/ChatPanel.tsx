@@ -215,6 +215,7 @@ export function ChatPanel({
   continueButton,
   continued,
   planBar,
+  endedAgents,
   rail,
   renderPlan,
   onOpenContinued,
@@ -381,6 +382,8 @@ export function ChatPanel({
   continueButton?: ComponentChildren;
   /** The running plan's bar above the composer (#1456, PlanBar). */
   planBar?: ComponentChildren;
+  /** Agents the waiting plan reopens when it goes on: their sessions ended meanwhile. */
+  endedAgents?: readonly LiveCli[];
   /** The plan the status rail follows (ChatSession's railPlan). */
   rail?: Extract<ChatItem, { kind: "plan" }>;
   /** A propose_plan card (#1456, PlanCard) — ChatSession owns its actions. */
@@ -1826,6 +1829,17 @@ export function ChatPanel({
               </button>
             ) : null}
             <button type="button" class="bean-status-action" onClick={onEndAll}>End all</button>
+          </div>
+        ) : null}
+        {endedAgents?.length ? (
+          <div class="bean-agent-banner bean-agent-roster" role="group" aria-label="The plan's agents">
+            {endedAgents.map((a) => (
+              <span key={a} class="bean-agent-roster-chip">
+                <AgentAvatar agent={a} size={16} />
+                <span>{AGENT_NAMES[a]}</span>
+                <span class="bean-agent-banner-hint">ended — resumes with the plan</span>
+              </span>
+            ))}
           </div>
         ) : null}
         {planBar}

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
+  chatPlanProgress,
   configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
@@ -65,6 +66,7 @@ import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles
 import { buildRoomImageHandler } from "./room-images.js";
 import { buildProjectGate, buildRoomAgentSendHandler } from "./room-agent-send.js";
 import { buildRoomLiveHandler } from "./room-live.js";
+import { buildRoomPlanHandler } from "./room-plan.js";
 import { buildRoomRelayHandler } from "./room-relay.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
@@ -976,6 +978,7 @@ export async function createHost(deps: HostDeps) {
       offer: async (client, k, chatId, { cli, projectPath, model, effort }, ask) =>
         sessions.liveStart(client, k, { chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }),
       sproutRun: (k, chatId, name, keepBrief, force) => track(sessions.runSprout(k, chatId, name, keepBrief, force)), todo: (k, chatId, todo, mode, force) => track(sessions.handTodo(k, chatId, todo, mode, force)),
+      plan: (chatId, plan, cardId) => (plans ? track(plans.start(chatId, plan, cardId)) : Promise.resolve({ error: "Plans don't run on this Bean." })), planProgress: (chatId) => chatPlanProgress(db, chatId),
       sproutCheck: (name, force): Promise<WatchCheckResult> => track(handlers.routines.checkNow(name, force)),
       sproutOnce: (name, once): Promise<SproutRunOnceResult> => track(handlers.routines.runOnce(name, once, { surface: "desktop" })),
     },
@@ -1164,6 +1167,7 @@ export async function createHost(deps: HostDeps) {
         projectOf: ranIn,
       }),
       relay: buildRoomRelayHandler({ rooms: chatRooms, adapters: roomCalls, sessions, relay: roomCalls.relay, refuseStart }),
+      plan: buildRoomPlanHandler({ rooms: chatRooms, adapters: roomCalls, sessions, plans, refuseStart }),
       agentSend,
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,

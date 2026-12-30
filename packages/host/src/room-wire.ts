@@ -25,7 +25,7 @@ const WIRE_FIELDS: { readonly [K in Kind]: readonly FieldOf<K>[] } = {
   send: ["card", "state", "actedBy"],
   routine: ["card", "state", "actedBy"],
   coordination: ["card", "state", "notice", "actedBy"],
-  plan: ["plan", "state", "planId", "ranAs", "note", "run", "error", "sprout"],
+  plan: ["plan", "state", "planId", "ranAs", "note", "run", "error", "sprout", "actedBy"],
   status: ["text", "tone", "details", "open", "receipt", "exiting", "retry", "turnKey", "deliveryRetry", "link"],
   memory: ["saved", "state"],
   forgot: ["text", "state", "error"],
