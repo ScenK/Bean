@@ -14,6 +14,7 @@ import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat
 import type { DelegateStartRequest } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
+import { createRoomTurns, type TurnRunner } from "./room-turns.js";
 import type { MountPushKind } from "./shell-ops.js";
 import type { TodoDispatchAnswer } from "./chat-sessions.js";
 
@@ -48,6 +49,8 @@ export interface RoomAdapterDeps {
   viewed?: () => void;
   /** Every open chat re-reads its Discord link. */
   relink?: () => void;
+  /** Runs the turns `roomSend` admits (#1921). Absent = it refuses. */
+  runner?: TurnRunner;
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -126,7 +129,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     for (const id of rooms.activeIds()) if (!used.has(id)) rooms.evict(id);
   };
   /** The room a message goes to, made for a chat's first one (off the record: in memory only). */
-  const enter = (k: string, chatId: string | undefined, first: OffRecord & { title: string; spinOff?: ChatRequest["spinOff"] }): ChatRoom | undefined => {
+  const enter = (k: string, chatId: string | undefined, first: OffRecord & { title: string; spinOff?: ChatRequest["spinOff"]; noteSlug?: string }): ChatRoom | undefined => {
     if (chatId === undefined) return roomOf(k);
     if (!argsOk([uuidGuard], [chatId])) throw new Error("chat id must be a UUID");
     const offRecord = first.incognito === true || first.notSaved === true || deps.isIncognito(k) || threads.offRecord(k);
@@ -134,7 +137,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (open && !rooms.allows(open, k)) throw new Error(ROOM_GONE);
     if (open && offRecord && !open.ephemeral) throw new Error("This chat is saved, so it can't take an off-the-record message.");
     const title = threadTitle(first.spinOff?.title ?? first.title);
-    const room = open ?? rooms.create(chatId, { title, ...(offRecord ? { owner: rooms.shellOf(k) } : {}) });
+    const room = open ?? rooms.create(chatId, { title, ...(first.noteSlug ? { noteSlug: first.noteSlug } : {}), ...(offRecord ? { owner: rooms.shellOf(k) } : {}) });
     if (!open && offRecord) room.incognito = first.incognito === true || deps.isIncognito(k); // switched off again before its first message
     try {
       bind(k, room);
@@ -438,8 +441,64 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       ...(turn.doc && turn.attached ? { unpinned: turn.doc } : {}) });
   };
 
+  /** Puts a turn in its room, and makes the request Bean gets: with the history the room holds, never the client's. `shared` =
+   * a live agent's send made its row. `attached` = the turn that shows the document's chip. */
+  const begin = (room: ChatRoom, k: string, req: ChatRequest, { id: turnId, shared, attached }: { id: string; shared: boolean; attached: boolean }, admitted?: () => void) => {
+    const time = at();
+    const before = room.state.items.filter((it) => it.id !== turnId);
+    const quote = validQuote(req.quote);
+    const quoted = quote && { role: "user" as const, content: chatQuoteBlock(quote) };
+    const { summary, turns, owners: from } = modelHistory(before);
+    const log = threads.logOf(k);
+    const delta = log && [...keyedTurns(before, log.kind === "bound"), ...(quote && quoted ? [{ key: `${turnId}:quote`, ...quoted, display: mirrorQuote(quote) }] : [])];
+    const doc = req.documents?.[0];
+    const pdf = doc && attached ? { pdf: { name: doc.filename, size: Buffer.byteLength(doc.data, "base64") } } : {};
+    const working = newId();
+    admit(room, { type: "bean", step: "working", id: working, text: doc && attached ? `Reading ${doc.filename}…` : "Spinning up", user: shared ? { id: turnId, ...pdf } : {
+      kind: "user", id: turnId, text: req.message, ...(req.display ? { display: req.display } : {}), source: req.source ?? "typed", at: time, ...(quote ? { quote } : {}),
+      ...(req.images?.length ? { images: req.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}), ...pdf,
+    } });
+    admitted?.();
+    accepted(room);
+    const op = room.startOp();
+    const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, notSaved: _n, ...rest } = req;
+    const send: ChatRequest = {
+      ...rest, turnId, history: quoted ? [...turns, quoted] : turns, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}),
+      ...(resumesAfterGap(before, time) ? { gap: true } : {}), ...(room.incognito ? { incognito: true } : {}),
+    };
+    return { op, send, turn: {
+      id: turnId, working, owners: quoted ? [...from, turnId] : from, ...(doc ? { doc: doc.filename } : {}), attached,
+      edit: (req.source ?? "typed") === "typed" && !shared,
+    } };
+  };
+  type Begun = ReturnType<typeof begin>;
+  const end = (room: ChatRoom, { op, turn }: Begun, res: ConverseResult): void => {
+    if (turn.doc && res.error !== undefined && !res.stopped) {
+      const why = isTextDocument(turn.doc) ? "it may be too long for this model"
+        : "it may have too many pages or be password-protected, or this model doesn't take files";
+      res.reply = `${res.reply}\n\nI couldn't read ${turn.doc} — ${why}. I've unpinned it; drop it again to retry.`;
+    }
+    if (rooms.settle(op).ok) finishTurn(room, turn, res);
+  };
+  const lost = (_room: ChatRoom, { op, turn }: Begun, err: unknown): void => {
+    rooms.settle(op, { type: "bean", step: "failRetry", id: newId(), working: turn.working, turn: turn.id, failure: { unreachable: `${deps.beanName()} couldn't answer: ${errorText(err)}` }, ...(turn.doc ? { doc: turn.doc } : {}) });
+  };
+  const turns = createRoomTurns<Begun>({
+    rooms, beanName: deps.beanName, newId, at, enter, begin, end, lost, ...(deps.runner ? { runner: deps.runner } : {}), send: (b) => b.send,
+    chatOf: (k) => chats.get(k) ?? rooms.viewedBy(k)?.chatId,
+    mountIn: (room, k) => {
+      const mine = [...chats].flatMap(([m, id]) => (id === room.chatId && rooms.allows(room, m) ? [m] : []));
+      const m = mine.includes(k) ? k : mine[0] ?? room.viewerIds()[0];
+      if (m !== undefined) bind(m, room);
+      return m;
+    },
+    left: (k) => { if (!chats.has(k)) sweep(); },
+  });
+
   return {
     claimLoopback,
+    /** Bean's turns as the core runs them (#1921). */
+    turns,
     /** Whether the chat has a room now. */
     has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
     /** The chat `k` works in, or views. */
@@ -467,6 +526,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const holder = threads.holderOf(room.chatId);
       const mounts = new Set([...room.viewerIds(), ...[...chats].flatMap(([m, id]) => (id === room.chatId ? [m] : [])), ...(holder === undefined ? [] : [holder]), k]);
       if (!on) {
+        turns.unsend(room); // typed under the other setting
         room.incognito = false;
         for (const m of mounts) if (rooms.allows(room, m)) deps.setIncognito(m, false);
         room.publish();
@@ -474,6 +534,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
       if ([...mounts].some(linking)) return "This chat is just being linked to Discord. Try again when that is done.";
       return rooms.goPrivate(room, k, () => {
+        turns.unsend(room);
         for (const m of mounts) deps.setIncognito(m, true);
         deps.forget?.(room.chatId);
       });
@@ -498,6 +559,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     /** A chat window's chat is gone. What still runs keeps its own way to the room. */
     release: (k: string): void => {
       chats.delete(k);
+      turns.release(k);
       sweep();
     },
 
@@ -568,44 +630,18 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         if (!claimOf(room, "proposal", req.cardId)) throw new Error("That card was already used.");
         status(room, "Running here…", "done");
       }
-      const time = at();
-      const before = room.state.items.filter((it) => it.id !== turnId);
-      const quote = validQuote(req.quote);
-      const quoted = quote && { role: "user" as const, content: chatQuoteBlock(quote) };
-      const { summary, turns, owners: from } = modelHistory(before);
-      const log = threads.logOf(k);
-      const delta = log && [...keyedTurns(before, log.kind === "bound"), ...(quote && quoted ? [{ key: `${turnId}:quote`, ...quoted, display: mirrorQuote(quote) }] : [])];
       const doc = req.documents?.[0];
       // shortcut: a file dropped again under the same name shows no second chip, until the request says it attaches one.
-      const attached = doc !== undefined && !before.some((it) => it.kind === "user" && it.pdf?.name === doc.filename);
-      const pdf = doc && attached ? { pdf: { name: doc.filename, size: Buffer.byteLength(doc.data, "base64") } } : {};
-      const working = newId();
-      admit(room, { type: "bean", step: "working", id: working, text: attached ? `Reading ${doc.filename}…` : "Spinning up", user: shared ? { id: turnId, ...pdf } : {
-        kind: "user", id: turnId, text: req.message, ...(req.display ? { display: req.display } : {}), source: req.source ?? "typed", at: time, ...(quote ? { quote } : {}),
-        ...(req.images?.length ? { images: req.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}), ...pdf,
-      } });
-      if (runId !== undefined) claimLoopback(room.chatId, runId);
-      accepted(room);
-      const op = room.startOp();
-      const turn = {
-        id: turnId, working, owners: quoted ? [...from, turnId] : from, ...(doc ? { doc: doc.filename } : {}), attached,
-        edit: (req.source ?? "typed") === "typed" && !shared,
-      };
-      const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, notSaved: _n, ...rest } = req;
+      const attached = doc !== undefined && !room.state.items.some((it) => it.id !== turnId && it.kind === "user" && it.pdf?.name === doc.filename);
+      const begun = begin(room, k, req, { id: turnId, shared, attached }, () => { if (runId !== undefined) claimLoopback(room.chatId, runId); });
       try {
-        const res = await run({
-          ...rest, turnId, history: quoted ? [...turns, quoted] : turns, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}),
-          ...(resumesAfterGap(before, time) ? { gap: true } : {}), ...(room.incognito ? { incognito: true } : {}),
-        });
-        if (doc && res.error !== undefined && !res.stopped) {
-          const why = isTextDocument(doc.filename) ? "it may be too long for this model"
-            : "it may have too many pages or be password-protected, or this model doesn't take files";
-          res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — ${why}. I've unpinned it; drop it again to retry.`;
-        }
-        if (rooms.settle(op).ok) finishTurn(room, turn, res);
+        const res = await run(begun.send);
+        end(room, begun, res);
+        turns.settled(room, res.error === undefined && !res.stopped); // a message sent with roomSend may wait for this turn
         return runId === undefined ? res : { ...res, loopback: { claimed: true } };
       } catch (err) {
-        rooms.settle(op, { type: "bean", step: "failRetry", id: newId(), working, turn: turnId, failure: { unreachable: `${deps.beanName()} couldn't answer: ${errorText(err)}` }, ...(doc ? { doc: doc.filename } : {}) });
+        lost(room, begun, err);
+        turns.settled(room, false);
         throw err;
       }
     },

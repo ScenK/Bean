@@ -8,7 +8,7 @@ import {
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import {
   argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
-  type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ThreadDeleteReply,
+  type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomDocument, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ThreadDeleteReply,
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
@@ -103,6 +103,9 @@ export class ChatRoom {
   owner: string | undefined;
   /** Off the record now. Switching it off doesn't make the chat saved again. */
   incognito: boolean;
+  /** Bean's running turn and the attached document, as clients see them (#1921). Whoever sets one calls `publish`. */
+  turn: RoomMeta["turn"];
+  document: RoomDocument | undefined;
   dirty = false;
   /** Why the last save failed; the next change, `flush` or eviction tries again. */
   saveError: string | undefined;
@@ -214,19 +217,24 @@ export class ChatRoom {
     return op.incarnation === this.incarnation && this.ops.delete(op.opId);
   }
 
+  /** A message waits its turn. An `unsent` one waits for its user, so it holds the room but never makes it busy (#1921). */
+  private get waiting(): boolean {
+    return this.state.queue.some((m) => !m.unsent);
+  }
+
   /** Work is under way, or a message waits its turn (a queued one is never saved). */
   get busy(): boolean {
-    return this.ops.size > 0 || this.state.queue.length > 0;
+    return this.ops.size > 0 || this.waiting;
   }
 
   /** Whether letting the room go would lose something besides unsaved text. */
   get held(): boolean {
-    return this.busy || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
+    return this.busy || this.state.queue.length > 0 || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
   }
 
   /** A turn is running, or a message waits for one. */
   hasInFlightTurn(): boolean {
-    return this.state.queue.length > 0 || this.state.items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true));
+    return this.waiting || this.state.items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true));
   }
 
   /** The Discord thread this chat is linked to, as it stands now. */
@@ -280,10 +288,13 @@ export class ChatRoom {
 
   get meta(): RoomMeta {
     const newest = newestConversationalId(this.state.items);
+    const { queue } = this.state;
     return {
       title: this.title, noteSlug: this.noteSlug, incognito: this.incognito, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
       ...(newest !== undefined ? { newestConversationalId: newest } : {}), ...(this.binding ? { binding: this.binding } : {}),
+      ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
+      ...(queue.length > 0 ? { queue: queue.map(({ images, ...m }) => ({ ...m, ...(images?.length ? { imageCount: images.length } : {}) })) } : {}),
     };
   }
 
@@ -477,6 +488,11 @@ export class ChatRoomStore {
   /** The same for a call that names no mount; no `shell` = not known, so never an off-the-record room. */
   allowsShell(room: ChatRoom, shell: string | undefined): boolean {
     return room.owner === undefined || room.owner === shell;
+  }
+
+  /** What `mountId`'s shell runs on, when it said. */
+  deviceOf(mountId: string): DeviceKind | undefined {
+    return this.deps.deviceOf?.(this.shellOf(mountId));
   }
 
   /** What to call a chat window's device. */
@@ -718,7 +734,11 @@ export class ChatRoomStore {
     for (const room of [...this.rooms.values()]) {
       for (const mountId of room.viewerIds()) room.unsubscribe(mountId); // a reset now would only open it again
       if (room.ephemeral) this.forgetRoom(room);
-      else room.flush();
+      else {
+        const n = room.state.queue.length;
+        if (n > 0) room.apply({ type: "appendSystem", row: { id: randomUUID(), tone: "info", text: `${n === 1 ? "1 message wasn't" : `${n} messages weren't`} sent before Bean stopped.` } });
+        room.flush();
+      }
       room.close();
     }
   }

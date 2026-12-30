@@ -69,7 +69,7 @@ export const SHELL_DEVICE: { device?: { kind: DeviceKind } } = DEVICE ? { device
 export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"];
 
 /** Stop/cancel controls: never stuck behind reads or uploads waiting for an in-flight slot (#1531). */
-const STOP_OPS = new Set(["chatStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
+const STOP_OPS = new Set(["chatStop", "roomStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
 export const isStopCall = (op: string, args: readonly unknown[]): boolean =>
   STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"));
 
@@ -375,11 +375,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       // A Stop for a turn still waiting for a slot: that turn is dropped unsent and fails like any unsent
       // call (so its history stays unacknowledged for the next turn), and the Stop has nothing to send.
       // Queued behind its turn, the Stop would arrive only after that turn had run.
-      if (op === "chatStop") {
-        const i = queued.findIndex((q) => q.op === "chat" && q.args[1] === args[0] && isObj(q.args[0]) && q.args[0].turnId === args[1]);
+      const stop = isObj(args[0]) ? args[0] : {};
+      if (op === "chatStop" || (op === "roomStop" && typeof stop.turnId === "string")) {
+        const i = queued.findIndex((q) => isObj(q.args[0]) && (op === "chatStop" ? q.op === "chat" && q.args[1] === args[0] && q.args[0].turnId === args[1]
+          : q.op === "roomSend" && q.args[0].chatId === stop.chatId && q.args[0].clientMsgId === stop.turnId));
         if (i >= 0) {
           queued.splice(i, 1)[0]!.reject(new Error("Stopped before it was sent."));
-          return Promise.resolve(undefined);
+          return Promise.resolve(op === "roomStop" ? { ok: true } : undefined);
         }
       }
       const start = startOf(op, args);
@@ -479,6 +481,7 @@ const CHAT_WINDOW_OPS = new Set([
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
   "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "chatBoardConfirm", "chatGroupPauseConfirm",
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
+  "roomSend", "roomStop", "roomQueue", "roomDocument",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat

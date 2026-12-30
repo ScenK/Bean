@@ -1,4 +1,4 @@
-import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ContractRange, type DesktopChatListing, type DeviceKind, type ReactionName } from "@bean/core";
+import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ChatQuote, type ContractRange, type DesktopChatListing, type DeviceKind, type ImageAttachment, type LiveCli, type PdfAttachment, type ReactionName } from "@bean/core";
 import type { BoundView } from "./chat.js";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
@@ -266,7 +266,19 @@ export interface RoomMeta {
   /** Something isn't saved yet; `savedRev` = the last rev whose rows are. */
   dirty: boolean; saveError?: string; savedRev: number;
   binding?: BoundView; activity: RoomActivity; newestConversationalId?: string;
+  /** Bean's running turn (#1921): `id` = its message's `clientMsgId`, `rowId` = the user row it answers. */
+  turn?: { id: string; rowId: string; stopping?: true };
+  /** Messages waiting for Bean; never saved. `unsent` = one that won't go by itself: resend or cancel it. */
+  queue?: RoomQueued[];
+  /** The document Bean reads with each message. */
+  document?: RoomDocument;
+  /** The delegate card whose task Bean may continue without asking (#1925). */
+  grantCardId?: string;
 }
+export interface RoomQueued {
+  id: string; text: string; quote?: ChatQuote; imageCount?: number; pdf?: { name: string; size: number }; coRecipients?: LiveCli[]; unsent?: true;
+}
+export interface RoomDocument { id: string; name: string; size: number }
 /** One transcript row: its kind's allowlisted fields (room-wire.ts). `fallbackText` = what a client that doesn't know the
  * kind shows. A `summary` row has none and is never drawn: it only carries the model history's context. */
 export interface WireRow { id: string; kind: string; fallbackText?: string; [field: string]: unknown }
@@ -304,6 +316,22 @@ export type RoomIntent =
 export type RoomIntentRequest = RoomCursor & { clientMsgId: string; intent: RoomIntent };
 /** `reason` = why it wasn't accepted, for the user. */
 export type RoomIntentReply = RoomCursor & { accepted: boolean; reason?: string };
+/** A message to Bean (#1921). `clientMsgId` becomes its row's id; the same one again is answered as before, never run twice.
+ * `coRecipients` = the live agents the same row goes to. `cardId` = the skill card it runs. `retryRowId` = the row whose Try again
+ * this is. `documentId` = the document the sender saw attached. Only a request with `create` may start a chat. */
+export interface RoomSend {
+  chatId: string; mountId: string; clientMsgId: string; message: string; source: "typed" | "skill";
+  display?: string; quote?: ChatQuote; images?: ImageAttachment[]; effort?: string; coRecipients?: LiveCli[]; bindingGeneration?: string;
+  cardId?: string; retryRowId?: string; documentId?: string;
+  create?: { incognito?: boolean; notSaved?: boolean; noteSlug?: string; spinOff?: { title?: string; brief?: string } };
+}
+/** `refused` = why, for the user; `actedBy` = the device that used the card first. */
+export type RoomSendReply = (RoomCursor & { state: "running" | "queued" }) | { refused: string; actedBy?: DeviceKind };
+export type RoomStop = { chatId: string } & ({ turnId: string } | { taskId: string });
+export interface RoomQueue { chatId: string; id: string; do: "cancel" | "resend" }
+export interface RoomDocumentRequest { chatId: string; mountId: string; pin: PdfAttachment | null }
+export type RoomDone = { ok: true } | { refused: string };
+export type RoomDocumentReply = { ok: true; document?: RoomDocument } | { refused: string };
 /** The chat is gone for this viewer; `device` = where that was done, when known. */
 export interface RoomDeleted extends RoomKey { reason: "private" | "deleted"; device?: string }
 /** `chatThreadDelete`'s answer. `openOn` = the computers that have the chat open: ask, then delete with `force`. */
@@ -337,12 +365,16 @@ export const roomSubscribeGuard: Guard = (v) => exact({ mountId: str, sinceIncar
   && ((v as RoomSubscribe).sinceIncarnation === undefined) === ((v as RoomSubscribe).sinceRev === undefined);
 /** `attach.device`: what the shell runs on. Absent = an older shell. */
 export const attachDeviceGuard: Guard = opt(exact({ kind: oneOf("mac", "windows", "ios", "ipad") }));
+const roomDocumentShape = shape({ id: str, name: str, size: nat });
 const activityGuard = shape({ working: bool, live: bool, awaiting: bool });
 // Answers and pushes take unknown extra fields: a newer core may add some.
 export const roomMetaGuard: Guard = shape({
   title: str, noteSlug: nullable(str), incognito: bool, notSaved: bool, unreadable: bool, readOnly: bool, dirty: bool, saveError: opt(str), savedRev: nat,
   binding: opt(shape({ surface: oneOf("discord"), conversationId: str, title: str, generation: str, cursor: num, delivery: anObj, project: opt(str) })),
   activity: activityGuard, newestConversationalId: opt(str),
+  turn: opt(shape({ id: str, rowId: str, stopping: opt(oneOf(true)) })),
+  queue: opt(arr(shape({ id: str, text: str, quote: opt(quoteGuard), imageCount: opt(nat), pdf: opt(shape({ name: str, size: nat })), coRecipients: opt(arr(str)), unsent: opt(oneOf(true)) }))),
+  document: opt(roomDocumentShape), grantCardId: opt(str),
 });
 const wireRowGuard = shape({ id: str, kind: str, fallbackText: opt(str) });
 const roomChangeGuard = either(
@@ -379,6 +411,16 @@ export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGu
   exact({ type: oneOf("continuedPointer"), surface: oneOf("discord"), conversationId: roomIdGuard, title: str, partial: bool }),
 ) });
 export const roomIntentReplyGuard: Guard = shape({ ...roomCursor, accepted: bool, reason: opt(str) });
+/** `exact`: a client can't name a history, a settled task or an outcome turn. */
+export const roomSendGuard: Guard = exact({
+  chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, message: str, source: oneOf("typed", "skill"), display: opt(str), quote: opt(quoteGuard),
+  images: opt(arr(shape({ data: str, mimeType: str }))), effort: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
+  cardId: opt(roomIdGuard), retryRowId: opt(roomIdGuard), documentId: opt(roomIdGuard),
+  create: opt(exact({ ...offRecordFields, noteSlug: opt(str), spinOff: opt(spinOffGuard) })),
+});
+export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
+export const roomQueueGuard: Guard = exact({ chatId: uuidGuard, id: roomIdGuard, do: oneOf("cancel", "resend") });
+export const roomDocumentGuard: Guard = exact({ chatId: uuidGuard, mountId: str, pin: nullable(exact({ data: str, filename: str })) });
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */
 export const homeMarkSeenGuard: Guard = roomIdGuard;
 export const homeSeenGuard: Guard = shape({ pending: nat });

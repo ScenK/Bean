@@ -8,7 +8,7 @@ import {
   withBootstrapSummary, withoutPending, withReaction, withReassigned, withTargets,
 } from "./chat-transcript.js";
 import type {
-  BindingEndView, CardEdit, ChatItem, DelegateUpdate, FailedTurn, LiveStamp, LiveUpdate, MainPullView, NextId, PlanItem, PlanUpdate, PostIn, QueuedMessage, QueuedSend, ReactionName, SproutEnd, SproutOutcome, UserItem,
+  BindingEndView, CardEdit, ChatItem, DelegateUpdate, DeviceKind, FailedTurn, LiveStamp, LiveUpdate, MainPullView, NextId, PlanItem, PlanUpdate, PostIn, QueuedMessage, QueuedSend, ReactionName, SproutEnd, SproutOutcome, UserItem,
 } from "./chat-transcript.js";
 import type { ProposedDelegate } from "./converse.js";
 import type { CoordinationCard } from "./coordination-cards.js";
@@ -98,7 +98,8 @@ export type TranscriptAction =
   // Confirm cards. `propose` adds a turn's cards in order; `claim` holds one to a single tap (a queued todo may be
   // claimed again, to run past its hold); then `settle`, or `retry` offers it again (`card` = its new version).
   | { type: "card"; step: "propose"; cards: readonly ChatItem[] }
-  | { type: "card"; step: "claim"; id: string }
+  /** `actedBy` = the device of the tap. */
+  | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind }
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
   | { type: "card"; step: "retry"; id: string; changed?: { card: CoordinationCard; notice: string } }
   | { type: "card"; step: "dismiss"; id: string }
@@ -363,7 +364,11 @@ function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     }
     case "strand":
       return has(action.row.id) ? same
-        : to([...items.map((it) => (it.id === action.turn && it.kind === "user" ? { ...it, beanQueued: undefined } : it)), { kind: "status", ...action.row }]);
+        : to([...items.map((it) => {
+          if (it.id !== action.turn || it.kind !== "user") return it;
+          const to = userTargets(it); // Bean was asked too: Try again must find it, and never take the agents' row away
+          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}), beanQueued: undefined };
+        }), { kind: "status", ...action.row }]);
     case "reaction": {
       const it = items.find((x) => x.id === action.id);
       if (!it || (it.kind !== "reply" && it.kind !== "post" && it.kind !== "dm")) return same;
@@ -404,7 +409,7 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
   const waiting = it.state === "pending" || (it.kind === "todo" && it.state === "queued");
   switch (action.step) {
     case "claim":
-      return waiting ? put({ state: claimed(it) }) : same;
+      return waiting ? put({ state: claimed(it), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "dismiss":
       return it.state === "pending" ? put({ state: it.kind === "proposal" ? "cancelled" : "dismissed" }) : same;
     case "settle": {

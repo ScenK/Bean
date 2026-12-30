@@ -40,6 +40,18 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **Loopbacks are claimed once per `chatId:taskId|jobId`** for the host's lifetime (last 1000), not per room: eviction or a reload must not free one.
 - **A run can beat its own start's answer:** early delegate events and sprout ends are kept until the card knows its id.
 
+**Bean's turns, run by the core (#1921)** in `room-turns.ts`: `roomSend` / `roomStop` / `roomQueue` / `roomDocument`. The desktop still uses `chat` and
+`chatStop` until #1923; both share `begin` / `end` / `lost` in `room-adapters.ts`, so don't fork how a turn is put in its room.
+
+- **Admission is one synchronous step**, card claim, dedupe entry and `AbortController` included. An `await` in `send` before `sent.set` would let a repeat run
+  twice, so the linked note is read inside the turn (`beanTurn`'s `own`), from `room.noteSlug`.
+- **The queue is memory only.** Only a turn that went well sends the next one; a failure, Stop, 🕶 switch or closed update latch marks the rest `unsent`.
+  `busy` and `hasInFlightTurn` skip `unsent` ones (else Try again, delete and Home's log wait forever); `held` counts them. Quitting leaves one count row.
+- **Bean's leg of a shared row is never `unsent`**: it is stranded, with Bean kept as a recipient, so Try again finds it and can't take the agents' row away.
+- **`turn.id` is the `clientMsgId`, `turn.rowId` the user row**; they differ only when Try again runs on a shared row.
+- **Only admissions are remembered, as a hash** (never bytes or a refusal). After the room closes, the row's own id refuses a repeat.
+- **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
+
 **What comes from outside a chat (#1887)** goes in through `room-ingest.ts`: sprout posts, check-ins, reminders and the owner's DMs into Home, a linked
 Discord thread's rows into its chat.
 

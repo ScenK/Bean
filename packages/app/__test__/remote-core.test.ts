@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { attachStdio, buildHandshake, checkHandshake, createAttachments, encodeFrame, frameReader, listenRemote, type HostHandlers } from "@bean/host";
+import { attachStdio, buildHandshake, checkHandshake, createAttachments, encodeFrame, frameReader, listenRemote, MAX_IN_FLIGHT, type HostHandlers } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
 import { IPC } from "../src/channels.js";
 import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, ORPHAN_START_MS, registerRemoteIpc, SHELL_DEVICE, type SshChild } from "../src/remote-core.js";
@@ -402,6 +402,28 @@ describe("a delegate start whose reply a drop lost (#811 review)", () => {
   });
 });
 
+it("roomStop drops the roomSend it names while that still waits for a slot, and goes ahead of everything else (#1921)", async () => {
+  const { kids, spawn, attached } = scripted();
+  const core = createRemoteCore({ label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {} });
+  core.connect();
+  kids[0]!.send(attached);
+  await tick();
+  const calls = () => kids[0]!.frames.filter((f) => f.type === "call").slice(MAX_IN_FLIGHT);
+  for (let i = 0; i < MAX_IN_FLIGHT; i++) void core.call("getModel", []).catch(() => {});
+  const send = (clientMsgId: string) => core.call("roomSend", [{ chatId: "A", mountId: MOUNT, clientMsgId, message: "hi", source: "typed" }]);
+  const [first, second] = [send("m1"), send("m2")];
+  second.catch(() => {});
+  await expect(core.call("roomStop", [{ chatId: "A", turnId: "m1" }])).resolves.toEqual({ ok: true });
+  await expect(first).rejects.toThrow(/Stopped before it was sent/);
+  void core.call("roomStop", [{ chatId: "B", turnId: "m2" }]).catch(() => {}); // another chat's: m2 stays
+  void core.call("roomStop", [{ chatId: "A", taskId: "m2" }]).catch(() => {}); // a run, not a message
+  for (const id of [1, 2, 3]) kids[0]!.send({ type: "result", id, ok: true, value: "m" });
+  await tick();
+  expect(calls().map((f) => f.op)).toEqual(["roomStop", "roomStop", "roomSend"]);
+  expect(calls()[2]!.args).toMatchObject([{ clientMsgId: "m2" }]);
+  core.detach();
+});
+
 describe("registerRemoteIpc", () => {
   it("saveNoteImage goes as canonical base64 (#1541); a persona save re-labels the windows", async () => {
     const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
@@ -493,7 +515,9 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     const call = vi.fn(async () => undefined);
     const { handles, mounts } = setup(call);
     const other = { sender: { id: 9 } };
-    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.delegateStart, [START, MOUNT]], [IPC.liveStop, ["s", MOUNT]], [IPC.planReassign, ["p", "fix", "codex", 2, MOUNT]]] as const) {
+    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.delegateStart, [START, MOUNT]], [IPC.liveStop, ["s", MOUNT]], [IPC.planReassign, ["p", "fix", "codex", 2, MOUNT]],
+      [IPC.roomSend, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, message: "hi", source: "typed" }]], [IPC.roomStop, [{ chatId: MOUNT, turnId: "t" }]],
+      [IPC.roomQueue, [{ chatId: MOUNT, id: "t", do: "cancel" }]], [IPC.roomDocument, [{ chatId: MOUNT, mountId: MOUNT, pin: null }]]] as const) {
       await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args))).rejects.toThrow(/only for the chat window/);
     }
     expect(call).not.toHaveBeenCalled();

@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -389,6 +389,10 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   roomLoadOlder: op((h, c, cursor, beforeItemId, limit) => h.rooms.loadOlder(c, cursor, beforeItemId, limit), roomCursorGuard, roomIdGuard, roomLimitGuard),
   roomUnsubscribe: op((h, c, key, mountId) => h.rooms.unsubscribe(c, key, mountId), roomKeyGuard, str),
   roomIntent: op((h, c, req) => h.rooms.intent(c, req), roomIntentGuard),
+  roomSend: op((h, c, req) => h.rooms.send(c, req), roomSendGuard),
+  roomStop: op((h, c, req) => h.rooms.stop(c, req), roomStopGuard),
+  roomQueue: op((h, c, req) => h.rooms.queue(c, req), roomQueueGuard),
+  roomDocument: op((h, c, req) => h.rooms.document(c, req), roomDocumentGuard),
   homeMarkSeen: op((h, _c, upToPostId) => h.homeMarkSeen(upToPostId), homeMarkSeenGuard),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
   translate: op((h, _c, text) => h.translate(text), str),

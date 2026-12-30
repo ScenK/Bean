@@ -63,6 +63,7 @@ import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
+import { buildRoomTurnHandlers } from "./room-turns.js";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
@@ -914,6 +915,7 @@ export async function createHost(deps: HostDeps) {
   const roomCalls = roomAdapters = createRoomAdapters({
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
+    runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
   });
   const sessions = createChatSessions({
     rooms: roomCalls,
@@ -956,6 +958,10 @@ export async function createHost(deps: HostDeps) {
     onReload: (k) => deps.onChatRelease?.(k),
     onRelease: (k) => { chatWork.release(k); chatRooms.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
+    linkedNote: async (slug) => {
+      const n = (await loadNotes(db)).find((x) => x.slug === slug);
+      return n && { slug: n.slug, title: n.title, version: n.version, body: n.body };
+    },
     track,
     // Lease holder only, like a bot's tap: the holder's start closes any other host's open dispatch.
     sproutRun: (name, origin, force) => (schedulerLease.held()
@@ -1054,6 +1060,7 @@ export async function createHost(deps: HostDeps) {
     /** Core-owned chat rooms, as clients read them. */
     rooms: {
       ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view }),
+      ...buildRoomTurnHandlers(chatRooms, roomCalls.turns, { key: sessions.key, mountIn: sessions.mountIn }),
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
         cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react, mainLogOn: () => mainLog() !== undefined,

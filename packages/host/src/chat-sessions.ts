@@ -1,7 +1,7 @@
 import {
   createGrant, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
   matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
-  type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationAnswer, type CoordinationCard, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
+  type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationAnswer, type CoordinationCard, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -52,6 +52,8 @@ export interface ChatSessionsDeps {
   refuseStart?: () => string | undefined;
   /** #1589: an adopted thread's session the Discord bot holds — desk steering and the hand-over before a resume. */
   botHeld?: Pick<ReturnType<typeof createBotHeld>, "handOver" | "steer">;
+  /** A chat's linked note as saved now; undefined = gone or archived (#1921). */
+  linkedNote?: (slug: string) => Promise<LinkedNote | undefined>;
   /** Counts an admitted start as busy until it settles: its async checks run before it shows as a job (#837). */
   track?: <T>(start: Promise<T>) => Promise<T>;
   /** Runs a sprout for a chat, recording its dispatch (`withDispatch`, surface desktop): `jobId`
@@ -315,9 +317,10 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     if (!deps.synced) throw new Error("Synced chats aren't available.");
     return deps.synced;
   };
-  const beanTurn = async (client: ClientId, k: string, req: ChatRequest): Promise<ConverseResult> => {
+  /** `own` = a turn the core runs itself (#1921): its Stop, and the chat's linked note. */
+  const beanTurn = async (client: ClientId, k: string, req: ChatRequest, own?: { ctl: AbortController; noteSlug: string | null }): Promise<ConverseResult> => {
     // Registered before any await, so a Stop that lands while the loaders run still aborts.
-    const turn = { turnId: req?.turnId, ctl: new AbortController() };
+    const turn = { turnId: req?.turnId, ctl: own?.ctl ?? new AbortController() };
     const c = chatOf(k);
     beanTurns.set(k, turn);
     const end = deps.onChatTurn?.(k);
@@ -338,7 +341,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (m.ok) { offered = g; turnNote = followUpNote((m.grant.followUps ?? 0) + 1); } else turnNote = followUpRefusedNote(m.reason);
     }
     try {
-      const result = await deps.chat(req, client, k, turn.ctl.signal, offered
+      const linkedNote = own?.noteSlug ? await deps.linkedNote?.(own.noteSlug) : undefined;
+      const result = await deps.chat(linkedNote ? { ...req, linkedNote } : req, client, k, turn.ctl.signal, offered
         ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote);
       if (result.proposedDelegate?.continue) {
         // The chat may have gone off the record on another shell meanwhile: its grant is not this window's any more.
@@ -446,6 +450,17 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const refused = deps.refuseStart?.();
       if (refused) throw new Error(refused);
       return deps.rooms.chat(k, req, (r) => beanTurn(client, k, r));
+    },
+    /** A turn `roomSend` admitted (#1921). */
+    runTurn: async (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null): Promise<ConverseResult> => {
+      const client = mounts.holder(k);
+      if (client === undefined) throw new Error("unknown chat session");
+      return beanTurn(client, k, req, { ctl, noteSlug });
+    },
+    /** A chat (mount) of `client` in chat `chatId`. */
+    mountIn: (client: ClientId, chatId: string): string | undefined => {
+      if (!deps.isChatClient(client)) throw new Error("Chats run in the chat window.");
+      return mounts.ofClient(client).find((k) => deps.rooms.chatOf(k) === chatId);
     },
     /** Only the running turn it names: a late Stop must not abort the next turn. */
     stop: (client: ClientId, mountId: unknown, turnId: unknown): void => {

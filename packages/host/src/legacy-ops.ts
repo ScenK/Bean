@@ -76,6 +76,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "planReassign",
   // Core-owned chat rooms (#1890).
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
+  // Bean's turns, run by the core (#1921).
+  "roomSend", "roomStop", "roomQueue", "roomDocument",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

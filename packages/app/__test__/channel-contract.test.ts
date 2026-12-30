@@ -26,14 +26,14 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged",
       "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
       "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(149);
+    expect(core).toHaveLength(153);
     // The rooms took these over (#1891).
     for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito"]) {
       for (const list of [IPC, CHANNEL_CONTRACT, REMOTE_OPS]) expect(Object.hasOwn(list, gone), gone).toBe(false);
@@ -76,11 +76,17 @@ describe("service contract (#807)", () => {
     const key = { chatId: "a0000000-0000-4000-8000-000000000001", incarnation: "a0000000-0000-4000-8000-000000000002" };
     const cursor = { ...key, rev: 3 };
     const intent = { ...cursor, clientMsgId: key.incarnation, intent: { type: "setIncognito", on: true } };
+    const send = { chatId: key.chatId, mountId: "m", clientMsgId: key.incarnation, message: "hi", source: "typed" };
     for (const [name, args, ok] of [
       ["roomSubscribe", [key.chatId, { mountId: "m" }], true], ["roomSubscribe", [key.chatId, { mountId: "m", sinceRev: 3 }], false], ["roomSubscribe", ["home", { mountId: "m" }], false],
       ["roomLoadOlder", [cursor, "i1", 50], true], ["roomLoadOlder", [cursor, "i1", 0], false],
       ["roomUnsubscribe", [key, "m"], true], ["roomUnsubscribe", [cursor, "m"], false],
       ["roomIntent", [intent], true], ["roomIntent", [{ ...intent, intent: { type: "card", step: "settle" } }], false],
+      ["roomSend", [send], true], ["roomSend", [{ ...send, source: "loopback" }], false], ["roomSend", [{ ...send, settledTask: "t" }], false],
+      ["roomSend", [{ ...send, jobId: "j" }], false], ["roomSend", [{ ...send, history: [] }], false], ["roomSend", [{ ...send, create: { noteSlug: "n", spinOff: { title: "T" } } }], true],
+      ["roomStop", [{ chatId: key.chatId, turnId: "t" }], true], ["roomStop", [{ chatId: key.chatId, taskId: "t" }], true], ["roomStop", [{ chatId: key.chatId }], false],
+      ["roomQueue", [{ chatId: key.chatId, id: "q", do: "resend" }], true], ["roomQueue", [{ chatId: key.chatId, id: "q", do: "run" }], false],
+      ["roomDocument", [{ chatId: key.chatId, mountId: "m", pin: null }], true], ["roomDocument", [{ chatId: key.chatId, mountId: "m", pin: { data: "", filename: "a.pdf" } }], true], ["roomDocument", [{ chatId: key.chatId, mountId: "m" }], false],
       ["homeMarkSeen", ["p1"], true], ["homeMarkSeen", [1], false],
     ] as const) {
       expect(contractRefusal(IPC[name], [...args], []) === undefined, name).toBe(ok);

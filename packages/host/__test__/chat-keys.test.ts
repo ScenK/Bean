@@ -23,10 +23,12 @@ const SEND = { id: "s1", destination: "x", body: "b", options: [] } as unknown a
 
 let store: ChatRoomStore;
 let sessions: ChatSessions;
+let rooms: ReturnType<typeof createRoomAdapters>;
 let intents: ReturnType<typeof buildRoomIntents>;
 let coordination: ReturnType<typeof createCoordinationCards>;
 let reply: ConverseResult;
 let offered: OfferedSession | undefined;
+let asked: ChatRequest | undefined;
 let starts: { req: DelegateStartRequest; opts: DelegateStartOpts }[];
 let turn = 0;
 let thinking: Promise<void> | undefined; // holds Bean's answer back
@@ -59,13 +61,15 @@ beforeEach(() => {
   });
   const off = new Set<string>();
   const memory = { open: vi.fn(), release: (k: string) => off.delete(k), isIncognito: (k: string) => off.has(k), setIncognito: (k: string, on: boolean) => { if (on) off.add(k); else off.delete(k); } };
-  const rooms = createRoomAdapters({
+  rooms = createRoomAdapters({
     rooms: store, threads, isIncognito: memory.isIncognito, setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => sessions.dropAllowed(id), beanName: () => "Bean",
+    runner: { run: (...a) => sessions.runTurn(...a), refuse: () => undefined, cancelTask: vi.fn() },
   });
   sessions = createChatSessions({
     rooms, threads, sends, delegateTasks, coordination, routineDrafts: drafts, liveTasks: liveTasks as never, plans: plans as never, memory: memory as never,
     isChatClient: (c) => c === ME, push: vi.fn(), onRelease: (k) => store.releaseMount(k),
-    chat: (async (_r: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession) => { offered = active; const r = structuredClone(reply); await thinking; return r; }) as never,
+    chat: (async (sent: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession) => { offered = active; asked = sent; const r = structuredClone(reply); await thinking; return r; }) as never,
+    linkedNote: async (slug) => ({ slug, title: "Trip", version: 2, body: "pack" }),
     sproutRun: async () => ({ status: "started" as const, done: new Promise<never>(() => {}), jobId: "job-1" }),
   });
   intents = buildRoomIntents({
@@ -254,4 +258,18 @@ it("dismissing a card cancels the chat's change and revokes its grant, whichever
   expect(await drop("delegate")).toMatchObject({ accepted: true });
   await say(M2);
   expect(offered).toBeUndefined();
+});
+
+it("a turn the core runs gets the chat's linked note from the core, and a client's own turns none (#1921)", async () => {
+  reply = { reply: "ok" };
+  const id = crypto.randomUUID();
+  sessions.key(ME, M1);
+  store.create(A, { title: "Trip", noteSlug: "trip" });
+  expect(rooms.turns.send(ME, M1, { chatId: A, mountId: M1, clientMsgId: id, message: "hi", source: "typed" })).toMatchObject({ state: "running" });
+  await vi.waitFor(() => expect(store.peek(A)!.state.items.at(-1)).toMatchObject({ id: `${id}:reply` }));
+  expect(asked).toMatchObject({ turnId: id, message: "hi", linkedNote: { slug: "trip", title: "Trip", version: 2, body: "pack" } });
+  expect(sessions.mountIn(ME, A)).toBe(M1);
+  expect(() => sessions.mountIn(99 as never, A)).toThrow(/chat window/);
+  await say(M1);
+  expect(asked!.linkedNote).toBeUndefined();
 });

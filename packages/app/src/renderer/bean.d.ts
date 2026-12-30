@@ -6,7 +6,7 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -288,6 +288,13 @@ declare global {
       roomUnsubscribe(key: RoomKey, mountId: string): Promise<{ ok: true }>;
       /** The user's own change to a room no other call covers; `accepted: false` comes with a sentence for the user. */
       roomIntent(req: RoomIntentRequest): Promise<RoomIntentReply>;
+      /** A message to Bean, run by the core (#1921); its answer comes as room changes. */
+      roomSend(req: RoomSend): Promise<RoomSendReply>;
+      roomStop(req: RoomStop): Promise<RoomDone>;
+      /** A waiting message: take it back, or send one that wasn't. */
+      roomQueue(req: RoomQueue): Promise<RoomDone>;
+      /** Attaches the document Bean reads with each message; null = none. */
+      roomDocument(req: RoomDocumentRequest): Promise<RoomDocumentReply>;
       /** Home was shown up to this post. */
       homeMarkSeen(upToPostId: string): Promise<{ pending: number }>;
       onRoomChanged(cb: (m: RoomPush) => void): void;
