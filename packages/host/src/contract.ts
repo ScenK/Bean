@@ -310,6 +310,16 @@ export const roomLimitGuard: Guard = (v) => nat(v) && (v as number) >= 1 && (v a
 /** A row, card or conversation id. */
 export const roomIdGuard: Guard = (v) => typeof v === "string" && v.length > 0 && v.length <= 200;
 const { exact, nullable } = guard;
+// Which chat, card or row a call is about, for a host with core-owned rooms (#1886). One set for the IPC contract and REMOTE_OPS.
+const quoteGuard: Guard = shape({ id: str, from: str, text: str, excerpt: opt(str) });
+const spinOffGuard: Guard = shape({ title: opt(str) });
+export const cardRefFields = { chatId: opt(uuidGuard), cardId: opt(roomIdGuard) };
+export const cardRefGuard: Guard = exact(cardRefFields);
+export const chatRefFields = { ...cardRefFields, jobId: opt(str), display: opt(str), quote: opt(quoteGuard), spinOff: opt(spinOffGuard) };
+export const liveRefFields = {
+  ...cardRefFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
+};
+export const liveRefGuard: Guard = exact({ ...liveRefFields, relayed: opt(str) });
 const roomKey = { chatId: uuidGuard, incarnation: uuidGuard };
 const roomCursor = { ...roomKey, rev: nat };
 export const roomKeyGuard: Guard = exact(roomKey);

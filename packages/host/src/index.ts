@@ -8,6 +8,7 @@ export * from "./chat-file-preview.js";
 export * from "./chat-react.js";
 export * from "./chat-rooms.js";
 export * from "./room-wire.js";
+export type { LiveRef, RoomRef } from "./room-adapters.js";
 export * from "./chat-sessions.js";
 export type { ChannelScopeView } from "./channel-projects.js";
 export * from "./chatops-servers.js";

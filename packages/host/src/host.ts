@@ -22,6 +22,7 @@ import {
   type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli, projectForFolder, hasChatWork,
+  type NoteDraft,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -58,6 +59,7 @@ import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
@@ -185,7 +187,12 @@ export async function createHost(deps: HostDeps) {
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
     working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
   });
-  const push = attachments.push(deps.push);
+  let roomAdapters: RoomAdapters | undefined;
+  const pushOut = attachments.push(deps.push);
+  const push: HostPush = (mountId, kind, payload) => {
+    roomAdapters?.observe(mountId, kind, payload); // the room first: a client that hears of it can already read it
+    pushOut(mountId, kind, payload);
+  };
   const isChatClient = (c: ClientId): boolean => deps.isChatClient(c) || attachments.isClient(c);
 
   // Finder-launched Electron gets a minimal PATH missing whatever the user's shell profile
@@ -877,7 +884,12 @@ export async function createHost(deps: HostDeps) {
     isDesktopRun: (cliId) => "run" in findDelegateRun(db, cliId, undefined, "desktop"),
     deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
   });
+  // Before anything can start in a chat (#1886).
+  roomAdapters = chatRooms && createRoomAdapters({
+    rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+  });
   const sessions = createChatSessions({
+    ...(roomAdapters ? { rooms: roomAdapters } : {}),
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
@@ -996,13 +1008,31 @@ export async function createHost(deps: HostDeps) {
     routineBubbles.stopping(name, run);
     routineScheduler.stopRuns(name, run);
   };
+  const notes = buildNotesHandlers({ loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote, loadNoteHistory, saveNoteImage, loadNoteImage, dbFile: db });
+  const saveSkillFile = buildSaveSkillHandler(paths);
+  /** `ref` = the chat card a Check now or Schedule is on (#1886). */
+  const withRoomCards = (r: ReturnType<typeof buildRoutineHandlers>) => ({
+    ...r,
+    checkNow: (name: string, force?: unknown, ref?: RoomRef) => {
+      const run = () => r.checkNow(name, force);
+      return roomAdapters ? roomAdapters.sproutCheck(ref, run) : run();
+    },
+    runOnce: (name: unknown, request: unknown, origin: RunOnceOrigin, ref?: RoomRef) => {
+      const run = () => r.runOnce(name, request, origin);
+      return roomAdapters ? roomAdapters.sproutOnce(ref, run) : run();
+    },
+  });
   const handlers = {
     chat: sessions,
     threads,
     /** Core-owned chat rooms, as clients read them; absent until the cutover (#1891). */
     rooms: chatRooms && buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder }),
     memory,
-    notes: buildNotesHandlers({ loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote, loadNoteHistory, saveNoteImage, loadNoteImage, dbFile: db }),
+    /** `ref` = the chat card a save confirms (#1886). */
+    notes: { ...notes, save: (draft: NoteDraft, images?: unknown, ref?: RoomRef): Promise<string> => {
+      const run = (): Promise<string> => notes.save(draft, images);
+      return roomAdapters ? roomAdapters.note(ref, draft.title, run) : run();
+    } },
     // A rename re-labels the avatar's bubble now, not at its next recount (#1001).
     persona: {
       ...personaHandlers,
@@ -1012,7 +1042,8 @@ export async function createHost(deps: HostDeps) {
       },
     },
     listSkills: buildListSkillsHandler({ ...paths, loadRoutines: () => loadRoutines(routinesPath, true) }),
-    saveSkill: buildSaveSkillHandler(paths),
+    saveSkill: (name: string, body: string, ref?: RoomRef): Promise<void> =>
+      (roomAdapters ? roomAdapters.skill(ref, name, () => saveSkillFile(name, body)) : saveSkillFile(name, body)),
     deleteSkill: buildDeleteSkillHandler(paths),
     // Strict: a broken projects.json reaches the chat's project gate as an error, not as "none".
     listProjects: buildListProjectsHandler({ ...paths, loadProjects: loadProjectsStrict }),
@@ -1050,7 +1081,7 @@ export async function createHost(deps: HostDeps) {
         return job !== undefined;
       },
     }),
-    routines: buildRoutineHandlers({
+    routines: withRoomCards(buildRoutineHandlers({
       loadRoutines: () => loadRoutines(routinesPath),
       // Model check only when enabling/enabled: pausing must never be blocked by a model that
       // has since left clis.json (the run itself refuses either way).
@@ -1113,7 +1144,7 @@ export async function createHost(deps: HostDeps) {
         },
         builds: routineBuilder,
       },
-    }),
+    })),
     seeds: buildSeedHandlers({ dbFile: db }),
     reminders: buildReminderHandlers({ remindersFile: remindersFile(dir) }),
     todos: buildTodoHandlers({

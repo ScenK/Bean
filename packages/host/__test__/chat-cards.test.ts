@@ -17,7 +17,7 @@ function setup() {
   const routineDrafts = { save: vi.fn(async () => ({ ok: true as const, name: "x" })), release: vi.fn() };
   const coordination = { confirm: vi.fn(async () => ({ done: true as const })), cancel: vi.fn(() => true), release: vi.fn() };
   const threads = new Proxy({ list: vi.fn(async () => []) }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : vi.fn()) });
-  const given: Record<string, unknown> = { isChatClient: (c: number) => c === CHAT, sends, routineDrafts, coordination, threads };
+  const given: Record<string, unknown> = { rooms: undefined, isChatClient: (c: number) => c === CHAT, sends, routineDrafts, coordination, threads };
   const sessions = createChatSessions(new Proxy(given, { get: (t, k) => (k in t ? t[k as string] : stub()) }) as never);
   sessions.attach(CHAT, A);
   sessions.attach(CHAT, B);

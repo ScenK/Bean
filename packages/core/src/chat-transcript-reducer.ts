@@ -326,7 +326,11 @@ function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
       if (has(action.id)) return same;
       const { user } = action;
       const rows: ChatItem[] = "kind" in user ? [...items, user]
-        : items.map((it) => (it.id === user.id && it.kind === "user" ? { ...it, beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) } : it));
+        : items.map((it) => {
+          if (it.id !== user.id || it.kind !== "user") return it;
+          const to = userTargets(it); // a host's row starts with the agent whose leg came first (#1886)
+          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) };
+        });
       return to([...rows, { kind: "working", id: action.id, text: action.text }]);
     }
     case "progress":

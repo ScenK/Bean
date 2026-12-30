@@ -300,7 +300,7 @@ describe("Persona, memories and notes over a remote attach (#1541)", () => {
     const draft = { title: "T", body: "B", slug: "s1", expectedVersion: 3, source: "manual" };
     await run(h, "listNotes", { includeArchived: true });
     await run(h, "saveNote", draft);
-    expect(notes.save).toHaveBeenCalledWith(draft, undefined);
+    expect(notes.save).toHaveBeenCalledWith(draft, undefined, undefined);
     await run(h, "archiveNote", "s1");
     await run(h, "restoreNote", "s1");
     await run(h, "purgeNote", "s1");

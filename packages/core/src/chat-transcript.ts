@@ -24,6 +24,7 @@ import { isReportFile, validAgentImages, validQuote, validReactions } from "./ch
 import type { RunKey } from "./work-view.js";
 
 export * from "./chat-transcript-cards.js";
+export * from "./chat-transcript-history.js";
 export * from "./chat-transcript-live.js";
 export * from "./chat-transcript-reducer.js";
 export * from "./chat-transcript-validators.js";

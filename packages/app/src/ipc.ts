@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type ShellOps,
+  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomRef, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -418,7 +418,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.pickEditorApp, (e) => deps.shell.pickApp(e.sender.id));
   ipcMain.on(IPC.revealInFinder, (_e, path: string) => deps.shell.reveal(path));
 
-  ipcMain.handle(IPC.saveSkill, (_e, name: string, body: string) => host.saveSkill(name, body));
+  ipcMain.handle(IPC.saveSkill, (_e, name: string, body: string, ref?: RoomRef) => host.saveSkill(name, body, ref));
   ipcMain.handle(IPC.deleteSkill, (_e, name: string) => host.deleteSkill(name));
 
   const launchHandler = buildLaunchHandler(deps);
@@ -426,11 +426,11 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.delegateStart, (e, req: DelegateStartRequest, mountId: unknown) => chats.delegateStart(e.sender.id, mountId, req));
   ipcMain.on(IPC.delegateCancel, (_e, taskId: string) => host.cancelDelegate(taskId));
   ipcMain.on(IPC.delegateRevoke, (e, mountId: unknown) => chats.revokeGrant(e.sender.id, mountId));
-  ipcMain.handle(IPC.chatSproutRun, (e, name: unknown, thread: unknown, mountId: unknown, force: unknown) => chats.sproutRun(e.sender.id, mountId, name, thread, force));
-  ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown, force: unknown) =>
-    chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread, force));
+  ipcMain.handle(IPC.chatSproutRun, (e, name: unknown, thread: unknown, mountId: unknown, force: unknown, cardId: unknown) => chats.sproutRun(e.sender.id, mountId, name, thread, force, cardId));
+  ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown, force: unknown, cardId: unknown) =>
+    chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread, force, cardId));
   ipcMain.handle(IPC.liveStart, (e, req: unknown, mountId: unknown) => chats.liveStart(e.sender.id, mountId, req));
-  ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta));
+  ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown, ref?: LiveRef) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta, ref));
   ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown) => chats.liveStop(e.sender.id, mountId, sessionId));
   ipcMain.handle(IPC.liveInterrupt, (e, sessionId: unknown, mountId: unknown, turns: unknown) => chats.liveInterrupt(e.sender.id, mountId, sessionId, turns));
   ipcMain.handle(IPC.liveBotSteer, (e, text: unknown, mountId: unknown) => chats.liveBotSteer(e.sender.id, mountId, text));
@@ -565,7 +565,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
 
   const notes = host.notes;
   ipcMain.handle(IPC.listNotes, (_e, opts?: unknown) => notes.list(opts));
-  ipcMain.handle(IPC.saveNote, (_e, draft: NoteDraft, images?: unknown) => notes.save(draft, images));
+  ipcMain.handle(IPC.saveNote, (_e, draft: NoteDraft, images?: unknown, ref?: RoomRef) => notes.save(draft, images, ref));
   ipcMain.handle(IPC.saveNoteImage, (_e, bytes: unknown) => notes.saveImage(bytes));
   ipcMain.handle(IPC.noteImage, (_e, id: unknown) => notes.image(id));
   ipcMain.handle(IPC.archiveNote, (_e, slug: unknown) => notes.archive(slug));
@@ -636,10 +636,10 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   });
   ipcMain.handle(IPC.groupHold, (_e, change: GroupHoldMutation) => host.board.hold(change));
   ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
-  ipcMain.handle(IPC.routinesRunOnce, (_e, name: unknown, request: unknown) => routines.runOnce(name, request, { surface: "desktop" }));
+  ipcMain.handle(IPC.routinesRunOnce, (_e, name: unknown, request: unknown, ref?: RoomRef) => routines.runOnce(name, request, { surface: "desktop" }, ref));
   ipcMain.handle(IPC.routineStop, (_e, name: unknown, run: unknown) => routines.stop(name, run));
   ipcMain.handle(IPC.routinesAttempts, (_e, runId: string) => routines.attempts(runId));
-  ipcMain.handle(IPC.routinesCheckNow, (_e, name: string, force?: boolean) => routines.checkNow(name, force));
+  ipcMain.handle(IPC.routinesCheckNow, (_e, name: string, force?: boolean, ref?: RoomRef) => routines.checkNow(name, force, ref));
   ipcMain.handle(IPC.routinesPreviewWatch, (_e, w: RoutineWatch) => routines.previewWatch(w));
   ipcMain.handle(IPC.routinesEnableWatch, (_e, name: string, queueExisting: boolean) => routines.enableWatch(name, queueExisting));
   ipcMain.handle(IPC.routinesSinkRecipients, () => routines.sinkRecipients());

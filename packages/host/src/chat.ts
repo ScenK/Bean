@@ -935,6 +935,16 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       return deps.renameDesktopChatGroup(deps.dbFile, from, to);
     },
     get,
+    /** The chat whose core-owned room this mount works in (#1886): pinned like a restored one. */
+    bind: (key: string, id: string): void => {
+      const pinned = threads.get(key);
+      const other = holder(id);
+      if (pinned !== undefined && pinned !== id) throw new Error("this chat saves a different chat thread");
+      if (other !== undefined && other !== key) throw new Error("that chat is already open");
+      if (pinned === undefined && !unsavable.has(key)) pin(key, id);
+    },
+    /** Went off the record once: never saved again, even with that off. */
+    offRecord: (key: string): boolean => unsavable.has(key),
     /** Undefined = refused by the latch (quietly: the renderer already stopped saving). */
     /** `keepNote`: the saved note link stays whatever the request says — a remote shell can't look
      * notes up (no `listNotes` over SSH), so its save would otherwise unlink the chat (#997). */

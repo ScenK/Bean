@@ -46,6 +46,9 @@ export interface DelegateStartRequest {
   // off-the-record chat's run still gets its `delegate_runs` row (resume/Continue live need the
   // session id) but with an empty instruction.
   offRecord?: boolean;
+  // The chat and the card it was started from, for core-owned rooms (#1886); ignored without them.
+  chatId?: string;
+  cardId?: string;
   // The chat (mount) that started it, set by main — its release stops the task.
   mountId?: string;
 }

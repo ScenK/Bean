@@ -110,7 +110,7 @@ test("a standby host refuses to delete a sprout with a pending run, touching nei
 test("over the wire the origin is the host's own: Home (#1760)", async () => {
   const runOnce = vi.fn();
   await REMOTE_OPS.routinesRunOnce!.run({ handlers: { routines: { runOnce } } } as never, -1 as never, "brief", { at: "x" });
-  expect(runOnce).toHaveBeenCalledWith("brief", { at: "x" }, { surface: "desktop" });
+  expect(runOnce).toHaveBeenCalledWith("brief", { at: "x" }, { surface: "desktop" }, undefined);
 });
 
 /** Boots the real host with "brief" pending since `ago` ms and ticks once. */

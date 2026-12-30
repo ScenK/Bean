@@ -19,6 +19,7 @@ import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from 
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
+import type { LiveRef, RoomAdapters, RoomRef } from "./room-adapters.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 
 export interface ChatSessionsDeps {
@@ -39,6 +40,8 @@ export interface ChatSessionsDeps {
   /** Config/secret file paths that `previewFile` must never read. */
   secretPaths?: readonly string[];
   push: HostPush;
+  /** Core-owned rooms (#1886): each call below also moves its chat's room. Absent (production until #1891) = the renderer keeps the transcript. */
+  rooms?: RoomAdapters;
   /** Called as a chat (mount) turn starts; the returned fn is called when it ends (with the failure, if any). */
   onChatTurn?: (mountId: string) => (error?: string) => void;
   /** Shell-owned per-chat state (the desktop's terminals) to drop with the chat. */
@@ -250,6 +253,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.coordination?.release(id);
     deps.deskLink?.release(id);
     dropStaged(id);
+    deps.rooms?.release(id);
     deps.onRelease?.(id);
   };
   // The user acted in this chat themselves: a running plan pauses (#1455).
@@ -265,7 +269,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     // Never two writers on one session: a delegate (a continuation, even still starting) holds it.
     if (typeof sessionId === "string" && deps.delegateTasks.busy(sessionId)) return { error: DELEGATE_HOLDS };
     steer(o?.mountId);
-    return o ? deps.liveTasks.resume(o, sessionId, delta) : { error: NOT_LIVE };
+    if (!o) return { error: NOT_LIVE };
+    const run = (d: unknown): ReturnType<typeof deps.liveTasks.resume> => deps.liveTasks.resume(o, sessionId, d);
+    return deps.rooms ? deps.rooms.liveResume(o.mountId, sessionId, delta, run) : run(delta);
   };
   // Agent-mode images: a paste or browser drag has no file on disk, so it's written to a private
   // temp dir (one per run, a subdir per chat — mount ids are UUIDs) and the agent reads it by path.
@@ -280,6 +286,94 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     if (!deps.synced) throw new Error("Synced chats aren't available.");
     return deps.synced;
   };
+  const beanTurn = async (client: ClientId, k: string, req: ChatRequest): Promise<ConverseResult> => {
+    // Registered before any await, so a Stop that lands while the loaders run still aborts.
+    const turn = { turnId: req?.turnId, ctl: new AbortController() };
+    beanTurns.set(k, turn);
+    const end = deps.onChatTurn?.(k);
+    // The chat's live grant, offered to the model as a session it may continue: on the user's own
+    // turns (which also end any chain of automatic follow-ups), or on the outcome turn of a run this
+    // chat saw settle, once, while the follow-up budget holds (#1132). The renderer's `source` alone
+    // authorizes nothing.
+    const g = grants.get(k);
+    const userTurn = CAN_CONTINUE.has(req?.source ?? "typed");
+    if (userTurn) { epochs.set(k, epoch(k) + 1); dropSettled(k); steer(k); }
+    const follow = req?.source === "loopback" ? takeSettled(k, req.settledTask) : undefined;
+    let offered: typeof g;
+    let turnNote: string | undefined;
+    if (userTurn) {
+      offered = g && matchGrant(g.grant, { surface: "desktop", scopeKey: k, actorId: DESKTOP_ACTOR }, now()).ok ? g : undefined;
+    } else if (follow) {
+      const m = matchFollowUp(g?.grant, { surface: "desktop", scopeKey: k, actorId: DESKTOP_ACTOR, generation: follow.generation }, follow.failure, now());
+      if (m.ok) { offered = g; turnNote = followUpNote((m.grant.followUps ?? 0) + 1); } else turnNote = followUpRefusedNote(m.reason);
+    }
+    try {
+      const tracked: string[] = [];
+      const result = await deps.chat(req, client, k, turn.ctl.signal, offered
+        ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote, tracked);
+      if (result.proposedDelegate?.continue) {
+        if (offered && !result.stopped && mounts.holder(k) !== undefined) await continueDelegate(k, result, offered.grant, follow);
+        else { const { continue: _c, ...plain } = result.proposedDelegate; result.proposedDelegate = plain; }
+      }
+      end?.(result.error);
+      // Stopped by the user: no error bubble, and nothing of this turn is captured as memory.
+      if (result.stopped) return result;
+      // An off-the-record exchange is never recorded: switching the chip back off must not
+      // hand it to the next episode.
+      if (!result.error && mounts.holder(k) !== undefined && !req.incognito && !deps.memory.isIncognito(k)) {
+        const t = transcripts.get(k) ?? { turns: [], typed: false };
+        t.turns.push({ role: "user", content: req.source === "loopback" ? memoryLoopback(req.message) : req.message, source: req.source, ...(req.turnId ? { id: req.turnId } : {}) });
+        t.turns.push({ role: "assistant", content: result.reply }, ...tracked.map((content): CloseTurn => ({ role: "assistant", content })));
+        t.turns.splice(0, t.turns.length - TRANSCRIPT_TURNS);
+        t.typed ||= req.source === "typed";
+        transcripts.set(k, t);
+      }
+      // Memory is written per episode, not per turn: once this chat has been quiet for
+      // EPISODE_IDLE_MS (a close or a switch away gets there first), everything since the last
+      // episode is reviewed in one pass. Silent (#1214): no chat row, no bubble — the saved batch
+      // is Persona's "Just remembered · Undo".
+      // A turn that isn't typed (a delegate result) restarts a wait already running.
+      const watching = idle.has(k);
+      unwatch(k);
+      if (deps.memory.noteTurn(k, req, result) || watching) {
+        const timer = setTimeout(() => {
+          idle.delete(k);
+          const t = transcripts.get(k);
+          if (!t?.typed) return;
+          deps.memory.rememberIdle(k, [...t.turns]).catch((err) => console.error("idle memory episode failed:", err));
+        }, idleMs);
+        timer.unref?.();
+        idle.set(k, timer);
+      }
+      return result;
+    } catch (err) {
+      end?.(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
+      if (beanTurns.get(k) === turn) beanTurns.delete(k);
+    }
+  };
+  const startDelegate = (k: string, req: DelegateStartRequest): Promise<string> => {
+    const instruction = typeof req?.instruction === "string" ? req.instruction : "";
+    const startEpoch = epoch(k);
+    // A confirmed card grants its task once the run reports its CLI session (replacing any older grant).
+    let session: string | undefined;
+    const started = deps.delegateTasks.start({ ...req, offRecord: deps.memory.isIncognito(k), mountId: k }, {
+      onSession: (s) => {
+        if (mounts.holder(k) === undefined) return;
+        session = s.sessionId;
+        const grant = createGrant({
+          surface: "desktop", scopeKey: k, actorId: DESKTOP_ACTOR, projectPath: s.projectPath, cli: s.cli,
+          ...(s.model ? { model: s.model } : {}), ...(req.skillName ? { skillName: req.skillName } : {}),
+          browser: s.browser, sessionId: s.sessionId,
+        }, now(), grants.get(k)?.grant);
+        grants.set(k, { grant, instruction });
+      },
+      onEnd: (e) => session !== undefined && touch(k, session, e, startEpoch),
+    });
+    return deps.track ? deps.track(started) : started;
+  };
+  const cardOf = (thread: string, cardId: unknown): RoomRef => ({ chatId: thread, ...(typeof cardId === "string" ? { cardId } : {}) });
   return {
     key,
     tryKey,
@@ -331,71 +425,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = key(client, mountId);
       const refused = deps.refuseStart?.();
       if (refused) throw new Error(refused);
-      // Registered before any await, so a Stop that lands while the loaders run still aborts.
-      const turn = { turnId: req?.turnId, ctl: new AbortController() };
-      beanTurns.set(k, turn);
-      const end = deps.onChatTurn?.(k);
-      // The chat's live grant, offered to the model as a session it may continue: on the user's own
-      // turns (which also end any chain of automatic follow-ups), or on the outcome turn of a run this
-      // chat saw settle, once, while the follow-up budget holds (#1132). The renderer's `source` alone
-      // authorizes nothing.
-      const g = grants.get(k);
-      const userTurn = CAN_CONTINUE.has(req?.source ?? "typed");
-      if (userTurn) { epochs.set(k, epoch(k) + 1); dropSettled(k); steer(k); }
-      const follow = req?.source === "loopback" ? takeSettled(k, req.settledTask) : undefined;
-      let offered: typeof g;
-      let turnNote: string | undefined;
-      if (userTurn) {
-        offered = g && matchGrant(g.grant, { surface: "desktop", scopeKey: k, actorId: DESKTOP_ACTOR }, now()).ok ? g : undefined;
-      } else if (follow) {
-        const m = matchFollowUp(g?.grant, { surface: "desktop", scopeKey: k, actorId: DESKTOP_ACTOR, generation: follow.generation }, follow.failure, now());
-        if (m.ok) { offered = g; turnNote = followUpNote((m.grant.followUps ?? 0) + 1); } else turnNote = followUpRefusedNote(m.reason);
-      }
-      try {
-        const tracked: string[] = [];
-        const result = await deps.chat(req, client, k, turn.ctl.signal, offered
-          ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote, tracked);
-        if (result.proposedDelegate?.continue) {
-          if (offered && !result.stopped && mounts.holder(k) !== undefined) await continueDelegate(k, result, offered.grant, follow);
-          else { const { continue: _c, ...plain } = result.proposedDelegate; result.proposedDelegate = plain; }
-        }
-        end?.(result.error);
-        // Stopped by the user: no error bubble, and nothing of this turn is captured as memory.
-        if (result.stopped) return result;
-        // An off-the-record exchange is never recorded: switching the chip back off must not
-        // hand it to the next episode.
-        if (!result.error && mounts.holder(k) !== undefined && !req.incognito && !deps.memory.isIncognito(k)) {
-          const t = transcripts.get(k) ?? { turns: [], typed: false };
-          t.turns.push({ role: "user", content: req.source === "loopback" ? memoryLoopback(req.message) : req.message, source: req.source, ...(req.turnId ? { id: req.turnId } : {}) });
-          t.turns.push({ role: "assistant", content: result.reply }, ...tracked.map((content): CloseTurn => ({ role: "assistant", content })));
-          t.turns.splice(0, t.turns.length - TRANSCRIPT_TURNS);
-          t.typed ||= req.source === "typed";
-          transcripts.set(k, t);
-        }
-        // Memory is written per episode, not per turn: once this chat has been quiet for
-        // EPISODE_IDLE_MS (a close or a switch away gets there first), everything since the last
-        // episode is reviewed in one pass. Silent (#1214): no chat row, no bubble — the saved batch
-        // is Persona's "Just remembered · Undo".
-        // A turn that isn't typed (a delegate result) restarts a wait already running.
-        const watching = idle.has(k);
-        unwatch(k);
-        if (deps.memory.noteTurn(k, req, result) || watching) {
-          const timer = setTimeout(() => {
-            idle.delete(k);
-            const t = transcripts.get(k);
-            if (!t?.typed) return;
-            deps.memory.rememberIdle(k, [...t.turns]).catch((err) => console.error("idle memory episode failed:", err));
-          }, idleMs);
-          timer.unref?.();
-          idle.set(k, timer);
-        }
-        return result;
-      } catch (err) {
-        end?.(err instanceof Error ? err.message : String(err));
-        throw err;
-      } finally {
-        if (beanTurns.get(k) === turn) beanTurns.delete(k);
-      }
+      return deps.rooms ? deps.rooms.chat(k, req, (r) => beanTurn(client, k, r)) : beanTurn(client, k, req);
     },
     /** Only the running turn it names: a late Stop must not abort the next turn. */
     stop: (client: ClientId, mountId: unknown, turnId: unknown): void => {
@@ -426,23 +456,31 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     sendToDestination: (client: ClientId, mountId: unknown, proposalId: unknown, optionId: unknown) => {
       const k = key(client, mountId);
       if (!deps.sends) throw new Error("Sends aren't available.");
-      return deps.sends.send(proposalId, optionId, k, () => mounts.holder(k) === client);
+      const { sends } = deps;
+      const run = () => sends.send(proposalId, optionId, k, () => mounts.holder(k) === client);
+      return deps.rooms ? deps.rooms.send(k, proposalId, run) : run();
     },
     /** A sprout draft card's Save (#982): only the chat whose turn built it. */
     routineDraftSave: (client: ClientId, mountId: unknown, id: unknown) => {
       const k = key(client, mountId);
       if (!deps.routineDrafts) throw new Error("Sprout drafts aren't available.");
-      return deps.routineDrafts.save(id, k, () => mounts.holder(k) === client);
+      const { routineDrafts } = deps;
+      const run = () => routineDrafts.save(id, k, () => mounts.holder(k) === client);
+      return deps.rooms ? deps.rooms.routineDraft(k, id, run) : run();
     },
     /** A signal / group-pause card's confirm (its id) or cancel (`{ cancel: id }`): only the chat whose turn built it. */
     coordinationAnswer: async (client: ClientId, mountId: unknown, kind: CoordinationCard["kind"], answer: unknown): Promise<CoordinationAnswer> => {
       const k = key(client, mountId);
-      if (!deps.coordination) throw new Error("Signals can't be changed from chats here.");
-      if (typeof answer === "string") return deps.coordination.confirm(answer, kind, k);
-      const id = (answer as { cancel?: unknown } | null)?.cancel;
-      if (typeof id !== "string") throw new Error("malformed card answer");
-      deps.coordination.cancel(id, kind, k); // one that's gone already is as good as cancelled
-      return { done: true };
+      const { coordination } = deps;
+      if (!coordination) throw new Error("Signals can't be changed from chats here.");
+      const run = async (): Promise<CoordinationAnswer> => {
+        if (typeof answer === "string") return coordination.confirm(answer, kind, k);
+        const id = (answer as { cancel?: unknown } | null)?.cancel;
+        if (typeof id !== "string") throw new Error("malformed card answer");
+        coordination.cancel(id, kind, k); // one that's gone already is as good as cancelled
+        return { done: true };
+      };
+      return deps.rooms ? deps.rooms.coordination(k, answer, run) : run();
     },
     /** The chat window's history sidebar (list, search, star, rename, group, delete): no mount, chat window only. */
     history: (client: ClientId): ChatSessionsDeps["threads"] => {
@@ -513,7 +551,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     /** A sprout card's Run (#921): answers at admission with the run's job id (or why it didn't
      * start). Its end reaches the chat holding `thread` as a `sprout` push (`deliverSprout`). */
-    sproutRun: async (client: ClientId, mountId: unknown, name: unknown, thread: unknown, force?: unknown): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
+    sproutRun: async (client: ClientId, mountId: unknown, name: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
       const k = key(client, mountId);
       if (typeof name !== "string" || !name) throw new Error("sprout name must be a string");
       if (typeof thread !== "string" || !THREAD_ID.test(thread)) throw new Error("chat thread id must be a UUID");
@@ -523,17 +561,21 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const refused = deps.refuseStart?.();
       if (refused) return { reason: refused };
       if (!deps.sproutRun) return { reason: "Sprouts don't run from chats on this Bean." };
-      sproutThreads.set(thread, k);
-      const t = await deps.sproutRun(name, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true ? [true] : []));
-      if (t.status === "refused") return { reason: t.reason, ...(t.blocked ? { blocked: t.blocked } : {}) };
-      if (t.status !== "started" || !t.jobId) return { reason: SPROUT_UNRECORDED };
-      const started: SproutStarted = { mountId: k, jobId: t.jobId, name };
-      deps.push(k, "sprout", started);
-      return { jobId: t.jobId };
+      const { sproutRun } = deps;
+      const run = async (): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
+        sproutThreads.set(thread, k);
+        const t = await sproutRun(name, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true ? [true] : []));
+        if (t.status === "refused") return { reason: t.reason, ...(t.blocked ? { blocked: t.blocked } : {}) };
+        if (t.status !== "started" || !t.jobId) return { reason: SPROUT_UNRECORDED };
+        const started: SproutStarted = { mountId: k, jobId: t.jobId, name };
+        deps.push(k, "sprout", started);
+        return { jobId: t.jobId };
+      };
+      return deps.rooms ? deps.rooms.sproutRun(cardOf(thread, cardId), run) : run();
     },
     /** A todo card's Run now / Queue (#923). Its result reaches the chat holding `thread` as a
      * `sprout` push, like a sprout card's. */
-    todoDispatch: async (client: ClientId, mountId: unknown, routine: unknown, text: unknown, mode: unknown, thread: unknown, force?: unknown): Promise<TodoDispatchAnswer | { reason: string }> => {
+    todoDispatch: async (client: ClientId, mountId: unknown, routine: unknown, text: unknown, mode: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<TodoDispatchAnswer | { reason: string }> => {
       const k = key(client, mountId);
       if (typeof routine !== "string" || !routine || typeof text !== "string" || !text.trim()) throw new Error("todo needs a sprout and a task");
       if (mode !== "run" && mode !== "queue") throw new Error("mode must be run or queue");
@@ -544,8 +586,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const refused = mode === "run" ? deps.refuseStart?.() : undefined;
       if (refused) return { reason: refused };
       if (!deps.todoDispatch) return { reason: "Sprouts don't take tasks from chats on this Bean." };
-      sproutThreads.set(thread, k);
-      return deps.todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true || typeof force === "string" ? [force] as const : [] as const));
+      const { todoDispatch } = deps;
+      const run = (): ReturnType<typeof todoDispatch> => {
+        sproutThreads.set(thread, k);
+        return todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true || typeof force === "string" ? [force] as const : [] as const));
+      };
+      return deps.rooms ? deps.rooms.todo(cardOf(thread, cardId), mode, run) : run();
     },
     /** A desktop dispatch's hand-off: pushed to the chat that holds its thread. False = no open chat
      * has it yet (it's delivered when that thread is restored); a thread that no chat holds and
@@ -553,6 +599,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deliverSprout: (d: Dispatch): boolean => {
       const thread = d.conversation;
       if (thread === undefined || d.status === undefined) return true;
+      deps.rooms?.sproutEnded(thread, { jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) });
       const started = sproutThreads.get(thread);
       const k = started !== undefined && mounts.holder(started) !== undefined ? started : deps.threads.holderOf(thread);
       if (k === undefined) return !deps.threads.exists(thread);
@@ -577,24 +624,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const refused = deps.refuseStart?.();
       if (refused) return Promise.reject(new Error(refused));
       steer(k);
-      const instruction = typeof req?.instruction === "string" ? req.instruction : "";
-      const startEpoch = epoch(k);
-      // A confirmed card grants its task once the run reports its CLI session (replacing any older grant).
-      let session: string | undefined;
-      const started = deps.delegateTasks.start({ ...req, offRecord: deps.memory.isIncognito(k), mountId: k }, {
-        onSession: (s) => {
-          if (mounts.holder(k) === undefined) return;
-          session = s.sessionId;
-          const grant = createGrant({
-            surface: "desktop", scopeKey: k, actorId: DESKTOP_ACTOR, projectPath: s.projectPath, cli: s.cli,
-            ...(s.model ? { model: s.model } : {}), ...(req.skillName ? { skillName: req.skillName } : {}),
-            browser: s.browser, sessionId: s.sessionId,
-          }, now(), grants.get(k)?.grant);
-          grants.set(k, { grant, instruction });
-        },
-        onEnd: (e) => session !== undefined && touch(k, session, e, startEpoch),
-      });
-      return deps.track ? deps.track(started) : started;
+      return deps.rooms ? deps.rooms.delegate(k, req, () => startDelegate(k, req)) : startDelegate(k, req);
     },
     /** Dismiss on a delegate card, or End of the chat's agent session: its task grant ends. */
     revokeGrant: (client: ClientId, mountId: unknown): void => {
@@ -608,13 +638,18 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (refused) return { error: refused };
       if (!o) return { error: NOT_LIVE };
       steer(o.mountId);
-      const started = deps.liveTasks.start(o, req);
-      return deps.track ? deps.track(started) : started;
+      const run = (r: unknown): ReturnType<typeof deps.liveTasks.start> => {
+        const started = deps.liveTasks.start(o, r);
+        return deps.track ? deps.track(started) : started;
+      };
+      return deps.rooms ? deps.rooms.liveStart(o.mountId, req, run) : run(req);
     },
-    liveSend: (client: ClientId, mountId: unknown, sessionId: unknown, text: unknown, delta?: unknown) => {
+    liveSend: (client: ClientId, mountId: unknown, sessionId: unknown, text: unknown, delta?: unknown, ref?: LiveRef) => {
       const o = liveOwner(client, mountId);
       steer(o?.mountId);
-      return o ? deps.liveTasks.send(o, sessionId, text, delta) : { error: NOT_LIVE };
+      if (!o) return { error: NOT_LIVE };
+      const run = (d: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(o, sessionId, text, d);
+      return deps.rooms ? deps.rooms.liveSend(o.mountId, sessionId, text, delta, ref, run) : run(delta);
     },
     liveStop: (client: ClientId, mountId: unknown, sessionId: unknown): void => {
       const o = liveOwner(client, mountId);
@@ -690,7 +725,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = deps.refuseStart?.();
       if (refused) return Promise.resolve({ error: refused });
-      return deps.plans.start(k, plan);
+      const { plans } = deps;
+      return deps.rooms ? deps.rooms.planStart(k, () => plans.start(k, plan)) : plans.start(k, plan);
     },
     /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note / Continue an expired one on this chat's plan. */
     planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {
@@ -700,7 +736,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore" || action === "continueExpired" ? deps.refuseStart?.() : undefined;
       if (refused) return Promise.resolve({ error: refused });
-      return deps.plans.control(k, planId, action, generation, stepId);
+      const { plans } = deps;
+      const run = (): Promise<PlanAnswer> => plans.control(k, planId, action, generation, stepId);
+      return deps.rooms ? deps.rooms.planControl(k, planId, run) : run();
     },
     /** Give the step whose agent failed to another agent (#1849). */
     planReassign: (client: ClientId, mountId: unknown, planId: unknown, stepId: unknown, cli: unknown, generation: unknown): Promise<PlanAnswer> => {
@@ -709,13 +747,16 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = deps.refuseStart?.();
       if (refused) return Promise.resolve({ error: refused });
-      return deps.plans.reassign(k, planId, stepId, cli, generation);
+      const { plans } = deps;
+      const run = (): Promise<PlanAnswer> => plans.reassign(k, planId, stepId, cli, generation);
+      return deps.rooms ? deps.rooms.planControl(k, planId, run) : run();
     },
     /** Save a finished plan as a Sprout (mount-checked; remote since #1539). */
     planGraduate: (client: ClientId, mountId: unknown, grantId: unknown, name: unknown): Promise<PlanAnswer> => {
       const k = key(client, mountId);
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
-      return deps.plans.graduate(k, grantId, name);
+      const { plans } = deps;
+      return deps.rooms ? deps.rooms.planGraduate(k, grantId, name, () => plans.graduate(k, grantId, name)) : plans.graduate(k, grantId, name);
     },
     /** Synced chats (#1331): the list is the chat window's (no mount); a transcript, a desk turn and
      * Continue live are one attached chat's. The handlers scope every id to the current owner's catalog. */

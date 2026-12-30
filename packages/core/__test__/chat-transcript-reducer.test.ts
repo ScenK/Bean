@@ -238,6 +238,9 @@ describe("Bean turns", () => {
     const row: ChatItem = { kind: "user", id: "u2", text: "go", targets: ["claude", "bean"], beanQueued: true };
     expect(run(stateOf(row), { type: "bean", step: "working", id: "w", text: "Spinning up", user: { id: "u2", pdf: { name: "a.pdf", size: 1 } } }).items)
       .toEqual([{ kind: "user", id: "u2", text: "go", targets: ["claude", "bean"], pdf: { name: "a.pdf", size: 1 } }, working]);
+    // A row an agent's leg made first (#1886): Bean joins its recipients.
+    expect(run(stateOf({ kind: "user", id: "u2", text: "go", to: "claude" }), { type: "bean", step: "working", id: "w", text: "Spinning up", user: { id: "u2" } }).items[0])
+      .toMatchObject({ targets: ["bean", "claude"] });
   });
 
   it("progress renames the working bubble", () => {

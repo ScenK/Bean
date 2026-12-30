@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, groupHoldGuard, guard as g, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomIdGuard, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -30,7 +30,7 @@ const image = shape({ data: str, mimeType: str });
 const chatRequest = shape({
   history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
   linkedNote: opt(obj), images: opt(arr(image)), documents: opt(list), turnId: opt(str), delta: opt(arr(keyedTurn)), effort: opt(str),
-  coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
+  coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str), ...chatRefFields,
 });
 const project = shape({ name: str, path: str, skills: opt(arr(str)) });
 const persona = shape({ name: str, tags: arr(str) });
@@ -46,11 +46,11 @@ const memory = shape({
   id: str, text: str, createdAt: str, projectPath: opt(str), subjectId: opt(str), category: opt(str),
   sourceId: opt(str), sourceTitle: opt(str),
 });
-const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
+const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields });
 const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)), requestId: opt(str),
+  history: opt(arr(handoffItem)), requestId: opt(str), ...liveRefFields,
 });
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
 const threadSave = shape({
@@ -90,11 +90,11 @@ export const CHANNEL_CONTRACT = {
   delegateCancel: core(str),
   delegateRevoke: core(str),
   delegateEvent: core(delegateEvent),
-  chatSproutRun: core(str, str, str, opt(bool)),
-  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
+  chatSproutRun: core(str, str, str, opt(bool), opt(roomIdGuard)),
+  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
   sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
-  liveSend: core(str, str, str, opt(arr(handoffItem))),
+  liveSend: core(str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
   liveStop: core(str, str),
   liveInterrupt: core(str, str, num),
   liveBotSteer: core(str, str),
@@ -135,7 +135,7 @@ export const CHANNEL_CONTRACT = {
   pickTerminalApp: bound("pathOpen"),
   pickEditorApp: bound("pathOpen"),
   revealInFinder: bound("pathOpen", str),
-  saveSkill: core(str, str),
+  saveSkill: core(str, str, opt(cardRefGuard)),
   deleteSkill: core(str),
   getPersona: core(),
   savePersona: core(persona),
@@ -185,7 +185,7 @@ export const CHANNEL_CONTRACT = {
   interruptedRunNotice: shell,
   getPendingInterruptedRunNotices: shell,
   listNotes: core(opt(shape({ includeArchived: opt(bool) }))),
-  saveNote: core(noteDraft, opt(arr(image))),
+  saveNote: core(noteDraft, opt(arr(image)), opt(cardRefGuard)),
   archiveNote: core(str),
   restoreNote: core(str),
   purgeNote: core(str),
@@ -275,11 +275,11 @@ export const CHANNEL_CONTRACT = {
   routinesRunNow: core(str, opt(bool)),
   routinesRetryLast: core(str, str, opt(bool)),
   routinesPause: core(str, pauseGuard),
-  routinesRunOnce: core(str, runOnceGuard),
+  routinesRunOnce: core(str, runOnceGuard, opt(cardRefGuard)),
   routineStop: core(str, opt(str)),
   routinesState: core(),
   routinesAttempts: core(str),
-  routinesCheckNow: core(str, opt(bool)),
+  routinesCheckNow: core(str, opt(bool), opt(cardRefGuard)),
   routinesPreviewWatch: core(watch),
   routinesEnableWatch: core(str, bool),
   routinesSinkRecipients: core(),

@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, nameList, negotiateContract, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomIdGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -111,6 +111,7 @@ const chatRequest = shape({
   history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
   linkedNote: opt(obj), images: opt(arr(shape({ data: str, mimeType: str }))), documents: opt(arr(() => true)), turnId: opt(str),
   delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
+  ...chatRefFields,
 });
 // Home over SSH (#997): its open and its saves, so a remote shell reaches the main conversation too.
 const threadSave = shape({
@@ -120,12 +121,12 @@ const threadSave = shape({
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
-const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
+const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields });
 const botSurface = oneOf("discord", "teams");
 const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)), requestId: opt(str),
+  history: opt(arr(handoffItem)), requestId: opt(str), ...liveRefFields,
 });
 const deskContinueLink = shape({
   channelId: str, title: str, summary: opt(str), turns: opt(arr(keyedTurn)), lastAsk: opt(str), lastFinal: opt(str), threadAgent: opt(str),
@@ -300,13 +301,13 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
   rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
-  chatSproutRun: op((h, c, name, thread, mountId, force) => h.chat.sproutRun(c, mountId, name, thread, force), str, str, str, opt(bool)),
-  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
+  chatSproutRun: op((h, c, name, thread, mountId, force, cardId) => h.chat.sproutRun(c, mountId, name, thread, force, cardId), str, str, str, opt(bool), opt(roomIdGuard)),
+  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force, cardId) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force, cardId), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
   delegateCancel: op((h, _c, taskId) => h.cancelDelegate(taskId), str),
   // A delegate card's Dismiss / the agent session's End (epic #1111): the chat's task grant ends.
   delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),
   liveStart: op((h, c, req, mountId) => h.chat.liveStart(c, mountId, req), liveStart, str),
-  liveSend: op((h, c, sessionId, text, mountId, delta) => h.chat.liveSend(c, mountId, sessionId, text, delta), str, str, str, opt(arr(handoffItem))),
+  liveSend: op((h, c, sessionId, text, mountId, delta, ref) => h.chat.liveSend(c, mountId, sessionId, text, delta, ref), str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
   liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveBotSteer: op((h, c, text, mountId) => h.chat.liveBotSteer(c, mountId, text), str, str),
@@ -391,7 +392,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Notes (#1541): slugs, versions (`expectedVersion`) and image limits are the handlers'. A shell sends a note's
   // images one saveNoteImage at a time and refs in the body, so a multi-image save never nears the frame cap.
   listNotes: op((h, _c, opts) => h.notes.list(opts), opt(shape({ includeArchived: opt(bool) }))),
-  saveNote: op((h, _c, draft, images) => h.notes.save(draft, images), noteDraft, opt(arr(image))),
+  saveNote: op((h, _c, draft, images, ref) => h.notes.save(draft, images, ref), noteDraft, opt(arr(image)), opt(cardRefGuard)),
   archiveNote: op((h, _c, slug) => h.notes.archive(slug), str),
   restoreNote: op((h, _c, slug) => h.notes.restore(slug), str),
   purgeNote: op((h, _c, slug) => h.notes.purge(slug), str),
@@ -411,7 +412,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   listSkills: op((h) => h.listSkills()),
   // Skills and retro proposals (#1537): the name check, built-in protection (delete touches only the user layer),
   // serialized writes and the proposals' stale-hash checks are the handlers', same as the local IPC.
-  saveSkill: op((h, _c, name, body) => h.saveSkill(name, body), str, str),
+  saveSkill: op((h, _c, name, body, ref) => h.saveSkill(name, body, ref), str, str, opt(cardRefGuard)),
   deleteSkill: op((h, _c, name) => h.deleteSkill(name), str),
   skillProposalsList: op((h) => h.skillProposals.list()),
   skillProposalsApprove: op((h, _c, id) => h.skillProposals.approve(id), str),
@@ -435,7 +436,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // A dated pause (#1565): a state change in the sprout's lane, refused on a standby host.
   routinesPause: op((h, _c, name, opts) => h.routines.pause(name, opts), str, pauseGuard),
   // A one-time run (#1760): set or cancelled in the sprout's lane; its result goes to Home.
-  routinesRunOnce: op((h, _c, name, request) => h.routines.runOnce(name, request, { surface: "desktop" }), str, runOnceGuard),
+  routinesRunOnce: op((h, _c, name, request, ref) => h.routines.runOnce(name, request, { surface: "desktop" }, ref), str, runOnceGuard, opt(cardRefGuard)),
   // Signals, handoffs and refused writes in bounded pages, the owner's edit, a held run's Drop (#1668).
   boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
   boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
@@ -455,7 +456,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     return h.routines.save(routine);
   }, routineGuard),
   routinesDelete: op((h, _c, name) => h.routines.remove(name), str),
-  routinesCheckNow: op((h, _c, name, force) => h.routines.checkNow(name, force), str, opt(bool)),
+  routinesCheckNow: op((h, _c, name, force, ref) => h.routines.checkNow(name, force, ref), str, opt(bool), opt(cardRefGuard)),
   routinesPreviewWatch: op((h, _c, watch: RoutineWatch) => {
     const error = describeWatchError(watch);
     if (error) throw new Error(error);

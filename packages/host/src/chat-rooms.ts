@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  activePlan, conversationKeys, createDesktopChat, DEFAULT_PERSONA, desktopChatListing, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  activePlan, conversationKeys, createDesktopChat, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
   holdsWork, HOME_THREAD_ID, hydrateTranscript, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, updateDesktopChat, withSchedulerLease,
   type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
@@ -46,7 +46,7 @@ export interface ChatRoomDeps {
 
 /** What a room tells its store. */
 interface RoomEvents { closed: () => void; gone: () => void; listed: () => void }
-interface RoomInit { title: string; updatedAt?: string; noteSlug: string | null; state: TranscriptState; stored: boolean; unreadable: boolean; readOnly: boolean }
+interface RoomInit { title: string; updatedAt?: string; noteSlug: string | null; state: TranscriptState; stored: boolean; unreadable: boolean; readOnly: boolean; ephemeral?: true }
 
 /** Streamed output and loaded pictures: saved together, at most THREAD_SAVE_MS late. Everything else is saved at once. */
 function coalesced(a: TranscriptAction): boolean {
@@ -74,11 +74,13 @@ export class ChatRoom {
   readonly unreadable: boolean;
   /** Another process owns this data dir now. What isn't saved stays readable here. */
   readOnly: boolean;
+  /** An off-the-record chat's room: in memory only, never written. */
+  readonly ephemeral: boolean;
   dirty = false;
   /** Why the last save failed; the next change, `flush` or eviction tries again. */
   saveError: string | undefined;
   closed = false;
-  private stored: boolean;
+  stored: boolean;
   private savedJson: string;
   private savedKeys: Set<string>;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,6 +104,7 @@ export class ChatRoom {
     this.stored = init.stored;
     this.unreadable = init.unreadable;
     this.readOnly = init.readOnly;
+    this.ephemeral = init.ephemeral === true;
     // The baseline is what opening shows, recovered cards included: only a real change makes a write.
     const saved = normalizeForSave(init.state.items);
     this.savedJson = JSON.stringify(saved);
@@ -177,11 +180,11 @@ export class ChatRoom {
     };
   }
 
-  // `incognito` / `notSaved` come with off-the-record rooms (#1889), `binding` with linked ones (#1887).
+  // A chat turned off the record midway comes with #1889, `binding` with linked ones (#1887).
   get meta(): RoomMeta {
     const newest = newestConversationalId(this.state.items);
     return {
-      title: this.title, noteSlug: this.noteSlug, incognito: false, notSaved: false, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
+      title: this.title, noteSlug: this.noteSlug, incognito: this.ephemeral, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
       ...(newest !== undefined ? { newestConversationalId: newest } : {}),
     };
@@ -277,6 +280,10 @@ export class ChatRoom {
     this.timer = undefined;
     if (!this.dirty || this.closed) return true;
     if (this.readOnly) return false;
+    if (this.ephemeral) {
+      this.dirty = false;
+      return true;
+    }
     const { dbFile, leaseHolder } = this.deps;
     const at = this.deps.now?.() ?? new Date();
     try {
@@ -354,12 +361,12 @@ export class ChatRoomStore {
     });
   }
 
-  /** A new chat's room; its row is created by its first save. */
-  create(chatId: string, chat: { title: string; noteSlug?: string | null }): ChatRoom {
+  /** A new chat's room; its row is created by its first save. `ephemeral` = off the record: it never has one. */
+  create(chatId: string, chat: { title: string; noteSlug?: string | null; ephemeral?: boolean }): ChatRoom {
     if (this.rooms.has(chatId) || getDesktopChat(this.deps.dbFile, chatId)) throw new Error("that chat already exists");
     return this.add(chatId, {
       title: chat.title, noteSlug: chat.noteSlug ?? null, stored: false, state: { items: [], queue: [] }, unreadable: false,
-      readOnly: !this.owned(),
+      readOnly: !this.owned(), ...(chat.ephemeral ? { ephemeral: true as const } : {}),
     });
   }
 
@@ -407,6 +414,23 @@ export class ChatRoomStore {
   deleted(chatId: string): void {
     this.rooms.get(chatId)?.close();
     this.deps.listChanged?.({ kind: "delete", id: chatId });
+  }
+
+  /** A new chat whose first message was refused never was: its room goes, and the row it may have saved. */
+  discard(room: ChatRoom): void {
+    room.close();
+    if (room.stored && this.owned()) deleteDesktopChat(this.deps.dbFile, room.chatId);
+    this.deps.listChanged?.({ kind: "delete", id: room.chatId });
+  }
+
+  /** Whether the chat has its saved row (an off-the-record one needs none). */
+  saved(room: ChatRoom): boolean {
+    return room.ephemeral || room.stored;
+  }
+
+  /** The open room a chat window's mount views. */
+  viewedBy(mountId: string): ChatRoom | undefined {
+    return [...this.rooms.values()].find((r) => r.viewerIds().includes(mountId));
   }
 
   /** An open room; never opens one. */

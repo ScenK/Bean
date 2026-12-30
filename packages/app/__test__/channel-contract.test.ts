@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { argsOk, REMOTE_OPS } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { IPC, NO_CORE, isNoCore } from "../src/channels.js";
 import { CHANNEL_CONTRACT, contractRefusal, guardIpc, registerNoCore } from "../src/channel-contract.js";
@@ -46,6 +46,23 @@ describe("service contract (#807)", () => {
       const args = ["p", action, 1, "", "m"];
       expect(contractRefusal(IPC.planControl, args, []) === undefined, action).toBe(ok);
       expect(argsOk(REMOTE_OPS.planControl!.args, args.slice(0, REMOTE_OPS.planControl!.args.length)), action).toBe(ok);
+    }
+  });
+
+  it("a core-owned chat's rows change only inside the host (#1886): no channel takes a transcript action, and no shell turns rooms on yet", () => {
+    expect(Object.keys(CHANNEL_CONTRACT).filter((k) => /mutate|transcript|roomApply/i.test(k))).toEqual([]);
+    const src = join(import.meta.dirname, "../src");
+    const shell = readdirSync(src).filter((f) => f.endsWith(".ts")).map((f) => [f, readFileSync(join(src, f), "utf8")] as const);
+    expect(shell.filter(([, text]) => /TranscriptAction|roomMutate|chatRooms/.test(text)).map(([f]) => f)).toEqual([]);
+    // What a call may say about its chat is checked the same on both sides.
+    const id = "a0000000-0000-4000-8000-000000000001";
+    for (const [name, args, ok] of [
+      ["saveSkill", ["a", "b", { chatId: id, cardId: "c" }], true], ["saveSkill", ["a", "b", { chatId: "x" }], false],
+      ["liveSend", ["s", "t", "m", [], { userRowId: "u" }], true], ["liveSend", ["s", "t", "m", [], { row: {} }], false],
+      ["chat", [{ history: [], message: "m", chatId: id, jobId: "j" }, "m"], true], ["chat", [{ history: [], message: "m", chatId: "x" }, "m"], false],
+    ] as const) {
+      expect(contractRefusal(IPC[name], [...args], []) === undefined, name).toBe(ok);
+      expect(argsOk(REMOTE_OPS[name]!.args, args), name).toBe(ok);
     }
   });
 

@@ -519,3 +519,35 @@ test("rooms on: a chat window reads its chat's room, and sidebar changes are tol
     for (const fn of quit) fn();
   }
 });
+
+test("rooms on: a chat's cards and loopbacks work through createHost, and a reload gets the claim refused (#1886)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [chatId, first, second] = ["b0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"];
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn() },
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const { chat } = host.handlers;
+    const say = (mount: string, turnId: string, settledTask?: string) =>
+      chat.chat(1, mount, { history: [], message: "hi", turnId, chatId, source: settledTask ? "loopback" : "typed", ...(settledTask ? { settledTask } : {}) });
+    chat.attach(1, first);
+    await say(first, "t1"); // no API key here: the turn ends in its error row
+    const kinds = () => host.chatRooms!.open(chatId)!.state.items.map((it) => it.kind);
+    expect(kinds()).toEqual(["user", "status"]);
+    host.chatRooms!.open(chatId)!.apply({ type: "card", step: "propose", cards: [{ kind: "note", id: "n1", note: { title: "Plan", body: "- a" }, state: "pending" }] });
+    await host.handlers.notes.save({ title: "Plan", body: "- a" }, undefined, { chatId, cardId: "n1" });
+    expect(getDesktopChat(db, chatId)?.itemsJson).toContain('"state":"saved"');
+    expect((await say(first, "t2", "task1")).loopback).toEqual({ claimed: true });
+    chat.release(1, first); // the window reloads: its room is let go, the claim is not
+    expect(host.chatRooms!.peek(chatId)).toBeUndefined();
+    chat.attach(1, second);
+    expect(await say(second, "t3", "task1")).toEqual({ reply: "", loopback: { claimed: false, duplicate: true } });
+  } finally {
+    for (const fn of quit) fn();
+  }
+});

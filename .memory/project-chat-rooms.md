@@ -26,5 +26,19 @@ renderer's `chatThreadSave` stays the single writer. Never run both on one chat.
   Room pushes aren't in the attachment's replay buffer; a client that sees a gap subscribes again.
 - **`rowChanges` puts before it removes**: a reply goes after the working line it replaces, or a client holding only the tail would drop it.
 - A `summary` row is on the wire (the renderer still builds model history until #1873) but uncounted, never drawn, no `fallbackText`.
-- A room lets go only at its last viewer's leave (`evict` refuses while work, a pending card, a viewer or unsaved text holds it): one whose
-  work ends with no viewer stays open in memory until it is next viewed and left.
+- `evict` refuses while work, a pending card, a viewer or unsaved text holds a room. A room goes at its last viewer's leave, or (#1886) when the
+  work of a released window ends.
+
+**The executors move the room (#1886)** through `room-adapters.ts`, the only caller of `room.apply` besides the store. Built only with
+`chatRooms`; `chat-sessions.ts` and `host.ts` wrap their handlers in it, and every host push goes through `observe` before it goes out.
+
+- **Which room:** a request names its `chatId` (minted by the client), or the mount views / already works in one. Neither = the legacy path.
+  A new chat's row is saved with its first message, before anything runs; if that save fails, or the only agent refuses, `discard` undoes the chat.
+- **The room's items replace** the client's `history`, `summary`, `delta`, `gap` and live hand-off. The mappers are core's
+  `chat-transcript-history.ts`, shared with the renderer: never fork them.
+- **Bean's reply row is `<turnId>:reply`**, the key the host logged it by; any other id would put it on the main log a second time.
+- **Loopbacks are claimed once per `chatId:taskId|jobId`** for the host's lifetime (last 1000), not per room: eviction or a reload must not free one.
+- **A run can beat its own start's answer:** early delegate events and sprout ends are kept until the card knows its id.
+- An off-the-record chat's room is `ephemeral`: never in `bean.db`.
+- **For #1891:** chats saved before the cutover have re-minted item ids, so Home's first room delta would log its old agent and card rows
+  again. Count what is saved at the cutover as logged already.
