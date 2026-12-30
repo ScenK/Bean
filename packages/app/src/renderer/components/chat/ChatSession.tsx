@@ -29,7 +29,7 @@ import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
 import { planAgain, PlanBar, PlanCard, withProgress } from "./PlanCard.js";
 import {
-  activePlan, continueRefusal, grantCardAfter, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  activePlan, continueRefusal, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
   offeredPlan, planCardFor, planEnded, railPlan, retryRow, runAgainCardId,
   type PlanItem,
 } from "./chat-cards.js";
@@ -40,6 +40,7 @@ import { ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER
 import type { ChatDraft, ChatPrompt, ChatSessionProps, ChatTasks, LinkedThread } from "./chat-session-types.js";
 export type * from "./chat-session-types.js";
 import { useBeanSends, type BeanSend } from "./bean-sends.js";
+import { DEVICES } from "./card-draft.js";
 import { createRoomLink, forgetRoomMount, keepRoomMount, roomGone, stepTranscript, type RoomItems, type RoomLink, type RoomView } from "./room-view.js";
 import { leadOf, useLocalRows, withLocalRows } from "./local-rows.js";
 import { useHomeSeen } from "./home-seen.js";
@@ -47,14 +48,14 @@ import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX } from "./ChatSidebar.js";
 import { composePrompt, linkedNoteData } from "@bean/core/prompt";
 import { CARD_LEAD } from "@bean/core/card-record";
-import { GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
 import { beanEfforts } from "@bean/core/models";
-import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
+import { dataUrlToAttachment, labelNoteImages } from "../../shared/note-images.js";
 import type {
-  CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill, WorkRow,
+  CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, Project, RouteSuggestion, Skill, WorkRow,
 } from "@bean/core";
+import { useCoreStatus } from "../../shared/core-status.js";
 import type { DelegateEvent, LiveEvent, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
-import type { DeskLinkReply, LiveRef, RoomIntent, RoomMeta, RoomRef } from "@bean/host";
+import type { DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta } from "@bean/host";
 
 /** One chat inside the chat window. A switch evicts an idle one —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
@@ -171,22 +172,6 @@ export function ChatSession({
   const [projects, setProjects] = useState<Project[]>([]);
   const [lastUsedModels, setLastUsedModels] = useState<Record<string, string>>({});
   const [lastUsedEfforts, setLastUsedEfforts] = useState<Record<string, string>>({});
-  // The card announcing this chat's task grant, and when its idle clock last restarted (the host's
-  // grant is the authority; this only times the line out with it).
-  const [grant, setGrant] = useState<{ card: string; at: number } | undefined>(undefined);
-  useEffect(() => {
-    if (!grant) return;
-    const t = setTimeout(() => setGrant(undefined), Math.max(0, grant.at + GRANT_IDLE_MS - Date.now()));
-    return () => clearTimeout(t);
-  }, [grant]);
-  const noteGrant = (items: readonly ChatItem[], e: DelegateEvent): void => setGrant((g) => {
-    const card = grantCardAfter(g?.card, items, e);
-    return card === undefined ? undefined : card === g?.card && !("granted" in e && e.granted) ? g : { card, at: Date.now() };
-  });
-  const endGrant = (): void => {
-    setGrant(undefined);
-    window.bean.delegateRevoke(mountId);
-  };
   const [autoFocusDelegateId, setAutoFocusDelegateId] = useState<string | undefined>(undefined);
   // Full current skill list — passed to SkillCard so its "replaces existing" chip tracks
   // the user's live-edited name against real skills, not a stale server-computed flag.
@@ -399,12 +384,10 @@ export function ChatSession({
   // Sessions this window adopted — events from any other (a start abandoned mid-startup) are ignored.
   const knownSessionsRef = useRef(new Set<string>());
   const caps = useCapabilities();
+  const coreStatus = useCoreStatus();
   const beanName = usePersonaName();
   const beanNameRef = useRef(beanName);
   beanNameRef.current = beanName;
-  const pendingDelegateStartsRef = useRef(new Map<string, Promise<string>>());
-  const delegateTaskIdsRef = useRef(new Map<string, string>());
-  const pendingDelegateEventsRef = useRef(new Map<string, DelegateEvent[]>());
   // Sends start from async callbacks too, where state alone would be a stale closure.
   const linkedNoteRef = useRef<LinkedNote | undefined>(undefined);
   linkedNoteRef.current = linkedNote;
@@ -416,12 +399,7 @@ export function ChatSession({
     room, mountId, meta: () => roomMetaRef.current, items: () => itemsRef.current,
     chat: (title) => roomChat(title), viaRoom: (chatId, request) => viaRoom(chatId, request),
     about: () => ({ ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(bindingRef.current ? { bindingGeneration: bindingRef.current.generation } : {}) }),
-    create: () => {
-      const spin = spinRef();
-      if (room.view() && !spin.spinOff?.brief) return undefined; // a brief that came after the chat was made still goes along
-      const slug = linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current;
-      return { ...offRecord(), ...spin, ...(slug ? { noteSlug: slug } : {}) };
-    },
+    create: () => createOf(),
     note: () => tellNote(),
     refill: ({ text, quote, images }) => refillComposer(text, quote, images),
     say: (text, tone) => { if (!goneRef.current) addLocalStatus(text, tone); },
@@ -550,7 +528,13 @@ export function ChatSession({
     const viewed = room.join(chatId).catch(() => undefined);
     return request.finally(async () => { await viewed; await room.join(chatId).catch((err: unknown) => { if (roomGone(err)) onRoomLostRef.current(err); }); });
   };
-  const roomCard = (cardId: string): RoomRef | undefined => { const chatId = room.view()?.cursor.chatId; return chatId !== undefined ? { chatId, cardId } : undefined; };
+  /** What the chat starts with, when a request may make its room. */
+  const createOf = (): RoomCard["create"] => {
+    const spin = spinRef();
+    if (room.view() && !spin.spinOff?.brief) return undefined; // a brief that came after the chat was made still goes along
+    const slug = linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current;
+    return { ...offRecord(), ...spin, ...(slug ? { noteSlug: slug } : {}) };
+  };
   // A spun-off chat's gathered context, until the room has it.
   const briefRef = useRef<{ row: string; text?: string } | undefined>(undefined);
   const spinRef = (): Pick<LiveRef, "spinOff"> => (spinOff && briefRef.current
@@ -565,12 +549,8 @@ export function ChatSession({
     if (late) { void tellRoom({ type: "setIncognito", on: true }); if (!late.on) void tellRoom({ type: "setIncognito", on: false }); }
     bean.onRoom(v, was);
     if (was) moved(v, was);
-    // A run's events that came before its card.
-    for (const [taskId, events] of [...pendingDelegateEventsRef.current]) {
-      if (!v.items.some((it) => it.kind === "delegate" && it.taskId === taskId)) continue;
-      pendingDelegateEventsRef.current.delete(taskId);
-      events.forEach(applyDelegateEvent);
-    }
+    // A `/skill` card the chat has by now is the chat's.
+    for (const { row } of localRef.current) if (row.kind === "delegate" && v.items.some((it) => it.id === row.id)) { dropLocal(leadOf(row.id)); dropLocal(row.id); slashRef.current.delete(row.id); }
     // A post (a check-in above all) may come with new Seeds (#1159).
     const post = v.items.findLast((it) => it.kind === "post")?.id;
     if (homeRef.current && post !== undefined && was && post !== was.items.findLast((it) => it.kind === "post")?.id) { refreshSeeds(); refreshReminders(); }
@@ -589,9 +569,10 @@ export function ChatSession({
       if (hiddenRef.current) onUnread();
     }
     const had = new Set(was.items.map((it) => it.id));
+    // The linked note was saved from a card: its chip shows the new version. Saving links nothing (#1428).
+    const linked = linkedNoteRef.current?.slug;
+    if (linked !== undefined && v.items.some((it) => it.kind === "note" && it.state === "saved" && it.note.slug === linked && was.items.some((x) => x.id === it.id && x.kind === "note" && x.state !== "saved"))) void restoreNote(linked);
     for (const it of v.items.filter((x) => !had.has(x.id))) {
-      // A notice that the grant itself is gone takes its line off the first card.
-      if (it.kind === "status" && [GRANT_MISMATCH_TEXT.none, GRANT_MISMATCH_TEXT.revoked, GRANT_MISMATCH_TEXT.expired, GRANT_MISMATCH_TEXT.stale].includes(it.text)) setGrant(undefined);
       const skillName = it.kind === "delegate" && it.proposal.skillName;
       if (!skillName) continue;
       void window.bean.getModelMemory(skillName).then((m) => { if (m) setLastUsedModels((prev) => ({ ...prev, [skillName]: m })); }, () => {});
@@ -599,8 +580,14 @@ export function ChatSession({
     }
   };
   const takeRoomMeta = (m: RoomMeta): void => {
+    const noted = roomMetaRef.current?.noteSlug;
     roomMetaRef.current = m;
     setRoomMeta(m);
+    // The core let the note go (it was archived or deleted): so does this window, unless it is linking one now.
+    if (noted && m.noteSlug === null && !noteToldRef.current) {
+      if (unresolvedNoteSlugRef.current === noted) unresolvedNoteSlugRef.current = undefined;
+      if (linkedNoteRef.current?.slug === noted) { linkedNoteRef.current = undefined; setLinkedNote(undefined); }
+    }
     if (threadRef.current) threadRef.current = { ...threadRef.current, title: m.title };
     if (m.incognito !== incognitoRef.current) { incognitoRef.current = m.incognito; setIncognito(m.incognito); }
     if (m.notSaved) { latchPrivate(); forgetRoomMount(mountId); }
@@ -790,9 +777,11 @@ export function ChatSession({
       setProjectState({ status: "unset", suggestion: l.projectPath });
     }
     inflightRef.current.delete(agent);
-    endGrant(); // End closes the task: follow-ups get a card again
     if (handBackSelf) handBack(l); // what it never accepted goes back to the composer
-    if (l.sessionId) { window.bean.liveStop(l.sessionId, mountId); stoppingRef.current.set(agent, l.sessionId); }
+    // End closes the chat's delegate task too, also before the session has an id: follow-ups get a card again. A core that refuses the flag still stops the session.
+    if (caps.liveEnd === "yes") window.bean.liveStop(l.sessionId ?? "", mountId, true);
+    else if (l.sessionId) window.bean.liveStop(l.sessionId, mountId);
+    if (l.sessionId) stoppingRef.current.set(agent, l.sessionId);
   };
   const endAll = (): void => {
     const list = openLives();
@@ -1731,13 +1720,14 @@ export function ChatSession({
     return "error" in r ? r.error : undefined;
   };
 
-  const confirmDelegate = async (id: string, editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }): Promise<void> => {
-    const mine = localCard("delegate", (it) => it.id === id); // a /skill's, in the room once it starts
+  /** A delegate card's Start: the core checks it, claims it and runs it. A `/skill` card only this window has gets its chat with that. */
+  const confirmDelegate = (id: string, prompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }): void => {
+    if (readOnly()) return;
+    const mine = localCard("delegate", (it) => it.id === id);
+    const local = mine && slashRef.current.get(id);
     const item = mine ?? itemsRef.current.find((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.id === id);
-    // The card shows (and a restore keeps) what the run committed to.
-    if (!item || (mine ? mine.state !== "pending" : !dispatch({ type: "delegate", step: "starting", id, prompt: editedPrompt, choice }))) return;
-    if (mine) patchLocal(id, { state: "starting" });
-    const { projectPath, model, effort, cli } = choice;
+    if (!item || item.state !== "pending" || (mine && !local)) return;
+    const { projectPath, model, effort } = choice;
     const { skillName } = item.proposal;
     if (skillName && model) {
       window.bean.setModelMemory(skillName, model).catch((err: unknown) => console.error("couldn't remember the model:", err));
@@ -1747,23 +1737,10 @@ export function ChatSession({
       window.bean.setModelMemory(`effort:${skillName}`, effort).catch((err: unknown) => console.error("couldn't remember the effort:", err));
       setLastUsedEfforts((prev) => ({ ...prev, [skillName]: effort }));
     }
-    const chatId = roomChat(item.proposal.instruction);
-    const start = viaRoom(chatId, window.bean.delegateStart({ chatId, cardId: id, ...offRecord(), projectPath, prompt: editedPrompt, instruction: item.proposal.instruction, model, ...(effort ? { effort } : {}), skillName, cli }, mountId));
+    confirmCard(id, { edits: { kind: "delegate", prompt, ...choice }, ...(local ? { local } : {}) }, local && item.proposal.instruction);
     // A delegate never moves the chat's live destination: at most it suggests its project to an unset chat
     // (core's absolute scratch path is "" in chat terms).
     if (openLives().length === 0) suggestProject(chatProject(projectPath));
-    pendingDelegateStartsRef.current.set(id, start);
-    try {
-      const taskId = await start;
-      delegateTaskIdsRef.current.set(id, taskId);
-    } catch (err) {
-      // Refused, or (remote core) the connection dropped before the core confirmed it: the card says so
-      // instead of sitting on "Starting…".
-      if (mine && !threadRef.current) { patchLocal(id, { state: "pending" }); addLocalStatus(ipcError(err), "error"); park(); } // no chat yet: offered again, wherever this one waits
-      else patchLocal(id, { state: "failed", error: ipcError(err) });
-    } finally {
-      pendingDelegateStartsRef.current.delete(id);
-    }
   };
 
   /** No converse() turn here, so the card gets the neutral lead-in a bare proposal gets (#978). */
@@ -1813,6 +1790,7 @@ export function ChatSession({
   // `/` terminal skill: adds a pending delegate card at the destination its menu caption named; the
   // card's Start (a second Enter — it takes focus) runs it, after the user may change project/model.
   // Browser access is main's call from skillName alone (delegate-tasks.ts), never this text.
+  const slashRef = useRef(new Map<string, NonNullable<RoomCard["local"]>>());
   const runTerminalSkill = (skill: Skill, rest: string): void => {
     const dest = terminalDestination(skill.name, { projects, clis, models: runModels, delegateCli, lastUsedModels });
     const id = newId();
@@ -1820,74 +1798,55 @@ export function ChatSession({
     const instruction = `${skill.name}${rest ? ` — ${rest}` : ""}`;
     const proposal = { projectPath: dest.projectPath, instruction, skillName: skill.name, composedPrompt: prompt };
     for (const it of [{ ...cardLead(), id: leadOf(id) }, { kind: "delegate" as const, id, proposal, state: "pending" as const, tail: [] }]) addLocal(it);
+    slashRef.current.set(id, { skillName: skill.name, rest });
     setAutoFocusDelegateId(id);
   };
 
   const dismissDelegate = (id: string): void => {
-    endGrant(); // Dismiss closes the task: the next follow-up gets a card again
+    if (confirmingRef.current.has(id)) return; // it may be starting already
+    // Dismiss closes the task: the next follow-up gets a card again. The core does that for a card the chat has.
+    if (caps.liveEnd === "yes" && localCard("delegate", (it) => it.id === id)) window.bean.liveStop("", mountId, true);
     for (const it of [leadOf(id), id]) dropLocal(it);
+    slashRef.current.delete(id);
     dispatch({ type: "delegate", step: "dismiss", id });
   };
 
   const cancelDelegateTask = (id: string): void => {
-    const item = itemsRef.current.find(
-      (it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.id === id,
+    const chatId = room.view()?.cursor.chatId;
+    const taskId = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.id === id)?.taskId;
+    if (chatId === undefined || taskId === undefined) return;
+    window.bean.roomStop({ chatId, taskId }).then(
+      (r) => { if ("refused" in r && !goneRef.current) addLocalStatus(r.refused, "info"); },
+      (err: unknown) => { if (!goneRef.current) addLocalStatus(stripIpcPrefix(err), "error"); },
     );
-    const taskId = item?.taskId ?? delegateTaskIdsRef.current.get(id);
-    if (taskId) window.bean.delegateCancel(taskId);
   };
 
-  // A confirm card's tap (#1540): `claim` holds it to one tap (false = it isn't waiting any more); a refusal offers it
-  // again; a connection lost after the call went out may have saved, so it settles "unknown", never offered again.
+  // An offer or plan card's tap (#1540): false = it isn't waiting any more.
   const claimCard = (id: string): boolean => dispatch({ type: "card", step: "claim", id });
-  /** Note card id → the image ids already stored for it (uploadNoteImages), so a retried Save never stores them twice. */
-  const noteUploadsRef = useRef(new Map<string, string[]>());
-  const saveNote = async (id: string, edited: ProposedNote, asNew: boolean, images?: string[]): Promise<void> => {
-    if (!claimCard(id)) return;
-    let sent = false; // a connection lost while only images were stored saved no note: the card stays offered
-    try {
-      const attachments = (images ?? []).map(dataUrlToAttachment).filter((a): a is ImageAttachment => a !== undefined);
-      if (attachments.length > 0 && caps.support("saveNoteImage") !== "yes") throw new Error("this core can't store note images — uncheck them to save the text");
-      // Stored one at a time first (#1541): the save carries refs, never the images. A retry reuses this card's
-      // acknowledged ids (an upload whose reply was lost is stored again).
-      const uploaded = noteUploadsRef.current.get(id) ?? [];
-      noteUploadsRef.current.set(id, uploaded);
-      const ids = await uploadNoteImages(attachments, uploaded, (bytes) => window.bean.saveNoteImage(bytes));
-      sent = true;
-      const draft = {
-        title: edited.title,
-        body: withNoteImageRefs(edited.body, ids),
-        project: edited.project,
-        slug: asNew ? undefined : edited.slug,
-        // A note Bean read this turn: refuse the save if it changed since (#1428).
-        ...(!asNew && edited.baseVersion !== undefined ? { expectedVersion: edited.baseVersion } : {}),
-        source: "chat" as const,
-      };
-      const slug = await window.bean.saveNote(draft, undefined, roomCard(id));
-      noteUploadsRef.current.delete(id);
-      // Keep the linked chip current after an in-place update (v3 → v4) — only when this chat was
-      // already linked to that note: saving never links Home or an unlinked task chat (#1428).
-      if (!asNew && edited.slug !== undefined && linkedNoteRef.current?.slug === edited.slug) {
-        const fresh = (await window.bean.listNotes().catch(() => [])).find((n) => n.slug === slug); // saved either way
-        if (fresh) setLinkedNote({ slug: fresh.slug, title: fresh.title, version: fresh.version, body: fresh.body });
-      }
-    } catch (err) {
-      if (sent && isConnectionLost(err)) return; // the room says what became of it
-      const message = err instanceof Error ? err.message : String(err);
-      if (!sent) addLocalStatus(`Couldn't save the note: ${message}`, "error"); // the room never heard of it
-      // A stale-version refusal (core NoteChangedError) changes no link.
-      if (message.includes("changed since Bean read it")) return;
-      // A linked update fails once its note is archived or deleted elsewhere: unlink and point
-      // at the way out. Any other failure (transient) keeps the link so a retry still updates.
-      if (asNew || edited.slug === undefined) return;
-      const notes = await window.bean.listNotes({ includeArchived: true }).catch(() => undefined);
-      const now = notes?.find((n) => n.slug === edited.slug);
-      if (!notes || (now && !now.archivedAt)) return;
-      addLocalStatus(now ? `"${now.title}" is archived — restore it in Notes, or use Save as new note.` : `"${edited.title}" was deleted — use Save as new note.`, "error");
-      if (linkedNoteRef.current?.slug !== edited.slug) return;
-      linkedNoteRef.current = undefined;
-      setLinkedNote(undefined);
-    }
+  // Any other card's tap but a skill run's (#1924): the core claims the card and does what it says;
+  // the room says how it went, also when the answer is lost on its way back.
+  const confirmingRef = useRef(new Map<string, Promise<void>>());
+  const [confirming, setConfirming] = useState<ReadonlySet<string>>(new Set());
+  /** `title` = the card is only this window's so far, and the chat may be new. */
+  const confirmCard = (cardId: string, options: Partial<Pick<RoomCard, "do" | "edits" | "asNew" | "includeImages" | "local">> = {}, title?: string): void => {
+    if (confirmingRef.current.has(cardId)) return;
+    const chatId = title === undefined ? room.view()?.cursor.chatId : roomChat(title);
+    if (chatId === undefined) return;
+    const create = title === undefined ? undefined : createOf();
+    const asked = window.bean.roomCard({ chatId, mountId, clientMsgId: crypto.randomUUID(), cardId, do: "confirm", ...options, ...(create ? { create } : {}) });
+    const told = (title === undefined ? asked : viaRoom(chatId, asked)).then((r) => {
+      if (!r.accepted) addLocalStatus(r.actedBy ? `Confirmed on ${DEVICES[r.actedBy]}` : r.reason, r.actedBy ? "info" : "error");
+      return r.accepted;
+    }, (err: unknown) => {
+      if (title !== undefined || !isConnectionLost(err)) addLocalStatus(stripIpcPrefix(err), "error");
+      return false;
+    }).then((took) => {
+      confirmingRef.current.delete(cardId);
+      mark(setConfirming, cardId, false);
+      if (!took && title !== undefined && !threadRef.current) park(); // no chat yet: offered again, wherever this one waits
+    });
+    confirmingRef.current.set(cardId, told);
+    mark(setConfirming, cardId, true);
   };
 
   // A reaction on a Bean reply or Home post (#1287). 👍❤️👎 toggle; 🌱✅ stay once taken. The room shows
@@ -1908,69 +1867,6 @@ export function ChatSession({
       .then((why) => mark(setReactFailed, key, why !== undefined)).finally(() => mark(setReactBusy, key, false));
   };
 
-  // The room settles a card once the core answers, or offers it again saying why (#1886); a lost connection's answer comes with the reattach.
-  const saveSkill = async (id: string, edited: ProposedSkill): Promise<void> => {
-    if (claimCard(id)) await window.bean.saveSkill(edited.name, edited.body, roomCard(id)).catch(() => {});
-  };
-
-  // A todo card's Run now / Queue (#923): queued with its dispatch, so the task's own result comes
-  // back here (a `sprout` push, like a sprout card's) and loops back as a turn. One tap per card.
-  const dispatchTodo = async (id: string, mode: "run" | "queue"): Promise<void> => {
-    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "todo" }> => it.kind === "todo" && it.id === id);
-    // Held: the first Run now only queued it; the next one runs that same task past the hold.
-    const force = mode === "run" && item?.todo.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
-    if (!item || (item.state !== "pending" && !(item.state === "queued" && force)) || !claimCard(id)) return;
-    const { routine, text } = item.todo;
-    try {
-      // The result's origin is this chat's thread: give an untitled chat one now, so it's in history.
-      nameThread(threadTitle(text));
-      await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force && (item.jobId ?? true), id);
-    } catch { /* the room says it */ }
-  };
-
-  // Triggers exactly the action frozen on the card. A run answers at admission (#921): the card keeps
-  // its job id and settles when the run's end is pushed here, its result looped back as a turn.
-  const triggerSprout = async (id: string): Promise<void> => {
-    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "sprout" }> => it.kind === "sprout" && it.id === id);
-    if (!item || !dispatch({ type: "sprout", step: "claim", id })) return;
-    const { plan } = item;
-    const force = plan.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
-    try {
-      if (plan.once) await window.bean.routinesRunOnce(plan.routine, { at: plan.once.at, ...(plan.once.replaces !== undefined ? { replaces: plan.once.replaces } : {}) }, roomCard(id));
-      else if (plan.action === "check") await window.bean.routinesCheckNow(plan.routine, force, roomCard(id));
-      else {
-        // The run's origin is this chat's thread.
-        nameThread(threadTitle(plan.actionLine));
-        await window.bean.chatSproutRun(plan.routine, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force, id);
-      }
-    } catch { /* the room says it */ }
-  };
-
-  // Main re-resolves the picked row and posts the body it kept; the receipt names where it went.
-  const confirmSend = async (id: string, optionId: string): Promise<void> => {
-    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "send" }> => it.kind === "send" && it.id === id);
-    if (item && claimCard(id)) await window.bean.sendToDestination(item.card.id, optionId, mountId).catch(() => {});
-  };
-
-  // Main keeps the change and re-reads what it would do; when that moved, the card shows the new version.
-  const answerCoordination = async (id: string, confirm: boolean): Promise<void> => {
-    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "coordination" }> => it.kind === "coordination" && it.id === id);
-    if (!item || item.state !== "pending") return;
-    const answer = item.card.kind === "signal" ? window.bean.chatBoardConfirm : window.bean.chatGroupPauseConfirm;
-    if (!confirm) {
-      dismissCard(id);
-      answer({ cancel: item.card.id }, mountId).catch(() => {}); // nothing was applied either way
-      return;
-    }
-    await answer(item.card.id, mountId).catch(() => {});
-  };
-
-  // Main re-checks and saves the draft it kept, switched on.
-  const saveRoutineDraft = async (id: string): Promise<void> => {
-    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "routine" }> => it.kind === "routine" && it.id === id);
-    if (item && claimCard(id)) await window.bean.routineDraftSave(item.card.id, mountId).catch(() => {});
-  };
-
   const dismissSprout = (id: string): void => void dispatch({ type: "sprout", step: "dismiss", id });
 
   // Composer's 📝 button: an explicit ask, so the model drafts the confirm card even when it
@@ -1981,17 +1877,6 @@ export function ChatSession({
 
   const applyDelegateEvent = (e: DelegateEvent): void => {
     if (e.type !== "output") readWorkRef.current();
-    if (!itemsRef.current.some((it) => it.kind === "delegate" && it.taskId === e.taskId)) {
-      pendingDelegateEventsRef.current.set(e.taskId, [...pendingDelegateEventsRef.current.get(e.taskId) ?? [], e]);
-      return;
-    }
-    if (e.type === "done" || e.type === "failed" || e.type === "cancelled") {
-      for (const [id, taskId] of delegateTaskIdsRef.current) {
-        if (taskId === e.taskId) delegateTaskIdsRef.current.delete(id);
-      }
-      pendingDelegateEventsRef.current.delete(e.taskId);
-      noteGrant(itemsRef.current, e);
-    }
   };
 
   // Anything that keeps this chat mounted when it's switched away from: a Bean request in flight or
@@ -2010,17 +1895,21 @@ export function ChatSession({
     || hasPendingCard(localRef.current.map((l) => l.row))
     || bean.busy() || bean.waiting() || heldLives().length > 0
     || continuingRef.current !== undefined
-    || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
+    || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, confirmingRef.current.size)
     || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined || offeredPlan(itemsRef.current) !== undefined;
+  /** Delegates that run, or were just told to. */
+  const activeDelegates = (): Extract<ChatItem, { kind: "delegate" }>[] => withLocalRows(itemsRef.current, localRef.current).filter((it): it is Extract<ChatItem, { kind: "delegate" }> =>
+    it.kind === "delegate" && (it.state === "starting" || it.state === "running" || confirmingRef.current.has(it.id)));
+  /** This window only detaches from a remote core: a saved chat's delegates and Bean's turns run on there without it (#1926). */
+  const workStays = (): boolean => coreStatus.kind === "remote" && !unsavableRef.current;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
     return {
-      delegates: Math.max(pendingDelegateStartsRef.current.size,
-        itemsRef.current.filter((it) => it.kind === "delegate" && (it.state === "starting" || it.state === "running")).length),
+      delegates: workStays() ? 0 : activeDelegates().length,
       ...(heldLives().length > 0 ? { live: heldLives().map((l) => l.agent) } : {}),
       ...(terminal.length > 0 ? { terminal } : {}),
-      // A saved chat's messages wait in the core, with or without this window.
-      ...(unsavableRef.current && roomMetaRef.current?.queue?.length ? { queued: roomMetaRef.current.queue.length } : {}),
+      ...(!workStays() && bean.turn() ? { turn: true as const } : {}),
+      ...(!workStays() && roomMetaRef.current?.queue?.length ? { queued: roomMetaRef.current.queue.length } : {}),
       ...(activePlan(itemsRef.current) ? { plan: true as const } : {}),
     };
   };
@@ -2223,23 +2112,12 @@ export function ChatSession({
     if (evictable()) onEvicted();
   };
 
-  /** `left` = you chose to leave this chat for good. Otherwise only a private one's messages go: a saved chat's wait in the core. */
+  /** `left` = you chose to leave this chat for good. Otherwise a saved chat's messages wait in a remote core; a local one ends with this window's review. */
   const stopTasks = async (left = false): Promise<void> => {
-    if (left || unsavableRef.current) await bean.cancelAll();
-    await Promise.allSettled(pendingDelegateStartsRef.current.values());
-    const cancelled = new Set<string>();
-    for (const taskId of delegateTaskIdsRef.current.values()) {
-      cancelled.add(taskId);
-      window.bean.delegateCancel(taskId);
-    }
-    for (const it of itemsRef.current) {
-      if (it.kind !== "delegate" || (it.state !== "starting" && it.state !== "running")) continue;
-      const taskId = it.taskId ?? delegateTaskIdsRef.current.get(it.id);
-      if (taskId && !cancelled.has(taskId)) {
-        cancelled.add(taskId);
-        window.bean.delegateCancel(taskId);
-      }
-    }
+    if (left || !workStays()) await bean.cancelAll();
+    await Promise.allSettled(confirmingRef.current.values());
+    // One still starting has no id to stop by: the chat's release stops it.
+    if (left || !workStays()) for (const it of activeDelegates()) cancelDelegateTask(it.id);
     // A plan ends with its chat's release too; Stop now waits for its command to be reaped (#1456).
     const p = activePlan(itemsRef.current);
     if (p?.planId) await controlPlan(p.id, "stop");
@@ -2543,22 +2421,14 @@ export function ChatSession({
         onToggleRelay={talkers.length > 1 ? toggleRelay : undefined}
         onConfirm={confirmProposal}
         onCancel={dismissCard}
-        onNoteSave={(id, edited, asNew, images) => void saveNote(id, edited, asNew, images)}
-        onNoteDismiss={dismissCard}
+        onCardConfirm={confirmCard}
+        onCardEdit={(cardId, edits) => void room.intent({ type: "cardEdit", cardId, edits })}
+        onCardDismiss={dismissCard}
         onReact={react}
         reactBusy={reactBusy}
         reactFailed={reactFailed}
-        onSkillSave={(id, edited) => void saveSkill(id, edited)}
-        onSkillDismiss={dismissCard}
-        onTodoDispatch={(id, mode) => void dispatchTodo(id, mode)}
         onTodoDismiss={dismissCard}
-        onSproutTrigger={(id) => void triggerSprout(id)}
-        onCoordination={(id, confirm) => void answerCoordination(id, confirm)}
         onSproutDismiss={dismissSprout}
-        onSendConfirm={(id, optionId) => void confirmSend(id, optionId)}
-        onSendDismiss={dismissCard}
-        onRoutineDraftSave={(id) => void saveRoutineDraft(id)}
-        onRoutineDraftDismiss={dismissCard}
         planBar={plan ? <PlanBar key={plan.id} item={plan} agents={canReassign ? clis.filter(isLiveAgent) : []} onReassign={(stepId, cli) => reassignPlan(plan.id, stepId, cli)} onControl={(action) => void controlPlan(plan.id, action)} /> : null}
         rail={rail}
         renderPlan={(it) => (
@@ -2581,11 +2451,12 @@ export function ChatSession({
         )}
         onOfferStart={startOffer}
         onOfferDismiss={dismissCard}
-        onDelegateConfirm={(id, edited, choice) => void confirmDelegate(id, edited, choice)}
+        onDelegateConfirm={confirmDelegate}
         autoFocusDelegateId={autoFocusDelegateId}
         onDelegateDismiss={dismissDelegate}
+        confirming={confirming}
         onDelegateCancelTask={cancelDelegateTask}
-        grantCardId={grant?.card}
+        grantCardId={roomMeta?.grantCardId}
         runAgainCardId={continuedTo(items) ? undefined : runAgainCardId(items, busy)}
         onDelegateRunAgain={runDelegateAgain}
         retryRowId={continuedTo(items) ? undefined : retryRow(items)?.row.id}

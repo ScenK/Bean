@@ -22,7 +22,7 @@ import {
   type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli, projectForFolder,
-  type NoteDraft,
+  type NoteDraft, type SproutRunOnceResult, type WatchCheckResult,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -46,6 +46,7 @@ import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { createMemoryEpisodes } from "./memory-episodes.js";
+import { buildRoomCardHandler } from "./room-cards.js";
 import { buildRoomIntents } from "./room-intents.js";
 import { buildTranslate } from "./translate.js";
 import { buildGatherContext } from "./task-context.js";
@@ -236,6 +237,7 @@ export async function createHost(deps: HostDeps) {
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
   let chatClosed: ((chatId: string, gone: boolean) => void) | undefined; // set once `sessions` exists
+  let grantOf: ((chatId: string) => string | undefined) | undefined; // this too
   let unlockRooms: (() => void) | undefined; // set once `chatRooms` exists; a lease won before that finds none open
   const lease = holdSchedulerLease({
     file: db, label: !deps.headless ? DESKTOP_LEASE_LABEL : deps.headless.installed ? INSTALLED_CORE_LEASE_LABEL : "bean-core",
@@ -264,7 +266,7 @@ export async function createHost(deps: HostDeps) {
   });
   const roomShell = deps.chatRooms;
   const chatRooms: ChatRoomStore = new ChatRoomStore({
-    dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), saved: (room) => roomIngest?.changed(room), effects: (room, effects) => roomAdapters?.effects(room, effects), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), saved: (room) => { roomIngest?.changed(room); roomAdapters?.saved(room.chatId); }, effects: (room, effects) => roomAdapters?.effects(room, effects), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     push: (mountId, m) => {
       const sent = attachments.room(mountId, m);
       if (sent === undefined) roomShell?.push(mountId, m);
@@ -272,7 +274,7 @@ export async function createHost(deps: HostDeps) {
     },
     roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell?.roomDeleted(mountId, e); },
     shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); chatClosed?.(id, gone); },
-    unfrozen: (id) => roomAdapters?.turns.wake(id),
+    unfrozen: (id) => roomAdapters?.turns.wake(id), grantOf: (id) => grantOf?.(id),
     listChanged: (e) => {
       roomShell?.listChanged(e);
       attachments.event("threads", e);
@@ -845,7 +847,7 @@ export async function createHost(deps: HostDeps) {
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
     deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); chatRooms.deleted(id); },
     blocksDelete: chatRooms.blocksDelete.bind(chatRooms),
-    listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms.activeIds()); liveTasks.sweepBound(); return list; },
+    listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms.activeIds()); liveTasks.sweepBound(); return list.map((t) => ({ ...t, activity: chatRooms.activityOf(t.id) })); }, // a shell that attaches shows what runs (#1926)
     mainLog,
     mirror: homeMirror,
     discordOwner: () => chatopsOwnerSync(dir, "discord"),
@@ -906,8 +908,19 @@ export async function createHost(deps: HostDeps) {
   // Before anything can start in a chat (#1886).
   const roomCalls = roomAdapters = createRoomAdapters({
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
+    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); delegateTasks.forgetChat(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), redeliver: () => void routines.deliverDispatches(),
     runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
+    // Tracked, so a core update waits for one that started.
+    cards: {
+      note: (draft, images, stored) => track(notes.save(draft, images, stored)), notes: () => notes.list({ includeArchived: true }), skill: (name, body) => track(saveSkillFile(name, body)),
+      send: (id, pick, chatId, live) => track(sends.send(id, pick, chatId, live)), routine: (id, chatId, live) => track(routineDrafts.save(id, chatId, live)),
+      coordination: (id, kind, chatId) => track(coordination.confirm(id, kind, chatId)),
+      terminalSkill: async (name) => (await loadSkills()).find((s) => s.name === name && s.target !== "chat" && s.enabled !== false && !s.hidden),
+      delegateRefusal: delegateTasks.refusal, delegate: (k, req) => sessions.runDelegate(k, req),
+      sproutRun: (k, chatId, name, keepBrief, force) => track(sessions.runSprout(k, chatId, name, keepBrief, force)), todo: (k, chatId, todo, mode, force) => track(sessions.handTodo(k, chatId, todo, mode, force)),
+      sproutCheck: (name, force): Promise<WatchCheckResult> => track(handlers.routines.checkNow(name, force)),
+      sproutOnce: (name, once): Promise<SproutRunOnceResult> => track(handlers.routines.runOnce(name, once, { surface: "desktop" })),
+    },
   });
   // After the adapters: this opens Home, and a run that ended while Bean was closed gets its outcome turn there.
   homeBubble = createHomeBubble({
@@ -983,7 +996,7 @@ export async function createHost(deps: HostDeps) {
         if (task.status !== "pending") return { jobId: again.id, outcome: "running" as const };
       }
       const q = again ? { jobId: again.id, ahead: 0 } : queueTodoDispatch(db, { ...todo, project: await sproutWorkProject(dir, todo.routine), ...(mode === "run" ? { front: true } : {}) }, {
-        surface: "desktop", conversation: origin.channel, ...(origin.keepBrief === false ? { keepBrief: false } : {}),
+        surface: "desktop", conversation: origin.channel,
       });
       if (mode === "queue") return { jobId: q.jobId, outcome: "queued" as const, ahead: q.ahead };
       const a = await answerTodoRun(q.jobId, { file: db, held: schedulerLease.held, runTodo: runTodoNow }, force !== undefined);
@@ -1010,6 +1023,7 @@ export async function createHost(deps: HostDeps) {
   });
 
   chatClosed = sessions.chatClosed;
+  grantOf = sessions.grantCardOf;
   deps.onQuit(sessions.dropAllStaged);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
@@ -1063,6 +1077,7 @@ export async function createHost(deps: HostDeps) {
     rooms: {
       ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view }),
       ...buildRoomTurnHandlers(chatRooms, roomCalls.turns, { key: sessions.key, mountIn: sessions.mountIn }),
+      card: buildRoomCardHandler(roomCalls.cards, sessions.key),
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
         cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react, mainLogOn: () => mainLog() !== undefined,
@@ -1214,7 +1229,6 @@ export async function createHost(deps: HostDeps) {
     getModel: runtime.getModel,
     availableClis: enabledClis,
     detectedClis,
-    cancelDelegate: delegateTasks.cancel,
     dismissTask: taskStatus.dismiss,
     /** Today's pending Home posts (#961): a remote shell's bubble and dot poll this. */
     homePending,
@@ -1356,7 +1370,7 @@ export async function createHost(deps: HostDeps) {
     killChildren,
     coreUpdate: {
       close: () => { updating = true; },
-      open: () => { updating = false; roomCalls.turns.resume(); },
+      open: () => { updating = false; roomCalls.turns.resume(); void routines.deliverDispatches(); },
       busy: () => [
         ...busyWork(taskStatus.list(), liveRuns(dir), routineScheduler.runningNames()),
         ...(pendingStarts > 0 ? [{ kind: "request", name: `${pendingStarts} start request(s) in progress` }] : []),

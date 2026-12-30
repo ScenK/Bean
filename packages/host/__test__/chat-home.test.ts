@@ -58,6 +58,6 @@ describe("Home thread", () => {
     expect(threads.list()[0]).not.toHaveProperty("home");
     threads.release("b");
     threads.delete(daily);
-    expect(threads.exists(daily)).toBe(false);
+    expect(getDesktopChat(dbFile, daily)).toBeUndefined();
   });
 });

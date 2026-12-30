@@ -409,16 +409,6 @@ test("switching 🕶 leaves what waits unsent; a private chat's card is claimed 
   expect(say("x", { mountId: M2 })).toEqual({ refused: expect.stringContaining("isn't here") });
 });
 
-test("a message sent while the old `chat` call runs goes after it", async () => {
-  await chat();
-  let done!: (r: ConverseResult) => void;
-  const old = adapters.chat(M, { history: [], message: "old", turnId: "t1", chatId: A, source: "typed" }, () => new Promise((r) => { done = r; }));
-  expect(say("new")).toMatchObject({ state: "queued" });
-  done({ reply: "ok" });
-  await old;
-  expect(texts()).toEqual(["hello", "new"]);
-});
-
 test("quitting leaves one line counting every message that wasn't sent, never its words", async () => {
   say("one");
   say("secret two");

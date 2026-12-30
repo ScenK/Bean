@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimSchedulerLease, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, saveDesktopChat, type ConverseResult } from "@bean/core";
-import { buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
+import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { CLIP } from "./fixtures/bean-home.js";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -63,7 +63,9 @@ const adapters = createRoomAdapters({
   rooms, beanName: () => persona.name, isIncognito: (k) => off.has(k), setIncognito: (k, on) => void (on ? off.add(k) : off.delete(k)),
   threads: { bind: () => {}, offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: () => {} } as never,
   runner: { refuse: () => undefined, cancelTask: () => {}, run: (k, req) => reply(k, req.message) },
+  cards: { coordination: async () => ({ done: true }) } as never,
 });
+const card = buildRoomCardHandler(adapters.cards, (_c, k) => k as string);
 const turns = buildRoomTurnHandlers(rooms, adapters.turns, { key: (_c, k) => k as string, mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0] });
 const handlers = buildRoomHandlers(rooms, { key: (_c, k) => k as string, holder: () => 1, view: adapters.view });
 const intent = buildRoomIntents({
@@ -195,7 +197,7 @@ shell.on("data", (d: Buffer) => {
       continue;
     }
     if (m.op === "roomIntent") { answer(m.id, intent(1, m.args[0])); continue; }
-    if (m.op === "chatBoardConfirm") { answer(m.id, adapters.coordination(m.args[1], m.args[0], async () => ({ done: true }))); continue; }
+    if (m.op === "roomCard") { answer(m.id, (async () => card(1, m.args[0]))()); continue; }
     if (m.op === "liveStop") setTimeout(() => send(observe("live", m.args[1], { sessionId: m.args[0], agent: String(m.args[0]).replace("s-", ""), type: "ended", reason: "stopped" })), 0);
     // #1579: a plain chat links in place.
     if (m.op === "deskContinueLink") {
@@ -387,7 +389,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
     await bar.getByRole("button", { name: "Take back" }).click();
     await expect(bar).toContainText("Another machine has work running on this core (last active at ");
-    await expect(bar).toContainText("taking over stops its agent tasks after 30 min.");
+    await expect(bar).toContainText("taking over stops its live agents and plans after 30 min.");
     await expect(composer).toHaveAttribute("readonly", "");
     await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
     expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
@@ -509,7 +511,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     const signal = chat.locator(".bean-card", { hasText: "Clear ci" });
     await signal.getByRole("button", { name: "Clear", exact: true }).click();
     await expect(signal.getByRole("status")).toHaveText("Cleared");
-    expect(await callsOf("chatBoardConfirm")).toEqual([[expect.stringMatching(/^c-/), expect.any(String)]]);
+    expect(await callsOf("roomCard")).toEqual([[expect.objectContaining({ do: "confirm", cardId: expect.any(String) })]]);
 
     // #1537: the skills live on the core — edit/save goes over the wire, and its retro proposal approves there.
     const skills = await open("skills");

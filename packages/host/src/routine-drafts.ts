@@ -8,7 +8,8 @@ import type { ClientId } from "./shell-ops.js";
 // drafted. The host keeps each draft (as checked when the card was built) and the saved definition
 // it would replace; the renderer hands back only the card id, so it can't change what gets saved.
 
-export type RoutineDraftResult = { ok: true; name: string } | { ok: false; error: string };
+/** `partial` = something was saved: the draft is used up. */
+export type RoutineDraftResult = { ok: true; name: string } | { ok: false; error: string; partial?: true };
 
 /** Who gets propose_routine (#1539): local windows, and a remote shell that announced it renders the card —
  * an older v9 shell would show nothing to Save. */
@@ -124,13 +125,17 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
           try {
             await deps.enableWatch(name, draft.until ?? null);
           } catch (err) {
-            return { ok: false, error: `Saved "${name}" switched off — couldn't check its feed: ${err instanceof Error ? err.message : String(err)}` };
+            return { ok: false, partial: true, error: `Saved "${name}" switched off — couldn't check its feed: ${err instanceof Error ? err.message : String(err)}` };
           }
         } else {
           if (await deps.save({ ...draft, enabled: true }, p.prior) === "changed") return giveBack(changed);
         }
       } catch (err) {
-        return giveBack(err instanceof Error ? err.message : String(err)); // nothing was saved: the card can try again
+        const why = err instanceof Error ? err.message : String(err);
+        // The save can fail after its write (a restored sprout's schedule): that card must not be offered again.
+        const after = await deps.loadRoutines().catch(() => undefined);
+        if (after && definitionSnapshot(name, after) !== p.prior) return { ok: false, partial: true, error: `"${name}" was saved, but its schedule may not be right — check Sprouts: ${why}` };
+        return giveBack(why); // nothing was saved: the card can try again
       }
       return { ok: true, name };
     },

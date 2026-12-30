@@ -20,9 +20,9 @@ shell never attaches, so local behavior (window close releases at once) is uncha
 - **Generations.** Every remote request goes through `run(gen, fn)` — checked before *and after* its
   async work; a stale generation throws `StaleAttachmentError`.
 - **Disconnect ≠ release.** No `heartbeat` for `HEARTBEAT_TIMEOUT_MS` = disconnected: a running plan
-  pauses; Bean's turn goes on in the chat's room, past the grace too (#1923); delegates/live sessions keep running for `DISCONNECT_GRACE_MS` (30 min, a separate
+  pauses; Bean's turn goes on in the chat's room, past the grace too (#1923); so do a saved chat's delegates (#1926); live sessions and off-the-record chats keep running for `DISCONNECT_GRACE_MS` (30 min, a separate
   constant from `LIVE_SESSION_IDLE_MS`). Expiry runs `expireClient`: a host-side close catch-up from the
-  turns the host saw (incognito → nothing), then release (cancels only that client's work). `detach` is
+  turns the host saw (incognito → nothing), then release (stops only that client's live agents and plans; its off-the-record chats end with their delegates). `detach` is
   the deliberate quit: release now, the shell sends its own catch-up first. Routines/bots never depend on a shell.
 - **Replay.** A remote chat's pushes get a per-mount `seq` and sit in a buffer bounded by `REPLAY_LIMIT`
   — only `output` lines are evicted; everything else (a delegate's result, a live `turn`'s answer, prose,

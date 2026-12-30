@@ -324,6 +324,16 @@ describe("confirm cards", () => {
     ["todo", "sending", { kind: "todo", state: "queued", jobId: "j", result: "Queued" }, "dismissed"],
   ];
 
+  it("a claim takes the tap's edits and device along; offered again, it is nobody's (#1924)", () => {
+    const claim: TranscriptAction = { type: "card", step: "claim", id: "k", actedBy: "ios", edits: { kind: "note", title: "T2", body: "B2" } };
+    const held = run(stateOf(of("note")), claim);
+    expect(held.items).toMatchObject([{ state: "saving", actedBy: "ios", note: { title: "T2", body: "B2" } }]);
+    unchanged(held.state, { ...claim, actedBy: "mac" });
+    const back = run(held.state, { type: "card", step: "retry", id: "k" }).items[0];
+    expect(back).toMatchObject({ state: "pending", note: { title: "T2", body: "B2" } });
+    expect((back as { actedBy?: string }).actedBy).toBeUndefined();
+  });
+
   it.each(cases)("%s: one claim, then it settles or is offered again; Dismiss only while it waits", (kind, claimedState, outcome, dismissed) => {
     const card = of(kind);
     const step = (s: "claim" | "retry" | "dismiss"): TranscriptAction => ({ type: "card", step: s, id: "k" });
@@ -373,7 +383,7 @@ describe("confirm cards", () => {
 
   it("a coordination card that changed meanwhile is offered again as its new version", () => {
     const card = of("coordination") as Extract<ChatItem, { kind: "coordination" }>;
-    const changed = { card: { ...card.card, id: "c2" }, notice: "This changed" };
+    const changed = { id: "k2", card: { ...card.card, id: "c2" }, notice: "This changed" };
     const held = run(stateOf(card), { type: "card", step: "claim", id: "k" });
     expect(run(held.state, { type: "card", step: "retry", id: "k", changed }).items).toEqual([{ ...card, ...changed }]);
   });
@@ -400,6 +410,7 @@ describe("delegate runs", () => {
     const r = run(stateOf(card("pending")), start);
     expect(r.items).toEqual([card("starting", { effort: "high", proposal: { ...proposal, projectPath: "/q", composedPrompt: "edited", cli: "codex" } })]);
     unchanged(r.state, start);
+    expect(run(stateOf(card("pending")), { ...start, actedBy: "ios" }).items[0]).toMatchObject({ state: "starting", actedBy: "ios" });
     const fail: TranscriptAction = { type: "delegate", step: "startFailed", id: "d", error: "no CLI" };
     const failed = run(r.state, fail);
     expect(failed.items).toMatchObject([{ state: "failed", error: "no CLI" }]);
@@ -519,27 +530,26 @@ describe("sprout cards", () => {
     expect(r.items).toEqual([hi, card("pending")]);
     unchanged(r.state, propose);
     const claimed = run(r.state, step("claim"));
-    expect(claimed.items).toEqual([hi, card("running")]);
+    expect(claimed.items).toEqual([hi, card("sending")]);
     unchanged(claimed.state, step("claim"));
     unchanged(claimed.state, step("dismiss"));
     const gone = run(r.state, step("dismiss"));
     expect(gone.items).toEqual([hi, card("dismissed")]);
     unchanged(gone.state, step("dismiss"));
     unchanged(gone.state, step("claim"));
-    const once = { ...plan, once: { at: "2026-12-02T09:00:00.000Z", when: "tomorrow" } };
-    expect(run(stateOf(card("pending", { plan: once })), step("claim")).items).toEqual([card("sending", { plan: once })]);
+    expect(run(r.state, { ...step("claim"), actedBy: "ios" } as TranscriptAction).items).toEqual([hi, card("sending", { actedBy: "ios" })]);
   });
 
   it("settle and hold answer a claimed card, never one that waits, runs as a job or is over", () => {
     const settle: TranscriptAction = { type: "sprout", step: "settle", id: "s", state: "done", result: "3 new", failed: true };
-    const r = run(stateOf(card("running")), settle);
+    const r = run(stateOf(card("sending")), settle);
     expect(r.items).toEqual([card("done", { result: "3 new", failed: true })]);
     unchanged(r.state, settle);
     expect(run(stateOf(card("sending")), { ...settle, state: "scheduled", failed: false }).items).toEqual([card("scheduled", { result: "3 new" })]);
     const held = { text: "Held", canForce: true };
     const hold: TranscriptAction = { type: "sprout", step: "hold", id: "s", held };
-    const back = run(stateOf(card("running")), hold);
-    expect(back.items).toEqual([card("pending", { plan: { ...plan, held } })]);
+    const back = run(stateOf(card("sending", { actedBy: "ios" })), hold);
+    expect(back.items).toEqual([card("pending", { plan: { ...plan, held } })]); // offered again: nobody's tap
     unchanged(back.state, hold);
     unchanged(back.state, settle);
     unchanged(stateOf(card("running", { jobId: "j" })), settle);
@@ -548,7 +558,7 @@ describe("sprout cards", () => {
 
   it("admit keeps the job once; its end settles the card, saves and loops back exactly once", () => {
     const admit: TranscriptAction = { type: "sprout", step: "admit", id: "s", jobId: "j" };
-    const r = run(stateOf(card("running")), admit);
+    const r = run(stateOf(card("sending")), admit);
     expect(r.items).toEqual([card("running", { jobId: "j" })]);
     expect(r.effects).toEqual([{ type: "save", id: "s" }]);
     unchanged(r.state, admit);
