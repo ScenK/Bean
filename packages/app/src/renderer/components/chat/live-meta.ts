@@ -8,7 +8,7 @@ type MetaLive = NonNullable<RoomMeta["live"]>[number];
 /** The chat's sessions in this window once its room said which ones run (#1943): the ones it has take the room's word on how
  * they go, the ones it never started are adopted (a reload, another window, the thread), and an adopted one the room no longer
  * lists is gone. One started here ends by its own `ended` event, which says why. `skip` = agents this window is opening now:
- * their session is its own; one with no project yet may still be refused. `over` = sessions this window ended. */
+ * their session is its own. `over` = sessions this window ended. */
 export function mergeLive(pool: LivePool, live: readonly MetaLive[], skip: { has(agent: LiveCli): boolean }, over: ReadonlySet<string>, newKey: () => string): { pool: LivePool; adopted: LiveState[]; gone: LiveState[] } {
   const next: LivePool = {};
   const gone: LiveState[] = [];
@@ -21,8 +21,8 @@ export function mergeLive(pool: LivePool, live: readonly MetaLive[], skip: { has
   const adopted: LiveState[] = [];
   // Ending and its successor may both be listed: the one that stays.
   for (const m of [...live].sort((a, b) => Number(a.state === "stopping") - Number(b.state === "stopping"))) {
-    if (m.project === undefined || next[m.agent] || skip.has(m.agent) || over.has(m.sessionId)) continue;
-    const l = asRoom({ key: newKey(), agent: m.agent, projectPath: m.project, sessionId: m.sessionId, turns: 0, busy: false, queued: [], rows: [], adopted: true }, m);
+    if (next[m.agent] || skip.has(m.agent) || over.has(m.sessionId)) continue;
+    const l = asRoom({ key: newKey(), agent: m.agent, sessionId: m.sessionId, turns: 0, busy: false, queued: [], rows: [], adopted: true }, m);
     adopted.push(next[m.agent] = l);
   }
   return { pool: next, adopted, gone };
@@ -33,8 +33,9 @@ function asRoom(l: LiveState, m: MetaLive): LiveState {
   const busy = m.state !== "open";
   const model = m.model ?? l.model;
   const effort = m.effort ?? l.effort;
-  if (l.busy === busy && (l.stopping ?? false) === stopping && l.turns === m.turns && l.model === model && l.effort === effort) return l;
-  return { ...l, busy, stopping, turns: m.turns, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  const projectPath = l.projectPath ?? m.project;
+  if (l.busy === busy && (l.stopping ?? false) === stopping && l.turns === m.turns && l.model === model && l.projectPath === projectPath && l.effort === effort) return l;
+  return { ...l, busy, stopping, turns: m.turns, ...(projectPath !== undefined ? { projectPath } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
 /** This window's side of the chat's agent sessions, one per CLI (#1452): switching who you talk to never ends one. */

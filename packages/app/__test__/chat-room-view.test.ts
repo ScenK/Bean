@@ -783,13 +783,34 @@ describe("a chat window on the core's rooms", () => {
       expect(seg().textContent).toContain("web");
     });
 
-    it("one the core may still refuse shows once it has its project, and leaves none behind", async () => {
+    it("one the core still checks shows at once, with no project until it has one, and leaves none behind", async () => {
       const { project: _, ...unchecked } = claude;
       rooms[CHAT]!.meta = meta({ live: [{ ...unchecked, state: "starting", turns: 0 }] });
+      bean.liveStart = vi.fn(async () => ({ error: "no" })) as never;
       await open();
+      expect(pill()!.textContent).toMatch(/Claude Code · .*opus/i);
+      expect(pill()!.textContent).not.toMatch(/scratch|api/);
+      expect(button("Stop", pill()!)).toBeDefined();
+      await set({}); // refused
       expect(pill()).toBeNull();
+      await send("@claude go");
+      expect(bean.liveStart).not.toHaveBeenCalled(); // no project was chosen: the picker asks
+      await set({ live: [{ ...unchecked, state: "starting", turns: 0 }] });
       await set({ live: [claude], project: pinned });
       expect(pill()!.textContent).toMatch(/Claude Code.*api/);
+    });
+
+    it("Continue live of a run from another project is refused while a plan holds the chat's", async () => {
+      bean.listProjects!.mockResolvedValue([{ name: "api", path: "/srv/api" }, { name: "web", path: "/srv/web" }]);
+      rooms[CHAT]!.items = [{ id: "st", kind: "status", text: "Claude Code ended", tone: "info", receipt: { sessionId: "c1", agent: "claude", label: "claude" } }];
+      rooms[CHAT]!.meta = meta({ project: pinned });
+      bean.liveStop = vi.fn() as never;
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s7", agent: "claude", projectPath: "/srv/web" })) as never;
+      await open();
+      await click(button("Continue live", shown()));
+      expect(bean.liveStop).toHaveBeenCalledWith("s7", expect.any(String));
+      expect(said()).toContain("ran in web, not in this chat's api");
+      expect(pill()).toBeNull();
     });
 
     it("says who the Discord bot runs, and offers to go on with it once the bot let go", async () => {

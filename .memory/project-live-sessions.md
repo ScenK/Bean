@@ -273,7 +273,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `stopClient`) still ends the session (until #1951). Every window shows the sessions from `RoomMeta.live` (`liveOf`: id from the start's first
   moment, state, turns, model, effort) through `live-meta.ts`: ones it didn't start are *adopted* (dropped when the room stops listing them), its own
   end by their `ended` event, which has the reason; an agent whose start or reopen is unanswered is left alone. `adopted` = held elsewhere, so it isn't
-  close work here: `liveBoundAttach` says so (`elsewhere`), and a live push for it means this window holds it. **Project pin**: every
+  close work here: `liveBoundAttach` says so (`elsewhere`; it leaves out one whose project check still runs, shown from the room with no project), and a live push for it means this window holds it. **Project pin**: every
   open (non-stopping) session of a chat runs in one project — compared by `canonicalPath`
   (`realpathSync.native`: `/p/` = `/p`, a symlink = its target; never JS `realpathSync`, which folds
   `..` before following links, or `resolve` — unresolvable stays as given), and every turn spawns in that resolved

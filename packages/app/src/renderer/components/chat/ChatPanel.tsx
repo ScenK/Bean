@@ -69,7 +69,7 @@ export const botEndedText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · en
 export interface StopTarget { key: string; kind: "live" | "bean"; agent?: LiveCli; stopping: boolean }
 
 /** One open agent session, for the banner (one) or the roster strip (two or more, #1453). */
-export interface RosterAgent { agent: LiveCli; projectPath: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean;
+export interface RosterAgent { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean;
   /** A linked chat's session (#1583): it runs on the host. `steers` = it is (or isn't) the one Discord steers; absent = not known. */
   onMac?: true; steers?: boolean }
 
@@ -429,7 +429,7 @@ export function ChatPanel({
   /** The effort the next fresh start uses (undefined when the model declares none). */
   agentEffort?: string;
   /** `model`/`effort` = what the running session launched with. */
-  live?: { agent: LiveCli; projectPath: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean };
+  live?: { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean };
   /** Every CLI with an open session in this chat (#1452) — Continue live is offered only for the others. */
   openAgents?: readonly LiveCli[];
   /** The chat's open sessions: one = the banner, two or more = the roster strip. */
@@ -550,6 +550,7 @@ export function ChatPanel({
   const placeName = (path: string): string => projects.find((p) => p.path === path)?.name ?? (path || "scratch");
   const modelName = (id: string): string => runModels.find((m) => m.id === id)?.label ?? id;
   // The chip names the running session's actual model/effort, else the next start's.
+  const rosterProject = roster.find((r) => r.projectPath !== undefined)?.projectPath;
   const projectLocked = roster.length > 0 ? PROJECT_LOCKED : projectPinned ? PLAN_PROJECT_LOCKED : undefined;
   const chipModel = live ? live.model : agentModel || undefined;
   const chipEffort = live ? live.effort : agentEffort;
@@ -1772,7 +1773,7 @@ export function ChatPanel({
               {r.continuing ? <span>Continuing</span> : null}
               <AgentAvatar agent={r.agent} size={16} />
               <span>
-                {AGENT_NAMES[r.agent]} · {placeName(r.projectPath)}
+                {AGENT_NAMES[r.agent]}{r.projectPath !== undefined ? ` · ${placeName(r.projectPath)}` : ""}
                 {r.model ? ` · ${modelName(r.model)}${r.effort ? ` · ${effortLabel(r.effort)}` : ""}` : ""}
               </span>
               {linkedHint(r)}
@@ -1812,7 +1813,7 @@ export function ChatPanel({
               </span>
               );
             })}
-            <span class="bean-agent-banner-hint">{placeName(roster[0]!.projectPath)}</span>
+            <span class="bean-agent-banner-hint">{placeName(rosterProject ?? agentProject)}</span>
             {stopTarget?.agent ? agentEscHint(stopTarget.agent) : null}
             {multiBusyHint ? <span class="bean-agent-banner-hint" role="status">Several agents working — stop each in the roster</span> : null}
             {onToggleRelay ? (
@@ -1947,7 +1948,7 @@ export function ChatPanel({
             <div class="bean-dest-strip">
               <span>→ {routeAgents.length > 1 ? `${routeAgents.map((a) => AGENT_NAMES[a]).join(" · ")} · this message only`
                 : `${AGENT_NAMES[routeAgent]}${route.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : ""}`} in </span>
-              {projectLocked ? <span title={projectLocked}>{placeName(roster[0]?.projectPath ?? agentProject)}</span>
+              {projectLocked ? <span title={projectLocked}>{placeName(rosterProject ?? agentProject)}</span>
                 : projectsStatus === "loaded" && projects.length === 0
                   ? <span title="No projects configured — agents run in Bean's scratch folder (add projects in Projects)">Scratch</span>
                   : (

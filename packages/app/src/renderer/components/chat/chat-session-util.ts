@@ -24,7 +24,8 @@ export interface Refill { text: string; images?: ImageAttachment[]; quote?: Chat
  * until the next `turn`/`ended` or main refuses it. Its user rows carry `pending[agent] = key` until the agent
  * picks them up (`consumed`), the send is refused, or the session ends (#746). */
 export interface LiveState {
-  key: string; agent: LiveCli; projectPath: string; model?: string; effort?: string; sessionId?: string; turns: number; busy: boolean;
+  /** `projectPath` = undefined while the core still checks another window's start. */
+  key: string; agent: LiveCli; projectPath?: string; model?: string; effort?: string; sessionId?: string; turns: number; busy: boolean;
   queued: { text: string; rowId: string }[];
   continuing?: boolean; receipt?: LiveReceipt; stopping?: boolean;
   /** The ended session (its receipt id) this one resumes — refused, it isn't offered again. */

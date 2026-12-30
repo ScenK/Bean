@@ -783,7 +783,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** `plan` (#1586): a plan step's send — its turn stays off a linked chat's thread. */
     send(owner: LiveOwner, sessionId: unknown, text: unknown, rawDelta?: unknown, plan?: boolean): LiveSendResult {
       const s = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
-      if (!s || !owns(s, owner) || !s.handle || s.stopping) return { error: "That agent session has ended." };
+      if (!s || !owns(s, owner) || s.stopping) return { error: "That agent session has ended." };
+      if (!s.handle) return { error: `${LIVE_AGENT_NAMES[s.agent]} is still starting. Try again in a moment.` };
       if (typeof text !== "string" || !text.trim()) return { error: "Nothing to send." };
       if (text.length > ASK_LIMIT) return { error: `That message is too long (${text.length} of ${ASK_LIMIT} characters).` };
       if (rawDelta !== undefined && !Array.isArray(rawDelta)) return { error: "Invalid live session request." };
@@ -925,7 +926,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           delete s.bound;
         }
       }
-      const list = [...sessions].filter(([, s]) => owns(s, owner) && !s.stopping).map(([sessionId, s]) => {
+      const list = [...sessions].filter(([, s]) => owns(s, owner) && !s.stopping && s.allowed).map(([sessionId, s]) => { // before that, only its room tells of it
         const cliId = s.cliId ?? s.resumeId;
         return {
           sessionId, cli: s.agent, busy: s.busy === true || s.queued || !s.handle, turns: s.turns, projectPath: s.projectPath,

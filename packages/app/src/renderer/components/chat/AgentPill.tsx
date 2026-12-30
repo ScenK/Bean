@@ -51,7 +51,7 @@ export function AgentPill({
   /** Effective effort level (live session's effort, or next fresh start's effort). */
   effort?: string;
   /** The focused agent's open session: its model/effort are locked. */
-  live?: { projectPath: string; model?: string; effort?: string };
+  live?: { projectPath?: string; model?: string; effort?: string };
   /** Why the project can't change: an agent is open (#1453), every session sharing the chat's one, or a plan holds it. */
   projectLocked?: string;
   onPickAgent: (agent: AgentId) => void;

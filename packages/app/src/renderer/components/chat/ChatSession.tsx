@@ -355,7 +355,7 @@ export function ChatSession({
   // fall to scratch. Open sessions keep their pin.
   useEffect(() => {
     const st = projectStateRef.current;
-    if (projectsStatus !== "loaded" || st.status !== "established" || st.path === "" || chatProject(st.path) || pinnedPath() !== undefined) return;
+    if (projectsStatus !== "loaded" || st.status !== "established" || st.path === "" || chatProject(st.path) || openLives().length > 0 || pinnedPath() !== undefined) return;
     setProjectState({ status: "unset" });
     addLocalStatus(`${st.path} isn't configured anymore — pick another`, "info");
   }, [projectsStatus, projects, projectState]);
@@ -566,15 +566,15 @@ export function ChatSession({
   const takeLives = (was?: RoomMeta): void => {
     const m = roomMetaRef.current;
     if (!m || goneRef.current) return;
-    const { adopted, gone } = adoptLives(m.live ?? []);
-    for (const l of gone) { inflightRef.current.delete(l.agent); handBack(l); }
+    for (const l of adoptLives(m.live ?? []).gone) { inflightRef.current.delete(l.agent); handBack(l); }
     const left = was?.live?.filter((x) => !m.live?.some((l) => l.sessionId === x.sessionId)).map((x) => x.sessionId);
     for (const [agent, id] of stoppingRef.current) if (left?.includes(id)) stoppingRef.current.delete(agent);
     const p = m.project; // neither a start the core may still refuse nor a session this window just ended decides it
     if (!p || openingRef.current.size > 0 || (p.pinned && m.live?.length && m.live.every((l) => overRef.current.has(l.sessionId)))) return;
     if (!p.pinned) { suggestProject(p.path); return; }
-    if (projectStateRef.current.status !== "established" || projectStateRef.current.path !== p.path) establishProject(p.path);
-    if (adopted.length && p.path && !projects.some((x) => x.path === p.path)) loadProjectsCatalog();
+    if (projectStateRef.current.status === "established" && projectStateRef.current.path === p.path) return;
+    establishProject(p.path);
+    if (p.path && !projects.some((x) => x.path === p.path)) loadProjectsCatalog();
   };
   const takeRoomMeta = (m: RoomMeta): void => {
     const before = roomMetaRef.current;
@@ -826,9 +826,9 @@ export function ChatSession({
 
   // Every open session, and an active plan, runs in the chat's one project (#1453): it is locked until End all, or the plan is over.
   // false = refused (one opened meanwhile pins the project): the inline picker then sends nothing.
-  const pinnedPath = (): string | undefined => openLives()[0]?.projectPath ?? (roomMetaRef.current?.project?.pinned ? roomMetaRef.current.project.path : undefined);
+  const pinnedPath = (): string | undefined => openLives().find((l) => l.projectPath !== undefined)?.projectPath ?? (roomMetaRef.current?.project?.pinned ? roomMetaRef.current.project.path : undefined);
   const pickProject = (path: string): boolean => {
-    if (pinnedPath() !== undefined) return false;
+    if (openLives().length > 0 || pinnedPath() !== undefined) return false;
     const agent = modeRef.current;
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
     // Even re-picking the shown project is a choice: an agent switch mustn't replace it. Sessions that
@@ -952,10 +952,10 @@ export function ChatSession({
     // The ask carries a quote; the transcript and the run-log label don't.
     const ask = agentText(text, quote);
     const label = display ?? (ask !== text ? text.slice(0, LABEL_LIMIT) : undefined);
+    // A sibling's open session pins the project (#1452): its own, never the chip's later picks.
+    const projectPath = launchProject();
     const l: LiveState = {
-      // A sibling's open session pins the project (#1452): its own, never the chip's later picks.
-      key: newId(), agent, projectPath: openLives()[0]?.projectPath ?? projectPathOf(projectStateRef.current),
-      ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+      key: newId(), agent, projectPath, ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       turns: 0, busy: true, queued: [], rows: [],
     };
     openingRef.current.set(agent, l.key);
@@ -972,7 +972,7 @@ export function ChatSession({
     const chatId = roomChat(label ?? text);
     const res: LiveStartResult = await viaRoom(chatId, window.bean.liveStart(
       // requestId = this start's key: a remote shell that loses the reply in a reconnect pairs the start by it.
-      { chatId, ...liveRow(userId), ...spinRef(), ...offRecord(), ...(cardId ? { cardId } : {}), agent, projectPath: l.projectPath, ask, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
+      { chatId, ...liveRow(userId), ...spinRef(), ...offRecord(), ...(cardId ? { cardId } : {}), agent, projectPath, ask, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
       mountId,
     ))
       .catch(() => ({ error: `${AGENT_NAMES[agent]} couldn't start.` }));
@@ -993,8 +993,8 @@ export function ChatSession({
     if (fanRow && attempt) settleFan(fanRow, agent, attempt, "accepted");
     knownSessionsRef.current.add(res.sessionId);
     // Admitted: only now is this the chat's destination (a refused start leaves it as it was).
-    if (projectStateRef.current.status === "unset") establishProject(l.projectPath);
-    if (persist) void persistPicks(agent, l.projectPath, model, effort);
+    if (projectStateRef.current.status === "unset") establishProject(projectPath);
+    if (persist) void persistPicks(agent, projectPath, model, effort);
     const cur = livesRef.current[agent];
     if (cur?.key !== l.key) { endLive(res.sessionId); opened(l); return; } // ended while starting
     setLive(agent, { ...cur, sessionId: res.sessionId, queued: [] });
@@ -1133,7 +1133,7 @@ export function ChatSession({
     if (fan) sendToAgent(agent, fanFrame(fan.ask, agent, fan.bean ? ["bean", ...fan.agents] : fan.agents), fan.display, fan.typed, fan.quote, rowId);
   };
   // The project a launch from this chat goes to now (an open session's pin, else the chosen one).
-  const launchProject = (): string => openLives()[0]?.projectPath ?? projectPathOf(projectStateRef.current);
+  const launchProject = (): string => openLives().find((l) => l.projectPath !== undefined)?.projectPath ?? projectPathOf(projectStateRef.current);
   // What an agent gets for `text`: the quote ahead of it. The core adds the image paths.
   const agentText = (text: string, quote?: ChatQuote): string => (quote ? agentQuoted(quote, text) : text);
   // A multi-`@` send, pre-flighted (#1512, #1513): one shared row; each live agent sent it at once and,
@@ -1254,7 +1254,7 @@ export function ChatSession({
     if (!livesRef.current[agent]) {
       const found = resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current);
       // Its last session ran in another project than the chat is on now: a fresh one here, said so.
-      const here = chatProject(openLives()[0]?.projectPath ?? projectPathOf(projectStateRef.current));
+      const here = chatProject(launchProject());
       // A session recorded in a project that's no longer configured never matches scratch ("").
       if (found?.project && !chatProject(found.project) && here === "") {
         rejectedReceiptsRef.current.add(found.sessionId);
@@ -1282,7 +1282,7 @@ export function ChatSession({
     else {
       talkRef.current = newRound(talkRef.current);
       unacceptedRef.current.set(rowId, { text: typed, ...(quote ? { quote } : {}) });
-      const live = l.receipt ? { live: { session: l.receipt.sessionId, project: l.projectPath } } : {};
+      const live = l.receipt && l.projectPath !== undefined ? { live: { session: l.receipt.sessionId, project: l.projectPath } } : {};
       addUserRow({ kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: { [agent]: l.key }, to: agent, ...live, at: new Date().toISOString() }, typed);
     }
     const toAgent = agentText(text, quote);
@@ -1385,7 +1385,7 @@ export function ChatSession({
   };
   // The inline picker's Use Scratch on a failed catalog: this chat's launches go to scratch.
   const useScratch = (): boolean => {
-    if (pinnedPath() !== undefined) return false;
+    if (openLives().length > 0 || pinnedPath() !== undefined) return false;
     scratchOverrideRef.current = true;
     establishProject("");
     return true;
@@ -1511,8 +1511,8 @@ export function ChatSession({
     const projectPath = item?.kind === "delegate" ? item.proposal.projectPath : projectPathOf(projectStateRef.current);
     const prevMode = modeRef.current;
     setMode(agent);
-    // A refused button press leaves you with whoever you were talking to.
-    void resumeSession(sessionId, agent, projectPath).then((ok) => { if (!ok && modeRef.current === agent) setMode(prevMode); });
+    // A refused button press leaves you with whoever you were talking to. A pinned project (a plan's) holds here too.
+    void resumeSession(sessionId, agent, projectPath, pinnedPath()).then((ok) => { if (!ok && modeRef.current === agent) setMode(prevMode); });
   };
 
   // Stop / Esc Esc: end that agent's running turn, keep the session. Main drops it if that
@@ -2384,7 +2384,7 @@ export function ChatSession({
           // A linked chat's sessions run on the host (#1583); `steers` is unknown until the host says which one Discord steers.
           ...(bindingRef.current ? { onMac: true, ...(steered && l.sessionId ? { steers: l.sessionId === steered } : {}) } : {}) }))}
         onSteerFromDiscord={bindingRef.current && caps.support("liveBoundSelect") !== "no" ? steerFromDiscord : undefined}
-        agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, rejectedReceiptsRef.current, chatProject(openNow[0]?.projectPath ?? agentProject))}
+        agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, rejectedReceiptsRef.current, chatProject(launchProject()))}
         live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, continuing: live.continuing, stopping: live.stopping } : undefined}
         offerLaunch={(offerPath) => {
           const agent = offerAgent(clis);
