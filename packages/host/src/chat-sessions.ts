@@ -1,13 +1,13 @@
 import {
   createGrant, GRANT_IDLE_MS, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
   isGrantExpired, matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
-  type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationAnswer, type CoordinationCard, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
+  type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutStarted, type SproutWork } from "./chat.js";
+import { buildChatMounts, type buildChatHandler, type buildChatThreadHandlers, type SproutWork } from "./chat.js";
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
@@ -19,7 +19,7 @@ import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from 
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import type { buildMemoryHandlers } from "./memory.js";
-import type { LiveRef, RoomAdapters, RoomRef } from "./room-adapters.js";
+import type { LiveRef, RoomAdapters } from "./room-adapters.js";
 import { HOST_CLIENT, scopedChat, type ClientId, type HostPush } from "./shell-ops.js";
 
 export interface ChatSessionsDeps {
@@ -63,7 +63,7 @@ export interface ChatSessionsDeps {
   /** A todo card's Run now / Queue (#923): queues the todo with its dispatch (origin = the chat's
    * thread); Run now then runs only it (`running`) or leaves it first in line (`next`). `reason` = it
    * didn't start (still queued). `force` = past a hold: true for a new task, else the job id of one already queued. Absent = the card can't dispatch here. */
-  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string; keepBrief: boolean }, force?: true | string)
+  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string }, force?: true | string)
     => Promise<TodoDispatchAnswer | { reason: string }>;
   /** What a finished dispatch's card opens. */
   sproutWork?: (d: Dispatch) => SproutWork;
@@ -83,11 +83,10 @@ export interface ChatSessionsDeps {
   synced?: ReturnType<typeof buildSyncedChatHandlers>;
   /** Interactive plans (#1455, `createPlanTasks`). Absent = refused. */
   plans?: PlanTasks;
-  /** propose_send's and propose_routine's cards (#688, #982): each owned by the chat that asked. Absent = refused. */
-  sends?: Pick<ReturnType<typeof buildSendHandlers>, "send" | "release">;
-  routineDrafts?: Pick<ReturnType<typeof buildRoutineDraftHandlers>, "save" | "release">;
-  /** The signal and group-pause cards (#1673), owned the same way. Absent = refused. */
-  coordination?: Pick<CoordinationCards, "confirm" | "cancel" | "release">;
+  /** propose_send's, propose_routine's and the signal cards (#688, #982, #1673): each owned by the chat that asked, and dropped with it. */
+  sends?: Pick<ReturnType<typeof buildSendHandlers>, "release">;
+  routineDrafts?: Pick<ReturnType<typeof buildRoutineDraftHandlers>, "release">;
+  coordination?: Pick<CoordinationCards, "release">;
 }
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
@@ -95,6 +94,9 @@ export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next"
   /** Queued, and this holds the sprout: a repeat with this `jobId` as `force` runs that same task once anyway. */
   blocked?: RunHold;
 }
+
+/** What a sprout card's Run did: `jobId` = it runs, and its end comes back under that; else why not (`blocked` = a hold). */
+export interface SproutRunAnswer { jobId?: string; reason?: string; blocked?: GuardRefusal }
 
 /** A chat sprout run that was admitted but couldn't be recorded: it runs on, with no result turn. */
 export const SPROUT_UNRECORDED = "Started — see the Dashboard for how it went";
@@ -137,8 +139,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const tryKey = (client: ClientId, mountId: unknown): string | undefined => {
     try { return key(client, mountId); } catch { return undefined; }
   };
-  // Bean's running turn per chat (mount key), so Stop / Esc Esc can abort it.
-  const beanTurns = new Map<string, { turnId: unknown; ctl: AbortController }>();
+  // Bean's running turn per chat (mount key): an off-the-record chat's end aborts it.
+  const beanTurns = new Map<string, AbortController>();
   // What a chat holds (below) goes by its own id, not by the window (mount) in it: another window finds it, and it stays
   // while the chat's room is open. A mount in no chat goes by its own id, prefixed: the client picks that id, and one
   // that is another chat's must not reach what that chat holds. So does one whose chat went off the record on another
@@ -290,7 +292,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   /** The last window left an off-the-record chat: nothing of it stays (its room goes with its last viewer). */
   const endPrivate = (id: string, c: string): void => {
-    beanTurns.get(id)?.ctl.abort();
+    beanTurns.get(id)?.abort();
     stopWork(id);
     letGo(id);
     dropChat(c);
@@ -334,12 +336,10 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     if (!deps.synced) throw new Error("Synced chats aren't available.");
     return deps.synced;
   };
-  /** `own` = a turn the core runs itself (#1921): its Stop, and the chat's linked note. */
-  const beanTurn = async (client: ClientId, k: string, req: ChatRequest, own?: { ctl: AbortController; noteSlug: string | null }): Promise<ConverseResult> => {
-    // Registered before any await, so a Stop that lands while the loaders run still aborts.
-    const turn = { turnId: req?.turnId, ctl: own?.ctl ?? new AbortController() };
+  /** `ctl` = the turn's Stop, `noteSlug` = the chat's linked note (#1921). */
+  const beanTurn = async (client: ClientId, k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null): Promise<ConverseResult> => {
     const c = chatOf(k);
-    beanTurns.set(k, turn);
+    beanTurns.set(k, ctl); // before any await
     const end = deps.onChatTurn?.(k);
     // The chat's live grant, offered to the model as a session it may continue: on the user's own
     // turns (which also end any chain of automatic follow-ups), or on the outcome turn of a run this
@@ -358,12 +358,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (m.ok) { offered = g; turnNote = followUpNote((m.grant.followUps ?? 0) + 1); } else turnNote = followUpRefusedNote(m.reason);
     }
     try {
-      const linkedNote = own?.noteSlug ? await deps.linkedNote?.(own.noteSlug) : undefined;
-      const result = await deps.chat(linkedNote ? { ...req, linkedNote } : req, client, k, turn.ctl.signal, offered
+      const linkedNote = noteSlug ? await deps.linkedNote?.(noteSlug) : undefined;
+      const result = await deps.chat(linkedNote ? { ...req, linkedNote } : req, client, k, ctl.signal, offered
         ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote);
       if (result.proposedDelegate?.continue) {
         // The chat may have gone off the record on another shell meanwhile: its grant is not this window's any more.
-        if (offered && !result.stopped && !turn.ctl.signal.aborted && chatOf(k) === c) await continueDelegate(k, c, result, offered.grant, follow);
+        if (offered && !result.stopped && !ctl.signal.aborted && chatOf(k) === c) await continueDelegate(k, c, result, offered.grant, follow);
         else { const { continue: _c, ...plain } = result.proposedDelegate; result.proposedDelegate = plain; }
       }
       end?.(result.error);
@@ -372,7 +372,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       end?.(err instanceof Error ? err.message : String(err));
       throw err;
     } finally {
-      if (beanTurns.get(k) === turn) beanTurns.delete(k);
+      if (beanTurns.get(k) === ctl) beanTurns.delete(k);
     }
   };
   const startDelegate = (k: string, req: DelegateStartRequest): Promise<string> => {
@@ -405,7 +405,18 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.delegateTasks.forgetMount?.(k);
     deps.liveTasks.forgetMount?.(k);
   };
-  const cardOf = (thread: string, cardId: unknown): RoomRef => ({ chatId: thread, ...(typeof cardId === "string" ? { cardId } : {}) });
+  const runSprout = async (k: string, chatId: string, name: string, keepBrief: boolean, force: boolean): Promise<SproutRunAnswer> => {
+    if (!deps.sproutRun) return { reason: "Sprouts don't run from chats on this Bean." };
+    sproutThreads.set(chatId, chatOf(k));
+    const t = await deps.sproutRun(name, { channel: chatId, keepBrief }, ...(force ? [true] : []));
+    if (t.status === "refused") return { reason: t.reason, ...(t.blocked ? { blocked: t.blocked } : {}) };
+    return t.status === "started" && t.jobId ? { jobId: t.jobId } : { reason: SPROUT_UNRECORDED };
+  };
+  const handTodo = async (k: string, chatId: string, todo: { routine: string; text: string }, mode: "run" | "queue", force?: true | string): Promise<TodoDispatchAnswer | { reason: string }> => {
+    if (!deps.todoDispatch) return { reason: "Sprouts don't take tasks from chats on this Bean." };
+    sproutThreads.set(chatId, chatOf(k));
+    return deps.todoDispatch(todo, mode, { channel: chatId }, ...(force !== undefined ? [force] as const : [] as const));
+  };
   return {
     key,
     tryKey,
@@ -462,31 +473,19 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     expireClient: (client: ClientId): void => {
       for (const id of mounts.ofClient(client)) release(client, id);
     },
-    chat: async (client: ClientId, mountId: unknown, req: ChatRequest): Promise<ConverseResult> => {
-      const k = key(client, mountId);
-      const refused = deps.refuseStart?.();
-      if (refused) throw new Error(refused);
-      return deps.rooms.chat(k, req, (r) => beanTurn(client, k, r));
-    },
     /** A turn `roomSend` admitted (#1921), or a run's outcome (#1922); `k` = a `roomScope` when no window has the chat. */
     runTurn: async (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null): Promise<ConverseResult> => {
       const viewerless = scopedChat(k) !== undefined;
       const client = viewerless ? HOST_CLIENT : mounts.holder(k);
       if (client === undefined) throw new Error("unknown chat session");
-      if (!viewerless) return beanTurn(client, k, req, { ctl, noteSlug });
+      if (!viewerless) return beanTurn(client, k, req, ctl, noteSlug);
       deps.memory.open(k); // an unknown chat counts as off the record; one of those always has its window
-      try { return await beanTurn(client, k, req, { ctl, noteSlug }); } finally { deps.memory.release(k); }
+      try { return await beanTurn(client, k, req, ctl, noteSlug); } finally { deps.memory.release(k); }
     },
     /** A chat (mount) of `client` in chat `chatId`. */
     mountIn: (client: ClientId, chatId: string): string | undefined => {
       if (!deps.isChatClient(client)) throw new Error("Chats run in the chat window.");
       return mounts.ofClient(client).find((k) => deps.rooms.chatOf(k) === chatId);
-    },
-    /** Only the running turn it names: a late Stop must not abort the next turn. */
-    stop: (client: ClientId, mountId: unknown, turnId: unknown): void => {
-      const k = tryKey(client, mountId);
-      const turn = k === undefined ? undefined : beanTurns.get(k);
-      if (turn && typeof turnId === "string" && turn.turnId === turnId) turn.ctl.abort();
     },
     /** `offRecord` = the chat is off the record and has no room yet to say so. */
     stageImage: async (client: ClientId, mountId: unknown, data: unknown, mime: unknown, offRecord?: unknown): Promise<string | undefined> => {
@@ -515,42 +514,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** The shell quits: every staged image goes (synchronous, like the host's other quit teardowns). */
     dropAllStaged: (): void => {
       if (stageRoot) rmSync(stageRoot, { recursive: true, force: true });
-    },
-    /** A send card's Send (#688): only the chat whose turn built it. */
-    sendToDestination: (client: ClientId, mountId: unknown, proposalId: unknown, optionId: unknown) => {
-      const k = key(client, mountId);
-      if (!deps.sends) throw new Error("Sends aren't available.");
-      const { sends } = deps;
-      const run = () => {
-        const c = chatOf(k);
-        return sends.send(proposalId, optionId, c, () => inUse(c));
-      };
-      return deps.rooms.send(k, proposalId, run);
-    },
-    /** A sprout draft card's Save (#982): only the chat whose turn built it. */
-    routineDraftSave: (client: ClientId, mountId: unknown, id: unknown) => {
-      const k = key(client, mountId);
-      if (!deps.routineDrafts) throw new Error("Sprout drafts aren't available.");
-      const { routineDrafts } = deps;
-      const run = () => {
-        const c = chatOf(k);
-        return routineDrafts.save(id, c, () => inUse(c));
-      };
-      return deps.rooms.routineDraft(k, id, run);
-    },
-    /** A signal / group-pause card's confirm (its id) or cancel (`{ cancel: id }`): only the chat whose turn built it. */
-    coordinationAnswer: async (client: ClientId, mountId: unknown, kind: CoordinationCard["kind"], answer: unknown): Promise<CoordinationAnswer> => {
-      const k = key(client, mountId);
-      const { coordination } = deps;
-      if (!coordination) throw new Error("Signals can't be changed from chats here.");
-      const run = async (): Promise<CoordinationAnswer> => {
-        if (typeof answer === "string") return coordination.confirm(answer, kind, chatOf(k));
-        const id = (answer as { cancel?: unknown } | null)?.cancel;
-        if (typeof id !== "string") throw new Error("malformed card answer");
-        coordination.cancel(id, kind, chatOf(k)); // one that's gone already is as good as cancelled
-        return { done: true };
-      };
-      return deps.rooms.coordination(k, answer, run);
     },
     /** The chat window's history sidebar (list, search, star, rename, group, delete): no mount, chat window only. */
     history: (client: ClientId): ChatSessionsDeps["threads"] => {
@@ -609,74 +572,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       return t;
     },
     threadGet: (client: ClientId, mountId: unknown, id: unknown) => deps.threads.get(key(client, mountId), id),
-    /** A sprout card's Run (#921): answers at admission with the run's job id (or why it didn't
-     * start). Its end reaches the chat holding `thread` as a `sprout` push (`deliverSprout`). */
-    sproutRun: async (client: ClientId, mountId: unknown, name: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
-      const k = key(client, mountId);
-      if (typeof name !== "string" || !name) throw new Error("sprout name must be a string");
-      if (typeof thread !== "string" || !THREAD_ID.test(thread)) throw new Error("chat thread id must be a UUID");
-      const pinned = deps.threads.pinnedOf(k);
-      const holder = deps.threads.holderOf(thread);
-      const by = sproutThreads.get(thread);
-      if ((pinned !== undefined && pinned !== thread) || (holder !== undefined && holder !== k) || (by !== undefined && by !== chatOf(k))) throw new Error("this chat saves a different chat thread");
-      const refused = deps.refuseStart?.();
-      if (refused) return { reason: refused };
-      if (!deps.sproutRun) return { reason: "Sprouts don't run from chats on this Bean." };
-      const { sproutRun } = deps;
-      const run = async (): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
-        sproutThreads.set(thread, chatOf(k));
-        const t = await sproutRun(name, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true ? [true] : []));
-        if (t.status === "refused") return { reason: t.reason, ...(t.blocked ? { blocked: t.blocked } : {}) };
-        if (t.status !== "started" || !t.jobId) return { reason: SPROUT_UNRECORDED };
-        const started: SproutStarted = { mountId: k, jobId: t.jobId, name };
-        deps.push(k, "sprout", started);
-        return { jobId: t.jobId };
-      };
-      return deps.rooms.sproutRun(k, cardOf(thread, cardId), run);
-    },
-    /** A todo card's Run now / Queue (#923). Its result reaches the chat holding `thread` as a
-     * `sprout` push, like a sprout card's. */
-    todoDispatch: async (client: ClientId, mountId: unknown, routine: unknown, text: unknown, mode: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<TodoDispatchAnswer | { reason: string }> => {
-      const k = key(client, mountId);
-      if (typeof routine !== "string" || !routine || typeof text !== "string" || !text.trim()) throw new Error("todo needs a sprout and a task");
-      if (mode !== "run" && mode !== "queue") throw new Error("mode must be run or queue");
-      if (typeof thread !== "string" || !THREAD_ID.test(thread)) throw new Error("chat thread id must be a UUID");
-      const pinned = deps.threads.pinnedOf(k);
-      const holder = deps.threads.holderOf(thread);
-      const by = sproutThreads.get(thread);
-      if ((pinned !== undefined && pinned !== thread) || (holder !== undefined && holder !== k) || (by !== undefined && by !== chatOf(k))) throw new Error("this chat saves a different chat thread");
-      const refused = mode === "run" ? deps.refuseStart?.() : undefined;
-      if (refused) return { reason: refused };
-      if (!deps.todoDispatch) return { reason: "Sprouts don't take tasks from chats on this Bean." };
-      const { todoDispatch } = deps;
-      const run = (): ReturnType<typeof todoDispatch> => {
-        sproutThreads.set(thread, chatOf(k));
-        return todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true || typeof force === "string" ? [force] as const : [] as const));
-      };
-      return deps.rooms.todo(k, cardOf(thread, cardId), mode, run);
-    },
-    /** A desktop dispatch's hand-off: pushed to the chat that holds its thread. False = no open chat
-     * has it yet (it's delivered when that thread is restored); a thread that no chat holds and
-     * history doesn't have (off the record, deleted) can never take it, so it's dropped (true). */
-    deliverSprout: (d: Dispatch): boolean => {
-      const thread = d.conversation;
-      if (thread === undefined || d.status === undefined) return true;
-      deps.rooms.sproutEnded(thread, { jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) });
-      if (deps.rooms.owes(thread, d.id)) return false; // Bean hasn't been told yet
-      // Only a page that shows the chat now can send its loopback; one that opens it later asks for what is owed (host.ts).
-      const k = deps.rooms.viewing(thread);
-      if (k === undefined) return !deps.rooms.has(thread) && !deps.threads.exists(thread);
-      const event: SproutEvent = { mountId: k, jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) };
-      deps.push(k, "sprout", event);
-      return true;
-    },
-    delegateStart: (client: ClientId, mountId: unknown, req: DelegateStartRequest): Promise<string> => {
-      const k = key(client, mountId);
-      const refused = deps.refuseStart?.();
-      if (refused) return Promise.reject(new Error(refused));
-      steer(k);
-      return deps.rooms.delegate(k, req, () => startDelegate(k, req));
-    },
+    /** What a sprout or todo card `roomCard` claimed starts (#1927). */
+    runSprout, handTodo,
+    /** A desktop dispatch's hand-off to its chat, open or not. False = still owed (`RoomAdapters.deliverSprout`). */
+    deliverSprout: (d: Dispatch): boolean => d.conversation === undefined || d.status === undefined
+      || deps.rooms.deliverSprout(d.conversation, { jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) }, d.routine),
     /** A delegate card `roomCard` claimed (#1925). */
     runDelegate: (k: string, req: DelegateStartRequest): Promise<string> => {
       steer(k);
@@ -687,12 +587,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const g = grants.get(c);
       return g && !g.grant.revoked && !isGrantExpired(g.grant, now()) ? g.card : undefined;
     },
-    /** Dismiss on a delegate card, or End of the chat's agent session: its task grant ends. */
-    revokeGrant: (client: ClientId, mountId: unknown): void => {
-      const k = tryKey(client, mountId);
-      if (k !== undefined) revoke(chatOf(k));
-    },
-    /** The same by the chat's own id, for a caller that checked who asks (room-intents.ts). */
+    /** Dismiss on a delegate card: chat `c`'s task grant ends. The caller checked who asks (room-intents.ts). */
     revokeChatGrant: revoke,
     // Sessions belong to one chat (client + attached mount); every payload is validated in live-tasks.
     liveStart: (client: ClientId, mountId: unknown, req: unknown) => {

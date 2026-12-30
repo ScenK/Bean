@@ -1,10 +1,10 @@
 import {
   SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel,
   type Project, type LaunchRequest, type LaunchSpawnFn, type CliName, type Memory, type NoteDraft,
-  type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
+  type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
+  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type LiveRef, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -400,8 +400,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   const chats = host.chat;
   ipcMain.on(IPC.chatAttach, (e, mountId: unknown) => chats.attach(e.sender.id, mountId));
   ipcMain.on(IPC.chatRelease, (e, mountId: unknown) => chats.release(e.sender.id, mountId));
-  ipcMain.handle(IPC.chat, (e, req: ChatRequest, mountId: unknown) => chats.chat(e.sender.id, mountId, req));
-  ipcMain.on(IPC.chatStop, (e, mountId: unknown, turnId: unknown) => chats.stop(e.sender.id, mountId, turnId));
   ipcMain.handle(IPC.chatStageImage, (e, data: unknown, mime: unknown, offRecord: unknown, mountId: unknown) => chats.stageImage(e.sender.id, mountId, data, mime, offRecord));
   ipcMain.handle(IPC.getModel, () => host.getModel());
   ipcMain.on(IPC.dismissTask, (_e, id: unknown) => { if (typeof id === "string") host.dismissTask(id); });
@@ -423,12 +421,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
 
   const launchHandler = buildLaunchHandler(deps);
   ipcMain.on(IPC.launch, (_e, req: LaunchRequest) => launchHandler(req));
-  ipcMain.handle(IPC.delegateStart, (e, req: DelegateStartRequest, mountId: unknown) => chats.delegateStart(e.sender.id, mountId, req));
-  ipcMain.on(IPC.delegateCancel, (_e, taskId: string) => host.cancelDelegate(taskId));
-  ipcMain.on(IPC.delegateRevoke, (e, mountId: unknown) => chats.revokeGrant(e.sender.id, mountId));
-  ipcMain.handle(IPC.chatSproutRun, (e, name: unknown, thread: unknown, mountId: unknown, force: unknown, cardId: unknown) => chats.sproutRun(e.sender.id, mountId, name, thread, force, cardId));
-  ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown, force: unknown, cardId: unknown) =>
-    chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread, force, cardId));
   ipcMain.handle(IPC.liveStart, (e, req: unknown, mountId: unknown) => chats.liveStart(e.sender.id, mountId, req));
   ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown, ref?: LiveRef) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta, ref));
   ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown, end: unknown) => chats.liveStop(e.sender.id, mountId, sessionId, end));
@@ -605,12 +597,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.channelProjectsList, () => host.channelProjects.list());
   ipcMain.handle(IPC.channelProjectsSet, (_e, surface: unknown, scopeId: unknown, projectPaths: unknown) =>
     host.channelProjects.set(surface, scopeId, projectPaths));
-  // Mount-owned cards (#1539): the host checks the chat window, the mount and the card's owning chat.
-  ipcMain.handle(IPC.sendToDestination, (e, proposalId: unknown, optionId: unknown, mountId: unknown) =>
-    chats.sendToDestination(e.sender.id, mountId, proposalId, optionId));
-  ipcMain.handle(IPC.routineDraftSave, (e, id: unknown, mountId: unknown) => chats.routineDraftSave(e.sender.id, mountId, id));
-  ipcMain.handle(IPC.chatBoardConfirm, (e, answer: unknown, mountId: unknown) => chats.coordinationAnswer(e.sender.id, mountId, "signal", answer));
-  ipcMain.handle(IPC.chatGroupPauseConfirm, (e, answer: unknown, mountId: unknown) => chats.coordinationAnswer(e.sender.id, mountId, "group", answer));
   ipcMain.handle(IPC.destinationsRetarget, (_e, alias: unknown, surface: unknown, conversationId: unknown) =>
     destinations.retarget(alias, surface, conversationId));
 

@@ -27,7 +27,7 @@ let latch: string | undefined;
 let offRecord: boolean;
 let owned: boolean;
 let answer: Partial<ConverseResult>;
-const runner = { note: vi.fn(), notes: vi.fn(), skill: vi.fn(), send: vi.fn(), routine: vi.fn(), coordination: vi.fn(), terminalSkill: vi.fn(), delegateRefusal: vi.fn(), delegate: vi.fn() };
+const runner = { note: vi.fn(), notes: vi.fn(), skill: vi.fn(), send: vi.fn(), routine: vi.fn(), coordination: vi.fn(), terminalSkill: vi.fn(), delegateRefusal: vi.fn(), delegate: vi.fn(), sproutRun: vi.fn(), sproutCheck: vi.fn(), sproutOnce: vi.fn(), todo: vi.fn() };
 const storeImage = vi.fn();
 
 beforeEach(() => {
@@ -46,6 +46,10 @@ beforeEach(() => {
   runner.terminalSkill.mockReset().mockImplementation(async (name) => (name === "tidy" ? { name: "tidy", body: "Tidy it." } : undefined));
   runner.delegateRefusal.mockReset().mockResolvedValue(undefined);
   runner.delegate.mockReset().mockResolvedValue("task-1");
+  runner.sproutRun.mockReset().mockResolvedValue({ jobId: "j1" });
+  runner.sproutCheck.mockReset().mockResolvedValue({ newItems: 0 });
+  runner.sproutOnce.mockReset().mockResolvedValue({ status: "scheduled", name: "nightly", at: "2026-12-26T03:00:00.000Z" });
+  runner.todo.mockReset().mockResolvedValue({ jobId: "j2", outcome: "queued", ahead: 1 });
   rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => (owned ? "me" : "other"), shellOf: (m) => (m === M2 ? "phone" : "local"), deviceOf: (s): DeviceKind => (s === "phone" ? "ios" : "mac") });
   adapters = createRoomAdapters({
     rooms, isIncognito: () => offRecord, setIncognito: (_k, on) => { offRecord = on; }, beanName: () => "Bean", cards: runner,
@@ -145,18 +149,119 @@ test("the same request again gets its first answer; other content under its id i
   expect(runner.skill).toHaveBeenCalledTimes(1);
 });
 
-test("a skill run, an offer, a plan or a todo, and options a card doesn't take, are refused with the card left as it was", async () => {
+test("a skill run, an offer or a plan, and options a card doesn't take, are refused with the card left as it was", async () => {
   await chat({ ...ALL, proposedRun: { skill: "s" }, proposedTodo: { routine: "r", text: "t" } } as never);
   room().apply({ type: "card", step: "propose", cards: [{ kind: "offer", id: "offer", agent: "claude", state: "pending" } as never, { kind: "plan", id: "plan", plan: { goal: "g", steps: [] }, state: "pending" } as never] });
-  for (const kind of ["proposal", "todo", "offer", "plan"] as const) expect(tap(req(kind))).toMatchObject({ accepted: false, reason: expect.stringContaining("this way") });
+  for (const kind of ["proposal", "offer", "plan"] as const) expect(tap(req(kind))).toMatchObject({ accepted: false, reason: expect.stringContaining("this way") });
   expect(tap(req("skill", { cardId: "none" }))).toMatchObject({ accepted: false });
   for (const more of [{ asNew: true }, { includeImages: true }, { edits: { kind: "send", pick: "o1" } }] as Partial<RoomCard>[]) expect(tap(req("skill", more))).toMatchObject({ accepted: false, reason: expect.stringContaining("this card takes") });
   expect(tap(req("routine", { edits: { kind: "note", title: "a", body: "b" } }))).toMatchObject({ accepted: false });
   expect(tap(req("send", { edits: { kind: "send", pick: "other" } }))).toMatchObject({ accepted: false });
-  expect(() => tap({ ...req("note"), do: "force" } as never)).toThrow(/malformed/);
+  for (const [kind, act] of [["note", "force"], ["note", "queue"], ["skill", "queue"]] as const) expect(tap(req(kind, { do: act }))).toMatchObject({ accepted: false, reason: expect.stringContaining("this card takes") });
+  expect(tap(req("todo", { do: "force" }))).toMatchObject({ accepted: false, reason: expect.stringContaining("past a hold") });
+  expect(() => tap({ ...req("note"), do: "undo" } as never)).toThrow(/malformed/);
   expect(room().state.items.flatMap((it) => ("state" in it ? [it.state] : []))).toEqual(Array(9).fill("pending"));
   await flush();
   for (const f of Object.values(runner)) expect(f).not.toHaveBeenCalled();
+});
+
+const PLAN = { routine: "nightly", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: false, queuesNew: false };
+const HELD = { text: "ci = red", on: "ci", canForce: true };
+const sprout = (plan: object = {}) => ({ sproutRun: { ...PLAN, ...plan } }) as Partial<ConverseResult>;
+const todo = (more: object = {}) => ({ proposedTodo: { routine: "drain", text: "fix it", ...more } }) as Partial<ConverseResult>;
+
+test("a sprout's stored plan says what its tap does; two devices' taps run it once, and the second hears who did", async () => {
+  await chat(sprout());
+  const second = req("sprout", { mountId: M2 });
+  runner.sproutRun.mockImplementationOnce(async () => {
+    expect(saved().find((it) => it.kind === "sprout")).toMatchObject({ state: "done", actedBy: "mac" }); // claimed on disk first: a crash here never runs it again
+    expect(card("sprout").state).toBe("sending");
+    return { jobId: "j1" };
+  });
+  expect(tap(req("sprout"))).toMatchObject({ accepted: true });
+  expect(tap(second, 2)).toMatchObject({ accepted: false, actedBy: "mac" });
+  await flush();
+  expect(runner.sproutRun.mock.calls).toEqual([[M, A, "nightly", true, false]]);
+  expect(card("sprout")).toMatchObject({ state: "running", jobId: "j1", actedBy: "mac" });
+});
+
+test("a check and a set time go by the plan too", async () => {
+  await chat(sprout({ action: "check", held: HELD }));
+  expect(tap(req("sprout", { do: "force" }))).toMatchObject({ accepted: true });
+  await flush();
+  expect(runner.sproutCheck.mock.calls).toEqual([["nightly", true]]);
+  expect(card("sprout")).toMatchObject({ state: "done", result: "nothing new" });
+  await chat(sprout({ held: HELD, once: { at: "2026-12-26T03:00:00.000Z", when: "Fri" } }));
+  const once = room().state.items.findLast((it) => it.kind === "sprout")!.id;
+  expect(tap(req("sprout", { cardId: once, do: "force" }))).toMatchObject({ accepted: false });
+  expect(tap(req("sprout", { cardId: once }))).toMatchObject({ accepted: true });
+  await flush();
+  expect(runner.sproutOnce.mock.calls).toEqual([["nightly", { at: "2026-12-26T03:00:00.000Z" }]]);
+  expect(room().state.items.find((it) => it.id === once)).toMatchObject({ state: "scheduled", result: "Scheduled for Fri" });
+  expect(runner.sproutRun).not.toHaveBeenCalled();
+});
+
+test("a sprout found on hold is offered again as nobody's, and only then runs past it; a start that fails is over", async () => {
+  await chat(sprout());
+  runner.sproutRun.mockResolvedValueOnce({ reason: "on hold", blocked: HELD }).mockRejectedValueOnce(new Error("boom"));
+  expect(tap(req("sprout", { do: "force" }))).toMatchObject({ accepted: false });
+  tap(req("sprout"));
+  await flush();
+  expect(card("sprout")).toMatchObject({ state: "pending", plan: { held: HELD } });
+  expect(card("sprout").actedBy).toBeUndefined();
+  tap(req("sprout", { do: "force" }));
+  await flush();
+  expect(runner.sproutRun.mock.calls.map((c) => c[4])).toEqual([false, true]);
+  expect(card("sprout")).toMatchObject({ state: "done", result: "boom", failed: true });
+});
+
+test("a todo queues, and once queued takes only the run past its hold, under the job it has", async () => {
+  await chat(todo());
+  tap(req("todo", { do: "queue" }));
+  await flush();
+  expect(runner.todo.mock.calls).toEqual([[M, A, { routine: "drain", text: "fix it" }, "queue", undefined]]);
+  expect(card("todo")).toMatchObject({ state: "queued", jobId: "j2", result: "Queued · 1 ahead — I'll report here when it runs.", actedBy: "mac" });
+  for (const act of ["confirm", "queue", "force"] as const) expect(tap(req("todo", { do: act }))).toMatchObject({ accepted: false }); // nothing holds it
+  room().state = { ...room().state, items: room().state.items.map((it) => (it.kind === "todo" ? { ...it, todo: { ...it.todo, held: HELD } } : it)) };
+  for (const act of ["confirm", "queue"] as const) expect(tap(req("todo", { do: act }))).toMatchObject({ accepted: false, actedBy: "mac" });
+  runner.todo.mockResolvedValueOnce({ jobId: "j2", outcome: "running" });
+  expect(tap(req("todo", { do: "force", mountId: M2 }), 2)).toMatchObject({ accepted: true });
+  expect(tap(req("todo", { do: "force" }))).toMatchObject({ accepted: false, actedBy: "ios" });
+  await flush();
+  expect(runner.todo.mock.calls.slice(1)).toEqual([[M2, A, { routine: "drain", text: "fix it" }, "run", "j2"]]);
+  expect(card("todo")).toMatchObject({ state: "running", jobId: "j2" });
+});
+
+test("a queued todo with no job can't be forced, and one the sprout won't take is offered again", async () => {
+  await chat(todo({ held: HELD }));
+  runner.todo.mockResolvedValueOnce({ reason: "gone" });
+  tap(req("todo", { do: "force" }));
+  await flush();
+  expect(runner.todo.mock.calls[0]!.slice(3)).toEqual(["run", true]);
+  expect(card("todo").state).toBe("pending");
+  room().state = { ...room().state, items: room().state.items.map((it) => (it.kind === "todo" ? { ...it, state: "queued" as const } : it)) };
+  expect(tap(req("todo", { do: "force" }))).toMatchObject({ accepted: false, reason: expect.stringContaining("past a hold") });
+});
+
+test("an off-the-record chat hands no sprout a task, also after it went back on; its sprouts run without a brief", async () => {
+  await chat({ ...todo(), ...sprout() }, { incognito: true });
+  for (const act of ["confirm", "queue"] as const) expect(tap(req("todo", { do: act }))).toMatchObject({ accepted: false, reason: "This chat is off the record, so it can't queue tasks. Ask in a new chat." });
+  tap(req("sprout"));
+  await flush();
+  expect(runner.sproutRun.mock.calls).toEqual([[M, A, "nightly", false, false]]);
+  room().incognito = false;
+  expect(tap(req("todo"))).toMatchObject({ accepted: false });
+  expect(card("todo").state).toBe("pending");
+  expect(runner.todo).not.toHaveBeenCalled();
+});
+
+test("a claim that can't be saved runs nothing", async () => {
+  await chat(sprout());
+  sql().exec("CREATE TRIGGER no_save BEFORE UPDATE ON desktop_chats BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  expect(tap(req("sprout"))).toMatchObject({ accepted: false, reason: expect.stringContaining("nothing ran") });
+  await flush();
+  expect(runner.sproutRun).not.toHaveBeenCalled();
+  expect(card("sprout").state).toBe("pending");
 });
 
 test("a tap on the version of a signal card that was replaced confirms nothing", async () => {

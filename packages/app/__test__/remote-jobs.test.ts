@@ -46,7 +46,7 @@ describe("createRemoteJobs (#1440)", () => {
     jobs.onPush(M, "delegate", { taskId: 5, type: "started", projectPath: "/p", instruction: "x", mountId: M });
     jobs.onPush(M, "delegate", null);
     jobs.onPush(M, "live", live({ type: "ended", reason: "failed", error: { not: "a string" } }));
-    jobs.onPush(M, "sprout", { jobId: "j", name: "n", mountId: M });
+    jobs.onPush(M, "plan", { planId: "j", mountId: M });
     expect(jobs.list()).toEqual([]);
   });
 

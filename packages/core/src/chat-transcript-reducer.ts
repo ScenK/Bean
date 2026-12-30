@@ -125,7 +125,7 @@ export type TranscriptAction =
   // Sprout cards. `claim` holds one to a single tap; then `admit` (its run started, as `jobId`), `settle` (over without a
   // run to wait for) or `hold` (held since: offered again). `end` = a run's end, for the sprout or todo card with its job.
   | { type: "sprout"; step: "propose"; id: string; plan: SproutRunPlan }
-  | { type: "sprout"; step: "claim"; id: string }
+  | { type: "sprout"; step: "claim"; id: string; actedBy?: DeviceKind }
   | { type: "sprout"; step: "admit"; id: string; jobId: string }
   | { type: "sprout"; step: "settle"; id: string; state: "done" | "scheduled"; result: string; failed?: boolean }
   | { type: "sprout"; step: "hold"; id: string; held: NonNullable<SproutRunPlan["held"]> }
@@ -546,16 +546,16 @@ function sproutStep(state: TranscriptState, action: Extract<TranscriptAction, { 
   if (!it) return same;
   const put = (patch: Partial<SproutItem>, ...effects: TranscriptEffect[]): TranscriptResult => to(items.map((x) => (x === it ? { ...it, ...patch } : x)), ...effects);
   /** Tapped, and no answer yet. */
-  const claimed = (it.state === "sending" || it.state === "running") && it.jobId === undefined;
+  const claimed = it.state === "sending";
   switch (action.step) {
     case "claim":
-      return it.state === "pending" ? put({ state: it.plan.once ? "sending" : "running" }) : same;
+      return it.state === "pending" ? put({ state: "sending", ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "admit":
-      return claimed ? put({ jobId: action.jobId }, { type: "save", id: it.id }) : same;
+      return claimed ? put({ state: "running", jobId: action.jobId }, { type: "save", id: it.id }) : same;
     case "settle":
       return claimed ? put({ state: action.state, result: action.result, ...(action.failed ? { failed: true } : {}) }) : same;
     case "hold":
-      return claimed ? put({ state: "pending", plan: { ...it.plan, held: action.held } }) : same;
+      return claimed ? put({ state: "pending", actedBy: undefined, plan: { ...it.plan, held: action.held } }) : same;
     case "dismiss":
       return it.state === "pending" ? put({ state: "dismissed" }) : same;
     default: {

@@ -53,33 +53,13 @@ describe("remote call wire hygiene (#1531)", () => {
     for (let i = 0; i < MAX_IN_FLIGHT; i++) void core.call("getModel", []).catch(() => {});
     void core.call("listSkills", []).catch(() => {});
     void core.call("liveStop", ["s1", MOUNT]).catch(() => {});
-    void core.call("chatStop", [MOUNT, "t1"]).catch(() => {});
+    void core.call("roomStop", [{ chatId: MOUNT, turnId: "t1" }]).catch(() => {});
     void core.call("planControl", ["p", "stop", 1, "s", MOUNT]).catch(() => {});
     await tick();
     expect(calls()).toHaveLength(MAX_IN_FLIGHT);
     for (let id = 1; id <= 4; id++) send({ type: "result", id, ok: true, value: "m" });
     await tick();
-    expect(calls().slice(MAX_IN_FLIGHT).map((f) => f.op)).toEqual(["liveStop", "chatStop", "planControl", "listSkills"]);
-    core.detach();
-  });
-});
-
-describe("a Stop for a turn still queued (#1531 review)", () => {
-  it("drops that turn unsent and fails it, sending neither; a running turn's Stop still jumps the queue", async () => {
-    const { core, calls, send } = await attachedCore();
-    for (let i = 0; i < MAX_IN_FLIGHT; i++) void core.call("getModel", []).catch(() => {});
-    const turn = core.call("chat", [{ history: [], message: "hi", turnId: "t2", delta: [{ key: "k1", role: "user", content: "x" }] }, MOUNT]);
-    void core.call("listSkills", []).catch(() => {});
-    await expect(core.call("chatStop", [MOUNT, "t2"])).resolves.toBeUndefined();
-    await expect(turn).rejects.toThrow(/Stopped before it was sent/); // a failure: Home never acks its delta
-    void core.call("chatStop", [MOUNT, "t1"]).catch(() => {}); // the running one
-    send({ type: "result", id: 1, ok: true, value: "m" }); // only one slot opens
-    await tick();
-    expect(calls().slice(MAX_IN_FLIGHT).map((f) => f.op)).toEqual(["chatStop"]);
-    send({ type: "result", id: 2, ok: true, value: "m" });
-    await tick();
-    expect(calls().slice(MAX_IN_FLIGHT).map((f) => f.op)).toEqual(["chatStop", "listSkills"]);
-    expect(calls().some((f) => f.op === "chat")).toBe(false);
+    expect(calls().slice(MAX_IN_FLIGHT).map((f) => f.op)).toEqual(["liveStop", "roomStop", "planControl", "listSkills"]);
     core.detach();
   });
 });
