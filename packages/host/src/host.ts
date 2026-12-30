@@ -58,6 +58,7 @@ import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { ChatRoomStore } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, UPDATING, type CoreLatch } from "./core-update.js";
@@ -85,6 +86,9 @@ export interface HostDeps {
    * (the service manager restarts the process, which then stands by), and missed sprouts get a
    * notice and are rebased to their next slot — there is no Run-now button to clear them. */
   headless?: { onLeaseLost: () => void };
+  /** Internal (#1884): opens the core-owned chat rooms. No shell sets it until the cutover (#1891): the renderer is the
+   * one writer of saved chats until then. */
+  chatRooms?: true;
 }
 
 export const DREAM_FIRST_CHECK_MS = 10 * 60_000;
@@ -203,9 +207,10 @@ export async function createHost(deps: HostDeps) {
   // hold the same bean.db lease. Refused = standby with a notice; this host takes over (and starts
   // the sprout scheduler) once the holder quits or its heartbeat expires. Lost = stop, relaunch.
   let schedulerLeaseHeld = false;
+  let chatRooms: ChatRoomStore | undefined;
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
-  const schedulerLease = holdSchedulerLease({
+  const lease = holdSchedulerLease({
     file: db, label: deps.headless ? "bean-core" : DESKTOP_LEASE_LABEL,
     onAcquired: () => {
       schedulerLeaseHeld = true;
@@ -219,6 +224,7 @@ export async function createHost(deps: HostDeps) {
     onLost: (by) => {
       schedulerLeaseHeld = false;
       stopScheduler?.();
+      chatRooms?.leaseLost();
       taskStatus.error("scheduler:lease", {
         kind: "routine", name: "Sprouts", line: by ? "Sprouts and reminders stopped: another Bean took over" : "Sprouts and reminders stopped: couldn't renew the scheduler lease",
         detail: by
@@ -228,6 +234,9 @@ export async function createHost(deps: HostDeps) {
       deps.headless?.onLeaseLost();
     },
   });
+  if (deps.chatRooms) chatRooms = new ChatRoomStore({ dbFile: db, leaseHolder: lease.holderId });
+  // The rooms' last saves need the lease, on every way out (the update relaunch stops it without the quit hooks).
+  const schedulerLease = { ...lease, stop: () => { chatRooms?.closeAll(); lease.stop(); } };
   deps.onQuit(() => schedulerLease.stop());
   // The avatar's Home bubble (#961); set once the chat threads exist. Declared before the reminder
   // loop, whose Home posts (#1344) recount it; one landing earlier is counted by the bubble's boot refresh.
@@ -780,7 +789,7 @@ export async function createHost(deps: HostDeps) {
     dbFile: db, saveDesktopChat, getDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, searchDesktopChats,
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
     deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); },
-    listDesktopChats: (file) => { const list = listDesktopChats(file); liveTasks.sweepBound(); return list; }, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
+    listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms?.activeIds()); liveTasks.sweepBound(); return list; }, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
     mainLog,
     mirror: homeMirror,
     discordOwner: () => chatopsOwnerSync(dir, "discord"),
@@ -1237,6 +1246,7 @@ export async function createHost(deps: HostDeps) {
     liveTasks,
     attachments,
     schedulerLease,
+    chatRooms,
     bots,
     killChildren,
     coreUpdate: {

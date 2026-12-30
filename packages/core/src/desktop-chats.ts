@@ -46,14 +46,45 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DESKTOP_CHAT_TITLE_MAX = 80;
 export const DESKTOP_CHAT_RETENTION_DAYS = 90;
 
+function checkSave(chat: Pick<DesktopChatInput, "id" | "itemsJson">): void {
+  if (!UUID.test(chat.id)) throw new Error("desktop chat id must be a UUID");
+  if (Buffer.byteLength(chat.itemsJson, "utf8") > DESKTOP_CHAT_MAX_BYTES) throw new Error("desktop chat is too large to save");
+}
+
+/** A new thread's first save, for a core-owned room: throws when the id already has a row, on a non-UUID id or an
+ * oversized transcript. Returns the stored title and `updated_at`. */
+export function createDesktopChat(file: string, chat: DesktopChatInput, now: Date = new Date()): { title: string; updatedAt: string } {
+  checkSave(chat);
+  const at = now.toISOString();
+  const title = chat.title.trim().slice(0, DESKTOP_CHAT_TITLE_MAX);
+  openDb(file)
+    .prepare("INSERT INTO desktop_chats (id, title, created_at, updated_at, items_json, note_slug) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(chat.id, title, at, at, chat.itemsJson, chat.noteSlug ?? null);
+  return { title, updatedAt: at };
+}
+
+/** Every later save of a room: never inserts, so a late one can't bring back a deleted or off-the-record chat
+ * (`updated: false`). `title` is only renamed, never saved over; `touch` as in saveDesktopChat. Throws like it. */
+export function updateDesktopChat(
+  file: string, chat: { id: string; itemsJson: string; noteSlug: string | null }, now: Date = new Date(), touch = true,
+): { updated: boolean; title?: string; updatedAt?: string } {
+  checkSave(chat);
+  const row = openDb(file)
+    .prepare(
+      `UPDATE desktop_chats SET items_json = ?, note_slug = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END
+       WHERE id = ? RETURNING title, updated_at`,
+    )
+    .get(chat.itemsJson, chat.noteSlug, touch ? 1 : 0, now.toISOString(), chat.id);
+  return row ? { updated: true, title: row.title as string, updatedAt: row.updated_at as string } : { updated: false };
+}
+
 /** Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only
  * later writer of `title`). `updated_at` (the sidebar order) moves to `now` only with `touch` — the
  * shell passes false when nothing conversational changed (an End or Stop row, a card settling).
  * Returns the stored title and `updated_at`. Throws on a non-UUID id or a transcript over
  * DESKTOP_CHAT_MAX_BYTES. */
 export function saveDesktopChat(file: string, chat: DesktopChatInput, now: Date = new Date(), touch = true): { title: string; updatedAt: string } {
-  if (!UUID.test(chat.id)) throw new Error("desktop chat id must be a UUID");
-  if (Buffer.byteLength(chat.itemsJson, "utf8") > DESKTOP_CHAT_MAX_BYTES) throw new Error("desktop chat is too large to save");
+  checkSave(chat);
   const at = now.toISOString();
   const row = openDb(file)
     .prepare(
@@ -92,16 +123,17 @@ const retentionCutoff = (now: Date): string => new Date(now.getTime() - DESKTOP_
 /** The retention prune passes over a chat with open work (#1792). */
 const OPEN_WORK = "EXISTS (SELECT 1 FROM works WHERE thread_id = desktop_chats.id AND state <> 'closed')";
 
-/** Prunes unstarred threads not saved in DESKTOP_CHAT_RETENTION_DAYS (never Home, nor one with open work), then lists the
- * rest newest first. */
-export function listDesktopChats(file: string, now: Date = new Date()): DesktopChatListing[] {
+/** Prunes unstarred threads not saved in DESKTOP_CHAT_RETENTION_DAYS (never Home, nor one with open work, nor one
+ * in `activeIds`: a room open in the core), then lists the rest newest first. */
+export function listDesktopChats(file: string, now: Date = new Date(), activeIds?: ReadonlySet<string>): DesktopChatListing[] {
   const db = openDb(file);
-  const expired = `SELECT id FROM desktop_chats WHERE updated_at < ? AND starred = 0 AND id <> ? AND NOT ${OPEN_WORK}`;
-  const cutoff = retentionCutoff(now);
+  const expired = `SELECT id FROM desktop_chats WHERE updated_at < ? AND starred = 0 AND id <> ? AND NOT ${OPEN_WORK}
+    AND id NOT IN (SELECT value FROM json_each(?))`;
+  const params = [retentionCutoff(now), HOME_THREAD_ID, JSON.stringify([...(activeIds ?? [])])];
   inTransaction(db, () => {
-    db.prepare(`DELETE FROM conversation_bindings WHERE desktop_id IN (${expired})`).run(cutoff, HOME_THREAD_ID);
-    db.prepare(`UPDATE works SET thread_id = NULL WHERE thread_id IN (${expired})`).run(cutoff, HOME_THREAD_ID);
-    db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(cutoff, HOME_THREAD_ID);
+    db.prepare(`DELETE FROM conversation_bindings WHERE desktop_id IN (${expired})`).run(...params);
+    db.prepare(`UPDATE works SET thread_id = NULL WHERE thread_id IN (${expired})`).run(...params);
+    db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(...params);
   });
   // Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
   return db

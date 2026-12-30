@@ -41,6 +41,26 @@ export function releaseSchedulerLease(file: string, holder: string): void {
   openDb(file).prepare("DELETE FROM leases WHERE name = 'scheduler' AND holder = ?").run(holder);
 }
 
+/** Whether the lease row is still `holder`'s. Past its expiry too: until another process claims the row nobody else
+ * writes, and a Mac waking from sleep renews its own lapsed one. */
+export const ownsSchedulerLease = (file: string, holder: string): boolean =>
+  openDb(file).prepare("SELECT 1 FROM leases WHERE name = 'scheduler' AND holder = ?").get(holder) !== undefined;
+
+/** Runs `write` (synchronous, no transaction of its own) in one write transaction with that check, so no other
+ * process can take the lease in between. `held: false` = the lease isn't `holder`'s and nothing ran. */
+export function withSchedulerLease<T>(file: string, holder: string, write: () => T): { held: true; value: T } | { held: false } {
+  const db = openDb(file);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = ownsSchedulerLease(file, holder) ? { held: true as const, value: write() } : { held: false as const };
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 const leaseLabel = (label: string, pid: number | string, host: string): string => `${label} (pid ${pid} on ${host})`;
 
 /** `label` is a desktop app's on this machine whose process is gone. Never a `bean-core`'s: a

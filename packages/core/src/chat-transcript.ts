@@ -584,6 +584,20 @@ function ownReplyText(it: ChatItem): ChatItem {
   return { ...it, text: withoutImageLinks(it.text, paths), ...(it.display !== undefined ? { display: withoutImageLinks(it.display, paths) } : {}) };
 }
 
+/** A normalized item back in its in-memory form, its references following `idOf` (undefined = that item is gone). */
+function withKeptRefs(it: ChatItem, idOf: (id: string) => string | undefined): ChatItem {
+  // normalizeForSave appended the links again; in memory they render from `agentImages`. A cursor
+  // follows its items' ids (#1452); a trimmed anchor becomes "" (a recap on the next send).
+  if (it.kind === "reply") {
+    const c = it.cursor;
+    const seen = c?.seen?.flatMap((id) => idOf(id) ?? []);
+    const cursor = c ? { ...(c.session ? { session: c.session } : {}), ...(c.anchor !== undefined ? { anchor: idOf(c.anchor) ?? "" } : {}), ...(seen?.length ? { seen } : {}) } : undefined;
+    return { ...ownReplyText(it), ...(cursor ? { cursor } : {}) };
+  }
+  // A quote follows its message's id; one whose message is gone keeps only its snapshot.
+  return it.kind === "user" && it.quote ? { ...it, quote: { ...it.quote, id: idOf(it.quote.id) ?? "" } } : it;
+}
+
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a
  * restored `item-3` would collide with this load's counter), and user turns stripped of `source` —
  * restored turns are context, never citable by memory extraction again. */
@@ -596,19 +610,46 @@ export function restoreItems(saved: unknown, nextId: NextId): ChatItem[] {
   const kept = normalizeForSave(wellFormed.map(ownReplyText));
   const ids = new Map(kept.map((it) => [it.id, nextId()]));
   return kept.map((it): ChatItem => {
-    // normalizeForSave appended the links again; in memory they render from `agentImages`. A cursor
-    // follows its items' new ids (#1452); a trimmed anchor becomes "" (a recap on the next send).
-    if (it.kind === "reply") {
-      const c = it.cursor;
-      const seen = c?.seen?.flatMap((id) => ids.get(id) ?? []);
-      const cursor = c ? { ...(c.session ? { session: c.session } : {}), ...(c.anchor !== undefined ? { anchor: ids.get(c.anchor) ?? "" } : {}), ...(seen?.length ? { seen } : {}) } : undefined;
-      return { ...ownReplyText(it), id: ids.get(it.id)!, ...(cursor ? { cursor } : {}) };
-    }
-    if (it.kind !== "user") return { ...it, id: ids.get(it.id)! };
-    const { source: _s, ...rest } = it;
-    // A quote follows its message's new id; one whose message is gone keeps only its snapshot.
-    return { ...rest, id: ids.get(it.id)!, ...(it.quote ? { quote: { ...it.quote, id: ids.get(it.quote.id) ?? "" } } : {}) };
+    const row = { ...withKeptRefs(it, (id) => ids.get(id)), id: ids.get(it.id)! };
+    if (row.kind !== "user") return row;
+    const { source: _s, ...rest } = row;
+    return rest;
   });
+}
+
+export type HydratedTranscript = { ok: true; items: ChatItem[] } | { ok: false; reason: "corrupt" };
+
+/** A saved transcript as a core-owned room opens it (#1884). Recovers each kind like restoreItems, but keeps valid ids
+ * (only a malformed or repeated one gets `nextFallbackId`) and a user turn's `source`, so scroll anchors, quotes and
+ * uncovered memory episodes survive a restart. `corrupt` = not JSON, not an array, an entry that isn't an object with a
+ * `kind`, or a known kind too broken to read: the caller must leave the row alone, never save over it. */
+export function hydrateTranscript(rawJson: string, nextFallbackId: NextId): HydratedTranscript {
+  const corrupt: HydratedTranscript = { ok: false, reason: "corrupt" };
+  try {
+    const saved: unknown = JSON.parse(rawJson);
+    if (!Array.isArray(saved)) return corrupt;
+    const entry = (it: unknown): it is { kind: string; id?: unknown } => typeof it === "object" && it !== null && typeof (it as { kind?: unknown }).kind === "string";
+    if (!saved.every(entry)) return corrupt;
+    const valid = (id: unknown): id is string => isItemId(id) && id !== "";
+    const taken = new Set(saved.flatMap((it) => (valid(it.id) ? [it.id] : [])));
+    const fallback = (): string => {
+      let id = nextFallbackId();
+      while (taken.has(id)) id = nextFallbackId();
+      taken.add(id);
+      return id;
+    };
+    const used = new Set<string>();
+    const withIds = saved.filter((it) => KINDS.has(it.kind)).map((it) => {
+      const id = valid(it.id) && !used.has(it.id) ? it.id : fallback();
+      used.add(id);
+      return { ...it, id } as ChatItem;
+    });
+    const kept = normalizeForSave(withIds.map(ownReplyText));
+    const ids = new Set(kept.map((it) => it.id));
+    return { ok: true, items: kept.map((it) => withKeptRefs(it, (id) => (ids.has(id) ? id : undefined))) };
+  } catch {
+    return corrupt;
+  }
 }
 
 /** A sprout report (#1715) has no file to drop: it points back to its run. */

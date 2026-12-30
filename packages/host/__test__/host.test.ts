@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { getDispatch, listPendingHomePosts, loadPulseState, pendingTodoCount, updatePulseState } from "@bean/core";
+import { getDesktopChat, getDispatch, listPendingHomePosts, loadPulseState, pendingTodoCount, saveDesktopChat, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
@@ -20,6 +20,7 @@ test("createHost boots on an empty data dir and its quit hooks tear it down", as
   });
   try {
     expect(host.handlers.getConfig().paths.config).toBe(join(dir, "config.json"));
+    expect(host.chatRooms).toBeUndefined(); // off until the cutover (#1891): the renderer saves chats
     const chats = host.handlers.chat;
     const A = "a0000000-0000-4000-8000-000000000001";
     chats.attach(2, A); // not the chat window
@@ -452,4 +453,28 @@ test("Run 1 task anyway runs the job its card queued, not a twin with the same t
   } finally {
     for (const fn of quit) fn();
   }
+});
+
+test("with rooms on, an open one survives the list's prune and is saved before the lease goes (#1884)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [open, old] = ["b0000000-0000-4000-8000-000000000001", "b0000000-0000-4000-8000-000000000002"];
+  for (const id of [open, old]) saveDesktopChat(db, { id, title: id, itemsJson: "[]" }, new Date("2020-01-01"));
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: true,
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const room = host.chatRooms!.open(open)!;
+    expect(host.handlers.chat.history(1).list().map((t) => t.id)).toEqual([open]);
+    room.apply({ type: "live", step: "streamEvent", id: "r1", at: "2026-12-01T10:00:00.000Z", event: { sessionId: "s", agent: "claude", type: "text", text: "half" } });
+    expect(room.dirty).toBe(true);
+  } finally {
+    host.schedulerLease.stop(); // the update relaunch's way out, without the quit hooks
+    for (const fn of quit) fn();
+  }
+  expect(getDesktopChat(db, open)?.itemsJson).toContain("half");
 });

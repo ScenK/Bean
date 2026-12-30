@@ -7,6 +7,7 @@ import { closeDb, openDb } from "../src/db.js";
 import { recordDelegateSession } from "../src/delegate-runs.js";
 import { openChatLeg, setChatLegSession } from "../src/work-store.js";
 import {
+  createDesktopChat,
   DESKTOP_CHAT_MAX_BYTES,
   deleteDesktopChat,
   getDesktopChat,
@@ -19,6 +20,7 @@ import {
   searchDesktopChats,
   searchExcerpt,
   starDesktopChat,
+  updateDesktopChat,
 } from "../src/desktop-chats.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -406,4 +408,22 @@ test("search_chats frames its result as data nothing in it can close, and says w
   expect(await tool.run({ query: "zebra" })).toMatch(/^No saved chat matched.*current chat wasn't searched.*don't guess/);
   expect(await searchChatsTool(file, () => A).run({ query: "router" })).toMatch(/^No saved chat matched/);
   expect(await tool.run({})).toMatch(/^error/);
+});
+
+test("a room's create inserts once; its update never inserts, renames or, untouched, reorders (#1884)", () => {
+  const file = tmpDb();
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[]", noteSlug: null }, day(1))).toEqual({ updated: false });
+  expect(getDesktopChat(file, A)).toBeUndefined();
+  expect(createDesktopChat(file, { id: A, title: " first ", itemsJson: "[1]" }, day(1))).toEqual({ title: "first", updatedAt: day(1).toISOString() });
+  expect(() => createDesktopChat(file, { id: A, title: "again", itemsJson: "[]" }, day(2))).toThrow();
+  renameDesktopChat(file, A, "renamed");
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[1,2]", noteSlug: "n1" }, day(2), false)).toEqual({ updated: true, title: "renamed", updatedAt: day(1).toISOString() });
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[1,2,3]", noteSlug: "n1" }, day(3))).toMatchObject({ updatedAt: day(3).toISOString() });
+  expect(getDesktopChat(file, A)).toMatchObject({ itemsJson: "[1,2,3]", noteSlug: "n1" });
+  deleteDesktopChat(file, A);
+  expect(updateDesktopChat(file, { id: A, itemsJson: "[]", noteSlug: null })).toEqual({ updated: false });
+  expect(getDesktopChat(file, A)).toBeUndefined();
+  const big = JSON.stringify("x".repeat(DESKTOP_CHAT_MAX_BYTES));
+  expect(() => createDesktopChat(file, { id: A, title: "t", itemsJson: big })).toThrow(/too large/);
+  expect(() => updateDesktopChat(file, { id: "nope", itemsJson: "[]", noteSlug: null })).toThrow(/UUID/);
 });
