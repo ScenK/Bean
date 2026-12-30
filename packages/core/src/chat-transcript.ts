@@ -811,10 +811,11 @@ const atMs = (it: ChatItem): number => (it.kind === "user" || it.kind === "reply
 
 /** The time dividers (#977): item id → its `at`, for each item GAP_MS or more past the NEWEST
  * earlier timestamped item (not the one just above — a post lands later than its `at`). No earlier
- * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold). */
-export function timeDividers(items: readonly ChatItem[]): Map<string, string> {
+ * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold).
+ * `before` = the newest time among the earlier items that aren't in `items` (a tail's `newestAtBefore`). */
+export function timeDividers(items: readonly ChatItem[], before?: string): Map<string, string> {
   const out = new Map<string, string>();
-  let newest = -Infinity;
+  let newest = before === undefined ? -Infinity : Date.parse(before);
   for (const it of items) {
     const t = atMs(it);
     if (Number.isNaN(t)) continue;

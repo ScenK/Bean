@@ -5,7 +5,8 @@ Every non-incognito desktop chat is written through to `bean.db`'s `desktop_chat
 slice.
 
 > **Since #1891 the core saves** (`ChatRoomStore`, [project-chat-rooms](project-chat-rooms.md)): no `chatThreadSave`, save ack, restore or
-> close-time memory in the renderer. The window reads a room and asks for changes.
+> close-time memory in the renderer. The window reads a room and asks for changes. It holds the whole chat (no `tailLimit`), but never the
+> rolling `summary` rows, which are saved and stay in the core (#1953).
 
 **Starred threads (#752).** `desktop_chats.starred` exempts a thread from the prune (so does being Home, #976). `starDesktopChat` never
 inserts and leaves `updated_at` alone — except unstarring a *starred* thread already past the cutoff resets
@@ -100,7 +101,7 @@ live resumes through the host's `findDelegateRun(…, "desktop")`, never through
 capped at 20k chars, the list at 500 items (oldest dropped — except the latest rolling `summary` item, see
 [project-desktop-chat-compaction](project-desktop-chat-compaction.md)), the JSON at 2 MB
 (`DESKTOP_CHAT_MAX_BYTES`). User/reply items carry `at` (ISO, #977; kept only when it parses) and a user
-item the core's gap `marker` it went out under. **Time dividers** (`timeDividers`): above an item `at`
+item the core's gap `marker` it went out under. **Time dividers** (`timeDividers`; a tail passes its `newestAtBefore`): above an item `at`
 3 h+ past the **newest** earlier `at` (a post lands later than its `at`), labelled with its absolute
 local time; no calendar-day rule, untimed (older) items never fire one; each post in a batch counts
 (later ones draw theirs inside the fold); `at` must be an ISO instant with a zone. ChatPanel wraps each row (+ divider) in a `Fragment` keyed by item id —

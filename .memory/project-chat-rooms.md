@@ -25,7 +25,17 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **The ring** holds 256 revs and at most a frame's worth of bytes: what it lost is a snapshot (subscribe) or `reset: true` (push).
   Room pushes aren't in the attachment's replay buffer; a client that sees a gap subscribes again.
 - **`rowChanges` puts before it removes**: a reply goes after the working line it replaces, or a client holding only the tail would drop it.
-- A `summary` row is on the wire (the renderer still builds model history until #1873) but uncounted, never drawn, no `fallbackText`.
+- **A rolling `summary` never goes out (#1953).** It stays in the room for the model history; snapshots, diffs, pages, counts and places are
+  all made from `clientItems`, and the `ClientItem` type keeps it so. A room index is therefore not a client's: filter first, then count. The
+  renderer still drops one, for a core from before.
+- **A tail (`tailLimit`, #1953)**, `createRoomLink`'s third argument: opt-in, and the desktop doesn't use it, as its Find looks through every row.
+  A put with a known place is exact, as `rowChanges` only moves rows up; so an id new to the tail is new to the room. What a tail can't place
+  (an unknown anchor, null with rows above, a removal above, no row left) = subscribe afresh, keeping the paged-in depth up to 500. Never
+  guess a place. A put in place of an unloaded row is ignored but for its time: a card streaming up there must not cause a snapshot per push.
+- **A page counts only at the view's own rev** and while its first row is still the one asked from; else it is asked for again. `trim:` notices are
+  no rows: never page from one, and drop them once the page before is in.
+- **"Not in the view" isn't "not in the chat" for a tail**: ask `room.reach(id)` before calling a message lost. The running plan's card is
+  reached by itself, since the plan bar needs it.
 - `evict` refuses while work, a pending card, a viewer or unsaved text holds a room. A room goes at its last viewer's leave, or (#1886) when the
   work of a released window ends.
 
@@ -135,7 +145,9 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 - **A new chat's privacy rides its first request** (`incognito`, `notSaved` in `create` of `roomSend` / `roomCard` / `roomAgentSend` / `roomStageImage`), since it has no
   room to tell yet. `notSaved` = 🕶 was on and is off again: still never saved. A room that exists is told by `roomIntent`.
 
-**The desktop chat on a room (#1890):** `room-view.ts` holds the view, `ChatSession.tsx` draws it. App tests get a core from `__test__/room-bean.ts`,
+**The desktop chat on a room (#1890; epic #1873 finished it with #1953):** `room-view.ts` holds the view, `ChatSession.tsx` draws it and keeps only what
+is this window's: drafts, scroll, Find, Translate, terminals, picks (`agent-picks.ts`), the Discord chip (`discord-link.ts`), the Done button
+(`chat-work.ts`). Its line cap (`chat-session-cap.test.ts`) only goes down. App tests get a core from `__test__/room-bean.ts`,
 which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind its fake `ssh`.
 
 - **The renderer never changes `items` itself:** `stepTranscript` only turns a user's action into a `roomIntent`. Everything else is the host's.

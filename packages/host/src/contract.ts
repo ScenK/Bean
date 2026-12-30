@@ -295,11 +295,12 @@ export interface RoomQueued {
 }
 export interface RoomDocument { id: string; name: string; size: number }
 /** One transcript row: its kind's allowlisted fields (room-wire.ts). `fallbackText` = what a client that doesn't know the
- * kind shows. A `summary` row has none and is never drawn: it only carries the model history's context. */
+ * kind shows. The model history's rolling summaries never go out, nor count anywhere. */
 export interface WireRow { id: string; kind: string; fallbackText?: string; [field: string]: unknown }
 /** `put` without `afterId` replaces the row where it is; with it, the row goes right after that one (null = first), leaving
- * its old place. A client holding only the tail ignores a put or remove whose place is above what it holds; one
- * left with no rows while there are some above has nothing to page from, and subscribes afresh (no `since…`). */
+ * its old place. A client holding only the tail ignores a put in place of a row it hasn't loaded (but for its time,
+ * `newestAtBefore`). It subscribes afresh (no `since…`) when a put's place (null too) or a removed row is above what it holds,
+ * and when no row is left to page from while there are some above. */
 export type RoomChange = { op: "put"; row: WireRow; afterId?: string | null } | { op: "remove"; id: string } | { op: "meta"; meta: RoomMeta };
 /** What took the room from `rev - 1` to `rev`. */
 export interface RoomDelta extends RoomCursor { ops: RoomChange[] }

@@ -26,7 +26,7 @@ const listing = (id: string, title: string, more: Partial<DesktopChatListing> = 
 
 describe("a room's changes", () => {
   const item = (r: WireRow): ChatItem => r as unknown as ChatItem;
-  const view = (...ids: string[]): RoomView => ({ cursor: { chatId: CHAT, incarnation: INC, rev: 3 }, items: ids.map((id) => item(reply(id, id))), meta: meta() });
+  const view = (...ids: string[]): RoomView => ({ cursor: { chatId: CHAT, incarnation: INC, rev: 3 }, items: ids.map((id) => item(reply(id, id))), meta: meta(), hasMoreBefore: false, totalCount: ids.length });
   const push = (rev: number, ops: RoomChange[], incarnation = INC): RoomPush => ({ type: "room", chatId: CHAT, incarnation, rev, ops });
   const ids = (v: RoomView | "again" | undefined): string[] => (typeof v === "object" ? v.items.map((it) => it.id) : []);
 
