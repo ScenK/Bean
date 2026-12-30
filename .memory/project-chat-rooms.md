@@ -72,6 +72,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
   makes the chat and claims the card in one commit. A refusal makes no chat and has no cursor, and the card waits on with its edits.
 - **After a restart**: a delegate that was `starting` is `interrupted` with `completionUnconfirmed` (it may have run: no Run again). A last Bean turn nothing
   answered gets "Bean didn't finish this" (`withUnfinishedTurn`) as its room opens, only in the process that owns the data dir: to another it may still run.
+  A turn that ended well must therefore leave a row: one with no reply, card, notice or receipt gets "Bean finished without writing a reply." (`finishTurn`, #1939).
 
 **Run outcomes, told by the core (#1922)**: `apply`'s `delegateLoopback` / `sproutLoopback` effects, from a run's end or a reopened card
 (`opened`), reach one sink (`effects` in `room-adapters.ts`). No window sends one.

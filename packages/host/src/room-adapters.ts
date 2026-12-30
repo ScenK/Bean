@@ -425,7 +425,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     return room && card ? { room, card } : undefined;
   };
 
-  /** A finished Bean turn, in the order its chat shows it: the reply, its cards, its receipts, then Stop. */
+  /** A finished Bean turn, in the order its chat shows it: the reply, its cards, its receipts, then Stop, or a line when there is none of these. */
   const finishTurn = (room: ChatRoom, turn: { id: string; working: string; owners: string[]; doc?: string; attached: boolean; edit: boolean }, res: ConverseResult): void => {
     const failed = res.error !== undefined && !res.stopped;
     const images = res.generatedImages?.map((g) => g.path);
@@ -436,6 +436,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         kind: "reply", id: `${turn.id}:reply`, text: res.reply, ...(images?.length ? { agentImages: images } : {}), at: at(), target: `desktop:${turn.id}:reply`,
       } } : {}),
     });
+    const last = room.state.items.at(-1)?.id;
     if (failed) room.apply({ type: "bean", step: "failRetry", id: newId(), working: turn.working, turn: turn.id, ...(turn.doc ? { doc: turn.doc } : {}),
       failure: { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) } });
     const card = { state: "pending" as const };
@@ -464,6 +465,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     for (const m of res.forgotten ?? []) room.apply({ type: "forgot", step: "saved", id: newId(), row: m });
     if (res.stopped) room.apply({ type: "bean", step: "stop", id: newId(), turn: turn.id, edit: turn.edit, ...(res.actionsRan !== undefined ? { actionsRan: res.actionsRan } : {}),
       ...(turn.doc && turn.attached ? { unpinned: turn.doc } : {}) });
+    // Nothing to show for it: say so, or the chat reads as cut off when it opens again (`withUnfinishedTurn`). A continued run's card may
+    // have been the last row already.
+    if (!res.reply.trim() && !images?.length && !res.continuedDelegate && room.state.items.at(-1)?.id === last) status(room, `${deps.beanName()} finished without writing a reply.`, "info");
   };
 
   /** Puts a turn in its room, and makes the request Bean gets: with the history the room holds, never the client's. `shared` =
