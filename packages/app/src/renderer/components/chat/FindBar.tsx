@@ -19,6 +19,7 @@ export function FindBar({ seq, initial, onClose }: { seq: number; initial?: stri
   const currentRef = useRef(0);
   const queryRef = useRef(initial ?? "");
   const seekRef = useRef(!!initial);
+  const stopRef = useRef((): void => {}); // ends the live updates and clears the highlights
   const backTo = useRef(document.activeElement).current; // focus to restore on close
 
   const root = (): Element | null => document.querySelector(ROOT);
@@ -94,16 +95,18 @@ export function FindBar({ seq, initial, onClose }: { seq: number; initial?: stri
     });
     if (el) obs.observe(el, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["open"] });
     if (queryRef.current) search(false); // a prefilled query over a chat already on screen
-    return () => {
+    stopRef.current = () => {
       obs.disconnect();
       cancelAnimationFrame(frame);
       unpaint();
     };
+    return stopRef.current;
   }, []);
 
-  // Clears at once: Preact can run the unmount cleanup after the bar has left the DOM.
+  // Stops at once: Preact can run the unmount cleanup after the bar has left the DOM, and the close's own
+  // render changes the list, so a live update would paint the highlights again.
   const close = (): void => {
-    unpaint();
+    stopRef.current();
     onClose();
     if (backTo instanceof HTMLElement && backTo.isConnected) backTo.focus();
   };

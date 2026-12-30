@@ -1,8 +1,10 @@
-import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID } from "./chat-transcript.js";
 import { openDb } from "./db.js";
 import { eraseInstructions } from "./delegate-runs.js";
 import { chatWorkSessions, detachChatWork, forgetChatWork } from "./work-store.js";
+
+export { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID };
 
 /** A desktop chat thread as listed in the history picker — no transcript. */
 export interface DesktopChatSummary {
@@ -41,14 +43,8 @@ export interface DesktopChatInput {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const DESKTOP_CHAT_MAX_BYTES = 2 * 1024 * 1024;
 export const DESKTOP_CHAT_TITLE_MAX = 80;
 export const DESKTOP_CHAT_RETENTION_DAYS = 90;
-
-/** Home's thread id (#976): one fixed, UUID-shaped hash of a constant, so every shell of this core
- * lands in the same continuous thread with no stored state. Exempt from the retention prune. */
-export const HOME_THREAD_ID = ((h) => `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`)(
-  createHash("sha256").update("bean:home").digest("hex"));
 
 /** Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only
  * later writer of `title`). `updated_at` (the sidebar order) moves to `now` only with `touch` — the
