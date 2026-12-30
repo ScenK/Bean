@@ -6,7 +6,7 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -37,7 +37,6 @@ declare global {
        * `force` as in `chatSproutRun`; it runs the task a held Run now queued, not a second one. */
       chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string, cardId?: string): Promise<TodoDispatchAnswer | { reason: string }>;
       /** A sprout run this chat started has ended (its result turn's text). */
-      onSproutEvent(cb: (e: SproutPush) => void): void;
       /** Start an agent session in this chat (mount); history is handed over as quoted context. */
       liveStart(req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult>;
       /** Undefined = sent; otherwise why it wasn't (e.g. the next-turn queue is full). */

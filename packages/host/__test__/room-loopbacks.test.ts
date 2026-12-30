@@ -1,8 +1,9 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { claimSchedulerLease, deleteDesktopChat, getDesktopChat, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult, type SproutEnd, type SproutOutcome } from "@bean/core";
+import { claimSchedulerLease, closeDispatch, deleteDesktopChat, deliverDispatches, getDesktopChat, openDispatch, undeliveredDispatches, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult, type SproutEnd, type SproutOutcome } from "@bean/core";
 import { ChatRoomStore } from "../src/chat-rooms.js";
 import { busyLabel } from "../src/core-update.js";
 import { createDelegateTasks } from "../src/delegate-tasks.js";
@@ -25,15 +26,29 @@ let latch: string | undefined;
 let outcomes: SproutOutcome[];
 const talked = vi.fn();
 
+/** The host's sweep of its dispatch rows (`sprout_dispatches`), as it runs them. */
+let sweeps: number;
+const sweep = (): Promise<void> => {
+  sweeps++;
+  return deliverDispatches(file, async (d) => adapters.deliverSprout(d.conversation!, { jobId: d.id, status: d.status!, text: "All good" }, d.routine));
+};
+/** A run for chat A that just ended, recorded as `jobId`. */
+const ran = (jobId = "j1"): void => {
+  openDispatch(file, { surface: "desktop", routine: "nightly", conversation: A }, () => jobId);
+  closeDispatch(file, jobId, { status: "ok", runIds: [] });
+};
+const undelivered = (): string[] => undeliveredDispatches(file).map((d) => d.id);
+
 /** A core over the same data dir: again = it restarted. */
 const boot = (): void => {
   const mine = new ChatRoomStore({
     dbFile: file, leaseHolder: () => "me", talked, effects: (room, effects) => made.effects(room, effects), opened: (room) => ingest.opened(room),
-    closed: (id, gone) => { if (gone) made.turns.forget(id); }, unfrozen: (id) => made.turns.wake(id),
+    closed: (id, gone) => { if (gone) made.turns.forget(id); }, saved: (room) => made.saved(room.chatId), unfrozen: (id) => made.turns.wake(id),
   });
   const threads = { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: vi.fn(), boundOf: () => undefined, endedOf: () => undefined, log: vi.fn() } as never;
   const ingest = createRoomIngest({ rooms: mine, dbFile: file, threads, beanName: () => "Bean", outcomes: () => outcomes });
   const made = createRoomAdapters({
+    redeliver: () => void sweep(),
     rooms: mine, threads, isIncognito: () => false, setIncognito: vi.fn(), beanName: () => "Bean",
     runner: { run: (k, req) => new Promise((resolve) => { runs.push({ k, req, resolve }); }), refuse: () => latch, cancelTask: vi.fn() },
   });
@@ -46,6 +61,7 @@ beforeEach(() => {
   claimSchedulerLease(file, "me", "me", Date.now(), 90_000);
   runs = [];
   outcomes = [];
+  sweeps = 0;
   latch = undefined;
   talked.mockClear();
   boot();
@@ -72,6 +88,8 @@ const sprout = async (jobId = "j1"): Promise<void> => {
   await adapters.sproutRun(M, { chatId: A, cardId: items().findLast((it) => it.kind === "sprout")!.id }, async () => ({ jobId }));
 };
 const end = (jobId = "j1"): SproutEnd => ({ jobId, status: "ok", text: "All good" });
+const deliver = (e: SproutEnd): boolean => adapters.deliverSprout(A, e, "nightly");
+const owes = (runId: string): boolean => adapters.turns.owes(A, `outcome:${runId}`);
 
 test("an outcome goes before the messages that wait, also after a failed turn, and is told once", async () => {
   await delegate();
@@ -87,7 +105,6 @@ test("an outcome goes before the messages that wait, also after a failed turn, a
   expect(runs.at(-1)!.req.message).toContain("fixed");
   await answer();
   expect(runs.at(-1)!.req.message).toBe("two");
-  adapters.sproutEnded(A, end("nobody's"));
   await answer({ error: "500" });
   expect(told()).toEqual(["outcome:k1"]);
   // The window's own copy (an older one still sends it) runs nothing.
@@ -120,7 +137,7 @@ test("a run already told is never told again: past the claims kept, and in a cor
   again();
   await tick();
   expect(told()).toEqual(["outcome:k1"]);
-  expect(adapters.owes(A, "k1")).toBe(false);
+  expect(owes("k1")).toBe(false);
 });
 
 test("a sprout that ended while Bean was closed is told when its chat opens, with no window: no memory episode, its cards and pictures kept", async () => {
@@ -144,18 +161,18 @@ test("a sprout that ended while Bean was closed is told when its chat opens, wit
 test("a chat that moved to Discord, or is read-only, takes no turn and stays owed; back here it is told", async () => {
   await sprout();
   rooms.open(A)!.apply({ type: "continued", step: "moved", id: "m", threadId: "th", title: "T", partial: false });
-  adapters.sproutEnded(A, end());
+  deliver(end());
   await tick();
-  expect([told(), adapters.owes(A, "j1"), adapters.turns.waiting()]).toEqual([[], true, 1]); // a restart would lose it
+  expect([told(), owes("j1"), adapters.turns.waiting()]).toEqual([[], true, 1]); 
   rooms.open(A)!.apply({ type: "continued", step: "reconnected" });
   rooms.leaseLost();
   adapters.turns.resume();
   await tick();
-  expect([told(), adapters.owes(A, "j1"), adapters.owes(A, "j2")]).toEqual([[], true, true]);
+  expect([told(), owes("j1")]).toEqual([[], true]);
   rooms.open(A)!.readOnly = false;
   adapters.turns.resume();
   await tick();
-  expect([told(), adapters.owes(A, "j1")]).toEqual([["outcome:j1"], false]);
+  expect([told(), owes("j1")]).toEqual([["outcome:j1"], false]);
 });
 
 test("a chat whose thread has another owner now takes no turn and stays owed, until it is unlinked or the owner is back", async () => {
@@ -163,12 +180,12 @@ test("a chat whose thread has another owner now takes no turn and stays owed, un
   for (const [id, thaw] of [["j1", () => adapters.unlinked(M, { reason: "unlinked", title: "T", summary: "" })], ["j2", () => link("ok")]] as const) {
     await sprout(id);
     link("owner-changed");
-    adapters.sproutEnded(A, end(id));
+    deliver(end(id));
     await tick();
-    expect([told().includes(`outcome:${id}`), adapters.owes(A, id), adapters.turns.waiting()]).toEqual([false, true, 1]);
+    expect([told().includes(`outcome:${id}`), owes(id), adapters.turns.waiting()]).toEqual([false, true, 1]);
     thaw();
     await tick();
-    expect([told().includes(`outcome:${id}`), adapters.owes(A, id), adapters.turns.waiting()]).toEqual([true, false, 0]);
+    expect([told().includes(`outcome:${id}`), owes(id), adapters.turns.waiting()]).toEqual([true, false, 0]);
     await answer();
   }
 });
@@ -176,7 +193,7 @@ test("a chat whose thread has another owner now takes no turn and stays owed, un
 test("a stuck outcome goes with its deleted chat, so it doesn't hold an update", async () => {
   await sprout();
   rooms.open(A)!.apply({ type: "continued", step: "moved", id: "m", threadId: "th", title: "T", partial: false });
-  adapters.sproutEnded(A, end());
+  deliver(end());
   await tick();
   expect(adapters.turns.waiting()).toBe(1);
   deleteDesktopChat(file, A);
@@ -187,11 +204,11 @@ test("a stuck outcome goes with its deleted chat, so it doesn't hold an update",
 test("a deleted chat's outcome is dropped", async () => {
   await sprout();
   latch = "updating";
-  adapters.sproutEnded(A, end());
+  deliver(end());
   deleteDesktopChat(file, A);
   rooms.deleted(A);
   await tick();
-  expect([runs.length, adapters.turns.waiting(), adapters.owes(A, "j1")]).toEqual([1, 0, false]);
+  expect([runs.length, adapters.turns.waiting(), owes("j1"), deliver(end())]).toEqual([1, 0, false, true]);
 });
 
 test("a run stopped because its chat is over is told to nobody; the user's own Stop is", async () => {
@@ -249,6 +266,117 @@ test("Try again on a failed outcome turn sends it as one, on its own row", async
   expect(say(runs.at(-1)!.req.message, { retryRowId: row.id })).toMatchObject({ state: "running" });
   expect(runs.at(-1)!.req).toMatchObject({ source: "loopback", turnId: "outcome:k1" });
   expect(items().filter((it) => it.id === "outcome:k1")).toHaveLength(1);
+});
+
+/** The core is over, and another starts: no room is open. */
+const closeAndForget = (): void => { rooms.closeAll(); boot(); };
+
+test("a run that ends with its chat closed: the room comes back, its card settles, Bean hears it once, and only then is it delivered", async () => {
+  await sprout();
+  outcomes = [{ jobId: "j1" }]; // it still ran when the chat was opened again
+  closeAndForget();
+  ran();
+  await sweep();
+  expect(undelivered()).toEqual(["j1"]); // the card settled; its turn isn't in yet
+  await tick();
+  expect(told()).toEqual(["outcome:j1"]);
+  expect(undelivered()).toEqual([]);
+  expect(items().find((it) => it.kind === "sprout")).toMatchObject({ state: "done", result: "Finished" });
+  await answer({ reply: "went well" });
+  expect(rooms.peek(A)).toBeUndefined(); // let go again
+  await Promise.all([sweep(), sweep()]);
+  expect(deliver(end())).toBe(true); // told twice by the host
+  await tick();
+  expect(told()).toHaveLength(1);
+  expect(saved().at(-1)).toMatchObject({ kind: "reply", text: "went well" });
+});
+
+test("a crash after the card settled, before Bean's turn was in: told exactly once after the restart", async () => {
+  await sprout();
+  ran();
+  latch = "updating"; // the turn can't start
+  await sweep();
+  await tick();
+  expect(saved().find((it) => it.kind === "sprout")).toMatchObject({ state: "done", jobId: "j1" });
+  expect(saved().some((it) => it.id === "outcome:j1")).toBe(false);
+  latch = undefined;
+  boot(); // everything in memory is gone
+  await sweep();
+  await tick();
+  await answer();
+  await sweep();
+  await tick();
+  expect([told(), undelivered()]).toEqual([["outcome:j1"], []]);
+});
+
+test("a busy chat's result waits for its turn, without a sweep of its own meanwhile; busy → idle delivers it once", async () => {
+  await sprout();
+  say("one");
+  ran();
+  await sweep();
+  await tick();
+  const was = sweeps;
+  await tick();
+  expect([told(), undelivered(), sweeps]).toEqual([[], ["j1"], was]);
+  await answer();
+  expect([told(), undelivered()]).toEqual([["outcome:j1"], []]);
+  await answer();
+  const after = sweeps;
+  await tick();
+  expect([told(), sweeps]).toEqual([["outcome:j1"], after]);
+});
+
+test("a turn whose row can't be saved leaves the result owed, without spinning; the save that works again delivers it", async () => {
+  await sprout();
+  ran();
+  await sweep(); // the turn starts a tick later
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TRIGGER no_save BEFORE UPDATE ON desktop_chats BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await tick();
+  expect(told()).toEqual(["outcome:j1"]);
+  await sweep();
+  const was = sweeps;
+  await tick();
+  expect([undelivered(), sweeps]).toEqual([["j1"], was]);
+  db.exec("DROP TRIGGER no_save");
+  await answer();
+  expect([told(), undelivered()]).toEqual([["outcome:j1"], []]);
+});
+
+test("a deleted or unreadable chat ends its result, said once; one moved to Discord keeps it, without being opened", async () => {
+  await sprout();
+  rooms.open(A)!.apply({ type: "continued", step: "moved", id: "m", threadId: "th", title: "T", partial: false });
+  outcomes = [{ jobId: "j1" }];
+  closeAndForget();
+  ran();
+  const open = vi.spyOn(rooms, "open");
+  await sweep();
+  await tick();
+  expect([undelivered(), open.mock.calls, sweeps]).toEqual([["j1"], [], 1]);
+  open.mockRestore();
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const db = new DatabaseSync(file);
+  db.prepare("UPDATE desktop_chats SET items_json = '{' WHERE id = ?").run(A);
+  await sweep();
+  await sweep();
+  expect([undelivered(), error.mock.calls.length]).toEqual([[], 1]);
+  ran("j2");
+  deleteDesktopChat(file, A);
+  rooms.deleted(A);
+  await sweep();
+  await sweep();
+  expect([undelivered(), error.mock.calls.length, told()]).toEqual([[], 2, []]);
+});
+
+test("an off-the-record chat has no save to wait for: its result is delivered once its turn is in", async () => {
+  adapters.turns.send(1, M, { chatId: A, mountId: M, clientMsgId: crypto.randomUUID(), message: "run it", source: "typed", create: { incognito: true } });
+  await answer({ sproutRun: { action: "run", routine: "nightly" } as never });
+  await adapters.sproutRun(M, { chatId: A, cardId: items().findLast((it) => it.kind === "sprout")!.id }, async () => ({ jobId: "j1" }));
+  ran();
+  await sweep();
+  await tick();
+  expect([told(), undelivered(), getDesktopChat(file, A)]).toEqual([["outcome:j1"], [], undefined]);
 });
 
 test("the host counts each message that waits as busy, without its chat's title", async () => {

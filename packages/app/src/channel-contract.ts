@@ -68,7 +68,6 @@ const brief = briefGuard;
 
 // Push payloads: the fields a subscriber reads.
 // A sprout run's admission (`name`) or its end (`status`, `text`).
-const sproutEvent = shape({ mountId: str, jobId: str, name: opt(str), status: opt(str), text: opt(str) });
 const delegateEvent = shape({ taskId: str, type: oneOf("started", "output", "done", "failed", "cancelled"), mountId: opt(str) });
 const liveEvent = shape({ sessionId: str, agent: str, mountId: str, seq: num, type: str });
 const planState = shape({ mountId: str, planId: str, generation: num, state: str, steps: arr(obj), cause: oneOf("user", "system") });
@@ -86,7 +85,6 @@ export const CHANNEL_CONTRACT = {
   delegateEvent: core(delegateEvent),
   chatSproutRun: core(str, str, str, opt(bool), opt(roomIdGuard)),
   chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
-  sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
   liveSend: core(str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
   liveStop: core(str, str, liveEndGuard),

@@ -64,9 +64,8 @@ describe("remote core over the attach bridge (#811)", () => {
           push(m, "delegate", { taskId: "t1", type: "started", mountId: m });
           return { reply: `echo: ${req.message}` };
         },
-        sproutRun: async (c: number, m: string, name: string) => {
+        sproutRun: async (c: number, m: string) => {
           if (mounts.get(m) !== c) throw new Error("not your chat");
-          push(m, "sprout", { mountId: m, jobId: "job-1", name });
           return { jobId: "job-1" };
         },
       },
@@ -160,7 +159,7 @@ describe("remote core over the attach bridge (#811)", () => {
     a.core.detach();
   });
 
-  it("a chat's sprout run (#922) starts over the wire and its end arrives after a dropped link", async () => {
+  it("a sprout run (#922) starts over the wire, and what happens in its chat while the link is down arrives after", async () => {
     const { path, push } = await serve();
     const a = shell(path, SHELL_A);
     a.core.connect();
@@ -169,13 +168,9 @@ describe("remote core over the attach bridge (#811)", () => {
     expect(await a.core.call("chatSproutRun", ["digest", "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", MOUNT])).toEqual({ jobId: "job-1" });
     a.children[0]!.kill();
     await until(() => a.state() === "reconnecting");
-    push(MOUNT, "sprout", { mountId: MOUNT, jobId: "job-1", status: "ok", text: "digest finished ✓" });
+    push(MOUNT, "delegate", { mountId: MOUNT, taskId: "t1", type: "done", result: "ok" });
     await until(() => a.state() === "attached");
-    await until(() => a.pushes.some((p) => (p.payload as { status?: string }).status === "ok"));
-    expect(a.pushes.filter((p) => p.kind === "sprout").map((p) => p.payload)).toEqual([
-      { mountId: MOUNT, jobId: "job-1", name: "digest" },
-      { mountId: MOUNT, jobId: "job-1", status: "ok", text: "digest finished ✓" },
-    ]);
+    await until(() => a.pushes.some((p) => (p.payload as { type?: string }).type === "done"));
     a.core.detach();
   });
 
@@ -312,7 +307,7 @@ describe("a start whose reply a drop lost (#811 review)", () => {
     label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
   });
 
-  it("other in-flight calls fail at once, a delegate start too (its room tells, #1926); a start the core never ran fails after the grace", async () => {
+  it("other in-flight calls fail at once, a delegate or sprout start too (its room tells, #1926); a start the core never ran fails after the grace", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     try {
       const { kids, spawn, attached } = scripted();
@@ -320,7 +315,9 @@ describe("a start whose reply a drop lost (#811 review)", () => {
       core.connect();
       kids[0]!.send(attached);
       await vi.advanceTimersByTimeAsync(5);
-      const start = core.call("chatSproutRun", ["digest", SHELL_B, MOUNT]);
+      const start = core.call("liveStart", [{ agent: "codex", projectPath: "/p", ask: "go", requestId: "req-1" }, MOUNT]);
+      const sprout = core.call("chatSproutRun", ["digest", SHELL_B, MOUNT]);
+      sprout.catch(() => {});
       const delegate = core.call("delegateStart", [START, MOUNT]);
       delegate.catch(() => {});
       const model = core.call("getModel", []);
@@ -328,6 +325,7 @@ describe("a start whose reply a drop lost (#811 review)", () => {
       kids[0]!.exit();
       await expect(model).rejects.toThrow(/Lost the connection/);
       await expect(delegate).rejects.toThrow(/Lost the connection/);
+      await expect(sprout).rejects.toThrow(/Lost the connection/); // its card is the room's (#1927)
       await vi.advanceTimersByTimeAsync(5);
       kids[1]!.send(attached);
       await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
@@ -625,53 +623,6 @@ describe("translate against an older core (#1322)", () => {
     kids[0]!.send({ type: "result", id: frame!.id, ok: false, error: "translate is not allowed over a remote attach." });
     await expect(res).rejects.toThrow("translate is not allowed over a remote attach.");
     core.detach();
-  });
-});
-
-describe("a chat sprout start whose reply a drop lost (#922)", () => {
-  const make = (spawn: () => SshChild) => createRemoteCore({
-    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
-  });
-  const THREAD = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
-  const admitted = (seq: number, jobId: string, name: string) =>
-    ({ type: "push", mountId: MOUNT, seq, kind: "sprout", payload: { mountId: MOUNT, jobId, name } });
-
-  it("resolves with the job id from the replayed admission, never re-sending the start", async () => {
-    const { kids, spawn, attached } = scripted();
-    const core = make(spawn);
-    core.connect();
-    kids[0]!.send(attached);
-    await tick();
-    const start = core.call("chatSproutRun", ["digest", THREAD, MOUNT]);
-    await tick();
-    kids[0]!.exit();
-    await new Promise((r) => setTimeout(r, 20));
-    kids[1]!.send(attached);
-    kids[1]!.send(admitted(1, "job-7", "digest"));
-    await expect(start).resolves.toEqual({ jobId: "job-7" });
-    expect(kids[1]!.frames.some((f) => f.type === "call")).toBe(false);
-    core.detach();
-  });
-
-  it("another sprout's admission or a delegate's start doesn't answer it: it fails after the grace", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const { kids, spawn, attached } = scripted();
-      const core = make(spawn);
-      core.connect();
-      kids[0]!.send(attached);
-      await vi.advanceTimersByTimeAsync(5);
-      const start = core.call("chatSproutRun", ["digest", THREAD, MOUNT]);
-      start.catch(() => {});
-      kids[0]!.exit();
-      await vi.advanceTimersByTimeAsync(5);
-      kids[1]!.send(attached);
-      kids[1]!.send(admitted(1, "job-8", "other"));
-      kids[1]!.send(started(2, "t1"));
-      await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
-      await expect(start).rejects.toThrow(/never confirmed/);
-      core.detach();
-    } finally { vi.useRealTimers(); }
   });
 });
 

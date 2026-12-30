@@ -334,9 +334,9 @@ export interface RoomSend {
 export type RoomSendReply = (RoomCursor & { state: "running" | "queued" }) | { refused: string; actedBy?: DeviceKind };
 /** A confirm card's tap (#1924), for every card the core runs itself. `edits` = what the card's own fields said; `asNew` and
  * `includeImages` are a note's. `local` = a `/skill` card only the window has yet (#1925): the core makes it, from its own copy of
- * the skill. Only that one may start a chat, with `create`. */
+ * the skill. Only that one may start a chat, with `create`. `do`: `queue` is a todo's, `force` runs a held sprout or todo once anyway. */
 export interface RoomCard {
-  chatId: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
+  chatId: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm" | "queue" | "force"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
   local?: { skillName: string; rest: string }; create?: RoomSend["create"];
 }
 /** `accepted` = the card is claimed; what came of it is a room change. A refusal names no cursor when the caller can't see
@@ -435,7 +435,7 @@ export const roomSendGuard: Guard = exact({
   create: opt(roomCreateGuard),
 });
 export const roomCardGuard: Guard = exact({
-  chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
+  chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm", "queue", "force"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
   local: opt(exact({ skillName: str, rest: str })), create: opt(roomCreateGuard),
 });
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));

@@ -28,7 +28,7 @@ describe("service contract (#807)", () => {
 
   it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
-    const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged",
+    const PUSHES = new Set(["delegateEvent", "liveEvent", "planState", "cliAvailabilityChanged",
       "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
       "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);

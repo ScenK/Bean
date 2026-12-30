@@ -6,7 +6,7 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
@@ -37,7 +37,6 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.invoke(IPC.chatSproutRun, name, thread, mountId, ...withRef(force === true ? true : undefined, false, cardId)),
   chatTodoDispatch: (routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string, cardId?: string): Promise<TodoDispatchAnswer | { reason: string }> =>
     ipcRenderer.invoke(IPC.chatTodoDispatch, routine, text, mode, thread, mountId, ...withRef(force || undefined, false, cardId)),
-  onSproutEvent: (cb: (e: SproutPush) => void) => ipcRenderer.on(IPC.sproutEvent, (_e, ev: SproutPush) => cb(ev)),
   liveStart: (req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult> => ipcRenderer.invoke(IPC.liveStart, req, mountId),
   // An absent delta is omitted, not sent as undefined: a remote core's JSON wire would make it null.
   liveSend: (sessionId: string, text: string, mountId: string, delta?: HandoffItem[], ref?: LiveRef): Promise<LiveSendResult> => ipcRenderer.invoke(IPC.liveSend, sessionId, text, mountId, ...withRef(delta, [], ref)),

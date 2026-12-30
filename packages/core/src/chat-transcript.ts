@@ -203,11 +203,11 @@ export type ChatItem =
   | { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "started" | "dismissed" | "expired" }
   // A propose_todo draft awaiting confirmation — todos are never queued silently. Run now / Queue
   // (#923) keep the dispatch's `jobId` (through saves): "running" = only this task is running,
-  // "queued" = waiting in line; either settles ("done", `result`) when its result is pushed here.
+  // "queued" = waiting in line; either settles ("done", `result`) when its result comes back.
   // "sending" = a tap in flight.
   | Acted & { kind: "todo"; id: string; todo: ProposedTodo; state: "pending" | "sending" | "queued" | "running" | "done" | "dismissed" | "expired"; jobId?: string; result?: string; open?: DashboardTarget }
   // "Run the X sprout": the run-vs-check action is frozen in `plan` (main decided it); a tap
-  // triggers exactly that. `result` = the outcome line once the tap settles. `jobId` = an admitted
+  // triggers exactly that. "sending" = a tap in flight. `result` = the outcome line once the tap settles. `jobId` = an admitted
   // run's dispatch (#921): kept through saves, so a restored card still learns how it ended.
   // `open` = what a settled run or task did, in the Dashboard (#1795).
   // `failed`: a check that errored or never answered (its history record says failed, not checked).
@@ -461,9 +461,9 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       return it.state === "pending" ? { ...it, state: "expired" } : it.state === "sending" ? { ...it, state: "unknown" } : it;
     case "sprout":
       // An admitted run keeps its job id and stays running: the restore settles it from main's record
-      // (settleRestoredSprouts). Anything else running (a check, a start never answered) can't say.
+      // (settleRestoredSprouts). A tap never answered can't say.
       return it.state === "pending" ? { ...it, state: "expired" }
-        : it.state === "sending" ? { ...it, state: "done", result: RUN_ONCE_UNKNOWN }
+        : it.state === "sending" ? { ...it, state: "done", result: it.plan.once ? RUN_ONCE_UNKNOWN : SPROUT_UNKNOWN }
         : it.state === "running" && !it.jobId ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
     case "status": {
       // The child is long gone; a restored turn has lost its images, so it offers no retry (nor a fan-out leg's: plain text after reload).

@@ -272,12 +272,26 @@ describe("confirm card taps in the chat (#1540)", () => {
       await tap("Run now");
       expect(shown().textContent).toContain("Queued — waiting on `deploy`");
       await tap("Run 1 task anyway");
-      expect(bean.chatTodoDispatch.mock.calls.map((c) => c[5])).toEqual([false, "j1"]);
+      expect(bean.chatTodoDispatch.mock.calls.map((c) => c[5])).toEqual([undefined, "j1"]);
       expect(shown().textContent).toContain("Running only this task");
     });
 
+    it("off the record a todo can't be queued, and its card says why; a core without roomCard says so on both cards (#1927)", async () => {
+      const cards = { proposedTodo: { routine: "drain", text: "fix it", held: blocked }, sproutRun: plan };
+      const words = "This chat is off the record, so it can't queue tasks. Ask in a new chat.";
+      bean.chatTodoDispatch = vi.fn();
+      reply(cards);
+      await mount();
+      expect(shown().textContent).not.toContain(words);
+      await tap("Off the record");
+      expect(shown().textContent).toContain(words);
+      expect([button("Run 1 task anyway")!.disabled, button("Queue")!.disabled, button("Run")!.disabled]).toEqual([true, true, false]);
+      await tap("Queue");
+      expect(bean.chatTodoDispatch).not.toHaveBeenCalled();
+    });
+
     it("a core without the ops never gets force", async () => {
-      reply({ sproutRun: { ...plan, held: blocked } }, ["ops"], ["roomSend"]);
+      reply({ sproutRun: { ...plan, held: blocked } }, ["ops"], ["roomSend", "roomCard"]);
       bean.coreStatus = vi.fn(async () => ({ kind: "remote", host: "me@box", state: "attached" }));
       bean.chatSproutRun = vi.fn(async () => ({ reason: "it's on hold", blocked }));
       vi.resetModules(); // the core status and handshake are kept per module

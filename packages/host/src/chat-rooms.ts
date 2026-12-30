@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
-  activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
   holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease, withUnfinishedTurn,
   type ChatItem, type DeviceKind, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
@@ -662,6 +662,13 @@ export class ChatRoomStore {
     if (room.ephemeral) return;
     if (room.stored && this.owned()) deleteDesktopChat(this.deps.dbFile, room.chatId);
     this.deps.listChanged?.({ kind: "delete", id: room.chatId });
+  }
+
+  /** Whether the saved chat went on in Discord, read without opening its room. */
+  moved(chatId: string): boolean {
+    const row = getDesktopChat(this.deps.dbFile, chatId);
+    const was = row && hydrateTranscript(row.itemsJson, randomUUID);
+    return was?.ok === true && continuedTo(was.items) !== undefined;
   }
 
   /** Whether the chat has its saved row (an off-the-record one needs none). */

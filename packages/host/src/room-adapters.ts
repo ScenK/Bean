@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, describePlanError, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
-  LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, runOnceResultText, sproutCheckText,
+  LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, sproutLoopback,
   userTargets, validQuote, withReassigned,
-  type BindingEndView, type CardOutcome, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type CoordinationAnswer, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
+  type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type CoordinationAnswer, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
   type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type TranscriptEffect, type WatchCheckResult,
 } from "@bean/core";
 import { threadTitle } from "@bean/core/chat-transcript";
@@ -17,7 +17,7 @@ import type { PlanAnswer } from "./plan-tasks.js";
 import { cardEnds, createRoomCards, type CardRunner } from "./room-cards.js";
 import { createRoomTurns, type TurnRunner } from "./room-turns.js";
 import { scopedChat, type MountPushKind } from "./shell-ops.js";
-import type { TodoDispatchAnswer } from "./chat-sessions.js";
+import type { SproutRunAnswer, TodoDispatchAnswer } from "./chat-sessions.js";
 
 // What the host's executors do to a chat's core-owned room (#1886): each call and each event becomes `room.apply`, before
 // the caller hears of it. Internal: no channel or remote op takes an action. A request that names no chat, from a window that
@@ -46,8 +46,8 @@ export interface RoomAdapterDeps {
   setIncognito: (mountId: string, on: boolean) => void;
   /** The chat went off the record: nothing of it is remembered. */
   forget?: (chatId: string) => void;
-  /** A window shows the chat now: what its runs left for it comes. */
-  viewed?: () => void;
+  /** Asks for every sprout result still owed again (`deliverSprout`). */
+  redeliver?: () => void;
   /** Every open chat re-reads its Discord link. */
   relink?: () => void;
   /** Runs the turns `roomSend` admits (#1921). Absent = it refuses. */
@@ -70,7 +70,7 @@ interface Live {
 }
 type Card<K extends ChatItem["kind"]> = Extract<ChatItem, { kind: K }>;
 
-/** The one-shot loopback claims kept, and the ends that beat their card here. */
+/** The one-shot loopback claims kept. */
 const CLAIMS_MAX = 1000;
 /** The id of the row a run's outcome turn gets: the same however often the run is told, so a saved one is never sent again. */
 const outcomeRow = (runId: string): string => `outcome:${runId}`;
@@ -88,7 +88,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const owners = new Map<string, string>();
   const claims = new Set<string>();
   const earlyDelegate = new Map<string, DelegateUpdate[]>();
-  const earlyEnds = new Map<string, SproutEnd>();
+  /** Sprout runs whose result a chat still has to be told, by chat. */
+  const owedJobs = new Map<string, Set<string>>();
+  let rechecking = false;
   const starting: Live[] = [];
   const lives = new Map<string, Live>();
   const planKeys = new Map<string, string>();
@@ -195,6 +197,17 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     return duplicate ? { claimed: false, duplicate: true } : { claimed: true };
   };
 
+  /** Something in the chat changed that a result owed there may have waited for. Later, so the dispatch's claim is released by
+   * then; never called just because a result couldn't be taken, or it would spin. */
+  const recheck = (chatId: string): void => {
+    if (rechecking || !owedJobs.has(chatId)) return;
+    rechecking = true;
+    setImmediate(() => {
+      rechecking = false;
+      deps.redeliver?.();
+    });
+  };
+
   /** A card's tap: claimed once, then `run`, then what became of it. */
   const tap = async <T>(room: ChatRoom, claim: TranscriptAction, run: () => Promise<T>, end: (r: T) => TranscriptAction[], failed: (why: string) => TranscriptAction[]): Promise<T> => {
     const r = room.apply(claim);
@@ -210,6 +223,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     } catch (err) {
       if (rooms.settle(op).ok) for (const a of failed(errorText(err))) room.apply(a);
       throw err;
+    } finally {
+      recheck(room.chatId); // its run may have ended before the card knew its job
     }
   };
   const sessionRow = (s: { agent: LiveCli; sessionId: string }, title: string): StatusRow => ({
@@ -217,8 +232,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     receipt: { sessionId: s.sessionId, agent: s.agent, label: `${s.agent} · ${s.sessionId.slice(0, 4)}…` },
   });
   const said = (text: string, tone: StatusRow["tone"]): TranscriptAction => ({ type: "appendSystem", row: { id: newId(), text, tone } });
-  const settled = (id: string, outcome: CardOutcome): TranscriptAction => ({ type: "card", step: "settle", id, outcome });
-  const offered = (id: string): TranscriptAction => ({ type: "card", step: "retry", id });
   const ends = cardEnds(said);
   const claim = (id: string): TranscriptAction => ({ type: "card", step: "claim", id });
   /** Claims card `id` if it is a `kind` one nobody used yet. */
@@ -250,18 +263,26 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     return tap(on.room, claim(on.id), run, () => (kind === "note" ? ends.noteSaved : ends.skillSaved)(on.id, name), (why) => (kind === "note" ? ends.noteFailed : ends.skillFailed)(on.id, why));
   };
 
-  /** A run's end reaches its sprout or todo card, or waits for the answer that names its job. */
-  const endSprout = (room: ChatRoom, end: SproutEnd): void => {
-    if (room.state.items.some((it) => (it.kind === "sprout" || it.kind === "todo") && it.jobId === end.jobId)) {
-      room.apply({ type: "sprout", step: "end", end });
-      return;
+  /** Tells the chat how a sprout run ended. True = its outcome turn's row is saved, or the chat can never take it. */
+  const tellEnd = (chatId: string, end: SproutEnd, routine: string): boolean => {
+    if (!rooms.peek(chatId) && rooms.moved(chatId)) return false;
+    const room = rooms.open(chatId);
+    if (!room || room.unreadable) {
+      console.error(`bean: the result of sprout run ${end.jobId} has no chat to go to: ${room ? "its messages can't be read" : "it is gone"}`);
+      return true;
     }
-    earlyEnds.set(end.jobId, end);
-    if (earlyEnds.size > CLAIMS_MAX) earlyEnds.delete(earlyEnds.keys().next().value!);
-  };
-  const takeEnd = (room: ChatRoom, jobId: string): void => {
-    const end = earlyEnds.get(jobId);
-    if (earlyEnds.delete(jobId)) endSprout(room, end!);
+    if (room.readOnly) return false;
+    const row = outcomeRow(end.jobId);
+    if (room.state.items.some((it) => it.id === row)) return room.flush();
+    // A tap on this sprout has no answer yet: the run may be its own.
+    if (room.state.items.some((it) => (it.kind === "sprout" || it.kind === "todo") && it.state === "sending" && (it.kind === "sprout" ? it.plan : it.todo).routine === routine)) return false;
+    room.apply({ type: "sprout", step: "end", end });
+    // The card settled before, and the turn never came (a crash in between): the row says so, not the card.
+    if (!turns.owes(chatId, row)) {
+      claimLoopback(chatId, end.jobId);
+      turns.owe(chatId, { id: row, send: sproutLoopback(routine, end) });
+    }
+    return false;
   };
 
   const takeDelegate = (taskId: string): DelegateUpdate[] => {
@@ -470,6 +491,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       ...(req.images?.length ? { images: req.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}), ...pdf,
     } });
     admitted?.();
+    recheck(room.chatId); // an off-the-record chat has no save to say so
     accepted(room);
     const op = room.startOp();
     const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, notSaved: _n, ...rest } = req;
@@ -526,13 +548,22 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         if (claimLoopback(room.chatId, runId).claimed) turns.owe(room.chatId, { id: outcomeRow(runId), send: e.send });
       }
     },
-    /** Whether Bean still has to hear in this chat how run `runId` ended. */
-    owes: (chatId: string, runId: string): boolean =>
-      turns.owes(chatId, outcomeRow(runId)) || rooms.peek(chatId)?.refusal !== undefined,
+    /** The chat's row was saved: also after saves that failed. */
+    saved: recheck,
+    /** A chat-started sprout run ended: settles its card and gives it its outcome turn, in a chat open or not. True only once
+     * that turn's row is saved, or the chat can never take one; else the result stays owed. */
+    deliverSprout(chatId: string, end: SproutEnd, routine: string): boolean {
+      const done = tellEnd(chatId, end, routine);
+      const jobs = owedJobs.get(chatId) ?? new Set<string>();
+      if (done) jobs.delete(end.jobId);
+      else jobs.add(end.jobId);
+      if (jobs.size > 0) owedJobs.set(chatId, jobs);
+      else owedJobs.delete(chatId);
+      sweep();
+      return done;
+    },
     /** The chat's task grant changed: its clients hear which card has it now. */
     regranted: (chatId: string): void => rooms.peek(chatId)?.publish(),
-    /** Whether the chat has a room now. */
-    has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
     /** The chat `k` works in, or views. */
     chatOf,
     /** Whether `k` may reach what the chat holds: an off-the-record one is its own shell's only. */
@@ -548,8 +579,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const room = id === undefined ? undefined : rooms.peek(id);
       return room !== undefined && room.ephemeral && rooms.allows(room, k) && room.viewerIds().every((m) => m === k);
     },
-    /** A window that shows the chat now. */
-    viewing: (chatId: string): string | undefined => rooms.peek(chatId)?.viewerIds()[0],
     /** 🕶 on or off for the chat `k` has open. Returns why not. `linking` = a mount whose chat may be about to join a Discord thread. */
     setIncognito: (k: string, on: boolean, linking: (mountId: string) => boolean): string | undefined => {
       const room = rooms.viewedBy(k) ?? roomOf(k);
@@ -576,7 +605,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       if ((chats.get(k) ?? chatId) !== chatId) throw new Error(OTHER_CHAT);
       const answer = subscribe();
       syncPrivate(k, rooms.peek(chatId)!);
-      if (deps.viewed) setImmediate(deps.viewed); // after the answer: a window can't place it before
+      if (deps.redeliver) setImmediate(deps.redeliver);
       turns.wake(chatId);
       return answer;
     },
@@ -629,6 +658,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       threads.logged(room.chatId, keyedTurns([...room.state.items], true)); // the thread got what it needs of these with the link
       deps.relink?.();
       turns.wake(room.chatId); // it may have been read-only until now
+      recheck(room.chatId);
     },
     /** `k`'s chat was unlinked: what its thread leaves it. */
     unlinked: (k: string, end: BindingEndView): void => {
@@ -640,14 +670,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     /** An adopted thread's last session, to Continue live. */
     adopted: (chatId: string, session: { agent: LiveCli; sessionId: string }, title: string): void =>
       void rooms.open(chatId)?.apply({ type: "appendSystem", row: sessionRow(session, title) }),
-    /** A sprout run's end, for the chat it was started from, open or not. */
-    sproutEnded(chatId: string, end: SproutEnd): void {
-      const room = rooms.open(chatId);
-      if (!room) return;
-      endSprout(room, end);
-      sweep();
-    },
-
     /** Bean's turn. `run` gets the request with the history the room holds, never the client's. */
     async chat(k: string, req: ChatRequest, run: (req: ChatRequest) => Promise<ConverseResult>): Promise<ConverseResult> {
       const room = enter(k, req.chatId, { title: req.display ?? req.message, ...privacy(req), ...(req.spinOff ? { spinOff: req.spinOff } : {}) });
@@ -710,60 +732,31 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     },
 
     /** A sprout card's Run. */
-    async sproutRun<R extends { jobId?: string; reason?: string; blocked?: { text: string; canForce: boolean } }>(k: string, ref: RoomRef, run: () => Promise<R>): Promise<R> {
+    async sproutRun(k: string, ref: RoomRef, run: () => Promise<SproutRunAnswer>): Promise<SproutRunAnswer> {
       const on = mountRef(k, ref);
       if (!on) return run();
-      const { room, id } = on;
-      return tap(room, { type: "sprout", step: "claim", id }, async () => {
-        const r = await run();
-        if (r.jobId) {
-          room.apply({ type: "sprout", step: "admit", id, jobId: r.jobId });
-          takeEnd(room, r.jobId);
-        }
-        return r;
-      }, (r) => (r.blocked ? [{ type: "sprout", step: "hold", id, held: r.blocked }]
-        : r.jobId ? [] : [{ type: "sprout", step: "settle", id, state: "done", result: r.reason ?? "Couldn't start" }]),
-      (why) => [{ type: "sprout", step: "settle", id, state: "done", result: why, failed: true }]);
+      return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run, (r) => ends.sproutRan(on.id, r), (why) => ends.sproutFailed(on.id, why));
     },
     /** A check card's Check now. */
     async sproutCheck(shell: string | undefined, ref: RoomRef | undefined, run: () => Promise<WatchCheckResult>): Promise<WatchCheckResult> {
       const on = refRoom(shell, ref);
       const card = on && cardIn(on.room, "sprout", (it) => it.id === on.id);
       if (!on || !card) return run();
-      const done = (result: string, failed: boolean): TranscriptAction[] => [{ type: "sprout", step: "settle", id: on.id, state: "done", result, ...(failed ? { failed: true } : {}) }];
-      return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run,
-        (r) => (r.blocked && r.newItems === 0 && !r.error ? [{ type: "sprout", step: "hold", id: on.id, held: r.blocked }] : done(sproutCheckText(r, card.plan.queuesNew), Boolean(r.error))),
-        (why) => done(why, true));
+      return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run, (r) => ends.sproutChecked(on.id, card.plan, r), (why) => ends.sproutFailed(on.id, why));
     },
     /** A set-time card's Schedule. */
     async sproutOnce(shell: string | undefined, ref: RoomRef | undefined, run: () => Promise<SproutRunOnceResult>): Promise<SproutRunOnceResult> {
       const on = refRoom(shell, ref);
       const card = on && cardIn(on.room, "sprout", (it) => it.id === on.id);
       if (!on || !card) return run();
-      return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run,
-        (r) => [{ type: "sprout", step: "settle", id: on.id, result: runOnceResultText(card.plan, r), ...(r.status === "scheduled" ? { state: "scheduled" } : { state: "done", failed: true }) }],
-        (why) => [{ type: "sprout", step: "settle", id: on.id, state: "done", result: `Not scheduled: ${why}`, failed: true }]);
+      return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run, (r) => ends.sproutScheduled(on.id, card.plan, r), (why) => ends.scheduleFailed(on.id, why));
     },
     /** A todo card's Run now / Queue. */
     async todo<R extends TodoDispatchAnswer | { reason: string }>(k: string, ref: RoomRef, mode: unknown, run: () => Promise<R>): Promise<R> {
       const on = mountRef(k, ref);
       const card = on && cardIn(on.room, "todo", (it) => it.id === on.id);
       if (!on || !card) return run();
-      const { room, id } = on;
-      const { routine, held } = card.todo;
-      return tap(room, claim(id), async () => {
-        const r = await run();
-        if (!("jobId" in r)) return r;
-        const result = r.outcome === "running" ? "Running only this task — its result comes back here."
-          : r.outcome === "next" ? `${routine} is working on another task. Yours runs next, right after it.`
-          : r.blocked ? `Queued — waiting on \`${r.blocked.on}\``
-          : mode === "queue" && held ? `Queued — waiting on \`${held.on}\``
-          : r.reason ? `${r.reason} — it's first in the queue; its result comes back here.`
-          : `Queued${r.ahead ? ` · ${r.ahead} ahead` : ""} — I'll report here when it runs.`;
-        room.apply(settled(id, { kind: "todo", state: r.outcome === "running" ? "running" : "queued", jobId: r.jobId, result, ...(r.blocked ? { held: r.blocked } : {}) }));
-        takeEnd(room, r.jobId);
-        return r;
-      }, (r) => ("jobId" in r ? [] : [offered(id), said(r.reason, "error")]), (why) => [offered(id), said(`Couldn't hand over the task: ${why}`, "error")]);
+      return tap(on.room, claim(on.id), run, (r) => ends.todoHanded(on.id, card.todo, mode, r), (why) => ends.todoFailed(on.id, why));
     },
 
     /** A delegate card's Start; a `/skill` run's card comes with it. */

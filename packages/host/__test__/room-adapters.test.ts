@@ -24,11 +24,12 @@ let adapters: RoomAdapters;
 let logged: { kind: string } | undefined;
 let offRecord: boolean;
 const listChanged = vi.fn();
+const redeliver = vi.fn();
 
 const make = (): RoomAdapters => {
   let n = 0;
   return createRoomAdapters({
-    rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
+    redeliver, rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holderOf: () => undefined, logged: vi.fn() } as never,
     setIncognito: (_k, on) => { offRecord = on; },
   });
@@ -39,6 +40,7 @@ beforeEach(() => {
   ownsSchedulerLease(file, "me"); // makes the tables
   claimSchedulerLease(file, "me", "me", Date.now(), 90_000);
   listChanged.mockClear();
+  redeliver.mockClear();
   rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", listChanged });
   logged = undefined;
   offRecord = false;
@@ -341,8 +343,8 @@ describe("loopback", () => {
 });
 
 describe("sprout and todo cards", () => {
-  const plan = { name: "daily", mode: "run" } as never;
-  const end = (jobId: string) => ({ jobId, status: "ok", text: "All good" });
+  const plan = { routine: "daily", action: "run" } as never;
+  const end = (jobId: string) => ({ jobId, status: "ok" as const, text: "All good" });
 
   test("admitted by job id, ended by it; the end reaches a chat nobody has open", async () => {
     await turn({ sproutRun: plan });
@@ -352,14 +354,18 @@ describe("sprout and todo cards", () => {
     expect(room().activity).toEqual(BUSY);
     adapters.release(M);
     rooms.evict(A);
-    adapters.sproutEnded(A, end("j1"));
+    adapters.deliverSprout(A, end("j1"), "daily");
     expect(card("sprout").state).toBe("done");
     expect(room().activity).toEqual(IDLE);
   });
 
-  test("an end that beats the start's answer isn't lost", async () => {
+  test("an end that beats the start's answer waits for it", async () => {
     await turn({ sproutRun: plan });
-    await adapters.sproutRun(M, { chatId: A, cardId: card("sprout").id }, async () => { adapters.sproutEnded(A, end("j1")); return { jobId: "j1" }; });
+    await adapters.sproutRun(M, { chatId: A, cardId: card("sprout").id }, async () => { expect(adapters.deliverSprout(A, end("j1"), "daily")).toBe(false); return { jobId: "j1" }; });
+    expect(card("sprout").state).toBe("running");
+    await vi.runAllTimersAsync();
+    expect(redeliver).toHaveBeenCalled();
+    adapters.deliverSprout(A, end("j1"), "daily");
     expect(card("sprout").state).toBe("done");
   });
 
@@ -386,7 +392,7 @@ describe("sprout and todo cards", () => {
     await turn({ proposedTodo: { routine: "drain", text: "fix" } as never });
     await adapters.todo(M, { chatId: A, cardId: card("todo").id }, "queue", async () => ({ jobId: "j2", outcome: "queued", ahead: 2 }) as never);
     expect(card("todo")).toMatchObject({ state: "queued", jobId: "j2", result: "Queued · 2 ahead — I'll report here when it runs." });
-    adapters.sproutEnded(A, end("j2"));
+    adapters.deliverSprout(A, end("j2"), "drain");
     expect(card("todo").state).toBe("done");
   });
 });

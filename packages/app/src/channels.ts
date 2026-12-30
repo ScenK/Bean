@@ -101,7 +101,6 @@ export const IPC = {
   delegateEvent: "bean:delegate-event",
   chatSproutRun: "bean:chat-sprout-run",
   chatTodoDispatch: "bean:chat-todo-dispatch",
-  sproutEvent: "bean:sprout-event",
   liveStart: "bean:live-start",
   liveSend: "bean:live-send",
   liveStop: "bean:live-stop",

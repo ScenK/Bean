@@ -21,23 +21,18 @@ chat thread id), actor, sprout, optional todo id, run ids, terminal status, brie
   `enqueueDispatchNotice`: outbox message id = job id (a repeat rewrites the still-queued file; a
   `.sending` one is skipped); one already sent can repeat — the outbox's own at-least-once.
   Runs at start, after every run's digest, and at each dispatch's end.
-- **Desktop chats (#921).** A sprout card's Run is `chatSproutRun` (host `chat-sessions.ts`
-  `sproutRun`): lease holder only, answers at admission with the job id (`withDispatch` returns
-  `jobId`), conversation = the chat's thread id (an off-the-record chat sends a per-chat UUID
-  that's never saved; `keepBrief: false`). Hand-off = `deliverSprout`: a mount-tagged `sprout`
-  push to the chat that started it (in-memory thread → mount, for unpinned threads) or the chat
-  that has the thread pinned; no chat → false (owed) while `desktop_chats` has the thread, else
-  dropped (true). A restore is the other half: `threadGet` returns the thread's dispatches
-  (`sprouts`; closed ones marked delivered), so a running card (saved with its `jobId`) settles
-  from the real row even if a push was lost. The renderer settles the card and loops
-  `[sprout result for "…"]` back through `queueIfBusy` once per job (a settled card ignores
-  repeats); a running sprout card is chat work (stays mounted). No Stop on the card.
-- **Remote shells (#922).** `chatSproutRun` is the one routines-side `REMOTE_OPS` entry (the
-  contract test pins it; `routines*` stay default-deny, so a remote *check* card still fails).
-  `sproutRun` also pushes the admission (`{ mountId, jobId, name }`, no `status`; the renderer
-  ignores it): a start whose reply a drop lost is an orphan in `remote-core.ts` and resolves from
-  it, like a delegate's `started`. Ends ride the attachment's per-mount replay (not `output`, so
-  never evicted).
+- **Desktop chats (#921, run by the core since #1927).** A sprout or todo card's tap is `roomCard` (`confirm` / `queue` / `force`):
+  the card is saved as `sending` + `actedBy` before the scheduler is asked, then `running` with its job id (`admit`). `conversation` = the chat's id.
+  The old ops (`chatSproutRun`, `chatTodoDispatch`) go in #1928 and share `runSprout` / `handTodo` and `cardEnds`. No Stop on the card.
+- **A result reaches its chat with no window open (#1927).** `deliverSprout` (`room-adapters.ts`) opens the chat's room, settles the card and
+  owes Bean the outcome turn. It answers `true` only once that turn's row `outcome:<jobId>` is **saved**: the row says whether the chat was told,
+  never the card, so a crash between the two still tells it once. Deleted or unreadable chat = logged and `true` (terminal); moved to Discord = stays
+  owed and isn't opened; a tap on the same sprout with no answer yet = wait for it.
+- **Never sweep again just because `deliverSprout` said `false`**: it would spin. `recheck` runs one `setImmediate` later (the claim is
+  released by then), only for a chat in `owedJobs`, and only when something changed: its row was saved (so also after saves that failed), a turn's row went
+  in, a card's work ended, it was linked back.
+- **An off-the-record chat hands no task to a sprout**: the queue is saved. The host refuses, and the card says so (`OFF_RECORD_TODO`). Its sprout runs keep no brief.
+- **A queued todo takes only `force`**, on a hold that can be forced, under the job id its card has; the host checks that id's chat, sprout and state.
 - `keep_brief = 0` (incognito desktop chat) → `brief` stays NULL. Delivered rows are pruned after
   30 days at start.
 - **The chatops notice is chat context (#920).** `enqueueDispatchNotice` posts the finish line +
@@ -60,8 +55,7 @@ chat thread id), actor, sprout, optional todo id, run ids, terminal status, brie
   Run now is owner-only (`cardActionNeeds("run-todo")` = owner, re-checked before the claim).
   A member's DM queues **without** a row (no member-DM destination). Cancel/delete of a pending
   todo deletes its open row (else a restart would report it "interrupted"). Desktop: the todo card
-  keeps `jobId`, settles via the same `sprout` push/restore as a sprout card (`chatTodoDispatch`,
-  a `REMOTE_OPS` entry; no orphan matching for it on a dropped remote reply).
+  keeps `jobId` and settles like a sprout card.
 - **`background_work` (#924).** Read-only action tool (core `background-work.ts`): live run slots
   (scheduler `runningNames`/`runningCount`, lease holder only — else `"unknown"`), open todo counts,
   this conversation's dispatch rows (`conversationDispatches`; unset conversation = the owner DM)

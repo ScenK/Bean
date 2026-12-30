@@ -250,11 +250,11 @@ describe("ChatWindow switches chats in place", () => {
       return [...shownChat().querySelectorAll(".bean-card")].at(-1)!.textContent!;
     };
     expect(await ask(async () => ({ status: "scheduled", name: "digest", at: once.at }))).toContain(`Scheduled for ${once.when}`);
-    expect(bean.routinesRunOnce).toHaveBeenLastCalledWith("digest", { at: once.at, replaces: once.replaces }, expect.anything());
+    expect(bean.routinesRunOnce).toHaveBeenLastCalledWith("digest", { at: once.at, replaces: once.replaces });
     expect(await ask(async () => ({ status: "refused", reason: "changed" }))).toContain("Not scheduled: its pending run changed since this card. Ask me again");
     expect(await ask(async () => ({ status: "refused", reason: "invalid" }))).toContain("that time has passed");
     // The answer is lost on its way here: the chat has it.
-    chats.wire.routinesRunOnce = () => { throw new Error("Lost the connection to mac — reconnecting"); };
+    chats.wire.roomCard = () => { throw new Error("Lost the connection to mac — reconnecting"); };
     expect(await ask(async () => ({ status: "scheduled", name: "digest", at: once.at }))).toContain(`Scheduled for ${once.when}`);
     expect(bean.chatSproutRun).not.toHaveBeenCalled();
   });
@@ -273,10 +273,6 @@ describe("ChatWindow switches chats in place", () => {
     expect(thread).toMatch(/^[0-9a-f-]{36}$/);
     const running = (): string | null | undefined => shownChat().querySelector(".bean-delegate-state--running")?.textContent;
     expect(running()).toBe("Running"); // answered; still running, no Stop
-    // The run's admission push (#922, for a remote shell's lost reply) settles nothing.
-    await act(async () => { listeners.onSproutEvent!({ mountId: first, jobId: "job1", name: "digest" }); });
-    await flush();
-    expect(running()).toBe("Running");
 
     await clickEl(otherRow());
     expect(bean.chatRelease).not.toHaveBeenCalled(); // a running sprout is work: kept mounted
@@ -287,7 +283,7 @@ describe("ChatWindow switches chats in place", () => {
     let reply: (r: unknown) => void = () => {};
     bean.chat!.mockImplementationOnce(() => new Promise((r) => { reply = r; }));
     await send("meanwhile");
-    await act(async () => { listeners.onSproutEvent!({ mountId: first, jobId: "job1", status: "ok", text: "digest finished ✓" }); });
+    await act(async () => { chats.sproutEnded({ jobId: "job1", status: "ok", text: "digest finished ✓" }); });
     await flush();
     expect(bean.chat!.mock.calls.at(-1)![0].message).toBe("meanwhile");
     bean.chat!.mockResolvedValueOnce({ reply: "the digest went out", model: "m" });
@@ -297,7 +293,7 @@ describe("ChatWindow switches chats in place", () => {
     expect(shownChat().textContent).toContain("the digest went out");
     expect(shownChat().textContent).toContain("Finished");
     // A repeated push loops nothing back again.
-    await act(async () => { listeners.onSproutEvent!({ mountId: first, jobId: "job1", status: "ok", text: "digest finished ✓" }); });
+    await act(async () => { chats.sproutEnded({ jobId: "job1", status: "ok", text: "digest finished ✓" }); });
     await flush();
     expect(bean.chat!.mock.calls.filter((c) => c[0].source === "loopback")).toHaveLength(1);
   });
@@ -313,7 +309,7 @@ describe("ChatWindow switches chats in place", () => {
     await flush();
     await clickEl(otherRow());
     // The core brings what is owed once a window shows the chat.
-    await act(async () => { listeners.onSproutEvent!({ mountId: mounts("chatAttach").at(-1), jobId: "job1", status: "interrupted", text: "digest was interrupted ✗" }); });
+    await act(async () => { chats.sproutEnded({ jobId: "job1", status: "interrupted", text: "digest was interrupted ✗" }); });
     await flush();
     expect(shownChat().textContent).toContain("Interrupted — Bean restarted before it finished");
     expect(bean.chat!.mock.calls.at(-1)![0]).toMatchObject({ source: "loopback", message: expect.stringContaining("digest was interrupted ✗") });
@@ -336,7 +332,7 @@ describe("ChatWindow switches chats in place", () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await clickEl(otherRow());
-    await act(async () => { for (const [jobId, text] of [["job1", "first ✓"], ["job2", "second ✓"]]) listeners.onSproutEvent!({ mountId: mounts("chatAttach").at(-1), jobId, status: "ok", text }); });
+    await act(async () => { for (const [jobId, text] of [["job1", "first ✓"], ["job2", "second ✓"]]) chats.sproutEnded({ jobId: jobId!, status: "ok", text: text! }); });
     await flush();
     await vi.waitFor(() => expect(bean.chat).toHaveBeenCalledTimes(2));
     const [first, second] = bean.chat!.mock.calls.map((c) => c[0] as { gap?: boolean; history: Array<{ role: string; content: string }> });

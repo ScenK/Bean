@@ -55,7 +55,7 @@ import type {
 } from "@bean/core";
 import { useCoreStatus } from "../../shared/core-status.js";
 import type { DelegateEvent, LiveEvent, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
-import type { DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta, RoomRef } from "@bean/host";
+import type { DeskLinkReply, LiveRef, RoomCard, RoomIntent, RoomMeta } from "@bean/host";
 
 /** One chat inside the chat window. A switch evicts an idle one —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
@@ -535,7 +535,6 @@ export function ChatSession({
     const slug = linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current;
     return { ...offRecord(), ...spin, ...(slug ? { noteSlug: slug } : {}) };
   };
-  const roomCard = (cardId: string): RoomRef | undefined => { const chatId = room.view()?.cursor.chatId; return chatId !== undefined ? { chatId, cardId } : undefined; };
   // A spun-off chat's gathered context, until the room has it.
   const briefRef = useRef<{ row: string; text?: string } | undefined>(undefined);
   const spinRef = (): Pick<LiveRef, "spinOff"> => (spinOff && briefRef.current
@@ -1825,14 +1824,14 @@ export function ChatSession({
     );
   };
 
-  // An offer, plan or todo card's tap (#1540): false = it isn't waiting any more.
+  // An offer or plan card's tap (#1540): false = it isn't waiting any more.
   const claimCard = (id: string): boolean => dispatch({ type: "card", step: "claim", id });
-  // A note, skill, send, sprout-draft, coordination or delegate card's tap (#1924): the core claims the card and does what it says;
+  // Any other card's tap but a skill run's (#1924): the core claims the card and does what it says;
   // the room says how it went, also when the answer is lost on its way back.
   const confirmingRef = useRef(new Map<string, Promise<void>>());
   const [confirming, setConfirming] = useState<ReadonlySet<string>>(new Set());
   /** `title` = the card is only this window's so far, and the chat may be new. */
-  const confirmCard = (cardId: string, options: Pick<RoomCard, "edits" | "asNew" | "includeImages" | "local"> = {}, title?: string): void => {
+  const confirmCard = (cardId: string, options: Partial<Pick<RoomCard, "do" | "edits" | "asNew" | "includeImages" | "local">> = {}, title?: string): void => {
     if (confirmingRef.current.has(cardId)) return;
     const chatId = title === undefined ? room.view()?.cursor.chatId : roomChat(title);
     if (chatId === undefined) return;
@@ -1869,39 +1868,6 @@ export function ChatSession({
     mark(setReactBusy, key, true);
     void room.intent({ type: "react", target: id, reaction: r, ...(had ? { removed: true } : {}) })
       .then((why) => mark(setReactFailed, key, why !== undefined)).finally(() => mark(setReactBusy, key, false));
-  };
-
-  // A todo card's Run now / Queue (#923): queued with its dispatch, so the task's own result comes
-  // back here (a `sprout` push, like a sprout card's) and loops back as a turn. One tap per card.
-  const dispatchTodo = async (id: string, mode: "run" | "queue"): Promise<void> => {
-    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "todo" }> => it.kind === "todo" && it.id === id);
-    // Held: the first Run now only queued it; the next one runs that same task past the hold.
-    const force = mode === "run" && item?.todo.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
-    if (!item || (item.state !== "pending" && !(item.state === "queued" && force)) || !claimCard(id)) return;
-    const { routine, text } = item.todo;
-    try {
-      // The result's origin is this chat's thread: give an untitled chat one now, so it's in history.
-      nameThread(threadTitle(text));
-      await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force && (item.jobId ?? true), id);
-    } catch { /* the room says it */ }
-  };
-
-  // Triggers exactly the action frozen on the card. A run answers at admission (#921): the card keeps
-  // its job id and settles when the run's end is pushed here, its result looped back as a turn.
-  const triggerSprout = async (id: string): Promise<void> => {
-    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "sprout" }> => it.kind === "sprout" && it.id === id);
-    if (!item || !dispatch({ type: "sprout", step: "claim", id })) return;
-    const { plan } = item;
-    const force = plan.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
-    try {
-      if (plan.once) await window.bean.routinesRunOnce(plan.routine, { at: plan.once.at, ...(plan.once.replaces !== undefined ? { replaces: plan.once.replaces } : {}) }, roomCard(id));
-      else if (plan.action === "check") await window.bean.routinesCheckNow(plan.routine, force, roomCard(id));
-      else {
-        // The run's origin is this chat's thread.
-        nameThread(threadTitle(plan.actionLine));
-        await window.bean.chatSproutRun(plan.routine, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force, id);
-      }
-    } catch { /* the room says it */ }
   };
 
   const dismissSprout = (id: string): void => void dispatch({ type: "sprout", step: "dismiss", id });
@@ -2464,9 +2430,7 @@ export function ChatSession({
         onReact={react}
         reactBusy={reactBusy}
         reactFailed={reactFailed}
-        onTodoDispatch={(id, mode) => void dispatchTodo(id, mode)}
         onTodoDismiss={dismissCard}
-        onSproutTrigger={(id) => void triggerSprout(id)}
         onSproutDismiss={dismissSprout}
         planBar={plan ? <PlanBar key={plan.id} item={plan} agents={canReassign ? clis.filter(isLiveAgent) : []} onReassign={(stepId, cli) => reassignPlan(plan.id, stepId, cli)} onControl={(action) => void controlPlan(plan.id, action)} /> : null}
         rail={rail}

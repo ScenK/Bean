@@ -17,6 +17,7 @@ import { PlanRail } from "./PlanCard.js";
 import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
+import { OFF_RECORD_TODO } from "@bean/core/sprout-trigger";
 import { effortLabel } from "@bean/core/models";
 import { isTextDocument, readTextDocument } from "@bean/core/text-document";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, DOC_NO_PATH, baseName, docFileGuard, formatSize, hasFolder, isDocument, hasPending, userTargets, imageFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
@@ -191,9 +192,7 @@ export function ChatPanel({
   onReact,
   reactBusy = NO_KEYS,
   reactFailed = NO_KEYS,
-  onTodoDispatch,
   onTodoDismiss,
-  onSproutTrigger,
   onSproutDismiss,
   onOfferStart,
   onOfferDismiss,
@@ -335,8 +334,8 @@ export function ChatPanel({
   onStageImage: (img: ImageAttachment) => Promise<string>;
   onConfirm: (id: string, editedPrompt: string, run: RouteSuggestion) => void;
   onCancel: (id: string) => void;
-  /** A note, skill, send, sprout-draft or coordination card's tap; the core does it (#1924). */
-  onCardConfirm: (id: string, options?: Pick<RoomCard, "edits" | "asNew" | "includeImages">) => void;
+  /** A card's tap, which the core runs (#1924). */
+  onCardConfirm: (id: string, options?: Partial<Pick<RoomCard, "do" | "edits" | "asNew" | "includeImages">>) => void;
   /** What was typed so far into a waiting card. */
   onCardEdit: (id: string, edits: CardEdit) => void;
   onCardDismiss: (id: string) => void;
@@ -345,9 +344,7 @@ export function ChatPanel({
   onReact?: (id: string, r: ReactionName) => void;
   reactBusy?: ReadonlySet<string>;
   reactFailed?: ReadonlySet<string>;
-  onTodoDispatch: (id: string, mode: "run" | "queue") => void;
   onTodoDismiss: (id: string) => void;
-  onSproutTrigger: (id: string) => void;
   onSproutDismiss: (id: string) => void;
   onOfferStart: (id: string) => void;
   onOfferDismiss: (id: string) => void;
@@ -1610,8 +1607,9 @@ export function ChatPanel({
                   {...(it.result ? { result: it.result } : {})}
                   {...(it.state === "done" ? { outcome: sproutOutcome(it), ...(it.open ? { open: it.open } : {}) } : {})}
                   canForce={canForce}
-                  onRun={() => onTodoDispatch(it.id, "run")}
-                  onQueue={() => onTodoDispatch(it.id, "queue")}
+                  blocked={opBlocked("roomCard") ?? (notSaved ? OFF_RECORD_TODO : undefined)}
+                  onRun={(force) => onCardConfirm(it.id, { do: force ? "force" : "confirm" })}
+                  onQueue={() => onCardConfirm(it.id, { do: "queue" })}
                   onDismiss={() => onTodoDismiss(it.id)}
                 />
               </CardRow>
@@ -1666,7 +1664,8 @@ export function ChatPanel({
                   result={it.result}
                   {...(it.state === "done" ? { outcome: sproutOutcome(it), ...(it.open ? { open: it.open } : {}) } : {})}
                   canForce={canForce}
-                  onTrigger={() => onSproutTrigger(it.id)}
+                  blocked={opBlocked("roomCard")}
+                  onTrigger={(force) => onCardConfirm(it.id, { do: force ? "force" : "confirm" })}
                   onDismiss={() => onSproutDismiss(it.id)}
                 />
               </CardRow>

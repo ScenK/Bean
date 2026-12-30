@@ -38,7 +38,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
   `chat-transcript-history.ts`, shared with the renderer: never fork them.
 - **Bean's reply row is `<turnId>:reply`**, the key the host logged it by; any other id would put it on the main log a second time.
 - **Loopbacks are claimed once per `chatId:taskId|jobId`** for the host's lifetime (last 1000), not per room: eviction or a reload must not free one.
-- **A run can beat its own start's answer:** early delegate events and sprout ends are kept until the card knows its id.
+- **A run can beat its own start's answer:** early delegate events are kept until the card knows its id; a sprout end stays owed until then (#1927).
 
 **Bean's turns, run by the core (#1921)** in `room-turns.ts`: `roomSend` / `roomStop` / `roomQueue` / `roomDocument`. The desktop uses them since #1923
 (`bean-sends.ts`); the old `chat` and `chatStop` go in #1928 and share `begin` / `end` / `lost` in `room-adapters.ts`, so don't fork how a turn is put in its room.
@@ -54,8 +54,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **Only admissions are remembered, as a hash** (never bytes or a refusal). After the room closes, the row's own id refuses a repeat.
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
-**Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for note, skill, send, sprout-draft, coordination and delegate cards. A skill run is
-`roomSend.cardId`; offers, plans, sprouts and todos still have calls of their own. The old per-kind ops go in #1928 and share `cardEnds`.
+**Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
+(`roomSend.cardId`) and offers and plans, which still have calls of their own. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops go in #1928 and share `cardEnds`.
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
@@ -79,7 +79,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **The sink runs inside `apply`**: it only takes note; the turn starts later.
 - **The turn's row is `outcome:<runId>`.** The claim set forgets after 1000, the row in the chat doesn't: both are checked.
 - **Outcomes go before typed messages**, and a failed turn doesn't stop them. A read-only chat, one moved to Discord or one whose thread has
-  another owner (`ownerChanged`) keeps its outcomes owed until it is viewed, linked back or `unfrozen` (`wake`). Owed is memory only: a restart loses it until #1927.
+  another owner (`ownerChanged`) keeps its outcomes owed until it is viewed, linked back or `unfrozen` (`wake`). Owed is memory only: a restart loses a delegate's, while a sprout's
+  comes again from its dispatch row (#1927).
 - **With no window the turn runs as `HOST_CLIENT` on the key `roomScope(chatId)`**, `typed` false. Code that maps a mount to a chat must resolve scopes too (`scopedChat`).
 - **Only the user's Stop tells Bean**: a cancel from closing, release or quit carries `teardown: true` and gives no outcome turn.
 

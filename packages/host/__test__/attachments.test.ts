@@ -167,7 +167,7 @@ describe("attachments", () => {
     t.push(R, "live", { sessionId: "s", type: "turn", result: "the answer" });
     for (let i = 0; i < REPLAY_LIMIT + 50; i++) t.push(R, "delegate", { taskId: "t2", type: "output", line: `${i}` });
     t.push(R, "live", { sessionId: "s", type: "ended", reason: "ended" });
-    t.push(R2, "sprout", { saved: [] });
+    t.push(R2, "plan", { saved: [] });
 
     const back = t.inbox();
     const g2 = t.attachments.attach(SHELL_A, back.send).generation;
@@ -186,8 +186,8 @@ describe("attachments", () => {
   it("local windows' pushes pass through unnumbered", () => {
     const t = setup();
     t.sessions.attach(LOCAL, L);
-    t.push(L, "sprout", { saved: [] });
-    expect(t.local).toHaveBeenCalledWith(L, "sprout", { saved: [] });
+    t.push(L, "plan", { saved: [] });
+    expect(t.local).toHaveBeenCalledWith(L, "plan", { saved: [] });
     t.sessions.releaseClient(LOCAL); // window close still releases at once
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledWith(L);
   });

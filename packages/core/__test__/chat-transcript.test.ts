@@ -639,8 +639,10 @@ describe("hydrateTranscript (#1884)", () => {
     expect(byId.get("todo-sending")).toMatchObject({ result: core.SPROUT_UNKNOWN });
     expect(byId.get("todo-running")).toMatchObject({ result: core.SPROUT_UNKNOWN });
     expect(byId.get("sprout-running")).toMatchObject({ result: core.SPROUT_UNKNOWN });
-    // A tap never answered may also have scheduled a one-time run (#1763).
-    expect(byId.get("sprout-sending")).toMatchObject({ result: "May have been scheduled, check Sprouts" });
+    expect(byId.get("sprout-sending")).toMatchObject({ result: core.SPROUT_UNKNOWN });
+    // A set-time tap never answered may have scheduled it (#1763).
+    const once = { ...(ITEMS.find((it) => it.id === "sprout-sending") as Extract<ChatItem, { kind: "sprout" }>) };
+    expect(hydrate([{ ...once, plan: { ...once.plan, once: { at: "2026-12-26T03:00:00.000Z", when: "Fri" } } }])).toMatchObject([{ state: "done", result: "May have been scheduled, check Sprouts" }]);
     // With a job id the host's record settles it later.
     expect(byId.get("sprout-run-ok")).toMatchObject({ state: "running", jobId: "job-ok" });
     expect(byId.get("todo-running-job")).toMatchObject({ state: "running", jobId: "job-todo" });

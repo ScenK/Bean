@@ -1,5 +1,5 @@
 import {
-  createGrant, GRANT_IDLE_MS, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
+  createGrant, GRANT_IDLE_MS, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp, OFF_RECORD_TODO,
   isGrantExpired, matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
   type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationAnswer, type CoordinationCard, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
@@ -7,7 +7,8 @@ import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutStarted, type SproutWork } from "./chat.js";
+import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutWork } from "./chat.js";
+import { ROOM_GONE } from "./chat-rooms.js";
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
@@ -63,7 +64,7 @@ export interface ChatSessionsDeps {
   /** A todo card's Run now / Queue (#923): queues the todo with its dispatch (origin = the chat's
    * thread); Run now then runs only it (`running`) or leaves it first in line (`next`). `reason` = it
    * didn't start (still queued). `force` = past a hold: true for a new task, else the job id of one already queued. Absent = the card can't dispatch here. */
-  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string; keepBrief: boolean }, force?: true | string)
+  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string }, force?: true | string)
     => Promise<TodoDispatchAnswer | { reason: string }>;
   /** What a finished dispatch's card opens. */
   sproutWork?: (d: Dispatch) => SproutWork;
@@ -95,6 +96,9 @@ export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next"
   /** Queued, and this holds the sprout: a repeat with this `jobId` as `force` runs that same task once anyway. */
   blocked?: RunHold;
 }
+
+/** What a sprout card's Run did: `jobId` = it runs, and its end comes back under that; else why not (`blocked` = a hold). */
+export interface SproutRunAnswer { jobId?: string; reason?: string; blocked?: GuardRefusal }
 
 /** A chat sprout run that was admitted but couldn't be recorded: it runs on, with no result turn. */
 export const SPROUT_UNRECORDED = "Started — see the Dashboard for how it went";
@@ -406,6 +410,27 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.liveTasks.forgetMount?.(k);
   };
   const cardOf = (thread: string, cardId: unknown): RoomRef => ({ chatId: thread, ...(typeof cardId === "string" ? { cardId } : {}) });
+  /** The chat `k` starts a sprout from; it throws for one another window's chat holds. */
+  const sproutThread = (k: string, thread: unknown): string => {
+    if (typeof thread !== "string" || !THREAD_ID.test(thread)) throw new Error("chat thread id must be a UUID");
+    const pinned = deps.threads.pinnedOf(k);
+    const holder = deps.threads.holderOf(thread);
+    const by = sproutThreads.get(thread);
+    if ((pinned !== undefined && pinned !== thread) || (holder !== undefined && holder !== k) || (by !== undefined && by !== chatOf(k))) throw new Error("this chat saves a different chat thread");
+    return thread;
+  };
+  const runSprout = async (k: string, chatId: string, name: string, keepBrief: boolean, force: boolean): Promise<SproutRunAnswer> => {
+    if (!deps.sproutRun) return { reason: "Sprouts don't run from chats on this Bean." };
+    sproutThreads.set(chatId, chatOf(k));
+    const t = await deps.sproutRun(name, { channel: chatId, keepBrief }, ...(force ? [true] : []));
+    if (t.status === "refused") return { reason: t.reason, ...(t.blocked ? { blocked: t.blocked } : {}) };
+    return t.status === "started" && t.jobId ? { jobId: t.jobId } : { reason: SPROUT_UNRECORDED };
+  };
+  const handTodo = async (k: string, chatId: string, todo: { routine: string; text: string }, mode: "run" | "queue", force?: true | string): Promise<TodoDispatchAnswer | { reason: string }> => {
+    if (!deps.todoDispatch) return { reason: "Sprouts don't take tasks from chats on this Bean." };
+    sproutThreads.set(chatId, chatOf(k));
+    return deps.todoDispatch(todo, mode, { channel: chatId }, ...(force !== undefined ? [force] as const : [] as const));
+  };
   return {
     key,
     tryKey,
@@ -610,66 +635,32 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     threadGet: (client: ClientId, mountId: unknown, id: unknown) => deps.threads.get(key(client, mountId), id),
     /** A sprout card's Run (#921): answers at admission with the run's job id (or why it didn't
-     * start). Its end reaches the chat holding `thread` as a `sprout` push (`deliverSprout`). */
-    sproutRun: async (client: ClientId, mountId: unknown, name: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
+     * start). Its end comes back to the chat (`deliverSprout`). */
+    sproutRun: async (client: ClientId, mountId: unknown, name: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<SproutRunAnswer> => {
       const k = key(client, mountId);
       if (typeof name !== "string" || !name) throw new Error("sprout name must be a string");
-      if (typeof thread !== "string" || !THREAD_ID.test(thread)) throw new Error("chat thread id must be a UUID");
-      const pinned = deps.threads.pinnedOf(k);
-      const holder = deps.threads.holderOf(thread);
-      const by = sproutThreads.get(thread);
-      if ((pinned !== undefined && pinned !== thread) || (holder !== undefined && holder !== k) || (by !== undefined && by !== chatOf(k))) throw new Error("this chat saves a different chat thread");
+      const chatId = sproutThread(k, thread);
       const refused = deps.refuseStart?.();
       if (refused) return { reason: refused };
-      if (!deps.sproutRun) return { reason: "Sprouts don't run from chats on this Bean." };
-      const { sproutRun } = deps;
-      const run = async (): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
-        sproutThreads.set(thread, chatOf(k));
-        const t = await sproutRun(name, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true ? [true] : []));
-        if (t.status === "refused") return { reason: t.reason, ...(t.blocked ? { blocked: t.blocked } : {}) };
-        if (t.status !== "started" || !t.jobId) return { reason: SPROUT_UNRECORDED };
-        const started: SproutStarted = { mountId: k, jobId: t.jobId, name };
-        deps.push(k, "sprout", started);
-        return { jobId: t.jobId };
-      };
-      return deps.rooms.sproutRun(k, cardOf(thread, cardId), run);
+      return deps.rooms.sproutRun(k, cardOf(chatId, cardId), () => runSprout(k, chatId, name, !deps.memory.isIncognito(k), force === true));
     },
-    /** A todo card's Run now / Queue (#923). Its result reaches the chat holding `thread` as a
-     * `sprout` push, like a sprout card's. */
+    /** A todo card's Run now / Queue (#923). Its result comes back to the chat, like a sprout card's. */
     todoDispatch: async (client: ClientId, mountId: unknown, routine: unknown, text: unknown, mode: unknown, thread: unknown, force?: unknown, cardId?: unknown): Promise<TodoDispatchAnswer | { reason: string }> => {
       const k = key(client, mountId);
       if (typeof routine !== "string" || !routine || typeof text !== "string" || !text.trim()) throw new Error("todo needs a sprout and a task");
       if (mode !== "run" && mode !== "queue") throw new Error("mode must be run or queue");
-      if (typeof thread !== "string" || !THREAD_ID.test(thread)) throw new Error("chat thread id must be a UUID");
-      const pinned = deps.threads.pinnedOf(k);
-      const holder = deps.threads.holderOf(thread);
-      const by = sproutThreads.get(thread);
-      if ((pinned !== undefined && pinned !== thread) || (holder !== undefined && holder !== k) || (by !== undefined && by !== chatOf(k))) throw new Error("this chat saves a different chat thread");
+      const chatId = sproutThread(k, thread);
+      if (!deps.rooms.allows(k, chatId)) throw new Error(ROOM_GONE);
+      if (deps.memory.isIncognito(k) || deps.threads.offRecord(k)) return { reason: OFF_RECORD_TODO }; // the queue is saved
       const refused = mode === "run" ? deps.refuseStart?.() : undefined;
       if (refused) return { reason: refused };
-      if (!deps.todoDispatch) return { reason: "Sprouts don't take tasks from chats on this Bean." };
-      const { todoDispatch } = deps;
-      const run = (): ReturnType<typeof todoDispatch> => {
-        sproutThreads.set(thread, chatOf(k));
-        return todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true || typeof force === "string" ? [force] as const : [] as const));
-      };
-      return deps.rooms.todo(k, cardOf(thread, cardId), mode, run);
+      return deps.rooms.todo(k, cardOf(chatId, cardId), mode, () => handTodo(k, chatId, { routine, text }, mode, force === true || typeof force === "string" ? force : undefined));
     },
-    /** A desktop dispatch's hand-off: pushed to the chat that holds its thread. False = no open chat
-     * has it yet (it's delivered when that thread is restored); a thread that no chat holds and
-     * history doesn't have (off the record, deleted) can never take it, so it's dropped (true). */
-    deliverSprout: (d: Dispatch): boolean => {
-      const thread = d.conversation;
-      if (thread === undefined || d.status === undefined) return true;
-      deps.rooms.sproutEnded(thread, { jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) });
-      if (deps.rooms.owes(thread, d.id)) return false; // Bean hasn't been told yet
-      // Only a page that shows the chat now can send its loopback; one that opens it later asks for what is owed (host.ts).
-      const k = deps.rooms.viewing(thread);
-      if (k === undefined) return !deps.rooms.has(thread) && !deps.threads.exists(thread);
-      const event: SproutEvent = { mountId: k, jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) };
-      deps.push(k, "sprout", event);
-      return true;
-    },
+    /** What a sprout or todo card `roomCard` claimed starts (#1927). */
+    runSprout, handTodo,
+    /** A desktop dispatch's hand-off to its chat, open or not. False = still owed (`RoomAdapters.deliverSprout`). */
+    deliverSprout: (d: Dispatch): boolean => d.conversation === undefined || d.status === undefined
+      || deps.rooms.deliverSprout(d.conversation, { jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) }, d.routine),
     delegateStart: (client: ClientId, mountId: unknown, req: DelegateStartRequest): Promise<string> => {
       const k = key(client, mountId);
       const refused = deps.refuseStart?.();
