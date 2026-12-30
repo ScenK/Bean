@@ -226,8 +226,6 @@ export const boardSetGuard: Guard = either(
   shape({ action: oneOf("dismissRejection"), id: str }),
 );
 // Pausing or resuming a sprout group (#1671). `until` null = until resumed.
-/** A signal / group-pause card's answer (#1673): its id = confirm it, `{ cancel: id }` = drop it. */
-export const cardAnswerGuard: Guard = either(str, shape({ cancel: str }));
 export const groupHoldGuard: Guard = either(
   shape({ action: oneOf("pause"), group: str, version: num, until: guard.nullable(str), reason: opt(str) }),
   shape({ action: oneOf("resume"), group: str, version: num }),
@@ -365,7 +363,6 @@ const quoteGuard: Guard = shape({ id: str, from: str, text: str, excerpt: opt(st
 const spinOffGuard: Guard = shape({ title: opt(str), brief: opt(str) });
 export const cardRefFields = { chatId: opt(uuidGuard), cardId: opt(roomIdGuard) };
 export const cardRefGuard: Guard = exact(cardRefFields);
-export const chatRefFields = { ...cardRefFields, jobId: opt(str), display: opt(str), quote: opt(quoteGuard), spinOff: opt(spinOffGuard), notSaved: opt(bool) };
 /** A new chat's first message (#1891): off the record, now or once. */
 export const offRecordFields = { incognito: opt(bool), notSaved: opt(bool) };
 export const liveRefFields = {

@@ -26,16 +26,18 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "liveEvent", "planState", "cliAvailabilityChanged",
       "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
       "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(154);
-    // The rooms took these over (#1891).
-    for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito"]) {
+    expect(core).toHaveLength(143);
+    // The rooms took these over (#1891, #1928).
+    for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito",
+      "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
+      "sendToDestination", "routineDraftSave", "chatBoardConfirm", "chatGroupPauseConfirm"]) {
       for (const list of [IPC, CHANNEL_CONTRACT, REMOTE_OPS]) expect(Object.hasOwn(list, gone), gone).toBe(false);
       expect(SHELL_REMOTE_OPS).not.toContain(gone);
     }
@@ -65,7 +67,7 @@ describe("service contract (#807)", () => {
     for (const [name, args, ok] of [
       ["saveSkill", ["a", "b", { chatId: id, cardId: "c" }], true], ["saveSkill", ["a", "b", { chatId: "x" }], false],
       ["liveSend", ["s", "t", "m", [], { userRowId: "u" }], true], ["liveSend", ["s", "t", "m", [], { row: {} }], false],
-      ["chat", [{ history: [], message: "m", chatId: id, jobId: "j" }, "m"], true], ["chat", [{ history: [], message: "m", chatId: "x" }, "m"], false],
+      ["roomSend", [{ chatId: id, mountId: "m", clientMsgId: id, message: "m", source: "typed" }], true], ["roomSend", [{ chatId: "x", mountId: "m", clientMsgId: id, message: "m", source: "typed" }], false],
     ] as const) {
       expect(contractRefusal(IPC[name], [...args], []) === undefined, name).toBe(ok);
       expect(argsOk(REMOTE_OPS[name]!.args, args), name).toBe(ok);
@@ -127,14 +129,13 @@ describe("service contract (#807)", () => {
     }
   });
 
-  it("a remote shell reaches the chat's sprout dispatch (#922), every Sprouts and todo-queue op (#983, #1534, #1535)", () => {
-    expect(Object.hasOwn(REMOTE_OPS, "chatSproutRun")).toBe(true);
+  it("a remote shell reaches every Sprouts and todo-queue op (#983, #1534, #1535)", () => {
     // Every routines*/todos* channel (19 + 8) is remote now, with the contract's own guards.
     const sprouts = Object.keys(IPC).filter((k) => /^(routines|todos)/.test(k));
     expect(sprouts).toHaveLength(27);
     for (const key of sprouts) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(true);
     expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op)).sort())
-      .toEqual(["chatSproutRun", "chatTodoDispatch", "routineDraftSave", "routineStop", ...sprouts].sort());
+      .toEqual(["routineStop", ...sprouts].sort());
     const remoteOk = (k: string, ...args: unknown[]): boolean => argsOk(REMOTE_OPS[k]!.args, args);
     const localOk = (k: keyof typeof CHANNEL_CONTRACT, ...args: unknown[]): boolean => contractRefusal(IPC[k as keyof typeof IPC], args, []) === undefined;
     for (const ok of [remoteOk, localOk]) { // one run (#1681), or every run without it
@@ -250,18 +251,12 @@ describe("service contract (#807)", () => {
       ["routinesRunNow", ["n"], true], ["routinesRunNow", ["n", true], true], ["routinesRunNow", ["n", "yes"], false], ["routinesRunNow", ["n", true, 1], false],
       ["routinesCheckNow", ["n"], true], ["routinesCheckNow", ["n", true], true], ["routinesCheckNow", ["n", 1], false],
       ["routinesRetryLast", ["n", "r"], true], ["routinesRetryLast", ["n", "r", true], true], ["routinesRetryLast", ["n", true], false],
-      // #1673: the chat's cards, and one run past a hold.
-      ...(["chatBoardConfirm", "chatGroupPauseConfirm"] as const).flatMap((k): [keyof typeof IPC, unknown[], boolean][] => [
-        [k, ["c1", "m"], true], [k, [{ cancel: "c1" }, "m"], true], [k, [{ cancel: 1 }, "m"], false], [k, ["c1"], false], [k, ["c1", "m", true], false]]),
-      ["chatSproutRun", ["n", "t", "m"], true], ["chatSproutRun", ["n", "t", "m", true], true], ["chatSproutRun", ["n", "t", "m", "yes"], false], ["chatSproutRun", ["n", "t", "m", true, 1], false],
-      ["chatTodoDispatch", ["n", "x", "run", "t", "m"], true], ["chatTodoDispatch", ["n", "x", "run", "t", "m", true], true], ["chatTodoDispatch", ["n", "x", "run", "t", "m", "job-1"], true],
-      ["chatTodoDispatch", ["n", "x", "run", "t", "m", 1], false], ["chatTodoDispatch", ["n", "x", "run", "t", "m", true, 1], false],
     ];
     for (const [k, args, ok] of cases) {
       expect(contractRefusal(IPC[k], args, []) === undefined, `${k} ${JSON.stringify(args)}`).toBe(ok);
       expect(argsOk(REMOTE_OPS[k]!.args, args), `${k} ${JSON.stringify(args)}`).toBe(ok);
     }
-    for (const k of ["boardList", "boardSet", "routinesDropHeld", "groupHold", "chatBoardConfirm", "chatGroupPauseConfirm"]) {
+    for (const k of ["boardList", "boardSet", "routinesDropHeld", "groupHold"]) {
       expect(SHELL_REMOTE_OPS).toContain(k);
       expect(LEGACY_V9_OPS).not.toContain(k);
     }
@@ -360,14 +355,14 @@ describe("service contract (#807)", () => {
     const fn = vi.fn(() => "ok");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     ipc.handle(IPC.updateMemory, fn);
-    ipc.on(IPC.chatStop, fn);
+    ipc.on(IPC.liveStop, fn);
     ipc.handle(IPC.getTheme, fn);
     const e = { sender: { id: 1 } };
     expect(() => handles.get(IPC.updateMemory)!(e, "id", 42)).toThrow(/malformed payload on bean:update-memory/);
     expect(() => handles.get(IPC.updateMemory)!(e, "id", "text", "extra")).toThrow(/malformed/);
-    ons.get(IPC.chatStop)!(e, { mountId: "x" }, "t");
+    ons.get(IPC.liveStop)!(e, { mountId: "x" }, "t");
     expect(fn).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/dropped — malformed payload on bean:chat-stop/));
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/dropped — malformed payload on bean:live-stop/));
     expect(handles.get(IPC.updateMemory)!(e, "id", "text")).toBe("ok");
     expect(handles.get(IPC.getTheme)!(e, "anything")).toBe("ok"); // shell: not the host's to check
     warn.mockRestore();
@@ -377,15 +372,16 @@ describe("service contract (#807)", () => {
     const fn = vi.fn();
     const handles = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
     const ipc = guardIpc({ handle: (c, f) => { handles.set(c, f as never); }, on: () => {} }, []);
-    for (const ch of [IPC.saveConfig, IPC.saveProjects, IPC.chat]) ipc.handle(ch, fn);
+    for (const ch of [IPC.saveConfig, IPC.saveProjects, IPC.roomSend]) ipc.handle(ch, fn);
     const call = (ch: string, ...a: unknown[]) => () => handles.get(ch)!({ sender: { id: 1 } }, ...a);
     expect(call(IPC.saveConfig, { openaiApiKey: 42 })).toThrow(/malformed/);
     expect(call(IPC.saveProjects, [{ name: 42, path: false }])).toThrow(/malformed/);
-    expect(call(IPC.chat, {}, "m")).toThrow(/malformed/);
-    expect(call(IPC.chat, { history: [{ role: "user", content: 1 }], message: "hi" }, "m")).toThrow(/malformed/);
+    const send = { chatId: "a0000000-0000-4000-8000-000000000001", mountId: "m", clientMsgId: "a0000000-0000-4000-8000-000000000002", message: "hi", source: "typed" };
+    expect(call(IPC.roomSend, {})).toThrow(/malformed/);
+    expect(call(IPC.roomSend, { ...send, message: 1 })).toThrow(/malformed/);
     // #1508: coRecipients = distinct allowlisted live CLIs, at most 4.
     for (const bad of [["claude", "claude"], ["bean"], "codex", ["claude", "codex", "opencode", "agy", "codex"]]) {
-      expect(call(IPC.chat, { history: [], message: "hi", coRecipients: bad }, "m")).toThrow(/malformed/);
+      expect(call(IPC.roomSend, { ...send, coRecipients: bad })).toThrow(/malformed/);
     }
     expect(fn).not.toHaveBeenCalled();
     const config = {
@@ -397,8 +393,8 @@ describe("service contract (#807)", () => {
     call(IPC.saveConfig, { homeDiscordDm: true, homeTeamsDm: false })(); // an older shell's retired keys (#1184) pass
     call(IPC.saveConfig, {})(); // a patch (#812): changes nothing, keeps the key
     call(IPC.saveProjects, [{ name: "bean", path: "/p", skills: ["a"] }])();
-    call(IPC.chat, { history: [{ role: "user", content: "x" }], message: "hi" }, "m")();
-    call(IPC.chat, { history: [], message: "hi", coRecipients: ["claude", "codex", "opencode", "agy"] }, "m")();
+    call(IPC.roomSend, send)();
+    call(IPC.roomSend, { ...send, coRecipients: ["claude", "codex", "opencode", "agy"] })();
     expect(fn).toHaveBeenCalledTimes(7);
     // Events too.
     const all = ["systemControls", "terminalHandoff", "pty", "pathOpen"] as const;

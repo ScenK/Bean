@@ -16,12 +16,13 @@ card plus `GRANT_MISMATCH_TEXT[reason]`. Restart drops grants (fail closed).
   must equal `resume`. Don't add a fresh retry under strict — "never start fresh" is the
   authorization boundary. Verified 2026-11: `claude -p --resume <id>` keeps the same session id.
 - Desktop (#1113): grants live in `host/src/chat-sessions.ts`, one per chat, created when a
-  confirmed card's run (`roomCard`, #1925; `delegateStart` for older shells) reports a valid session (`delegate-tasks`
+  confirmed card's run (`roomCard`, #1925) reports a valid session (`delegate-tasks`
   `onSession`), refreshed when a run on it settles, revoked by a card's Dismiss (`revokeChatGrant` for `roomIntent`) and by End:
   `liveStop`'s third argument `true` says the user pressed End, `""` standing for a session with no id yet. Without it a
   window only cleans up a session it has no use for, and the grant stays. An older core refuses that argument, one
-  with `roomCard` too, so the renderer sends it only when the handshake has `liveEnd`, and otherwise calls `delegateRevoke`
-  and a plain `liveStop`. `delegateRevoke` is also a `/skill` card's Dismiss.
+  with `roomCard` too, so the renderer sends it only when the handshake has `liveEnd`, and otherwise a
+  plain `liveStop`: the session ends, the grant doesn't (no release has rooms without `liveEnd`). A `/skill` card isn't in the
+  room, so its Dismiss is `liveStop("", mount, true)` too (#1928).
   Since #1920 the key is the chat's own id (`chatOf(mount)`), never the mount (one in no chat, or whose chat is off the record on another shell, gets a `mount:` key: clients pick mount ids, and a thread pin outlives the access): the grant, the
   settled runs and epochs below, the sprout threads and the send / sprout-draft / coordination cards outlive a window that
   leaves, and go when no room and no window has the chat (`chatClosed`), when it is deleted, or as it goes off the record

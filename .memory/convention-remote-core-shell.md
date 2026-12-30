@@ -18,7 +18,7 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   waits for the core's `started` (live, or in the resume replay) for the same chat and
   `requestId` (that id only — never agent/project, which a newer start shares, #1451; one without it just fails), and
   resolves with that id; never re-sent. No `started` within `ORPHAN_START_MS` of the reattach =
-  it never ran → reject. Every other in-flight call fails at once on a drop, `delegateStart` and `roomCard` included: the chat's room says what became of it (#1926, #1927).
+  it never ran → reject. Every other in-flight call fails at once on a drop, `roomCard` included: the chat's room says what became of it (#1926, #1927).
 - On attach main broadcasts `cliAvailabilityChanged`, so a window that fetched the catalog too early refetches.
 - **States** (`CoreStatus`, pushed on `coreStatusChanged`): reconnecting retries with backoff and leaves the
   composer read-only; `revoked` (takeover), `busy` and `mismatch` never retry on their own — Take back / switch.

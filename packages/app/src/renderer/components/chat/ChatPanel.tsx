@@ -493,8 +493,8 @@ export function ChatPanel({
     const s = caps.support(op);
     return s === "yes" ? undefined : s === "no" ? unsupportedCopy(caps) : "Waiting for the core…";
   };
-  // A core without the cards' ops also refuses the runs' extra `force` (#1673).
-  const canForce = caps.support("chatBoardConfirm") === "yes";
+  // Past a hold (#1673) is one of the ways a card is confirmed.
+  const canForce = caps.support("roomCard") === "yes";
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [linkMenu, setLinkMenu] = useState(false);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });

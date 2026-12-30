@@ -778,12 +778,9 @@ export function ChatSession({
     }
     inflightRef.current.delete(agent);
     if (handBackSelf) handBack(l); // what it never accepted goes back to the composer
-    // End closes the chat's delegate task too, also before the session has an id: follow-ups get a card again. An older core refuses the flag, so it is told in two calls.
+    // End closes the chat's delegate task too, also before the session has an id: follow-ups get a card again. A core that refuses the flag still stops the session.
     if (caps.liveEnd === "yes") window.bean.liveStop(l.sessionId ?? "", mountId, true);
-    else {
-      window.bean.delegateRevoke(mountId);
-      if (l.sessionId) window.bean.liveStop(l.sessionId, mountId);
-    }
+    else if (l.sessionId) window.bean.liveStop(l.sessionId, mountId);
     if (l.sessionId) stoppingRef.current.set(agent, l.sessionId);
   };
   const endAll = (): void => {
@@ -1808,7 +1805,7 @@ export function ChatSession({
   const dismissDelegate = (id: string): void => {
     if (confirmingRef.current.has(id)) return; // it may be starting already
     // Dismiss closes the task: the next follow-up gets a card again. The core does that for a card the chat has.
-    if (localCard("delegate", (it) => it.id === id)) window.bean.delegateRevoke(mountId);
+    if (caps.liveEnd === "yes" && localCard("delegate", (it) => it.id === id)) window.bean.liveStop("", mountId, true);
     for (const it of [leadOf(id), id]) dropLocal(it);
     slashRef.current.delete(id);
     dispatch({ type: "delegate", step: "dismiss", id });

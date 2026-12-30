@@ -23,7 +23,7 @@ chat thread id), actor, sprout, optional todo id, run ids, terminal status, brie
   Runs at start, after every run's digest, and at each dispatch's end.
 - **Desktop chats (#921, run by the core since #1927).** A sprout or todo card's tap is `roomCard` (`confirm` / `queue` / `force`):
   the card is saved as `sending` + `actedBy` before the scheduler is asked, then `running` with its job id (`admit`). `conversation` = the chat's id.
-  The old ops (`chatSproutRun`, `chatTodoDispatch`) go in #1928 and share `runSprout` / `handTodo` and `cardEnds`. No Stop on the card.
+  No Stop on the card.
 - **A result reaches its chat with no window open (#1927).** `deliverSprout` (`room-adapters.ts`) opens the chat's room, settles the card and
   owes Bean the outcome turn. It answers `true` only once that turn's row `outcome:<jobId>` is **saved**: the row says whether the chat was told,
   never the card, so a crash between the two still tells it once. Deleted or unreadable chat = logged and `true` (terminal); moved to Discord = stays

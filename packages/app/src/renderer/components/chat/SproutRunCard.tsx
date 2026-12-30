@@ -24,7 +24,7 @@ export function SproutRunCard({
   outcome?: CardRecordState;
   /** With `done`: what it did, in the Dashboard. */
   open?: DashboardTarget;
-  /** This core takes a run past a hold (`chatBoardConfirm` supported). */
+  /** This core takes a run past a hold (`roomCard` supported). */
   canForce: boolean;
   /** Why the tap is off: this core can't confirm cards. */
   blocked?: string;

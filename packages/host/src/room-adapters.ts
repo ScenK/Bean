@@ -3,7 +3,7 @@ import {
   agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, describePlanError, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, sproutLoopback,
   userTargets, validQuote, withReassigned,
-  type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type CoordinationAnswer, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
+  type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
   type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type TranscriptEffect, type WatchCheckResult,
 } from "@bean/core";
 import { threadTitle } from "@bean/core/chat-transcript";
@@ -11,13 +11,12 @@ import { argsOk, uuidGuard } from "./contract.js";
 import type { buildChatThreadHandlers, ReconnectReply } from "./chat.js";
 import type { DeskLinkReply } from "./desk-continue.js";
 import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
-import type { DelegateEvent, DelegateStartRequest } from "./delegate-tasks.js";
+import type { DelegateEvent } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
 import { cardEnds, createRoomCards, type CardRunner } from "./room-cards.js";
 import { createRoomTurns, type TurnRunner } from "./room-turns.js";
 import { scopedChat, type MountPushKind } from "./shell-ops.js";
-import type { SproutRunAnswer, TodoDispatchAnswer } from "./chat-sessions.js";
 
 // What the host's executors do to a chat's core-owned room (#1886): each call and each event becomes `room.apply`, before
 // the caller hears of it. Internal: no channel or remote op takes an action. A request that names no chat, from a window that
@@ -234,9 +233,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const said = (text: string, tone: StatusRow["tone"]): TranscriptAction => ({ type: "appendSystem", row: { id: newId(), text, tone } });
   const ends = cardEnds(said);
   const claim = (id: string): TranscriptAction => ({ type: "card", step: "claim", id });
-  /** Claims card `id` if it is a `kind` one nobody used yet. */
-  const claimOf = (room: ChatRoom, kind: "proposal" | "offer", id: string): boolean => {
-    if (!cardIn(room, kind, (it) => it.id === id)) return false;
+  /** Claims offer card `id` if nobody used it yet. */
+  const claimOffer = (room: ChatRoom, id: string): boolean => {
+    if (!cardIn(room, "offer", (it) => it.id === id)) return false;
     const r = room.apply(claim(id));
     return r.ok && r.changed;
   };
@@ -249,12 +248,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     const room = rooms.open(ref.chatId);
     if (!room?.state.items.some((it) => it.id === ref.cardId)) throw new Error("That card isn't in this chat any more.");
     return { room, id: ref.cardId };
-  };
-  /** The same for a tap in `k`'s chat. */
-  const mountRef = (k: string, ref: RoomRef): ReturnType<typeof refRoom> => {
-    const on = refRoom(rooms.shellOf(k), ref);
-    if (on) syncPrivate(k, on.room);
-    return on;
   };
   const save = async <T>(shell: string | undefined, ref: RoomRef | undefined, kind: "note" | "skill", name: string, run: () => Promise<T>): Promise<T> => {
     const on = refRoom(shell, ref);
@@ -494,7 +487,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     recheck(room.chatId); // an off-the-record chat has no save to say so
     accepted(room);
     const op = room.startOp();
-    const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, notSaved: _n, ...rest } = req;
+    const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, ...rest } = req;
     const send: ChatRequest = {
       ...rest, turnId, history: quoted ? [...turns, quoted] : turns, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}),
       ...(resumesAfterGap(before, time) ? { gap: true } : {}), ...(room.incognito ? { incognito: true } : {}),
@@ -566,8 +559,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     regranted: (chatId: string): void => rooms.peek(chatId)?.publish(),
     /** The chat `k` works in, or views. */
     chatOf,
-    /** The chat's room, if it is open: whether it is off the record, also for a mount that never entered it. */
-    peek: (chatId: string): Pick<ChatRoom, "ephemeral" | "incognito"> | undefined => rooms.peek(chatId),
     /** Whether `k` may reach what the chat holds: an off-the-record one is its own shell's only. */
     allows: (k: string, chatId: string): boolean => {
       const room = rooms.peek(chatId);
@@ -672,73 +663,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     /** An adopted thread's last session, to Continue live. */
     adopted: (chatId: string, session: { agent: LiveCli; sessionId: string }, title: string): void =>
       void rooms.open(chatId)?.apply({ type: "appendSystem", row: sessionRow(session, title) }),
-    /** Bean's turn. `run` gets the request with the history the room holds, never the client's. */
-    async chat(k: string, req: ChatRequest, run: (req: ChatRequest) => Promise<ConverseResult>): Promise<ConverseResult> {
-      const room = enter(k, req.chatId, { title: req.display ?? req.message, ...privacy(req), ...(req.spinOff ? { spinOff: req.spinOff } : {}) });
-      if (!room) return run(req);
-      const runId = req.source === "loopback" ? req.settledTask ?? req.jobId : undefined;
-      // Before the refusals below: a duplicate may come while the first is still answered. A new claim waits until its turn is in.
-      if (runId !== undefined && claims.has(`${room.chatId}:${runId}`)) return { reply: "", loopback: claimLoopback(room.chatId, runId) };
-      if (room.state.items.some((it) => it.kind === "working")) throw new Error(`${deps.beanName()} is still answering in this chat.`);
-      const turnId = req.turnId ?? newId();
-      const row = room.state.items.find((it) => it.id === turnId);
-      const shared = row !== undefined && (req.coRecipients?.length ?? 0) > 0 && !room.state.items.some((it) => it.kind === "reply" && it.target === `desktop:${turnId}:reply`);
-      if (row && !shared) throw new Error("That message was already sent.");
-      if (req.cardId !== undefined) { // a skill run's card
-        if (!claimOf(room, "proposal", req.cardId)) throw new Error("That card was already used.");
-        status(room, "Running here…", "done");
-      }
-      const doc = req.documents?.[0];
-      // shortcut: a file dropped again under the same name shows no second chip, until the request says it attaches one.
-      const attached = doc !== undefined && !room.state.items.some((it) => it.id !== turnId && it.kind === "user" && it.pdf?.name === doc.filename);
-      const begun = begin(room, k, req, { id: turnId, shared, attached }, () => { if (runId !== undefined) claimLoopback(room.chatId, runId); });
-      try {
-        const res = await run(begun.send);
-        end(room, begun, res);
-        turns.settled(room, res.error === undefined && !res.stopped); // a message sent with roomSend may wait for this turn
-        return runId === undefined ? res : { ...res, loopback: { claimed: true } };
-      } catch (err) {
-        lost(room, begun, err);
-        turns.settled(room, false);
-        throw err;
-      }
-    },
-
     // These four name no chat window, so the host says which `shell` asks (`allowsShell`).
     note: <T>(shell: string | undefined, ref: RoomRef | undefined, title: string, run: () => Promise<T>): Promise<T> => save(shell, ref, "note", title, run),
     skill: <T>(shell: string | undefined, ref: RoomRef | undefined, name: string, run: () => Promise<T>): Promise<T> => save(shell, ref, "skill", name, run),
-    // A send, sprout-draft or coordination card is found by the id its host handler made for it.
-    async send<R extends { ok: true; label: string } | { ok: false; error: string }>(k: string, proposalId: unknown, run: () => Promise<R>): Promise<R> {
-      const room = roomOf(k);
-      const id = room && cardIn(room, "send", (it) => it.card.id === proposalId)?.id;
-      if (!room || !id) return run();
-      return tap(room, claim(id), run, (r) => ends.sent(id, r), (why) => ends.sendFailed(id, why));
-    },
-    async routineDraft<R extends { ok: true; name: string } | { ok: false; error: string; partial?: true }>(k: string, draftId: unknown, run: () => Promise<R>): Promise<R> {
-      const room = roomOf(k);
-      const id = room && cardIn(room, "routine", (it) => it.card.id === draftId)?.id;
-      if (!room || !id) return run();
-      return tap(room, claim(id), run, (r) => ends.routineSaved(id, r), (why) => ends.routineFailed(id, why));
-    },
-    async coordination(k: string, answer: unknown, run: () => Promise<CoordinationAnswer>): Promise<CoordinationAnswer> {
-      const cancel = typeof answer !== "string";
-      const cardId = cancel ? (answer as { cancel?: unknown } | null)?.cancel : answer;
-      const room = roomOf(k);
-      const id = room && cardIn(room, "coordination", (it) => it.card.id === cardId)?.id;
-      if (!room || !id) return run();
-      if (cancel) {
-        room.apply({ type: "card", step: "dismiss", id });
-        return run();
-      }
-      return tap(room, claim(id), run, (r) => ends.coordinated(id, r), (why) => ends.coordinationFailed(id, why));
-    },
-
-    /** A sprout card's Run. */
-    async sproutRun(k: string, ref: RoomRef, run: () => Promise<SproutRunAnswer>): Promise<SproutRunAnswer> {
-      const on = mountRef(k, ref);
-      if (!on) return run();
-      return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run, (r) => ends.sproutRan(on.id, r), (why) => ends.sproutFailed(on.id, why));
-    },
     /** A check card's Check now. */
     async sproutCheck(shell: string | undefined, ref: RoomRef | undefined, run: () => Promise<WatchCheckResult>): Promise<WatchCheckResult> {
       const on = refRoom(shell, ref);
@@ -753,32 +680,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       if (!on || !card) return run();
       return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run, (r) => ends.sproutScheduled(on.id, card.plan, r), (why) => ends.scheduleFailed(on.id, why));
     },
-    /** A todo card's Run now / Queue. */
-    async todo<R extends TodoDispatchAnswer | { reason: string }>(k: string, ref: RoomRef, mode: unknown, run: () => Promise<R>): Promise<R> {
-      const on = mountRef(k, ref);
-      const card = on && cardIn(on.room, "todo", (it) => it.id === on.id);
-      if (!on || !card) return run();
-      return tap(on.room, claim(on.id), run, (r) => ends.todoHanded(on.id, card.todo, mode, r), (why) => ends.todoFailed(on.id, why));
-    },
-
-    /** A delegate card's Start; a `/skill` run's card comes with it. */
-    async delegate(k: string, req: DelegateStartRequest, run: () => Promise<string>): Promise<string> {
-      const room = enter(k, req.chatId, { title: req.instruction, ...privacy(req) });
-      if (!room) return run();
-      const id = req.cardId ?? newId();
-      if (!room.state.items.some((it) => it.id === id)) {
-        admit(room, { type: "delegate", step: "propose", id, lead: { kind: "reply", id: newId(), text: CARD_LEAD, at: at() }, proposal: {
-          projectPath: req.projectPath, instruction: req.instruction, composedPrompt: req.prompt, ...(req.skillName ? { skillName: req.skillName } : {}),
-        } });
-        accepted(room);
-      }
-      const { projectPath, model, effort, cli } = req;
-      const choice = { projectPath, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cli ? { cli } : {}) };
-      const r = room.apply({ type: "delegate", step: "starting", id, prompt: req.prompt, choice });
-      if (!r.ok || !r.changed) throw new Error("That card was already used.");
-      return startCard(room, id, req.prompt, run);
-    },
-
     /** A fresh agent session: the chat so far is handed over from the room. */
     async liveStart(k: string, raw: unknown, run: (req: unknown) => Promise<LiveStartResult>): Promise<LiveStartResult> {
       const req = raw as (LiveRef & { agent?: unknown; ask?: unknown; projectPath?: unknown }) | null;
@@ -796,7 +697,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         history = liveHandoff(before);
         l.chatId = room.chatId;
         l.batches = [{ ids: agentDelta(before, agent, undefined, new Set()).ids, consumed: false }];
-        if (req.cardId !== undefined && !claimOf(room, "offer", req.cardId)) return { error: "That card was already used." };
+        if (req.cardId !== undefined && !claimOffer(room, req.cardId)) return { error: "That card was already used." };
         if (!address(room, rowId, l, agent, row)) return { error: `${LIVE_AGENT_NAMES[agent]} already has that message.` };
       } catch (err) {
         return { error: errorText(err) };

@@ -902,15 +902,15 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
 
   it("the user's own actions steer (pause) the plan; loopbacks don't", async () => {
     const { sessions, plans } = sessionsWith();
-    await sessions.chat(CLIENT, M, { history: [], message: "x", source: "loopback" });
+    await sessions.runTurn(M, { history: [], message: "x", source: "loopback" }, new AbortController(), null);
     expect(plans.steer).not.toHaveBeenCalled();
-    await sessions.chat(CLIENT, M, { history: [], message: "x", source: "typed" });
+    await sessions.runTurn(M, { history: [], message: "x", source: "typed" }, new AbortController(), null);
     sessions.liveSend(CLIENT, M, "s", "hi");
     sessions.liveStop(CLIENT, M, "s");
     await sessions.liveInterrupt(CLIENT, M, "s", 0);
     await sessions.liveStart(CLIENT, M, { agent: "claude", projectPath: P, ask: "x" });
     sessions.liveResume(CLIENT, M, "s");
-    await sessions.delegateStart(CLIENT, M, { projectPath: P, prompt: "x", instruction: "x" });
+    await sessions.runDelegate(M, { projectPath: P, prompt: "x", instruction: "x" });
     expect(plans.steer).toHaveBeenCalledTimes(7);
     expect(plans.steer).toHaveBeenCalledWith(M);
     sessions.setPrivate(M, true); // off the record: the plan stops at its next step
