@@ -139,7 +139,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     try {
       bind(k, room);
       if (room.unreadable) throw new Error("This chat's saved messages can't be read.");
-      if (room.readOnly) throw new Error("Another Bean runs this data directory, so this chat is read-only here.");
+      if (room.readOnly) throw new Error("Another Bean may still be running this data directory, so this chat is read-only for now.");
     } catch (err) {
       if (!open) {
         room.close();

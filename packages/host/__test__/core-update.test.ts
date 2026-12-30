@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { busyWork, coreUpdateStatus, RELEASES_URL, updateCore, type BusyItem, type CoreUpdateDeps } from "../src/core-update.js";
+import { busyWork, coreUpdateStatus, isInstalledCore, RELEASES_URL, updateCore, type BusyItem, type CoreUpdateDeps } from "../src/core-update.js";
 import type { TaskJob } from "../src/task-status.js";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -15,6 +15,22 @@ const ENTRY = "packages/host/dist/bean-core.js";
 
 let root = "";
 afterEach(() => { if (root) rmSync(root, { recursive: true, force: true }); });
+
+test("only a bundle under the installer's versions, outside a container, counts as installed", () => {
+  root = mkdtempSync(join(tmpdir(), "bean-core-installed-"));
+  const install = join(root, "install");
+  for (const at of [join(install, "versions", "0.1.0"), join(root, "app"), join(install, "versions-old")]) {
+    mkdirSync(join(at, "packages/host/dist"), { recursive: true });
+    writeFileSync(join(at, ENTRY), "");
+  }
+  symlinkSync("versions/0.1.0", join(install, "current"));
+  expect(isInstalledCore(join(install, "current", ENTRY), install, [])).toBe(true);
+  expect(isInstalledCore(join(install, "versions/0.1.0", ENTRY), install, [])).toBe(true);
+  expect(isInstalledCore(join(root, "app", ENTRY), install, [])).toBe(false); // the image, a checkout
+  expect(isInstalledCore(join(install, "versions-old", ENTRY), install, [])).toBe(false);
+  expect(isInstalledCore(join(root, "app", ENTRY), join(root, "none"), [])).toBe(false); // nothing installed
+  expect(isInstalledCore(join(install, "current", ENTRY), install, [join(root, "app")])).toBe(false); // in a container
+});
 
 function setup(opts: { sig?: string | null; preflight?: string | Error; busy?: BusyItem[]; tag?: string } = {}) {
   root = mkdtempSync(join(tmpdir(), "bean-core-update-"));

@@ -34,7 +34,7 @@ export interface RoomIntentDeps {
 }
 
 const REFUSED: Record<RoomRefusal, string> = {
-  unreadable: "This chat's saved messages can't be read.", readOnly: "Another Bean runs this data directory, so this chat is read-only here.",
+  unreadable: "This chat's saved messages can't be read.", readOnly: "Another Bean may still be running this data directory, so this chat is read-only for now.",
   closed: ROOM_GONE, stale: ROOM_GONE, unsaved: "This chat couldn't be saved.",
 };
 const NOTHING = "That can't be changed any more.";

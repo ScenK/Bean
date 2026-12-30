@@ -676,6 +676,19 @@ export class ChatRoomStore {
     return new Set(this.rooms.keys());
   }
 
+  /** This process holds the scheduler lease now, after standing by: what opened read-only unlocks. A saved chat is read
+   * again (the last holder may have written it), so its viewers subscribe again; an off-the-record one has no row. */
+  leaseWon(): void {
+    if (this.lost) return;
+    for (const room of [...this.rooms.values()]) {
+      if (!room.readOnly) continue;
+      if (room.ephemeral) {
+        room.readOnly = false;
+        room.publish();
+      } else room.close();
+    }
+  }
+
   /** This process lost the scheduler lease, for good: every room, open now or later, is read-only and keeps what it shows. */
   leaseLost(): void {
     this.lost = true;

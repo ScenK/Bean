@@ -8,9 +8,9 @@ import {
   type ContractRange, type GithubReleaseInfo, type TrackedRun,
 } from "@bean/core";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, sep } from "node:path";
 import type { TaskJob } from "./task-status.js";
 
 /** The fixed release feed: an update takes no URL, path or key from its caller. */
@@ -25,6 +25,20 @@ export const UPDATING = "Bean is updating — try again in a minute.";
 
 /** install.sh's install root. */
 export const installRoot = (home: string = homedir()): string => join(home, ".local", "share", "bean-core");
+
+/** Files Docker and Podman put in every container. */
+const CONTAINER_MARKS = ["/.dockerenv", "/run/.containerenv"];
+
+/** Whether `file` (the running bundle) is one install.sh put directly on this machine: what lets the scheduler lease
+ * trust that a missing pid is a dead process. Anything unproven is false. */
+export function isInstalledCore(file: string, root: string = installRoot(), containerMarks: readonly string[] = CONTAINER_MARKS): boolean {
+  if (containerMarks.some((f) => existsSync(f))) return false;
+  try {
+    return realpathSync(file).startsWith(realpathSync(join(root, "versions")) + sep);
+  } catch {
+    return false;
+  }
+}
 
 /** One piece of running work an update would stop. */
 export interface BusyItem { kind: string; name: string }

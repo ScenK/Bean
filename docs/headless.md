@@ -30,7 +30,8 @@ One data directory runs one scheduler, so run one core per `~/.bean` (or per vol
 - Holds the scheduler lease in `bean.db`. One data directory runs one scheduler. A second
   `bean-core` (or the desktop app) on the same `~/.bean` stands by and logs
   `bean-core: Sprouts failed: Sprouts and reminders paused: another Bean is scheduling — …`. It
-  takes over when the holder stops, or ~90 s after the holder crashes.
+  takes over when the holder stops, or up to ~2 min after the holder crashes. A native install takes over
+  at once from a crashed native install on the same machine; Docker always waits.
 - Sends desktop notices (reminders without a chat target, `notify` sinks, failing watches,
   sprouts missed while it was down or cut off mid-run) to the owner's DM through the first configured bot (Discord,
   then Teams). With no bot, it logs them.

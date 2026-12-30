@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
+import { claimSchedulerLease, getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, releaseSchedulerLease, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
@@ -43,6 +43,36 @@ test("createHost boots on an empty data dir and its quit hooks tear it down", as
   }
   expect(quit.length).toBeGreaterThanOrEqual(5); // lease, registries, builder, scheduler, bots
   expect(host.schedulerLease.held()).toBe(false);
+});
+
+// #1913: a chat opened while another Bean held the data dir unlocks once this one takes over, without being reopened.
+test("a standby host tells an open chat's window to read it again when it wins the lease", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  claimSchedulerLease(join(dir, "bean.db"), "other", "bean-core", Date.now(), 90_000);
+  const quit: (() => void)[] = [];
+  const push = vi.fn();
+  const M = "a0000000-0000-4000-8000-000000000001";
+  try {
+    const host = await createHost({
+      dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+      notification: { name: "notification", available: () => false, send: vi.fn() },
+      isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+      bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+      chatRooms: { push, listChanged: vi.fn(), roomDeleted: vi.fn() },
+    });
+    host.handlers.chat.attach(1, M);
+    const view = () => host.handlers.rooms.subscribe(1, HOME_THREAD_ID, { mountId: M });
+    expect(view()).toMatchObject({ meta: { readOnly: true } });
+    releaseSchedulerLease(join(dir, "bean.db"), "other");
+    vi.advanceTimersByTime(30_000);
+    expect(host.schedulerLease.held()).toBe(true);
+    expect(push).toHaveBeenCalledWith(M, expect.objectContaining({ reset: true }));
+    expect(view()).toMatchObject({ meta: { readOnly: false } });
+  } finally {
+    for (const fn of quit) fn();
+    vi.useRealTimers();
+  }
 });
 
 // #1344: the reminder loop's untargeted delivery posts in Home (recounting the bubble) and its

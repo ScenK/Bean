@@ -11,7 +11,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **The lease check ignores expiry** (`withSchedulerLease`, unlike coordination-store's `holdsLease`): it runs in the write's
   own transaction, and a Mac waking from sleep has a lapsed lease that is still its own. Checking expiry
   would turn its rooms read-only for good. So the row alone can't show a loss after failed renewals: `leaseLost()` latches the
-  whole store read-only (open and new rooms) until relaunch.
+  whole store read-only (open and new rooms) until relaunch. `leaseWon()` is its mirror after standby (#1913).
 - **Quit order:** the host's `schedulerLease.stop()` closes the rooms first; their last saves need the lease.
 - A failed save isn't retried on a timer: the next change, `flush` or eviction tries again (`saveError` says why).
 - `apply` is synchronous and host-internal: never give it an IPC channel or a remote op.

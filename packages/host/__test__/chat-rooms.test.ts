@@ -11,6 +11,7 @@ import { ChatRoomStore, THREAD_SAVE_MS } from "../src/chat-rooms.js";
 
 const A = "a0000000-0000-4000-8000-000000000001";
 const B = "a0000000-0000-4000-8000-000000000002";
+const C = "a0000000-0000-4000-8000-000000000003";
 const T0 = new Date("2026-12-01T10:00:00.000Z");
 const LATER = new Date("2026-12-01T11:00:00.000Z");
 let file: string;
@@ -165,9 +166,11 @@ test("a lapsed lease nobody took still writes (a Mac waking up); leaseLost makes
 test("after leaseLost no room is writable again, though the lease row still names this process", () => {
   seed(A, []);
   store.open(A);
+  const secret = store.create(C, { title: "Secret", owner: "local" });
   store.leaseLost();
+  store.leaseWon();
   expect(ownsSchedulerLease(file, "me")).toBe(true);
-  for (const room of [store.open(A)!, store.create(B, { title: "New" })]) {
+  for (const room of [store.open(A)!, store.create(B, { title: "New" }), secret]) {
     expect(room.readOnly).toBe(true);
     expect(room.apply(say("u1"))).toEqual({ ok: false, refused: "readOnly" });
   }
@@ -187,6 +190,30 @@ test("a room opened on standby is read-only, and read again once this process ow
   const fresh = standby.open(A)!;
   expect(fresh.readOnly).toBe(false);
   expect(fresh.state.items).toMatchObject([{ id: "u1" }]);
+});
+
+test("winning the lease unlocks the chats that are open: a saved one is read again, an off-the-record one keeps its messages", () => {
+  seed(A, []);
+  const push = vi.fn(() => true);
+  const standby = new ChatRoomStore({ dbFile: file, leaseHolder: () => "standby", push });
+  const view = { mountId: "m1" };
+  expect(standby.subscribe(A, view)).toMatchObject({ mode: "snapshot", meta: { readOnly: true } });
+  const secret = standby.create(B, { title: "Secret", owner: "local" });
+  secret.state = { items: [{ kind: "user", id: "p1", text: "psst" }], queue: [] };
+  secret.subscribe({ mountId: "m2" });
+  store.open(A)!.apply(say("u1")); // the holder, before it crashed
+  push.mockClear();
+  takeLease("standby");
+  standby.leaseWon();
+  expect(push).toHaveBeenCalledWith("m1", expect.objectContaining({ chatId: A, reset: true }));
+  expect(standby.subscribe(A, view)).toMatchObject({ mode: "snapshot", meta: { readOnly: false }, items: [{ id: "u1" }] });
+  expect(standby.open(A)!.apply(say("u2"))).toMatchObject({ ok: true });
+  expect(texts()).toEqual(["u1", "u2"]);
+  expect(push).toHaveBeenCalledWith("m2", expect.objectContaining({ ops: [{ op: "meta", meta: expect.objectContaining({ readOnly: false }) }] }));
+  expect(standby.peek(B)).toBe(secret);
+  expect(secret.apply(say("p2"))).toMatchObject({ ok: true });
+  expect(secret.state.items.map((it) => it.id)).toEqual(["p1", "p2"]);
+  expect(row(B)).toBeUndefined();
 });
 
 test("(g) an open room's chat is never pruned", () => {
