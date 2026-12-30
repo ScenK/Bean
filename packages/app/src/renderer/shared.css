@@ -1175,6 +1175,8 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   color: var(--bean-text-dim);
   animation: bean-pending-reveal 1ms 1.5s both;
 }
+/* The caption fills the 14px row gap; the next one's outline reaches 3px up into it (#1899). */
+.bean-pending + .bean-pending { margin-top: 5px; }
 @keyframes bean-pending-reveal {
   from { visibility: hidden; }
   to { visibility: visible; }
