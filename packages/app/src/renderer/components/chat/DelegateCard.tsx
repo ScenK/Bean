@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import type { ChatItem } from "../../shared/chat-types.js";
-import { CardRow } from "./CardBubble.js";
+import { blockedLine, CardRow } from "./CardBubble.js";
+import { lostEdits, useCardDraft } from "./card-draft.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import { AgentAvatar } from "../../shared/AgentAvatar.js";
@@ -26,6 +27,8 @@ const STATE_LABEL: Record<DelegateItem["state"], string> = {
   interrupted: "Interrupted",
 };
 
+const CUT_START = "Unconfirmed: Bean restarted as this was starting. It may have run, so check the project first.";
+
 // Copies `cd '<project>' && <cli resume id>` so the user can reopen the session by hand.
 function ResumeReceipt({ receipt }: { receipt: NonNullable<DelegateItem["receipt"]> }) {
   const [copied, setCopied] = useState(false);
@@ -41,6 +44,8 @@ function ResumeReceipt({ receipt }: { receipt: NonNullable<DelegateItem["receipt
 
 export function DelegateCard({
   item,
+  blocked,
+  confirming,
   onConfirm,
   onDismiss,
   onCancelTask,
@@ -57,8 +62,13 @@ export function DelegateCard({
   autoFocus,
   onReturnFocus,
   onPreview,
+  notSaved,
 }: {
   item: DelegateItem;
+  /** Why this core can't start it. */
+  blocked?: string;
+  /** Start was pressed and not answered yet: it may be starting, so nothing can be taken back. */
+  confirming?: boolean;
   /** projectPath "" = scratch workspace (main maps it). `cli` is the CLI the card shows; main runs
    * exactly it or fails the task. `model` is unset when that CLI lists none (it runs its default). */
   onConfirm: (editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }) => void;
@@ -90,8 +100,9 @@ export function DelegateCard({
   onReturnFocus?: () => void;
   /** Opens an agent image thumbnail in the chat's preview. */
   onPreview?: (img: LoadedImage) => void;
+  /** The chat is off the record, or was: its runs end with it. */
+  notSaved?: boolean;
 }) {
-  const [prompt, setPrompt] = useState(item.proposal.composedPrompt);
   const [showDetail, setShowDetail] = useState(false);
   // The composed prompt is rarely edited: folded behind "Edit prompt", the task line stands in for it —
   // unless there's no short ask (a started run's instruction becomes its prompt, so Run again copies it).
@@ -99,6 +110,7 @@ export function DelegateCard({
   const [editing, setEditing] = useState(!shortAsk);
   const [elapsed, setElapsed] = useState(0);
   const pending = item.state === "pending";
+  const { value: { prompt }, set, submit, lost } = useCardDraft({ prompt: item.proposal.composedPrompt }, pending, undefined);
   // Seeded from what the card saved (Bean's ask, or a Run again's last run); the resolvers below drop
   // a saved choice the enabled CLIs/models no longer offer, as they do for a remembered one.
   const [modelChoice, setModelChoice] = useState<string | undefined>(item.proposal.model);
@@ -121,13 +133,14 @@ export function DelegateCard({
   const model = norm.model;
   const effort = cli && model ? pickEffort(models, cli, model, effortChoice, lastUsedEffort ?? norm.effort) : undefined;
   const modelLabel = model ? (models.find((m) => m.id === model)?.label ?? model) : "default model";
-  // Once started, the card shows the project the run committed to (confirmDelegate writes it back).
+  // Once started, the card shows the project the run committed to (the core writes it back).
   const shownPath = pending ? projectPath : item.proposal.projectPath;
   const projectName = projectOptions?.find((p) => p.path === shownPath)?.name ?? (shownPath || "scratch");
 
   useEffect(() => { if (autoFocus && pending) startRef.current?.focus(); }, []);
 
   const start = (): void => {
+    submit({ prompt });
     onConfirm(prompt, { projectPath, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cli ? { cli } : {}) });
     onReturnFocus?.();
   };
@@ -138,9 +151,11 @@ export function DelegateCard({
     return () => clearInterval(t);
   }, [item.state]);
 
-  // A remote core (#812): the run is on its machine, and outlives a dropped shell only by the grace
+  // A remote core (#812): the run is on its machine and goes on without this shell (#1926); a private chat's only for the grace
   // (@bean/host DISCONNECT_GRACE_MS).
   const core = useCoreStatus();
+  const host = core.kind === "remote" ? core.host : "";
+  const without = notSaved ? `Stops 30 minutes after this shell disconnects from ${host}` : `Keeps running on ${host} if this computer disconnects`;
   const starting = item.state === "starting";
   const running = item.state === "running";
   const mmss = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
@@ -172,8 +187,8 @@ export function DelegateCard({
   // A started card is one header line — title, where it runs, status — plus a row of quiet links.
   const remote = core.kind === "remote" && (pending || starting || running);
   const browserNote = pending && cli === "codex" ? "uses your browser and computer" : "uses your browser";
-  // Claude replied but never exited (#1505): maybe done, so a warning rather than Failed.
-  const unconfirmed = item.state === "failed" && item.completionUnconfirmed === true;
+  // Claude replied but never exited (#1505), or Bean restarted mid-start (#1925): maybe done, so a warning rather than Failed.
+  const unconfirmed = (item.state === "failed" || item.state === "interrupted") && item.completionUnconfirmed === true;
   const status = pending ? null : unconfirmed ? (
     <span class="bean-delegate-state bean-delegate-state--unconfirmed">Unconfirmed</span>
   ) : (
@@ -184,7 +199,7 @@ export function DelegateCard({
   const meta = (
     <span class="bean-delegate-meta">
       {`${item.proposal.cli ?? "agent"} · ${projectName}`}
-      {remote ? <span title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>{` · on ${core.host}`}</span> : null}
+      {remote ? <span title={without}>{` · on ${host}`}</span> : null}
       {browser ? <span title={browserNote}> · 🌐</span> : null}
     </span>
   );
@@ -206,7 +221,8 @@ export function DelegateCard({
   };
   // An unconfirmed run's error is core's COMPLETION_UNCONFIRMED copy — shown as a warning, not an error.
   const error = item.state === "failed" && item.error
-    ? <div class={unconfirmed ? "bean-delegate-warning" : "bean-delegate-error"}>{item.error}</div> : null;
+    ? <div class={unconfirmed ? "bean-delegate-warning" : "bean-delegate-error"}>{item.error}</div>
+    : item.state === "interrupted" && unconfirmed ? <div class="bean-delegate-warning">{CUT_START}</div> : null;
 
   // A `/skill rest` instruction is "skill — rest" (ChatSession); the title already names the skill.
   const skill = item.proposal.skillName;
@@ -249,7 +265,8 @@ export function DelegateCard({
         {output}
         {error}
         {images}
-        {granted ? <div class="bean-delegate-ask">Follow-ups of this task continue this session automatically while this chat is open.</div> : null}
+        {item.state === "dismissed" || item.state === "expired" ? null : lostEdits(lost?.prompt, item.actedBy)}
+        {granted ? <div class="bean-delegate-ask">Follow-ups continue this session without asking, until 30 minutes pass without one.</div> : null}
         {links("Cancel")}
       </div>
     );
@@ -336,7 +353,7 @@ export function DelegateCard({
           <span class="bean-chip">no CLI enabled · Settings</span>
         )}
         {remote ? (
-          <span class="bean-chip" title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>runs on {core.host}</span>
+          <span class="bean-chip" title={without}>runs on {host}</span>
         ) : null}
         {browser ? <span class="bean-chip">🌐 {browserNote}</span> : null}
       </div>
@@ -345,22 +362,23 @@ export function DelegateCard({
           class="bean-card-prompt"
           aria-label="Prompt the agent gets"
           value={prompt}
-          onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)}
+          onInput={(e) => set({ prompt: (e.target as HTMLTextAreaElement).value })}
         />
       ) : null}
+      {blockedLine(blocked)}
       <div class="bean-card-actions">
         <button
           type="button"
           class="bean-btn"
           ref={startRef}
-          disabled={!cli}
+          disabled={!cli || blocked !== undefined || confirming}
           onClick={start}
           // A held Enter (the one that sent the `/` command) must not press the new Start.
           onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
         >
           {cli ? STATE_LABEL.pending : "Enable a CLI in Settings"}
         </button>
-        <button type="button" class="bean-delegate-link" onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button>
+        <button type="button" class="bean-delegate-link" disabled={confirming} onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button>
         {/* An edited prompt stays open: the card is what the user authorizes, so it shows what will run. */}
         {editing && prompt !== item.proposal.composedPrompt ? null : (
           <button type="button" class="bean-delegate-link" aria-expanded={editing} onClick={() => setEditing(!editing)}>

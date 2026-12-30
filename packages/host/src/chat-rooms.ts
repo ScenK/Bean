@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
-  activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease,
+  activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease, withUnfinishedTurn,
   type ChatItem, type DeviceKind, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
@@ -63,6 +63,12 @@ export interface ChatRoomDeps {
   closed?: (chatId: string, gone: boolean) => void;
   /** A chat's saved row changed. */
   saved?: (room: ChatRoom) => void;
+  /** What a change asks the host to do, once: a run's outcome turn (#1922). Called inside the change, so only take note of it. */
+  effects?: (room: ChatRoom, effects: readonly TranscriptEffect[]) => void;
+  /** The chat's thread is no longer another owner's: unlinked, or its owner is back. It can take a turn again. */
+  unfrozen?: (chatId: string) => void;
+  /** The delegate card whose task grant the chat has now (#1925). Whoever changes it calls `publish`. */
+  grantOf?: (chatId: string) => string | undefined;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
@@ -180,6 +186,7 @@ export class ChatRoom {
       this.pushTimer ??= setTimeout(() => this.publish(), ROOM_PUSH_MS);
     } else if (itemsChanged) this.flush();
     else this.publish();
+    if (effects.length > 0) this.deps.effects?.(this, effects);
     return { ok: true, changed: true, effects };
   }
 
@@ -237,10 +244,17 @@ export class ChatRoom {
     return this.waiting || this.state.items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true));
   }
 
+  /** Its Discord thread belongs to another owner now: the chat is read-only until Unlink (#1581). */
+  get ownerChanged(): boolean {
+    return this.binding?.delivery.state === "owner-changed";
+  }
+
   /** The Discord thread this chat is linked to, as it stands now. */
   setBinding(binding: BoundView | undefined): void {
+    const frozen = this.ownerChanged;
     this.binding = binding;
     this.publish();
+    if (frozen && !this.ownerChanged) this.deps.unfrozen?.(this.chatId);
   }
 
   /** An agent session opened or ended in this chat. */
@@ -289,12 +303,13 @@ export class ChatRoom {
   get meta(): RoomMeta {
     const newest = newestConversationalId(this.state.items);
     const { queue } = this.state;
+    const grantCardId = this.deps.grantOf?.(this.chatId);
     return {
       title: this.title, noteSlug: this.noteSlug, incognito: this.incognito, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
       ...(newest !== undefined ? { newestConversationalId: newest } : {}), ...(this.binding ? { binding: this.binding } : {}),
       ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
-      ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}),
+      ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}), ...(grantCardId !== undefined ? { grantCardId } : {}),
     };
   }
 
@@ -514,7 +529,7 @@ export class ChatRoomStore {
     const saved = row ? hydrateTranscript(row.itemsJson, randomUUID) : { ok: true as const, items: [] };
     const room = this.add(chatId, {
       title: row?.title ?? DEFAULT_PERSONA.name, ...(row ? { updatedAt: row.updatedAt } : {}), noteSlug: row?.noteSlug ?? null, stored: row !== undefined,
-      state: { items: saved.ok ? saved.items : [], queue: [] }, unreadable: !saved.ok, readOnly: !owned,
+      state: { items: !saved.ok ? [] : owned ? withUnfinishedTurn(saved.items) : saved.items, queue: [] }, unreadable: !saved.ok, readOnly: !owned,
     });
     this.deps.opened?.(room);
     return room;
@@ -546,6 +561,11 @@ export class ChatRoomStore {
     return room;
   }
 
+  /** What goes on in a chat now; nothing when its room isn't open. */
+  activityOf(chatId: string): RoomActivity {
+    return this.rooms.get(chatId)?.activity ?? { working: false, live: false, awaiting: false };
+  }
+
   /** The chat's sidebar row changed. One with no saved row (yet) has none. */
   listed(chatId: string): void {
     if (!this.deps.listChanged || this.rooms.get(chatId)?.ephemeral) return;
@@ -556,7 +576,7 @@ export class ChatRoomStore {
       const newest = room && newestConversationalId(room.state.items);
       this.deps.listChanged({ kind: "upsert", row: {
         ...row, ...(chatId === HOME_THREAD_ID ? { home: true as const, title: this.deps.homeName?.() ?? row.title } : {}),
-        activity: room?.activity ?? { working: false, live: false, awaiting: false }, ...(newest !== undefined ? { newestConversationalId: newest } : {}),
+        activity: this.activityOf(chatId), ...(newest !== undefined ? { newestConversationalId: newest } : {}),
       } });
     } catch (err) {
       console.error("bean: chat row read failed", chatId, err);
@@ -644,6 +664,13 @@ export class ChatRoomStore {
     this.deps.listChanged?.({ kind: "delete", id: room.chatId });
   }
 
+  /** Whether the saved chat went on in Discord, read without opening its room. */
+  moved(chatId: string): boolean {
+    const row = getDesktopChat(this.deps.dbFile, chatId);
+    const was = row && hydrateTranscript(row.itemsJson, randomUUID);
+    return was?.ok === true && continuedTo(was.items) !== undefined;
+  }
+
   /** Whether the chat has its saved row (an off-the-record one needs none). */
   saved(room: ChatRoom): boolean {
     return room.ephemeral || room.stored;
@@ -676,6 +703,11 @@ export class ChatRoomStore {
   /** A chat window's chat is gone: it views nothing any more. */
   releaseMount(mountId: string): void {
     for (const room of [...this.rooms.values()]) this.unsubscribe(room.cursor, mountId);
+  }
+
+  /** Its page reloaded, and it comes back. An attached document is only in the room, so that one stays until the window goes. */
+  reloadMount(mountId: string): void {
+    for (const room of [...this.rooms.values()]) if (room.unsubscribe(mountId) && !room.document) this.evict(room.chatId);
   }
 
   /** The answer to async work: applied once, and only to the room (this very opening of it) that started it. No

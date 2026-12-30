@@ -16,13 +16,13 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   stored as reported, cleared by a heartbeat without it, never extrapolated; unknown = active.
   Generations start at a random value so a restarted core can't match a stale confirmation.
 - **Same install reattaching** (its old socket lingered) is never `busy`: the old connection's `close`
-  hook runs, its Bean turns abort, and there is no `revoked` and no grace.
+  hook runs, its plans pause (`disconnected`), and there is no `revoked` and no grace.
 - **Generations.** Every remote request goes through `run(gen, fn)` — checked before *and after* its
   async work; a stale generation throws `StaleAttachmentError`.
-- **Disconnect ≠ release.** No `heartbeat` for `HEARTBEAT_TIMEOUT_MS` = disconnected: Bean's in-flight
-  turn is aborted, delegates/live sessions keep running for `DISCONNECT_GRACE_MS` (30 min, a separate
+- **Disconnect ≠ release.** No `heartbeat` for `HEARTBEAT_TIMEOUT_MS` = disconnected: a running plan
+  pauses; Bean's turn goes on in the chat's room, past the grace too (#1923); so do a saved chat's delegates (#1926); live sessions and off-the-record chats keep running for `DISCONNECT_GRACE_MS` (30 min, a separate
   constant from `LIVE_SESSION_IDLE_MS`). Expiry runs `expireClient`: a host-side close catch-up from the
-  turns the host saw (incognito → nothing), then release (cancels only that client's work). `detach` is
+  turns the host saw (incognito → nothing), then release (stops only that client's live agents and plans; its off-the-record chats end with their delegates). `detach` is
   the deliberate quit: release now, the shell sends its own catch-up first. Routines/bots never depend on a shell.
 - **Replay.** A remote chat's pushes get a per-mount `seq` and sit in a buffer bounded by `REPLAY_LIMIT`
   — only `output` lines are evicted; everything else (a delegate's result, a live `turn`'s answer, prose,
@@ -33,5 +33,5 @@ shell never attaches, so local behavior (window close releases at once) is uncha
 - **Chat-room pushes (`room()`, #1885) skip all of that**: no `seq`, no buffer, no wait for `resume`. They carry their own rev; the shell subscribes again on attach.
 - **Catch-up gap:** the host's close transcript holds only Bean `chat()` turns; agent-mode input isn't
   in it (liveStart/liveSend carry no typed-vs-skill provenance).
-- **Loopback dedupe** is in the renderer: `applyDelegateEventToItems` ignores events for a settled task,
-  so a replayed `done` can't loop a result back twice.
+- **Loopback dedupe** is in the core: it sends the outcome turns itself, claimed once per run ([project-chat-rooms](project-chat-rooms.md)). A replayed
+  `done` only redraws.

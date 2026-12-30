@@ -2,9 +2,17 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, saveDesktopChat, type ChatItem, type ChatRequest, type HomePost, type LiveCli } from "@bean/core";
+import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, saveDesktopChat, type ChatItem, type HomePost, type LiveCli, type SproutEnd } from "@bean/core";
 import type { BoundView } from "../../host/dist/chat.js";
-import { buildRoomHandlers, buildRoomIntents, ChatRoomStore, createRoomAdapters, LOCAL_SHELL, type ChatRoom } from "@bean/host";
+import { CAPABILITIES } from "../../host/dist/contract.js";
+import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
+import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom } from "@bean/host";
+
+/** A local core with its handshake in: what the confirm cards need before they can run (#1540). */
+export const LOCAL_CORE = {
+  coreStatus: async () => ({ kind: "local" }),
+  handshake: async () => ({ contract: 11, core: "1.0.0", platform: "darwin", capabilities: [...CAPABILITIES, "ops"], ops: SHELL_REMOTE_OPS }),
+};
 
 type Fn = (...args: any[]) => any; // the fakes below stand for every shape on window.bean
 
@@ -23,16 +31,42 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const opened = new Set<string>(); // sessions the room knows are running
   let last = "";
   const rooms: ChatRoomStore = new ChatRoomStore({
-    dbFile, leaseHolder: () => "me",
+    dbFile, leaseHolder: () => "me", effects: (room, e) => adapters.effects(room, e), saved: (room) => adapters.saved(room.chatId),
     push: (_m, change) => { listeners.onRoomChanged?.(change); return true; },
     listChanged: (e) => listeners.onRoomListChanged?.(e),
     roomDeleted: (_m, e) => listeners.onRoomDeleted?.(e),
   });
+  /** Sprout ends their chats still have to take, as the host's dispatch rows. */
+  const ends = new Map<string, SproutEnd>();
+  const deliver = (): void => {
+    for (const e of ends.values()) for (const id of rooms.activeIds()) {
+      const it = rooms.peek(id)?.state.items.find((x) => (x.kind === "sprout" || x.kind === "todo") && x.jobId === e.jobId);
+      if (it && adapters.deliverSprout(id, e, it.kind === "sprout" ? it.plan.routine : it.kind === "todo" ? it.todo.routine : "")) ends.delete(e.jobId);
+    }
+  };
   const adapters = createRoomAdapters({
-    rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k),
+    redeliver: deliver, rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k),
     setIncognito: (k, on) => { if (on) { off.add(k); unsaved.add(k); } else off.delete(k); },
     threads: { bind: () => {}, offRecord: (k: string) => unsaved.has(k), logOf: () => bean.logOf?.(), holderOf: () => undefined, logged: () => {} } as never,
+    cards: {
+      note: (draft, images) => fake("saveNote", draft, images), notes: async () => (await fake("listNotes")) ?? [], skill: (name, body) => fake("saveSkill", name, body),
+      send: (id, pick) => fake("sendToDestination", id, pick), routine: (id) => fake("routineDraftSave", id),
+      coordination: (id, kind) => fake(kind === "signal" ? "chatBoardConfirm" : "chatGroupPauseConfirm", id),
+      terminalSkill: async (name) => ((await fake("listSkills")) ?? []).find((s: { name: string; target?: string }) => s.name === name && s.target !== "chat"),
+      delegateRefusal: async (req) => fake("delegateRefusal", req), delegate: (k, req) => own(fake("delegateStart", req, k), k),
+      sproutRun: (k, chatId, name, _keepBrief, force) => fake("chatSproutRun", name, chatId, k, force), sproutCheck: (name, force) => fake("routinesCheckNow", name, force),
+      sproutOnce: (name, once) => fake("routinesRunOnce", name, once), todo: (k, chatId, t, mode, force) => fake("chatTodoDispatch", t.routine, t.text, mode, chatId, k, force),
+    },
+    // Bean's turns are the core's: each asks the test's `chat`, or answers nothing. A Stop ends it at once, unless the test says `stopWaits` and answers itself.
+    runner: {
+      refuse: () => undefined, cancelTask: (id) => { fake("delegateCancel", id); },
+      run: (k, req, ctl) => new Promise((resolve, reject) => {
+        if (!bean.stopWaits) ctl.signal.addEventListener("abort", () => resolve({ reply: "", stopped: true, actionsRan: false }));
+        Promise.resolve(fake("chat", req, k)).then((r) => resolve(r ?? { reply: "" }), reject);
+      }),
+    },
   });
+  const card = buildRoomCardHandler(adapters.cards, (_c, m) => m as string);
   const fake = (name: string, ...args: unknown[]): any => (bean[name] ?? (async () => undefined))(...args);
   const given = (args: unknown[]): unknown[] => { while (args.length && args.at(-1) === undefined) args.pop(); return args; };
   const publish = (): void => { for (const id of rooms.activeIds()) rooms.peek(id)?.publish(); };
@@ -56,17 +90,23 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     if (e.type === "ended") opened.delete(e.sessionId);
     adapters.observe(k, "live", e);
   };
-  const coordination = (name: string) => (answer: unknown, k: string) => adapters.coordination(k, answer, () => fake(name, answer, k));
   const handlers = buildRoomHandlers(rooms, { key: (_c, m) => m as string, holder: () => 1, view: adapters.view });
   const intent = buildRoomIntents({
-    rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: () => {},
+    rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: (id, kind) => { fake("cancelChange", id, kind); },
     react: (async (_chat: unknown, req: unknown) => (await fake("chatReact", req)) ?? { outcome: "logged" }) as never, mainLogOn: () => false,
     deleteMemories: (ids) => fake("deleteMemories", ids), restoreMemory: (row) => fake("appendMemories", [row]),
   });
+  const turns = buildRoomTurnHandlers(rooms, adapters.turns, {
+    key: (_c, m) => m as string,
+    mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0],
+  });
   const calls: Record<string, Fn> = {
+    roomSend: async (req: any) => { last = req.mountId; await bean.roomSend?.(req); return turns.send(1, req); },
+    roomStop: async (req: any) => { await bean.roomStop?.(req); return turns.stop(1, req); },
+    roomQueue: async (req: any) => { await bean.roomQueue?.(req); return turns.queue(1, req); },
+    roomDocument: async (req: any) => { await bean.roomDocument?.(req); return turns.document(1, req); },
     chatAttach: (k: string) => { last = k; return fake("chatAttach", k); },
     chatRelease: (k: string) => { adapters.release(k); rooms.releaseMount(k); return fake("chatRelease", k); },
-    chat: (req: ChatRequest, k: string) => adapters.chat(k, req, (r) => fake("chat", r, k)),
     liveStart: (req: unknown, k: string) => { last = k; return own(adapters.liveStart(k, req, async (r) => {
       const res = await fake("liveStart", r, k);
       const { agent, projectPath } = req as { agent: LiveCli; projectPath: string };
@@ -75,21 +115,11 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     }), k, "sessionId"); },
     liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d) => fake("liveSend", ...given([s, text, k, d]))),
     liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => fake("liveResume", s, k)) as never, k, "sessionId"); },
-    delegateStart: (req: any, k: string) => { last = k; return own(adapters.delegate(k, req, () => fake("delegateStart", req, k)), k); },
     planStart: (plan: unknown, k: string, cardId?: string) => { last = k; return own(adapters.planStart(k, () => fake("planStart", ...given([plan, k, cardId])), { plan, ...(cardId ? { cardId } : {}) }), k, "planId"); },
     planControl: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planControl", id, ...rest)),
     planReassign: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planReassign", id, ...rest)),
     planGraduate: (id: string, name: string, k: string) => adapters.planGraduate(k, id, name, () => fake("planGraduate", id, name, k)),
-    chatSproutRun: (name: string, chatId: string, k: string, force?: boolean, cardId?: string) => { last = k; return adapters.sproutRun(k, { chatId, cardId }, () => fake("chatSproutRun", ...given([name, chatId, k, force, cardId]))); },
-    chatTodoDispatch: (...a: any[]) => adapters.todo(a[4], { chatId: a[3], cardId: a[6] }, a[2], () => fake("chatTodoDispatch", ...a)),
-    sendToDestination: (id: string, option: string, k: string) => adapters.send(k, id, () => fake("sendToDestination", id, option, k)),
-    routineDraftSave: (id: string, k: string) => adapters.routineDraft(k, id, () => fake("routineDraftSave", id, k)),
-    chatBoardConfirm: coordination("chatBoardConfirm"),
-    chatGroupPauseConfirm: coordination("chatGroupPauseConfirm"),
-    saveNote: (draft: any, images: unknown, ref: any) => adapters.note(LOCAL_SHELL, ref, draft.title, () => fake("saveNote", draft, images, ref)),
-    saveSkill: (name: string, body: string, ref: any) => adapters.skill(LOCAL_SHELL, ref, name, () => fake("saveSkill", name, body, ref)),
-    routinesRunOnce: (name: string, req: unknown, ref: any) => adapters.sproutOnce(LOCAL_SHELL, ref, () => fake("routinesRunOnce", name, req, ref)),
-    routinesCheckNow: (name: string, force: unknown, ref: any) => adapters.sproutCheck(LOCAL_SHELL, ref, () => fake("routinesCheckNow", name, force, ref)),
+    roomCard: async (req: any) => { await bean.roomCard?.(req); return card(1, req); },
     deskContinueLink: async (req: any, k: string) => { const r = await fake("deskContinueLink", req, k); if (r && !("failed" in r)) adapters.linked(k, r, req.title); return r; },
     deskContinueRelink: async (k: string) => { const r = await fake("deskContinueRelink", k); if (r) adapters.linked(k, r); return r; },
     chatReconnect: async (id: string, k: string) => { const r = await fake("chatReconnect", id, k); if (r && !("failed" in r)) adapters.linked(k, r); return r; },
@@ -109,11 +139,8 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     onLiveEvent: (e) => live(mountOf.get(e.sessionId) ?? e.mountId ?? last, e),
     onDelegateEvent: (e) => adapters.observe(mountOf.get(e.taskId) ?? e.mountId ?? last, "delegate", e),
     onPlanState: (e) => adapters.observe(mountOf.get(e.planId) ?? e.mountId ?? last, "plan", e),
-    onSproutEvent: (e) => {
-      if (e.status === undefined) return;
-      for (const id of rooms.activeIds()) if (rooms.peek(id)!.state.items.some((it) => "jobId" in it && it.jobId === e.jobId)) adapters.sproutEnded(id, e);
-    },
   };
+  for (const k in heard) listeners[k] = (e: unknown) => { heard[k]!(e); publish(); }; // the room hears these whether or not the window does
   const window_ = new Proxy(bean, {
     get: (t, k: string) => {
       if (k in calls) return async (...args: unknown[]) => { const r = await calls[k]!(...args); return k in wire ? wire[k]!(r) : r; };
@@ -131,6 +158,8 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     wire,
     /** A push only this window gets again: a remote core's replay. */
     replay: (name: string, e: unknown): void => raw[name]!(e),
+    /** A sprout run ended. */
+    sproutEnded: (e: SproutEnd): void => { ends.set(e.jobId, e); deliver(); publish(); },
     /** Posts reach Home. */
     post,
     /** The chat's room; no `id` = the one shown last. */

@@ -1,6 +1,5 @@
 import type { ImageAttachment, LiveCli } from "@bean/core";
 import type { BoundDelivery, BoundView, LiveReceipt } from "@bean/host";
-import type { QueuedMessage } from "@bean/core/chat-transcript";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { MAX_IMAGES_PER_MESSAGE, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
 import type { ChatDraft, ChatTasks, LinkedThread } from "./chat-session-types.js";
@@ -12,13 +11,8 @@ import type { ChatDraft, ChatTasks, LinkedThread } from "./chat-session-types.js
 // Window close asks in the shell (ChatWindow), across every chat.
 export type LeaveFlow = { switchTo: string; title: string; stop: string } | null;
 
-/** What goes back to the composer. `undo` = take it out again: it was sent after all. */
-export interface Refill { text: string; images?: ImageAttachment[]; quote?: ChatQuote; undo?: true }
-/** A draft without the whole lines `text`, handed back above or below others. */
-export function withoutText(draft: string, text: string): string {
-  const at = `\n${draft}\n`.indexOf(`\n${text}\n`);
-  return at < 0 ? draft : (draft.slice(0, at) + draft.slice(at + text.length + 1)).replace(/\n+$/, "");
-}
+/** What goes back to the composer. */
+export interface Refill { text: string; images?: ImageAttachment[]; quote?: ChatQuote }
 
 /** One of the chat's agent sessions — at most one per CLI (#1452). `key` tells a start apart from a later one; `sessionId` arrives with
  * the `started` event (or liveStart's result); texts typed before it are `queued`. `continuing` =
@@ -38,11 +32,6 @@ export interface LiveState {
   rows: string[];
 }
 export type LivePool = Partial<Record<LiveCli, LiveState>>;
-
-/** Bean's leg of a mixed `@bean` fan-out (#1513): the live agents the shared row also went to. */
-export type SharedRow = { coRecipients: LiveCli[] };
-/** What a turn answers, for a core-owned room: the card it runs, or the sprout run it is about. */
-export type TurnRef = { cardId?: string; jobId?: string };
 
 export const ipcError = (err: unknown): string => (err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err));
 
@@ -83,13 +72,12 @@ export function noteImageWarnings(agent: LiveCli, failed: number, over: number):
 /** Everything typed or attached in a chat that is gone, as one draft: the messages still queued, then the composer. */
 export function leftDraft(
   typed: string, staged: ImageAttachment[], quoted: ChatQuote | undefined, unsent: PinnedPdf | undefined,
-  queued: readonly QueuedMessage[], pdfs: ReadonlyMap<string, PinnedPdf>,
+  queued: readonly Pick<ChatDraft, "text" | "images" | "quote">[],
 ): ChatDraft | undefined {
   const text = [...queued.map((m) => m.text), typed].filter(Boolean).join("\n\n");
   const images = [...queued.flatMap((m) => m.images ?? []), ...staged].slice(0, MAX_IMAGES_PER_MESSAGE);
   const quote = quoted ?? queued.find((m) => m.quote)?.quote;
-  const pdf = unsent ?? queued.map((m) => pdfs.get(m.id)).find(Boolean);
-  return text || images.length || quote || pdf ? { text, ...(images.length ? { images } : {}), ...(quote ? { quote } : {}), ...(pdf ? { pdf } : {}) } : undefined;
+  return text || images.length || quote || unsent ? { text, ...(images.length ? { images } : {}), ...(quote ? { quote } : {}), ...(unsent ? { pdf: unsent } : {}) } : undefined;
 }
 
 /** One line for what waits behind + New task chat; `waits` with nothing typed or attached = a card. */

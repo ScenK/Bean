@@ -334,7 +334,8 @@
       "state": "interrupted",
       "agentImages": [
         "/tmp/c.png"
-      ]
+      ],
+      "completionUnconfirmed": true
     },
     {
       "kind": "delegate",
@@ -858,7 +859,7 @@
         }
       },
       "state": "done",
-      "result": "May have been scheduled, check Sprouts"
+      "result": "Started — see the Dashboard for how it went"
     },
     {
       "kind": "sprout",
@@ -2575,6 +2576,7 @@
         "agent": "claude"
       },
       "state": "interrupted",
+      "completionUnconfirmed": true,
       "agentImages": [
         "/tmp/c.png"
       ]
@@ -3101,7 +3103,7 @@
         }
       },
       "state": "done",
-      "result": "May have been scheduled, check Sprouts"
+      "result": "Started — see the Dashboard for how it went"
     },
     {
       "kind": "sprout",

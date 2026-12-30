@@ -210,8 +210,9 @@ Bean restarts attached to it. If the first attach fails, the panel shows SSH's e
 one-time setup line above for this OS. The Windows app has no local core, so it always attaches.
 
 One shell is attached at a time: attaching from a second machine takes over, and the first one
-shows "Attached from another machine" with a Take back button. A dropped connection keeps the
-core's delegates and live sessions running for 30 minutes and replays their output on reconnect.
+shows "Attached from another machine" with a Take back button. A dropped connection keeps
+live sessions running for 30 minutes and replays their output on reconnect; delegates run to their end
+(an off-the-record chat's stop after the 30 minutes too).
 
 The socket refuses everything outside an allowlist: everything the core does — chats and their
 history, agent sessions, delegates, Sprouts, Skills, Persona and memories, Notes (images included),

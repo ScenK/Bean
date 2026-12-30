@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  checkDocuments, checkImageAttachments, isLiveCli, retryRow, userTargets, validQuote,
-  type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type ImageAttachment, type LiveCli, type PdfAttachment, type QueuedMessage, type StatusRow,
+  checkDocuments, checkImageAttachments, continuedTo, isLiveCli, retryRow, userTargets, validQuote,
+  type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type ImageAttachment, type LiveCli, type PdfAttachment, type QueuedMessage, type QueuedSend, type StatusRow,
 } from "@bean/core";
 import { ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
 import {
@@ -9,19 +9,19 @@ import {
   type RoomDocument, type RoomDocumentReply, type RoomDocumentRequest, type RoomDone, type RoomQueue, type RoomSend, type RoomSendReply, type RoomStop,
 } from "./contract.js";
 import { jsonBytes, ROOM_PAGE_BYTES, wireQueue } from "./room-wire.js";
-import type { ClientId } from "./shell-ops.js";
+import { roomScope, type ClientId } from "./shell-ops.js";
 
 // Bean's turns as the core runs them (#1921): `roomSend` admits a message at once (it runs, or waits its turn in the room's
 // queue) and the answer comes as room changes. Everything here is in memory: a queue that outlived the core could send words
 // long after they were meant. See .memory/project-chat-rooms.md.
 
 /** The admissions a room keeps, so a client that lost an answer can ask again. */
-const SENDS_KEPT = 256;
+export const SENDS_KEPT = 256;
 /** What one room's waiting messages may hold in memory, as JSON, a new one and the attached document included. */
 export const ROOM_RETAINED_BYTES = 80 * 1024 * 1024;
 
 export interface TurnRunner {
-  /** Runs Bean's turn in window `k`'s chat, with the chat's linked note. Registers `ctl` before its first await. */
+  /** Runs Bean's turn in window `k`'s chat (or, with none open, under its `roomScope`), with the chat's linked note. Registers `ctl` before its first await. */
   run: (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null) => Promise<ConverseResult>;
   /** Why nothing new can start now (a core update), or undefined. */
   refuse: () => string | undefined;
@@ -55,9 +55,11 @@ export interface RoomTurnsDeps<Begun> {
 interface Doc extends RoomDocument { file: PdfAttachment; sent: boolean }
 /** A message as admitted: nothing that changes later (another document, a new link) changes it. */
 interface Entry {
-  id: string; rowId: string; k: string; bytes: number; text: string; source: "typed" | "skill"; display?: string; quote?: ChatQuote; images?: ImageAttachment[]; effort?: string;
+  id: string; rowId: string; k: string; bytes: number; text: string; source: "typed" | "skill" | "loopback"; settledTask?: string; display?: string; quote?: ChatQuote; images?: ImageAttachment[]; effort?: string;
   coRecipients?: LiveCli[]; bindingGeneration?: string; doc?: Doc;
 }
+/** How a run ended, for Bean to hear as a turn of its own (#1922). `id` = that turn's row. */
+export interface Outcome { id: string; send: QueuedSend }
 interface Turns {
   active?: { id: string; rowId: string; ctl: AbortController };
   waiting: Map<string, Entry>;
@@ -72,8 +74,10 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 const SENT = "That message was already sent.";
 const TOO_MUCH = "That is too much to send at once. Wait for the messages before it, or send less.";
 /** What a request says, the same for one meaning: key order and the ids that name the request don't count. */
-const saidBy = ({ chatId: _c, mountId: _m, clientMsgId: _i, ...said }: RoomSend): string => JSON.stringify(said, (_k, v: unknown) =>
+export const saidBy = ({ chatId: _c, mountId: _m, clientMsgId: _i, ...said }: { chatId: string; mountId: string; clientMsgId: string }): string => JSON.stringify(said, (_k, v: unknown) =>
   (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+
+export const hashOf = (said: string): string => createHash("sha256").update(said).digest("hex");
 
 export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
   const { rooms } = deps;
@@ -85,7 +89,10 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     all.set(room, s);
     return s;
   };
-  const busy = (room: ChatRoom): boolean => all.get(room)?.active !== undefined || room.state.queue.some((m) => !m.unsent) || room.state.items.some((it) => it.kind === "working");
+  /** Outcomes Bean hasn't been told, by chat: they outlive its room. `stuck` = the chat can't take a turn now (read-only, moved to Discord, or its thread has another owner). */
+  const owed = new Map<string, { outcomes: Outcome[]; stuck: boolean }>();
+  const answering = (room: ChatRoom): boolean => all.get(room)?.active !== undefined || room.state.items.some((it) => it.kind === "working");
+  const busy = (room: ChatRoom): boolean => answering(room) || room.state.queue.some((m) => !m.unsent);
 
   const pin = (room: ChatRoom, s: Turns, doc: Doc): void => {
     s.doc = doc;
@@ -123,17 +130,65 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     }
   };
 
-  /** A turn of the room ended: the next message goes, but only after one that went well. */
-  const settled = (room: ChatRoom, ok: boolean): void => {
-    const next = room.state.queue.find((m) => !m.unsent);
-    if (room.closed || !next) return;
+  /** Starts the turn for the room's oldest untold outcome. False = there is none it can take now. */
+  const tell = (room: ChatRoom): boolean => {
+    const own = owed.get(room.chatId);
+    if (!own) return false;
+    own.stuck = room.refusal !== undefined || room.ownerChanged || continuedTo(room.state.items) !== undefined;
+    if (own.stuck) return false;
+    own.outcomes = own.outcomes.filter((o) => !room.state.items.some((it) => it.id === o.id));
+    const k = deps.mountIn(room, "") ?? roomScope(room.chatId);
+    const o = own.outcomes.shift();
+    if (own.outcomes.length === 0) owed.delete(room.chatId);
+    if (!o) return false;
+    const { text, display, settledTask } = o.send;
+    const generation = room.meta.binding?.generation;
+    start(room, turnsOf(room), {
+      id: o.id, rowId: o.id, k, bytes: 0, text, source: "loopback", ...(display ? { display } : {}), ...(settledTask ? { settledTask } : {}), ...(generation ? { bindingGeneration: generation } : {}),
+    });
+    return true;
+  };
+
+  /** The room's next turn, when Bean is free: an outcome before a message. During a core update everything waits (`resume`). */
+  const next = (room: ChatRoom): void => {
+    if (room.closed || !deps.runner || answering(room) || deps.runner.refuse() !== undefined || tell(room)) return;
+    const first = room.state.queue.find((m) => !m.unsent);
+    if (!first) return;
     const s = turnsOf(room);
-    const e = s.waiting.get(next.id);
-    const k = e && deps.mountIn(room, e.k);
-    if (!ok || !e || k === undefined || deps.runner!.refuse() !== undefined) { unsend(room); return; }
+    const e = s.waiting.get(first.id);
+    if (!e) { unsend(room); return; }
+    const k = deps.mountIn(room, e.k) ?? roomScope(room.chatId); // its window may have closed
     if (!room.apply({ type: "bean", step: "dequeue", ids: [e.id] }).ok) return;
     s.waiting.delete(e.id);
     start(room, s, { ...e, k });
+  };
+  /** A turn of the room ended: messages go on only after one that went well, outcomes always. */
+  const settled = (room: ChatRoom, ok: boolean): void => {
+    if (room.closed) return;
+    if (!ok) unsend(room);
+    next(room);
+  };
+
+  /** Goes on with a chat, open or not, once whatever is changing it is done. */
+  const wake = (chatId: string): void => {
+    const room = rooms.peek(chatId);
+    if (!owed.has(chatId) && !room?.state.queue.some((m) => !m.unsent)) return;
+    setImmediate(() => {
+      try {
+        const now = rooms.open(chatId);
+        if (now) next(now);
+        else owed.delete(chatId); // the chat is gone
+      } catch (err) {
+        console.error("bean: going on with a chat failed", chatId, err);
+      }
+      deps.left(roomScope(chatId));
+    });
+  };
+  const owe = (chatId: string, o: Outcome): void => {
+    const own = owed.get(chatId) ?? { outcomes: [], stuck: false };
+    if (!own.outcomes.some((x) => x.id === o.id)) own.outcomes.push(o);
+    owed.set(chatId, own);
+    wake(chatId);
   };
 
   const start = (room: ChatRoom, s: Turns, e: Entry): void => {
@@ -145,7 +200,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     let begun: Begun;
     try {
       begun = deps.begin(room, e.k, {
-        history: [], message: e.text, source: e.source, turnId: e.rowId, chatId: room.chatId, ...(e.display ? { display: e.display } : {}), ...(e.quote ? { quote: e.quote } : {}),
+        history: [], message: e.text, source: e.source, turnId: e.rowId, chatId: room.chatId, ...(e.settledTask ? { settledTask: e.settledTask } : {}), ...(e.display ? { display: e.display } : {}), ...(e.quote ? { quote: e.quote } : {}),
         ...(e.images?.length ? { images: e.images } : {}), ...(e.effort ? { effort: e.effort } : {}), ...(e.coRecipients?.length ? { coRecipients: e.coRecipients } : {}),
         ...(e.bindingGeneration ? { bindingGeneration: e.bindingGeneration } : {}), ...(e.doc ? { documents: [e.doc.file] } : {}),
       }, { id: e.rowId, shared: room.state.items.some((it) => it.id === e.rowId), attached });
@@ -181,7 +236,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     // Every step below is synchronous, so a repeat finds either nothing or the whole admission.
     const key = `${client}:${id}`;
     const said = saidBy(req);
-    const hash = createHash("sha256").update(said).digest("hex");
+    const hash = hashOf(said);
     const bytes = Buffer.byteLength(said);
     const before = known?.sent.get(key);
     if (before) return before.hash === hash ? before.reply : { refused: "That message was already sent with other words." };
@@ -225,12 +280,15 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     }
     // The agents of a shared row have it: only Bean's turn runs again on it.
     const others = again ? userTargets(again.turn).filter(isLiveCli) : [];
-    if (again) room.apply({ type: "bean", step: "retry", id: again.row.id, keepTurn: others.length > 0 });
+    // An outcome turn keeps its row too: its words aren't the user's, and its id says the run was told.
+    const outcome = again?.turn.source === "loopback";
+    const keepTurn = others.length > 0 || outcome;
+    if (again) room.apply({ type: "bean", step: "retry", id: again.row.id, keepTurn });
     const quote = validQuote(req.quote) ?? again?.turn.quote;
     const to = again ? others : co;
     const generation = req.bindingGeneration ?? room.meta.binding?.generation;
     const e: Entry = {
-      id, rowId: again && others.length > 0 ? again.turn.id : id, k, bytes, text: req.message, source: req.source, ...(req.display ? { display: req.display } : {}), ...(quote ? { quote } : {}),
+      id, rowId: again && keepTurn ? again.turn.id : id, k, bytes, text: req.message, source: outcome ? "loopback" : req.source, ...(req.display ? { display: req.display } : {}), ...(quote ? { quote } : {}),
       ...(images ? { images } : {}), ...(req.effort ? { effort: req.effort } : {}), ...(to?.length ? { coRecipients: to } : {}), ...(generation ? { bindingGeneration: generation } : {}), ...(doc ? { doc } : {}),
     };
     if (waits && jsonBytes(wireQueue([...room.state.queue, queued(e)])) > ROOM_PAGE_BYTES) return { refused: TOO_MUCH };
@@ -328,7 +386,20 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     return { ok: true, document: { id: doc.id, name, size: doc.size } };
   };
 
-  return { send, stop, queue, document, unsend, settled, release: (k: string): void => { reserved.delete(k); } };
+  return {
+    send, stop, queue, document, unsend, settled, wake, owe,
+    owes: (chatId: string, id: string): boolean => owed.get(chatId)?.outcomes.some((o) => o.id === id) === true,
+    /** An outcome of the chat goes to Bean as soon as it can. */
+    telling: (chatId: string): boolean => owed.get(chatId)?.stuck === false,
+    /** The chat is gone, so nothing is owed there. */
+    forget: (chatId: string): void => { owed.delete(chatId); },
+    /** What a restart would lose: messages that wait for Bean, and every outcome Bean is owed, also where the chat can't take one now. */
+    waiting: (): number => [...rooms.activeIds()].reduce((n, id) => n + (rooms.peek(id)?.state.queue.filter((m) => !m.unsent).length ?? 0), 0)
+      + [...owed.values()].reduce((n, o) => n + o.outcomes.length, 0),
+    /** Turns can start again (a core update that didn't happen, or the scheduler lease came): every chat goes on. */
+    resume: (): void => { for (const id of new Set([...owed.keys(), ...rooms.activeIds()])) wake(id); },
+    release: (k: string): void => { reserved.delete(k); },
+  };
 }
 export type RoomTurns = Pick<ReturnType<typeof createRoomTurns>, "send" | "stop" | "queue" | "document">;
 

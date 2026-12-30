@@ -7,7 +7,7 @@ import {
   isLocalPath, legacyAgentSlash, resolveSlash, skillPrefill, slashEntries, slashInsert, slashMenu, slashPick, slashToken, slugify, terminalDestination, type SlashCatalogs, type SlashDelegate,
 } from "../src/renderer/components/chat/slash-commands.js";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 const skill = (name: string, extra: Partial<Skill> = {}): Skill => ({ name, description: `${name} desc`, body: `# ${name}\nDo it.`, target: "chat", ...extra });
 
@@ -204,6 +204,7 @@ describe("ChatWindow slash commands", () => {
 
   beforeEach(() => {
     bean = {
+      ...LOCAL_CORE,
       getModel: vi.fn(async () => "m"),
       getTheme: vi.fn(async () => "light"),
       listProjects: vi.fn(async () => []),
@@ -305,6 +306,16 @@ describe("ChatWindow slash commands", () => {
     await send("/deploy x");
     expect(bean.delegateStart).toHaveBeenCalledTimes(1); // a new pending card, not a run
     expect(root.querySelectorAll(".bean-card").length).toBe(2);
+  });
+
+  it("Dismiss on a terminal skill's card ends the chat's delegate task: the next follow-up asks again (#1928)", async () => {
+    bean.liveStop = vi.fn();
+    await mount();
+    await send("/deploy fix X");
+    await act(async () => { [...root.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-card")).toBeNull();
+    expect(bean.liveStop).toHaveBeenCalledExactlyOnceWith("", expect.any(String), true);
   });
 
   it("a terminal skill's card runs where the user picks — another project, then scratch", async () => {

@@ -82,7 +82,7 @@ describe("note update card", () => {
   });
 
   it("a stale version is refused with a redraft hint and links nothing; Save as new note still saves", async () => {
-    bean.saveNote!.mockRejectedValueOnce(new Error("Error invoking remote method 'saveNote': NoteChangedError: note trip changed since Bean read it"));
+    bean.saveNote!.mockRejectedValueOnce(new Error("note trip changed since Bean read it"));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await ask();

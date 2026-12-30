@@ -263,12 +263,12 @@ describe("Use another agent in the chat window", () => {
 
   it("hidden on a remote core that doesn't list planReassign", async () => {
     const remote = (ops: string[]) => ({ status: { kind: "remote", host: "me@box", state: "attached" }, handshake: { ...local.handshake, ops } });
-    await open(["claude", "opencode"], remote(["planStart", "planControl"]));
+    await open(["claude", "opencode"], remote(["roomSend", "planStart", "planControl"]));
     expect(button("Resume")).toBeDefined();
     expect(menu()).toBeNull();
     render(null, root);
     root.remove();
-    await open(["claude", "opencode"], remote(["planStart", "planControl", "planReassign"]));
+    await open(["claude", "opencode"], remote(["roomSend", "planStart", "planControl", "planReassign"]));
     expect(menu()).not.toBeNull();
   });
 });

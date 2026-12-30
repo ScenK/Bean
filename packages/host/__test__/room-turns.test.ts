@@ -409,16 +409,6 @@ test("switching 🕶 leaves what waits unsent; a private chat's card is claimed 
   expect(say("x", { mountId: M2 })).toEqual({ refused: expect.stringContaining("isn't here") });
 });
 
-test("a message sent while the old `chat` call runs goes after it", async () => {
-  await chat();
-  let done!: (r: ConverseResult) => void;
-  const old = adapters.chat(M, { history: [], message: "old", turnId: "t1", chatId: A, source: "typed" }, () => new Promise((r) => { done = r; }));
-  expect(say("new")).toMatchObject({ state: "queued" });
-  done({ reply: "ok" });
-  await old;
-  expect(texts()).toEqual(["hello", "new"]);
-});
-
 test("quitting leaves one line counting every message that wasn't sent, never its words", async () => {
   say("one");
   say("secret two");
@@ -447,4 +437,54 @@ test("the real host runs one, and only for the chat window", async () => {
   expect(h.send(ME, first)).toMatchObject({ state: "running" });
   await vi.waitFor(() => expect(host.chatRooms!.peek(A)!.state.items.map((it) => it.kind)).toEqual(["user", "status"])); // no API key here
   for (const fn of quit) fn();
+});
+
+test("a mixed message waits on the row its agent has too, whichever leg came first, and a refusing agent never takes the row (#1923)", async () => {
+  await chat();
+  const live = (id: string, error?: string) => adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, userRowId: id }, async () => ({ error: error ?? "no" }));
+  const bean = (id: string) => say("look", { clientMsgId: id, coRecipients: ["claude"] });
+  for (const order of [[live, bean], [bean, live]]) {
+    say("busy");
+    const id = uuid();
+    const legs = order.map((go) => go(id));
+    expect(items().find((it) => it.id === id)).toMatchObject({ targets: ["bean", "claude"], source: "typed", beanQueued: true });
+    await Promise.all(legs);
+    expect(items().filter((it) => it.id === id)).toMatchObject([{ beanQueued: true }]);
+    await answer();
+    expect(runs.at(-1)!.req).toMatchObject({ turnId: id, message: "look" });
+    expect((items().find((it) => it.id === id) as { beanQueued?: true }).beanQueued).toBeUndefined();
+    await answer();
+    expect(items().filter((it) => it.id === `${id}:reply`)).toHaveLength(1);
+  }
+});
+
+test("the window closes, or its shell stays away, mid-reply: the turn and what waits go on, once each, and reach the saved chat (#1923)", async () => {
+  await chat();
+  rooms.subscribe(A, { mountId: M });
+  say("long one");
+  say("and then");
+  adapters.release(M);
+  rooms.releaseMount(M);
+  expect(runs[1]!.ctl.signal.aborted).toBe(false);
+  await answer({ reply: "long answer" });
+  expect(texts()).toEqual(["hello", "long one", "and then"]);
+  await answer({ reply: "second answer" });
+  const saved = JSON.parse(getDesktopChat(file, A)!.itemsJson) as ChatItem[];
+  expect(saved.flatMap((it) => (it.kind === "user" || it.kind === "reply" ? [it.text] : []))).toEqual(["hello", "ok", "long one", "long answer", "and then", "second answer"]);
+  await flush();
+  expect(rooms.peek(A)).toBeUndefined(); // nobody uses it any more
+});
+
+test("a page's reload keeps the attached document; the window's end lets the room go", async () => {
+  await chat();
+  rooms.subscribe(A, { mountId: M });
+  api.document(ME, { chatId: A, mountId: M, pin: pdf("a.pdf") });
+  expect(adapters.leaveView(M)).toBe(true);
+  expect(room().meta.document).toMatchObject({ name: "a.pdf" });
+  rooms.subscribe(A, { mountId: M }); // the new page
+  expect(room().meta.document).toMatchObject({ name: "a.pdf" });
+  expect(adapters.leaveView(M)).toBe(true);
+  adapters.release(M); // closed before it viewed the chat again
+  rooms.releaseMount(M);
+  expect(rooms.peek(A)).toBeUndefined();
 });

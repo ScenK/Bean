@@ -96,19 +96,19 @@ export type TranscriptAction =
   | { type: "bean"; step: "strand"; turn: string; row: StatusRow }
   | { type: "bean"; step: "reaction"; id: string; name: ReactionName; on: boolean }
   // Confirm cards. `propose` adds a turn's cards in order; `claim` holds one to a single tap (a queued todo may be
-  // claimed again, to run past its hold); then `settle`, or `retry` offers it again (`card` = its new version).
+  // claimed again, to run past its hold); then `settle`, or `retry` offers it again (`card` = its new version, on a row `id` of its own, so a tap on the old one can't confirm it).
   | { type: "card"; step: "propose"; cards: readonly ChatItem[] }
-  /** `actedBy` = the device of the tap. */
-  | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind }
+  /** `actedBy` = the device of the tap. `edits` go onto the card with it, so what runs is what the card shows. */
+  | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind; edits?: CardEdit }
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
-  | { type: "card"; step: "retry"; id: string; changed?: { card: CoordinationCard; notice: string } }
+  | { type: "card"; step: "retry"; id: string; changed?: { id: string; card: CoordinationCard; notice: string } }
   | { type: "card"; step: "dismiss"; id: string }
   /** What the user changed on a waiting card (a delegate's too). */
   | { type: "card"; step: "edit"; id: string; edits: CardEdit }
   // Delegate runs. `propose` adds a card (`lead` = the line above it when no Bean turn said one); `starting` = Start
   // was pressed, with what the run commits to; then `attachTaskId` (`buffered` = its events that beat the id here) or `startFailed`.
   | { type: "delegate"; step: "propose"; id: string; proposal: ProposedDelegate; lead?: ReplyItem }
-  | { type: "delegate"; step: "starting"; id: string; prompt: string; choice: { projectPath: string; model?: string; effort?: string; cli?: CliName } }
+  | { type: "delegate"; step: "starting"; id: string; prompt: string; choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }; actedBy?: DeviceKind }
   | { type: "delegate"; step: "attachTaskId"; id: string; taskId: string; instruction: string; buffered: readonly DelegateUpdate[] }
   | { type: "delegate"; step: "startFailed"; id: string; error: string }
   /** A run's push, for the card holding its task. `id` = the row it may add: a continuation's card, or what a refused resume leaves. */
@@ -125,7 +125,7 @@ export type TranscriptAction =
   // Sprout cards. `claim` holds one to a single tap; then `admit` (its run started, as `jobId`), `settle` (over without a
   // run to wait for) or `hold` (held since: offered again). `end` = a run's end, for the sprout or todo card with its job.
   | { type: "sprout"; step: "propose"; id: string; plan: SproutRunPlan }
-  | { type: "sprout"; step: "claim"; id: string }
+  | { type: "sprout"; step: "claim"; id: string; actedBy?: DeviceKind }
   | { type: "sprout"; step: "admit"; id: string; jobId: string }
   | { type: "sprout"; step: "settle"; id: string; state: "done" | "scheduled"; result: string; failed?: boolean }
   | { type: "sprout"; step: "hold"; id: string; held: NonNullable<SproutRunPlan["held"]> }
@@ -300,23 +300,37 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
   }
 }
 
+/** A row a live agent's leg made first (#1886), once Bean is asked on it too: words Bean answers are typed ones. */
+function askedBean(it: UserItem): UserItem {
+  const to = userTargets(it);
+  return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}) };
+}
+
 function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { type: "bean" }>): TranscriptResult {
   const items = state.items as ChatItem[];
   const same: TranscriptResult = { state };
   const to = (next: readonly ChatItem[], queue = state.queue): TranscriptResult => ({ state: { items: next, queue } });
   const has = (id: string): boolean => items.some((it) => it.id === id);
   const without = (id: string): ChatItem[] => items.filter((it) => it.id !== id);
+  /** Messages `ids` don't wait for Bean any more. */
+  const read = (ids: readonly string[]): ChatItem[] => (items.some((it) => it.kind === "user" && it.beanQueued && ids.includes(it.id))
+    ? items.map((it) => (it.kind === "user" && it.beanQueued && ids.includes(it.id) ? { ...it, beanQueued: undefined } : it)) : items);
 
   switch (action.step) {
-    case "enqueueTyped":
-      return state.queue.some((m) => m.id === action.message.id) ? same : to(items, [...state.queue, action.message]);
+    case "enqueueTyped": {
+      const { message } = action;
+      if (state.queue.some((m) => m.id === message.id)) return same;
+      // An agent's leg made the row first: Bean is asked on it too, and hasn't read it yet.
+      const row = message.coRecipients?.length ? items.find((it) => it.id === message.id && it.kind === "user") : undefined;
+      return to(row ? items.map((it) => (it === row ? { ...askedBean(row as UserItem), beanQueued: true as const } : it)) : items, [...state.queue, message]);
+    }
     case "dequeue": {
       const marks = (m: QueuedMessage): boolean => !m.unsent && action.unsent?.includes(m.id) === true;
       if (!state.queue.some((m) => action.ids.includes(m.id) || marks(m))) return same;
-      return to(items, state.queue.flatMap((m) => (action.ids.includes(m.id) ? [] : [marks(m) ? { ...m, unsent: true as const } : m])));
+      return to(read(action.ids), state.queue.flatMap((m) => (action.ids.includes(m.id) ? [] : [marks(m) ? { ...m, unsent: true as const } : m])));
     }
     case "clearQueue":
-      return state.queue.length ? to(items, []) : same;
+      return state.queue.length ? to(read(state.queue.map((m) => m.id)), []) : same;
     case "unpin": {
       const pinned = (x: ChatItem | QueuedMessage): boolean => action.ids.includes(x.id) && "pdf" in x && x.pdf !== undefined;
       const rows = items.some(pinned);
@@ -331,9 +345,7 @@ function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
       const rows: ChatItem[] = "kind" in user ? [...items, user]
         : items.map((it) => {
           if (it.id !== user.id || it.kind !== "user") return it;
-          const to = userTargets(it); // a host's row starts with the agent whose leg came first (#1886)
-          // Words Bean answers too are typed ones: its turn can be edited and sent again.
-          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}), beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) };
+          return { ...askedBean(it), beanQueued: undefined, ...(user.pdf ? { pdf: user.pdf } : {}) };
         });
       return to([...rows, { kind: "working", id: action.id, text: action.text }]);
     }
@@ -366,8 +378,7 @@ function beanStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
       return has(action.row.id) ? same
         : to([...items.map((it) => {
           if (it.id !== action.turn || it.kind !== "user") return it;
-          const to = userTargets(it); // Bean was asked too: Try again must find it, and never take the agents' row away
-          return { ...(to.includes("bean") ? it : withTargets(it, ["bean", ...to])), ...(it.source === "live" ? { source: "typed" as const } : {}), beanQueued: undefined };
+          return { ...askedBean(it), beanQueued: undefined }; // Try again must find it, and never take the agents' row away
         }), { kind: "status", ...action.row }]);
     case "reaction": {
       const it = items.find((x) => x.id === action.id);
@@ -409,7 +420,7 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
   const waiting = it.state === "pending" || (it.kind === "todo" && it.state === "queued");
   switch (action.step) {
     case "claim":
-      return waiting ? put({ state: claimed(it), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
+      return waiting ? put({ ...(action.edits ? editCard(it, action.edits) : {}), state: claimed(it), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "dismiss":
       return it.state === "pending" ? put({ state: it.kind === "proposal" ? "cancelled" : "dismissed" }) : same;
     case "settle": {
@@ -423,7 +434,7 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     }
     case "retry":
       if (it.kind === "proposal" || it.kind === "offer" || it.state !== claimed(it)) return same;
-      return put({ state: it.kind === "todo" && it.jobId ? "queued" : "pending", ...(it.kind === "coordination" ? action.changed : {}) });
+      return put({ state: it.kind === "todo" && it.jobId ? "queued" : "pending", actedBy: undefined, ...(it.kind === "coordination" ? action.changed : {}) });
     default: {
       const unknown: never = action;
       throw new Error(`Unknown card step: ${JSON.stringify(unknown)}`);
@@ -453,7 +464,8 @@ function delegateStep(state: TranscriptState, action: Extract<TranscriptAction, 
       return has(action.id) ? same : to(addDelegateProposal(action.lead ? [...items, action.lead] : items, action.proposal, action.id));
     case "starting":
       if (card(action.id)?.state !== "pending") return same;
-      return to(markDelegateStarting(commitDelegateStart(items, action.id, action.prompt, action.choice), action.id));
+      return to(markDelegateStarting(commitDelegateStart(items, action.id, action.prompt, action.choice), action.id)
+        .map((it) => (action.actedBy && it.id === action.id ? { ...it, actedBy: action.actedBy } as ChatItem : it)));
     case "attachTaskId": {
       const it = card(action.id);
       if (!it || it.taskId !== undefined) return same;
@@ -534,16 +546,16 @@ function sproutStep(state: TranscriptState, action: Extract<TranscriptAction, { 
   if (!it) return same;
   const put = (patch: Partial<SproutItem>, ...effects: TranscriptEffect[]): TranscriptResult => to(items.map((x) => (x === it ? { ...it, ...patch } : x)), ...effects);
   /** Tapped, and no answer yet. */
-  const claimed = (it.state === "sending" || it.state === "running") && it.jobId === undefined;
+  const claimed = it.state === "sending";
   switch (action.step) {
     case "claim":
-      return it.state === "pending" ? put({ state: it.plan.once ? "sending" : "running" }) : same;
+      return it.state === "pending" ? put({ state: "sending", ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "admit":
-      return claimed ? put({ jobId: action.jobId }, { type: "save", id: it.id }) : same;
+      return claimed ? put({ state: "running", jobId: action.jobId }, { type: "save", id: it.id }) : same;
     case "settle":
       return claimed ? put({ state: action.state, result: action.result, ...(action.failed ? { failed: true } : {}) }) : same;
     case "hold":
-      return claimed ? put({ state: "pending", plan: { ...it.plan, held: action.held } }) : same;
+      return claimed ? put({ state: "pending", actedBy: undefined, plan: { ...it.plan, held: action.held } }) : same;
     case "dismiss":
       return it.state === "pending" ? put({ state: "dismissed" }) : same;
     default: {

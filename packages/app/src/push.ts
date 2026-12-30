@@ -12,7 +12,6 @@ import { contractRefusal } from "./channel-contract.js";
  *   avatar-window.ts straight to one BrowserWindow. No registry or IPC handler sends these. */
 export const PUSH_ROUTES = {
   [IPC.delegateEvent]: "mount",
-  [IPC.sproutEvent]: "mount",
   [IPC.liveEvent]: "mount",
   [IPC.planState]: "mount",
   [IPC.terminalEvent]: "mount",
@@ -58,7 +57,7 @@ export interface Push {
 
 /** The host's mount pushes (`HostPush`), by kind → channel. */
 export const HOST_PUSH_CHANNELS: Record<MountPushKind, MountPush> = {
-  delegate: IPC.delegateEvent, live: IPC.liveEvent, sprout: IPC.sproutEvent,
+  delegate: IPC.delegateEvent, live: IPC.liveEvent,
   plan: IPC.planState,
 };
 export const hostPush = (push: Push): HostPush => (mountId, kind, payload) => push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);

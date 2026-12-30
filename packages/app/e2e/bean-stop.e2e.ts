@@ -150,6 +150,26 @@ test("Stop while Bean reads a PDF: no read-failure text, the PDF is unpinned, an
     expect(gap).toBeGreaterThanOrEqual(0);
     await working.getByRole("button", { name: "Stop", exact: true }).click();
     await expect(captions).toHaveCount(0);
+    await expect(composer).toHaveValue("first waiting\n\nsecond waiting"); // this window sent them: they come back to it
+
+    // #1923: the core holds what waits. A reloaded page still shows it, and after a Stop leaves it where it is: "Not sent".
+    stub.queue({ hang: true });
+    for (const text of ["once more", "waits through a reload"]) {
+      await composer.fill(text);
+      await composer.press("Enter");
+    }
+    await expect(captions).toHaveCount(1);
+    await chat.reload();
+    await chat.locator(".bean-chat-sidebar-home .bean-chat-sidebar-open").click();
+    await expect(captions).toHaveCount(1);
+    await expect(composer).toHaveValue("");
+    await working.getByRole("button", { name: "Stop", exact: true }).click();
+    const unsent = chat.locator(".bean-status", { hasText: "Not sent" });
+    await expect(unsent).toHaveText("Not sent · Send again · Edit · Remove");
+    await expect(composer).toHaveValue("");
+    await unsent.getByRole("button", { name: "Edit" }).click();
+    await expect(composer).toHaveValue("waits through a reload");
+    await expect(unsent).toHaveCount(0);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
