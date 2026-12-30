@@ -6,6 +6,7 @@ import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { normalizeForSave, postItem, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import { actionTook, offeredReactions, reactionRequest, validReactions, withReaction } from "../src/renderer/components/chat/reactions.js";
+import { roomBean } from "./room-bean.js";
 
 const reply = (over: Partial<Extract<ChatItem, { kind: "reply" }>> = {}): Extract<ChatItem, { kind: "reply" }> =>
   ({ kind: "reply", id: "r1", text: "Here's the plan", target: "desktop:t1:reply", ...over });
@@ -82,6 +83,7 @@ describe("reaction helpers (#1287)", () => {
 describe("Home reaction bar (#1287)", () => {
   const HOME = "4f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
   let bean: Record<string, ReturnType<typeof vi.fn>>;
+  let chats: ReturnType<typeof roomBean>;
   let root: HTMLDivElement;
   const now = new Date().toISOString();
   const pulse = { id: "c1", sprout: "Bean", body: "How did the dentist go?", createdAt: now, kind: "pulse", seed };
@@ -110,18 +112,14 @@ describe("Home reaction bar (#1287)", () => {
       chat: vi.fn(async () => ({ reply: "Sounds good", model: "m" })),
       chatThreadList: vi.fn(async () => []),
       syncedChatList: vi.fn(async () => []),
-      chatThreadSave: vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString(), home: true })),
-      chatThreadGet: vi.fn(async () => ({ id: HOME, title: "Home", items: [], noteSlug: null, home: { posts: [pulse] } })),
+      savedChat: vi.fn(async () => ({ id: HOME, title: "Home", items: [], noteSlug: null, posts: [pulse] })),
       homePending: vi.fn(async () => 0),
-      chatMainSince: vi.fn(async () => ({ rows: [], cursor: 0, trimmed: false })),
       getConfig: vi.fn(async () => ({ proactivity: "medium" })),
       listSeeds: vi.fn(async () => []),
       routinesList: vi.fn(async () => []),
       chatReact: vi.fn(async (req: { emoji: string }) => (req.emoji === "seedling" ? { verb: "plant", done: false } : { verb: "x", done: true })),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
-    });
+    chats = roomBean(bean);
     root = document.createElement("div");
     document.body.appendChild(root);
   });
@@ -137,11 +135,11 @@ describe("Home reaction bar (#1287)", () => {
     const up = pill(bubble, "Thumbs up")!;
     expect(up.getAttribute("aria-pressed")).toBe("false");
     await click(up);
-    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: "post:c1", text: "How did the dentist go?", emoji: "thumbs_up" }, expect.any(String));
+    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: "post:c1", text: "How did the dentist go?", emoji: "thumbs_up" });
     expect(pill(bubble, "Thumbs up")!.getAttribute("aria-pressed")).toBe("true");
     expect(pill(bubble, "Thumbs up")!.classList.contains("bean-reaction--on")).toBe(true);
     await click(pill(bubble, "Thumbs up"));
-    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: "post:c1", text: "How did the dentist go?", emoji: "thumbs_up", removed: true }, expect.any(String));
+    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: "post:c1", text: "How did the dentist go?", emoji: "thumbs_up", removed: true });
     expect(pill(bubble, "Thumbs up")!.getAttribute("aria-pressed")).toBe("false");
 
     await click(pill(bubble, "Mark the Seed done"));
@@ -155,10 +153,7 @@ describe("Home reaction bar (#1287)", () => {
     expect(seedling.classList.contains("bean-reaction--failed")).toBe(true);
     expect(seedling.disabled).toBe(false);
 
-    // The picks ride the (debounced) save.
-    const savedPost = (): unknown => (bean.chatThreadSave!.mock.calls.at(-1)?.[0] as { items: Array<{ kind: string; reactions?: string[] }> } | undefined)
-      ?.items.find((it) => it.kind === "post")?.reactions;
-    await vi.waitFor(() => expect(savedPost()).toEqual(["check"]), { timeout: 3000 });
+    expect(chats.items().find((it) => it.kind === "post")).toMatchObject({ reactions: ["check"] });
   });
 
   it("Bean's reply reacts by its main-log turn key; a failed 👍 call puts the pick back", async () => {
@@ -172,7 +167,7 @@ describe("Home reaction bar (#1287)", () => {
     expect([...bubble.querySelectorAll(".bean-reaction")].map((b) => b.getAttribute("aria-label"))).not.toContain("Mark the Seed done");
     bean.chatReact!.mockResolvedValueOnce({ verb: "plant", done: true });
     await click(pill(bubble, "Plant a Seed"));
-    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: `desktop:${turnId}:reply`, text: "Sounds good", emoji: "seedling" }, expect.any(String));
+    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: `desktop:${turnId}:reply`, text: "Sounds good", emoji: "seedling" });
     expect(pill(bubble, "Plant a Seed")!.disabled).toBe(true);
 
     bean.chatReact!.mockRejectedValueOnce(new Error("offline"));

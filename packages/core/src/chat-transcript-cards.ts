@@ -262,6 +262,21 @@ export function runAgainItems(items: ChatItem[], id: string, newCardId: string, 
   return old.effort ? next.map((it) => (it.id === newCardId ? { ...it, effort: old.effort } : it)) : next;
 }
 
+/** What the user changed on a card before its tap. */
+export type CardEdit =
+  | { kind: "note"; title: string; body: string } | { kind: "skill"; name: string; body: string } | { kind: "send"; pick: string }
+  | { kind: "delegate"; prompt: string; projectPath: string; cli?: CliName; model?: string; effort?: string };
+
+/** The card with the user's edits; the same card when it takes none (used already, another kind, a pick it doesn't offer). */
+export function editCard(it: ChatItem, edits: CardEdit): ChatItem {
+  if (!("state" in it) || it.state !== "pending") return it;
+  if (it.kind === "note" && edits.kind === "note") return { ...it, note: { ...it.note, title: edits.title, body: edits.body } };
+  if (it.kind === "skill" && edits.kind === "skill") return { ...it, skill: { ...it.skill, name: edits.name, body: edits.body } };
+  if (it.kind === "send" && edits.kind === "send") return it.card.options.some((o) => o.id === edits.pick) ? { ...it, card: { ...it.card, pick: edits.pick } } : it;
+  if (it.kind === "delegate" && edits.kind === "delegate") return commitDelegateStart([it], it.id, edits.prompt, edits)[0]!;
+  return it;
+}
+
 /** Start commits what the run used onto its card, so the card, a restore and Run again all show it. */
 export function commitDelegateStart(
   items: ChatItem[], id: string, prompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName },

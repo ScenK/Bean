@@ -6,11 +6,11 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
@@ -32,16 +32,16 @@ declare global {
       onDelegateEvent(cb: (e: DelegateEvent) => void): void;
       /** A sprout card's Run (#921): resolves at admission — `jobId`, or `reason` it didn't start (`blocked` = a
        * hold's own words). `force` (#1673) = past a hold, once: only for a core that supports `chatBoardConfirm`. */
-      chatSproutRun(name: string, thread: string, mountId: string, force?: boolean): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }>;
+      chatSproutRun(name: string, thread: string, mountId: string, force?: boolean, cardId?: string): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }>;
       /** A todo card's Run now / Queue (#923): `jobId` names the dispatch its result returns under.
        * `force` as in `chatSproutRun`; it runs the task a held Run now queued, not a second one. */
-      chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string): Promise<TodoDispatchAnswer | { reason: string }>;
+      chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string, cardId?: string): Promise<TodoDispatchAnswer | { reason: string }>;
       /** A sprout run this chat started has ended (its result turn's text). */
       onSproutEvent(cb: (e: SproutPush) => void): void;
       /** Start an agent session in this chat (mount); history is handed over as quoted context. */
-      liveStart(req: LiveStartRequest, mountId: string): Promise<LiveStartResult>;
+      liveStart(req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult>;
       /** Undefined = sent; otherwise why it wasn't (e.g. the next-turn queue is full). */
-      liveSend(sessionId: string, text: string, mountId: string, delta?: HandoffItem[]): Promise<LiveSendResult>;
+      liveSend(sessionId: string, text: string, mountId: string, delta?: HandoffItem[], ref?: LiveRef): Promise<LiveSendResult>;
       liveStop(sessionId: string, mountId: string): void;
       /** Stop the running turn, keep the session. `turns` = the `turn` events this chat has seen, so a
        * press that lands after that turn already ended is dropped. False = nothing was stopped. */
@@ -56,7 +56,7 @@ declare global {
       liveBoundSelect(sessionId: string, generation: string, mountId: string): Promise<{ threadAgent: ThreadAgent } | { error: string }>;
       onLiveEvent(cb: (e: LiveEvent) => void): void;
       /** A confirmed PlanCard (#1455): the host re-validates it (never in Home) and runs it. */
-      planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;
+      planStart(plan: InteractivePlan, mountId: string, cardId?: string): Promise<{ planId: string } | { error: string }>;
       /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note, on plan `planId`. */
       planControl(planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
       /** Give the paused step `stepId`, whose agent failed, to `cli` (#1849): the plan goes on under a new id (`replaces`). */
@@ -98,9 +98,8 @@ declare global {
       chat(req: ChatRequest, mountId: string): Promise<ConverseResult>;
       /** Stop that chat's running Bean turn — ignored unless `turnId` is the one running; its `chat()` then resolves `stopped`. */
       chatStop(mountId: string, turnId: string): void;
-      onChatImageProgress(cb: (mountId: string) => void): void;
       /** Writes a pasted/dragged image (base64) to a private temp file for an agent to read; its path. */
-      chatStageImage(data: string, mime: string, mountId: string): Promise<string>;
+      chatStageImage(data: string, mime: string, offRecord: boolean, mountId: string): Promise<string>;
       getModel(): Promise<string>;
       getPathForFile(file: File): string;
       getTheme(): Promise<Theme>;
@@ -159,7 +158,7 @@ declare global {
       pickTerminalApp(): Promise<string | undefined>;
       pickEditorApp(): Promise<string | undefined>;
       revealInFinder(path: string): void;
-      saveSkill(name: string, body: string): Promise<void>;
+      saveSkill(name: string, body: string, ref?: RoomRef): Promise<void>;
       deleteSkill(name: string): Promise<void>;
       getPersona(): Promise<Persona>;
       savePersona(p: Persona): Promise<void>;
@@ -193,7 +192,7 @@ declare global {
       coreUpdateApply(force: boolean): Promise<RemoteUpdateResult>;
       /** Live notes; `includeArchived` adds archived ones (each with `archivedAt`). */
       listNotes(opts?: { includeArchived?: boolean }): Promise<Note[]>;
-      saveNote(draft: NoteDraft, images?: ImageAttachment[]): Promise<string>;
+      saveNote(draft: NoteDraft, images?: ImageAttachment[], ref?: RoomRef): Promise<string>;
       saveNoteImage(bytes: Uint8Array): Promise<string>;
       noteImage(id: string): Promise<string | undefined>;
       archiveNote(slug: string): Promise<void>;
@@ -228,10 +227,10 @@ declare global {
       routinesRetryLast(name: string, runId: string, force?: boolean): Promise<Admission>;
       routinesPause(name: string, opts: SproutPauseRequest): Promise<SproutPauseResult>;
       /** Sets or cancels its one pending one-time run. Call it only when `support("routinesRunOnce")` is "yes". */
-      routinesRunOnce(name: string, request: SproutRunOnceRequest): Promise<SproutRunOnceResult>;
+      routinesRunOnce(name: string, request: SproutRunOnceRequest, ref?: RoomRef): Promise<SproutRunOnceResult>;
       /** `run` = one run's bubble id (`TaskJob.id`); absent = every live run. */
       routineStop(name: string, run?: string): Promise<void>;
-      routinesCheckNow(name: string, force?: boolean): Promise<WatchCheckResult>;
+      routinesCheckNow(name: string, force?: boolean, ref?: RoomRef): Promise<WatchCheckResult>;
       routinesPreviewWatch(watch: RoutineWatch): Promise<WatchItem[]>;
       routinesEnableWatch(name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }>;
       routinesSinkRecipients(): Promise<SinkRecipients>;
@@ -273,17 +272,8 @@ declare global {
       renameMemoryCategory(from: string, to: string): Promise<number>;
       /** The owner's chatops ids, so Persona files owner-DM rows under the owner's sections. */
       memoryOwnerIds(): Promise<string[]>;
-      /** Fire-and-forget at chat close: main extracts + saves in the background. */
-      rememberOnClose(transcript: CloseTurn[], opts: { incognito: boolean; rejected: string[]; mountId: string }): void;
-      setChatIncognito(on: boolean, mountId: string): void;
-      /** Write-through of this chat's transcript; undefined = refused (the chat went incognito). */
-      chatThreadSave(req: ChatThreadSaveRequest, mountId: string): Promise<ChatThreadAck | undefined>;
       /** A saved thread for this chat (mount) to restore; refused if another open chat holds it. */
       chatThreadGet(id: string, mountId: string): Promise<PendingChatThread>;
-      /** Home on the main log (#1000): the owner's DM rows past `cursor`; refused for any other chat. */
-      chatMainSince(cursor: number, mountId: string): Promise<MainPull>;
-      /** A desk chat bound to a Discord thread (#1576): its thread rows past `cursor`, for `generation` only. */
-      chatBoundSince(cursor: number, generation: string, mountId: string): Promise<BoundPull>;
       chatUnbind(generation: string, mountId: string): Promise<UnbindReply>;
       /** Reconnect here (#1581): bind a chat an older plain Continue left read-only back to its thread. */
       chatReconnect(conversationId: string, mountId: string): Promise<ReconnectReply>;
@@ -292,13 +282,24 @@ declare global {
       chatGatherContext(anchor: TaskAnchor, mountId: string): Promise<TaskContext>;
       /** A reaction on a Bean message in this chat (#1286); resolves ignored when it doesn't apply. */
       chatReact(req: ChatReactRequest, mountId: string): Promise<ReactionOutcome>;
-      /** A bot wrote the main log: the chat (mount) holding Home should pull. */
-      onChatMainChanged(cb: (mountId: string) => void): void;
+      /** A core-owned chat room (#1890): the whole room, or what changed since `sinceRev`. One mount views one chat. */
+      roomSubscribe(chatId: string, opts: RoomSubscribe): Promise<RoomSubscribed>;
+      roomLoadOlder(cursor: RoomCursor, beforeItemId: string, limit: number): Promise<RoomPage>;
+      roomUnsubscribe(key: RoomKey, mountId: string): Promise<{ ok: true }>;
+      /** The user's own change to a room no other call covers; `accepted: false` comes with a sentence for the user. */
+      roomIntent(req: RoomIntentRequest): Promise<RoomIntentReply>;
+      /** Home was shown up to this post. */
+      homeMarkSeen(upToPostId: string): Promise<{ pending: number }>;
+      onRoomChanged(cb: (m: RoomPush) => void): void;
+      /** A saved chat's sidebar row changed, on any device. */
+      onRoomListChanged(cb: (e: RoomListChange) => void): void;
+      onRoomDeleted(cb: (e: RoomDeleted) => void): void;
       /** Saved threads, newest first (main prunes past 90 days on each list). */
       chatThreadList(): Promise<DesktopChatListing[]>;
       chatThreadSearch(query: string): Promise<DesktopChatHit[]>;
-      /** Refused for a thread any open chat holds. */
-      chatThreadDelete(id: string): Promise<void>;
+      /** Refused for a thread any open chat holds; a core with core-owned rooms (#1889) answers why it didn't instead
+       * (nothing from an older core = deleted). */
+      chatThreadDelete(id: string, opts?: { force?: boolean }): Promise<ThreadDeleteReply | undefined>;
       /** Sets a thread's star: its resulting `updatedAt`, or undefined when the thread is gone. */
       chatThreadStar(id: string, starred: boolean): Promise<string | undefined>;
       /** Renames a thread (later saves keep it): the stored title, or undefined when the thread is gone. Refused for an empty title. */
@@ -324,7 +325,6 @@ declare global {
       /** Retry link / Check again (#1579). */
       deskContinueRelink(mountId: string): Promise<DeskLinkReply>;
       /** Tagged with the chat (mount) whose turn it captured. */
-      onMemoryUpdated(cb: (saved: Array<{ id: string; text: string; category?: string }>, mountId: string) => void): void;
       getMemoryBatch(): Promise<MemoryBatch | undefined>;
       undoMemoryBatch(): Promise<number>;
       getLastDream(): Promise<DreamDigest | undefined>;

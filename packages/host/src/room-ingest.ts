@@ -1,28 +1,30 @@
 import { randomUUID } from "node:crypto";
 import {
   addUnseenHomePosts, bindingFor, drainHomePosts, getBinding, HOME_THREAD_ID, homeMainCursor, listPendingHomePosts, mainCutover, mainSince,
-  normalizeForSave, reduceTranscript, removeBinding, setCursor, setHomeMainCursor, unseenHomePosts, type TranscriptAction, type TranscriptState,
+  isPreRoomChat, keyedTurns, normalizeForSave, reduceTranscript, retryRow, removeBinding, setCursor, setHomeMainCursor, unseenHomePosts, type SproutOutcome, type TranscriptAction, type TranscriptState,
 } from "@bean/core";
 import { cutoverLine, type buildChatThreadHandlers } from "./chat.js";
 import type { ChatRoom, ChatRoomStore } from "./chat-rooms.js";
 
 // What reaches a chat's core-owned room from outside it (#1887): sprout posts, check-ins, fired reminders and the owner's
 // DMs into Home, a linked Discord thread's rows into its chat. Each is taken from its source in the transaction that
-// saves it (`room.commit`), so none is lost or added twice. Built only with HostDeps.chatRooms (off until #1891).
+// saves it (`room.commit`), so none is lost or added twice.
 // See .memory/project-chat-rooms.md.
 
 export interface RoomIngestDeps {
   rooms: ChatRoomStore;
   dbFile: string;
-  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "boundOf" | "boundView" | "endedOf">;
+  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "boundOf" | "boundView" | "endedOf" | "log" | "logged">;
   beanName: () => string;
+  /** How each run started from a chat ended, or that it still goes. */
+  outcomes?: (chatId: string) => SproutOutcome[];
   now?: () => Date;
 }
 
 /** The posts a save of `state` holds: it drops the oldest rows of a transcript that got too big. */
 const savedPosts = (state: TranscriptState): Set<string> => new Set(normalizeForSave(state.items).flatMap((it) => (it.kind === "post" ? [it.postId] : [])));
 
-export function createRoomIngest({ rooms, dbFile, threads, beanName, now = () => new Date() }: RoomIngestDeps) {
+export function createRoomIngest({ rooms, dbFile, threads, beanName, outcomes = () => [], now = () => new Date() }: RoomIngestDeps) {
   /** Where each linked room's pull stands: `dedupe` = the generation its rows carry (plus a token once the log restarted). */
   const pulls = new WeakMap<ChatRoom, { generation: string; dedupe: string; cursor: number }>();
   /** A failure takes nothing from its source, so the next event brings it again. */
@@ -66,7 +68,26 @@ export function createRoomIngest({ rooms, dbFile, threads, beanName, now = () =>
     if (at) room.setBinding(threads.boundView(at));
   };
 
+  /** What a chat gained goes on its log once it is quiet: a turn under way puts its own words there (chat.ts), and a failed one none. */
+  const told = new WeakMap<ChatRoom, Set<string>>();
+  const logging = new WeakSet<ChatRoom>();
+  const log = (room: ChatRoom): void => {
+    logging.delete(room);
+    if (room.ephemeral || room.hasInFlightTurn() || retryRow(room.state.items)) return;
+    const had = told.get(room) ?? new Set();
+    const turns = keyedTurns([...room.state.items], room.chatId !== HOME_THREAD_ID);
+    told.set(room, new Set(turns.map((t) => t.key)));
+    const fresh = turns.filter((t) => !had.has(t.key));
+    if (fresh.length > 0) threads.log(room.chatId, fresh);
+  };
+
   return {
+    /** A chat's saved row changed. Later, when what changed it is all in. */
+    changed: (room: ChatRoom): void => {
+      if (logging.has(room)) return;
+      logging.add(room);
+      setImmediate(() => attempt("logging a chat", () => log(room)));
+    },
     /** Everything waiting for Home, whether or not anyone has it open. */
     home: (): void => attempt("bringing Home up to date", () => {
       const posts = listPendingHomePosts(dbFile, now);
@@ -98,7 +119,16 @@ export function createRoomIngest({ rooms, dbFile, threads, beanName, now = () =>
       rooms.evict(HOME_THREAD_ID); // stays while anyone views it
     }),
     /** A chat just opened: what its thread got meanwhile goes under one "While you were away" row. */
-    opened: (room: ChatRoom): void => attempt("catching up with a linked thread", () => pullThread(room, randomUUID())),
+    opened: (room: ChatRoom): void => {
+      attempt("settling a chat's sprout runs", () => {
+        if (room.state.items.some((it) => it.kind === "sprout" || it.kind === "todo")) {
+          room.apply({ type: "sprout", step: "reconcileRestored", ids: new Set(room.state.items.map((it) => it.id)), outcomes: outcomes(room.chatId) });
+        }
+      });
+      // Its rows had other ids when they went on the log (#1891).
+      attempt("reading a chat from before rooms", () => { if (isPreRoomChat(dbFile, room.chatId)) threads.logged(room.chatId, keyedTurns([...room.state.items], room.chatId !== HOME_THREAD_ID)); });
+      attempt("catching up with a linked thread", () => pullThread(room, randomUUID()));
+    },
     /** The bot wrote to a Discord conversation. A chat that isn't open catches up when it opens. */
     saved: (conversationId: string): void => attempt("pulling a linked thread", () => {
       const room = rooms.peek(bindingFor(dbFile, "discord", conversationId)?.desktopId ?? "");

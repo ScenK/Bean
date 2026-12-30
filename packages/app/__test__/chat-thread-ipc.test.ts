@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getDesktopChat, saveDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, DESKTOP_CHAT_MAX_BYTES } from "@bean/core";
+import { getDesktopChat, saveDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats } from "@bean/core";
 import {
   buildChatHandler, buildChatThreadHandlers, buildHandshake, buildMemoryHandlers, CAPABILITIES, createChatSessions, createLiveTasks,
   type ChatHandlerDeps, type HostHandlers, type LiveBoundSnapshot, type MemoryHandlerDeps,
@@ -10,7 +10,6 @@ import {
 import { registerIpc, type RegisterDeps } from "../src/ipc.js";
 import { IPC } from "../src/channels.js";
 import { createPush, hostPush } from "../src/push.js";
-import type { Memory } from "@bean/core";
 
 // The injected Electron side (app/src/shell-ops.ts) — registerIpc never imports electron itself.
 const shell = { openExternal: vi.fn(async () => {}), openPath: vi.fn(async () => {}), reveal: vi.fn(), pickFolder: vi.fn(), pickApp: vi.fn(), fitHeight: vi.fn() };
@@ -20,39 +19,12 @@ const OTHER = "9f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
 
 function setup() {
   const dbFile = join(mkdtempSync(join(tmpdir(), "bean-thread-")), "bean.db");
-  const handlers = buildChatThreadHandlers({ dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats });
-  return { dbFile, handlers, row: (id = ID) => getDesktopChat(dbFile, id) };
+  const handlers = buildChatThreadHandlers({ dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, blocksDelete: (_id, _force, on) => { if (on !== undefined) throw new Error("held by an open chat"); return undefined; } });
+  const seed = (...ids: string[]): void => { for (const id of ids) saveDesktopChat(dbFile, { id, title: "hi there", itemsJson: "[]" }); };
+  return { dbFile, handlers, seed, row: (id = ID) => getDesktopChat(dbFile, id) };
 }
-const save = (items: unknown[] = [{ kind: "status", id: "item-1", text: "hi", tone: "info" }], id = ID) => ({ id, title: "hi there", items });
 
 describe("buildChatThreadHandlers", () => {
-  it("saves and acks with id, title and updatedAt", () => {
-    const { handlers, row } = setup();
-    const ack = handlers.save("a", { ...save(), noteSlug: "my-note" });
-    expect(ack).toMatchObject({ id: ID, title: "hi there" });
-    expect(Date.parse(ack!.updatedAt)).not.toBeNaN();
-    expect(row()).toMatchObject({ title: "hi there", noteSlug: "my-note" });
-    expect(JSON.parse(row()!.itemsJson)).toHaveLength(1);
-  });
-
-  it("a save with touch false stores the items but keeps updatedAt; absent touch moves it", async () => {
-    const { handlers, row } = setup();
-    const first = handlers.save("a", save())!.updatedAt;
-    await new Promise((r) => setTimeout(r, 5));
-    expect(handlers.save("a", { ...save([{ kind: "status", id: "item-2", text: "ended", tone: "info" }]), touch: false })!.updatedAt).toBe(first);
-    expect(JSON.parse(row()!.itemsJson)[0]).toMatchObject({ text: "ended" });
-    expect(handlers.save("a", save([{ kind: "user", id: "item-3", text: "hey" }]))!.updatedAt).not.toBe(first);
-  });
-
-  it("a rename sticks: a later save carrying the old title stores and acks the renamed one", () => {
-    const { handlers, row } = setup();
-    handlers.save("a", save());
-    expect(handlers.rename(ID, "  Renamed\n chat ")).toBe("Renamed chat");
-    const ack = handlers.save("a", save([{ kind: "status", id: "item-2", text: "more", tone: "info" }]));
-    expect(ack).toMatchObject({ id: ID, title: "Renamed chat" });
-    expect(row()).toMatchObject({ title: "Renamed chat" });
-    expect(JSON.parse(row()!.itemsJson)[0]).toMatchObject({ text: "more" });
-  });
 
   it("rename validates its arguments and returns undefined for a missing thread", () => {
     const { handlers } = setup();
@@ -61,53 +33,17 @@ describe("buildChatThreadHandlers", () => {
     expect(handlers.rename(ID, "t")).toBeUndefined();
   });
 
-  it("refuses a bad id, a malformed payload, an oversized payload and a second thread in one chat", () => {
-    const { handlers, row } = setup();
-    expect(() => handlers.save("a", save([], "../etc"))).toThrow(/UUID/);
-    expect(() => handlers.save("a", { id: ID, title: 3, items: [] })).toThrow(/malformed/);
-    expect(() => handlers.save("a", { ...save(), noteSlug: 5 })).toThrow(/malformed/);
-    expect(() => handlers.save("a", save(["x".repeat(DESKTOP_CHAT_MAX_BYTES)]))).toThrow(/too large/);
-    expect(row()).toBeUndefined();
-    handlers.save("a", save());
-    expect(() => handlers.save("a", save([], OTHER))).toThrow(/different/);
-    expect(row(OTHER)).toBeUndefined();
-  });
-
-  it("incognito latches before deleting: a queued save, a toggle-off and the final close write all lose", () => {
-    const { handlers, row } = setup();
-    handlers.save("a", save());
-    expect(row()).toBeDefined();
-    handlers.setIncognito("a", true);
-    expect(row()).toBeUndefined();
-    expect(handlers.save("a", save())).toBeUndefined(); // the debounce queued before the toggle
-    handlers.setIncognito("a", false);
-    expect(handlers.save("a", save())).toBeUndefined(); // after toggling back off
-    expect(handlers.save("a", save())).toBeUndefined(); // the final close write
-    expect(row()).toBeUndefined();
-    // Other chats (same window or not) are unaffected.
-    expect(handlers.save("b", save([], OTHER))).toBeDefined();
-  });
-
-  it("a chat that goes incognito before its first save never writes", () => {
-    const { handlers, row } = setup();
-    handlers.setIncognito("a", true);
-    expect(handlers.save("a", save())).toBeUndefined();
-    expect(row()).toBeUndefined();
-  });
-
-  it("restores a thread and pins it; incognito then deletes the restored row", () => {
-    const { dbFile, handlers, row } = setup();
+  it("restores a thread and pins it", () => {
+    const { dbFile, handlers } = setup();
     saveDesktopChat(dbFile, { id: ID, title: "old", itemsJson: JSON.stringify([{ kind: "user", id: "item-1", text: "hey" }]), noteSlug: "n" });
-    expect(handlers.get("a", ID)).toEqual({ id: ID, title: "old", items: [{ kind: "user", id: "item-1", text: "hey" }], noteSlug: "n" });
-    expect(() => handlers.save("a", save([], OTHER))).toThrow(/different/);
-    handlers.setIncognito("a", true);
-    expect(row()).toBeUndefined();
+    expect(handlers.get("a", ID)).toMatchObject({ id: ID, title: "old" });
+    expect(handlers.pinnedOf("a")).toBe(ID);
   });
 
   it("lists threads and deletes any no open chat holds", () => {
-    const { dbFile, handlers, row } = setup();
-    handlers.save("a", save());
-    saveDesktopChat(dbFile, { id: OTHER, title: "other", itemsJson: "[]" });
+    const { handlers, seed, row } = setup();
+    seed(ID, OTHER);
+    handlers.get("a", ID);
     expect(handlers.list().map((t) => t.id).sort()).toEqual([ID, OTHER].sort());
     expect(() => handlers.delete(ID)).toThrow(/open chat/);
     expect(() => handlers.delete("../x")).toThrow(/UUID/);
@@ -127,11 +63,12 @@ describe("buildChatThreadHandlers", () => {
   });
 
   it("stars any thread, open or not; rejects a non-UUID id and a non-boolean flag", () => {
-    const { handlers } = setup();
-    const ack = handlers.save("a", save());
-    expect(handlers.star(ID, true)).toBe(ack!.updatedAt); // the open chat's own thread
+    const { handlers, seed, row } = setup();
+    seed(ID);
+    const at = row()!.updatedAt;
+    expect(handlers.star(ID, true)).toBe(at);
     expect(handlers.list()[0]).toMatchObject({ id: ID, starred: true });
-    expect(handlers.star(ID, false)).toBe(ack!.updatedAt);
+    expect(handlers.star(ID, false)).toBe(at);
     expect(handlers.list()[0]).toMatchObject({ id: ID, starred: false });
     expect(handlers.star(OTHER, true)).toBeUndefined(); // gone: never inserted
     expect(handlers.list()).toHaveLength(1);
@@ -140,14 +77,11 @@ describe("buildChatThreadHandlers", () => {
     expect(handlers.list()[0]!.starred).toBe(false);
   });
 
-  it("groups any threads (starring them), ungroups with null, renames a group; a save keeps the group", () => {
-    const { handlers } = setup();
-    handlers.save("a", save());
-    handlers.save("b", save([], OTHER));
+  it("groups any threads (starring them), ungroups with null, renames a group", () => {
+    const { handlers, seed } = setup();
+    seed(ID, OTHER);
     expect(handlers.group([ID, OTHER], "Work").sort()).toEqual([ID, OTHER].sort());
     expect(handlers.list().map((t) => [t.starred, t.groupName])).toEqual([[true, "Work"], [true, "Work"]]);
-    handlers.save("a", save([]));
-    expect(handlers.list().find((t) => t.id === ID)).toMatchObject({ starred: true, groupName: "Work" });
     expect(handlers.group([OTHER], null)).toEqual([OTHER]);
     expect(handlers.list().find((t) => t.id === OTHER)).toMatchObject({ starred: true, groupName: null });
     expect(handlers.groupRename("Work", "Home")).toEqual([ID]);
@@ -155,8 +89,8 @@ describe("buildChatThreadHandlers", () => {
   });
 
   it("group refuses bad ids and names; groupRename refuses bad names", () => {
-    const { handlers } = setup();
-    handlers.save("a", save());
+    const { handlers, seed } = setup();
+    seed(ID);
     const ids = (n: number) => Array.from({ length: n }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
     for (const bad of [[], ids(101), "x", ["../x"], [ID, 3], [ID, ID], [ID, ID.toUpperCase()]]) {
       expect(() => handlers.group(bad, "G")).toThrow(/UUID|unique/);
@@ -169,21 +103,12 @@ describe("buildChatThreadHandlers", () => {
     expect(handlers.list()[0]).toMatchObject({ starred: false, groupName: null });
   });
 
-  it("two chats save two threads; neither may save, restore or delete the other's", () => {
-    const { dbFile, handlers, row } = setup();
-    handlers.save("a", save());
-    handlers.save("b", save([], OTHER));
-    expect(row()).toBeDefined();
-    expect(row(OTHER)).toBeDefined();
-    expect(() => handlers.save("c", save())).toThrow(/another open chat/);
+  it("a thread is open in one chat at a time, and an open one isn't deleted", () => {
+    const { handlers, seed } = setup();
+    seed(ID, OTHER);
+    handlers.get("b", OTHER);
     expect(() => handlers.get("c", OTHER)).toThrow(/already open/);
     expect(() => handlers.delete(OTHER)).toThrow(/open chat/);
-    // get pins: the restored chat saves only that thread, and it can't be opened twice.
-    const third = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
-    saveDesktopChat(dbFile, { id: third, title: "t", itemsJson: "[1]" });
-    expect(handlers.get("c", third)).toMatchObject({ id: third, items: [1] });
-    expect(() => handlers.save("c", save())).toThrow(/different/);
-    expect(() => handlers.get("d", third)).toThrow(/already open/);
     expect(() => handlers.get("c", "../x")).toThrow(/UUID/);
     // Released, B's thread is free for a new mount.
     handlers.release("b");
@@ -201,6 +126,10 @@ const B = "b0000000-0000-4000-8000-000000000002";
 
 type BrainDeps = ChatHandlerDeps & MemoryHandlerDeps & { onChatTurn: (mountId: string) => (error?: string) => void };
 // Every dep a test doesn't give is a no-op: registration only stores handlers.
+const noRooms = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => { // no chat here has a room: every call just runs
+  const run = args.at(-1);
+  return typeof run === "function" ? run(args[name === "liveSend" ? 3 : name === "liveResume" ? 2 : 1]) : undefined;
+} }) as Parameters<typeof createChatSessions>[0]["rooms"];
 const fallback = <T extends object>(given: Partial<T>): T =>
   new Proxy(given, { get: (t, k) => (k in t ? t[k as keyof typeof t] : vi.fn()) }) as T;
 
@@ -212,7 +141,7 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}, live
     handle: (ch: string, fn: (e: unknown, ...a: unknown[]) => unknown) => { handles.set(ch, fn); },
     on: (ch: string, fn: (e: unknown, ...a: unknown[]) => unknown) => { ons.set(ch, fn); },
   };
-  const { handlers, row } = setup();
+  const { handlers, seed, row } = setup();
   const chat = { id: 1, isDestroyed: () => false, send: vi.fn() }, other = { id: 2, isDestroyed: () => false, send: vi.fn() };
   const delegateTasks = { start: vi.fn(async () => "t1"), cancel: vi.fn(), cancelMount: vi.fn() };
   // stopMount records the thread its chat still pins: a linked chat's binding is read there (#1582).
@@ -231,7 +160,7 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}, live
   const brain = fallback<BrainDeps>(given);
   const memory = buildMemoryHandlers(brain);
   const sessions = createChatSessions({
-    isChatClient, chat: buildChatHandler(brain), memory, threads: handlers, delegateTasks, liveTasks: live?.(handlers) ?? liveTasks, push: hostPush(push),
+    isChatClient, chat: buildChatHandler(brain), memory, threads: handlers, rooms: noRooms, delegateTasks, liveTasks: live?.(handlers) ?? liveTasks, push: hostPush(push),
     ...(given.onChatTurn ? { onChatTurn: given.onChatTurn } : {}),
     onRelease: (m) => { void terminalTasks.stopMount(m); },
   });
@@ -242,33 +171,22 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}, live
   const releaseChatClient = sessions.releaseClient;
   const invoke = (ch: string, sender: unknown, ...args: unknown[]): unknown => handles.get(ch)!({ sender }, ...args);
   const emit = (ch: string, sender: unknown, ...args: unknown[]): unknown => ons.get(ch)!({ sender }, ...args);
-  return { handlers, row, chat, other, delegateTasks, liveTasks, terminalTasks, releaseChatClient, expireClient: sessions.expireClient, invoke, emit };
+  return { handlers, seed, row, sessions, chat, other, delegateTasks, liveTasks, terminalTasks, releaseChatClient, expireClient: sessions.expireClient, invoke, emit };
 }
 
 describe("chat thread IPC", () => {
   it("per-chat requests need the chat window and a mount attached to it", async () => {
-    const { row, chat, other, invoke, emit, delegateTasks } = ipcHarness();
+    const { chat, other, invoke, emit, delegateTasks } = ipcHarness();
     emit(IPC.chatAttach, chat, A);
     emit(IPC.chatAttach, other, B); // non-chat senders can't attach
     emit(IPC.chatAttach, chat, "not-a-uuid");
-    expect(() => invoke(IPC.chatThreadSave, other, save(), A)).toThrow(/chat window/);
-    expect(() => invoke(IPC.chatThreadSave, chat, save(), B)).toThrow(/unknown chat session/);
-    expect(() => invoke(IPC.chatThreadSave, chat, save(), "not-a-uuid")).toThrow(/unknown chat session/);
-    expect(() => invoke(IPC.chatThreadSave, chat, save())).toThrow(/malformed payload/); // no mount id: refused before the host
+    expect(() => invoke(IPC.chatThreadGet, chat, ID, "not-a-uuid")).toThrow(/unknown chat session/);
+    expect(() => invoke(IPC.chatThreadGet, chat, ID)).toThrow(/malformed payload/); // no mount id: refused before the host
     expect(() => invoke(IPC.chatThreadGet, other, ID, A)).toThrow(/chat window/);
     expect(() => invoke(IPC.chatThreadGet, chat, ID, B)).toThrow(/unknown chat session/);
     expect(() => invoke(IPC.delegateStart, chat, { projectPath: "", prompt: "p", instruction: "i" }, B)).toThrow(/unknown chat session/);
     await expect(invoke(IPC.chat, chat, { history: [], message: "hi" }, B)).rejects.toThrow(/unknown chat session/);
     expect(delegateTasks.start).not.toHaveBeenCalled();
-    expect(row()).toBeUndefined();
-    expect(invoke(IPC.chatThreadSave, chat, save(), A)).toMatchObject({ id: ID });
-    // 🕶 from another window or an unattached mount never latches or deletes the chat's thread.
-    emit(IPC.chatIncognito, other, true, A);
-    emit(IPC.chatIncognito, chat, true, B);
-    expect(row()).toBeDefined();
-    emit(IPC.chatIncognito, chat, true, A);
-    expect(row()).toBeUndefined();
-    expect(invoke(IPC.chatThreadSave, chat, save(), A)).toBeUndefined();
   });
 
   it("terminal calls need the chat window and an attached mount; release and window close stop every tab", async () => {
@@ -373,19 +291,17 @@ describe("chat thread IPC", () => {
   });
 
   it("two mounts in one window: separate threads, per-mount incognito, delete refuses both, release frees them", async () => {
-    const { row, chat, other, invoke, emit, delegateTasks, liveTasks, releaseChatClient } = ipcHarness();
+    const { seed, sessions, row, chat, other, invoke, emit, delegateTasks, liveTasks, releaseChatClient } = ipcHarness();
     emit(IPC.chatAttach, chat, A);
     emit(IPC.chatAttach, chat, B);
     emit(IPC.chatAttach, chat, A); // already attached: refused, still A's
-    expect(invoke(IPC.chatThreadSave, chat, save(), A)).toMatchObject({ id: ID });
-    expect(invoke(IPC.chatThreadSave, chat, save([], OTHER), B)).toMatchObject({ id: OTHER });
-    expect(() => invoke(IPC.chatThreadSave, chat, save(), B)).toThrow(/different|another open chat/);
+    seed(ID, OTHER);
+    expect(invoke(IPC.chatThreadGet, chat, ID, A)).toMatchObject({ id: ID });
+    expect(invoke(IPC.chatThreadGet, chat, OTHER, B)).toMatchObject({ id: OTHER });
     expect(() => invoke(IPC.chatThreadDelete, chat, ID)).toThrow(/open chat/);
     expect(() => invoke(IPC.chatThreadDelete, chat, OTHER)).toThrow(/open chat/);
     // Delegate starts take main's mount key and that chat's live chip — never the renderer's.
-    emit(IPC.chatIncognito, chat, true, A);
-    expect(row()).toBeUndefined();
-    expect(invoke(IPC.chatThreadSave, chat, save([], OTHER), B)).toBeDefined(); // B still saves
+    sessions.setPrivate(A, true);
     await invoke(IPC.delegateStart, chat, { projectPath: "", prompt: "p", instruction: "i", mountId: B, offRecord: false }, A);
     await invoke(IPC.delegateStart, chat, { projectPath: "", prompt: "p", instruction: "i", offRecord: true }, B);
     expect(delegateTasks.start.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
@@ -420,7 +336,7 @@ describe("chat thread IPC", () => {
     expect(liveTasks.stopMount.mock.calls).toEqual([[A]]);
     expect(liveTasks.stopMount.mock.results[0]!.value).toBe(ID);
     emit(IPC.chatAttach, chat, A);
-    expect(() => invoke(IPC.chatThreadSave, chat, save(), A)).toThrow(/unknown chat session/);
+    expect(() => invoke(IPC.chatThreadGet, chat, ID, A)).toThrow(/unknown chat session/);
     // The window closing releases the rest — B's thread may then be deleted.
     releaseChatClient(chat.id);
     expect(delegateTasks.cancelMount.mock.calls).toEqual([[A], [B]]);
@@ -431,7 +347,7 @@ describe("chat thread IPC", () => {
   it("#1582: a lost shell's grace expiry detaches a linked chat's session; a fresh mount of its thread takes it back, an unlinked chat's stops", async () => {
     const stops: string[] = [];
     let n = 0;
-    const { chat, invoke, emit, expireClient } = ipcHarness({}, (threads) => createLiveTasks({
+    const { seed, chat, invoke, emit, expireClient } = ipcHarness({}, (threads) => createLiveTasks({
       dir: mkdtempSync(join(tmpdir(), "bean-live-")), enabledClis: () => ["claude"], cliModels: () => [], projectAllowed: async () => true,
       send: () => {}, newId: () => `s${++n}`,
       engine: (req) => ({ pid: undefined, send: () => true, interrupt: () => true, stop: () => { stops.push(req.prompt); } }),
@@ -442,8 +358,9 @@ describe("chat thread IPC", () => {
     const C = "c0000000-0000-4000-8000-000000000003";
     emit(IPC.chatAttach, chat, A);
     emit(IPC.chatAttach, chat, B);
-    invoke(IPC.chatThreadSave, chat, save(), A);
-    invoke(IPC.chatThreadSave, chat, save([], OTHER), B);
+    seed(ID, OTHER);
+    invoke(IPC.chatThreadGet, chat, ID, A);
+    invoke(IPC.chatThreadGet, chat, OTHER, B);
     expect(await invoke(IPC.liveStart, chat, { agent: "claude", projectPath: "", ask: "linked" }, A)).toMatchObject({ sessionId: "s1" });
     expect(await invoke(IPC.liveStart, chat, { agent: "claude", projectPath: "", ask: "plain" }, B)).toMatchObject({ sessionId: "s2" });
     expireClient(chat.id);
@@ -456,39 +373,6 @@ describe("chat thread IPC", () => {
     invoke(IPC.chatThreadGet, chat, ID, C);
     expect(invoke(IPC.liveBoundAttach, chat, C)).toEqual({ sessions: [expect.objectContaining({ sessionId: "s1", cli: "claude" })], threadAgent: { sessionId: "s1", cli: "claude" } });
     expect(invoke(IPC.liveSend, chat, "s1", "still there?", C)).toEqual({ caughtUp: 0, truncated: false });
-  });
-
-  it("a chat quiet for 10 minutes writes one episode silently (#1214: no chat row); a new turn restarts the wait", async () => {
-    let n = 0;
-    const appended: Memory[][] = [];
-    const { chat, invoke, emit } = ipcHarness({
-      loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
-      loadMemories: async () => [], loadRoutines: async () => [],
-      appendMemories: async (_f, m) => { appended.push(m); },
-      converse: async () => ({ content: "nice", toolCalls: [] }),
-      extractMemories: async () => ({ candidates: [{ text: `fact ${++n}` }], rejected: 0, failed: false }),
-      autoMemory: () => true,
-      getModel: () => "m",
-      imageGen: undefined, beanDirPath: undefined, actions: [],
-    });
-    vi.useFakeTimers();
-    try {
-      emit(IPC.chatAttach, chat, A);
-      await invoke(IPC.chat, chat, { history: [], message: "I live in Seattle", source: "typed", turnId: "item-1" }, A);
-      await vi.advanceTimersByTimeAsync(9 * 60_000);
-      await invoke(IPC.chat, chat, { history: [], message: "and I bike to work", source: "typed", turnId: "item-3" }, A);
-      await vi.advanceTimersByTimeAsync(9 * 60_000);
-      // A delegate result restarts the wait too, rather than ending it.
-      await invoke(IPC.chat, chat, { history: [], message: "delegate finished", source: "loopback" }, A);
-      await vi.advanceTimersByTimeAsync(9 * 60_000);
-      expect(n).toBe(0); // nothing per turn, and each later turn restarted the wait
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(n).toBe(1); // one pass over both turns
-      expect(appended).toEqual([[expect.objectContaining({ text: "fact 1" })]]);
-      expect(chat.send).not.toHaveBeenCalledWith(IPC.memoryUpdated, expect.anything());
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   // #740: Stop / Esc Esc for Bean's own turn. The model call never answers, so only an abort ends it.
@@ -568,11 +452,12 @@ describe("chat thread IPC", () => {
     const { chat, other, invoke, emit } = ipcHarness();
     emit(IPC.chatAttach, chat, A);
     const data = Buffer.from("img").toString("base64");
-    await expect(invoke(IPC.chatStageImage, chat, data, "image/png", B)).rejects.toThrow(/unknown chat session/);
-    await expect(invoke(IPC.chatStageImage, other, data, "image/png", A)).rejects.toThrow(/chat window/);
-    await expect(invoke(IPC.chatStageImage, chat, data, "image/gif", A)).rejects.toThrow(/PNG, JPEG and WebP/);
-    await expect(invoke(IPC.chatStageImage, chat, "A".repeat(14_000_000), "image/png", A)).rejects.toThrow(/10 MB/);
-    const path = await invoke(IPC.chatStageImage, chat, data, "image/png", A) as string;
+    await expect(invoke(IPC.chatStageImage, chat, data, "image/png", false, B)).rejects.toThrow(/unknown chat session/);
+    await expect(invoke(IPC.chatStageImage, other, data, "image/png", false, A)).rejects.toThrow(/chat window/);
+    await expect(invoke(IPC.chatStageImage, chat, data, "image/gif", false, A)).rejects.toThrow(/PNG, JPEG and WebP/);
+    await expect(invoke(IPC.chatStageImage, chat, "A".repeat(14_000_000), "image/png", false, A)).rejects.toThrow(/10 MB/);
+    await expect(invoke(IPC.chatStageImage, chat, data, "image/png", true, A)).rejects.toThrow(/off-the-record/);
+    const path = await invoke(IPC.chatStageImage, chat, data, "image/png", false, A) as string;
     expect(path.startsWith(tmpdir())).toBe(true);
     expect(path.endsWith(".png")).toBe(true);
     expect(statSync(path).mode & 0o777).toBe(0o600);

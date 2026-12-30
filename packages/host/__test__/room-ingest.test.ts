@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   adoptBinding, claimSchedulerLease, ConversationCatalog, ConversationStore, countPendingHomePosts, deleteDesktopChat, getBinding, getDesktopChat, groupDesktopChats,
-  HOME_THREAD_ID, homeMainCursor, insertHomePost, listDesktopChats, MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY, markHomeSeen, ownsSchedulerLease, renameDesktopChat,
-  renameDesktopChatGroup, saveDesktopChat, speakerLine, starDesktopChat, unseenHomePosts, type ChatItem,
+  HOME_THREAD_ID, homeMainCursor, insertHomePost, listDesktopChats, mainCutover, MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY, markHomeSeen, ownsSchedulerLease, renameDesktopChat,
+  renameDesktopChatGroup, saveDesktopChat, speakerLine, starDesktopChat, unseenHomePosts, type ChatItem, type SproutOutcome,
 } from "@bean/core";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { ChatRoomStore } from "../src/chat-rooms.js";
@@ -23,6 +23,7 @@ let store: ConversationStore;
 let rooms: ChatRoomStore;
 let ingest: RoomIngest;
 let owner: { ownerId: string; ownerName: string };
+let outcomes: SproutOutcome[] = [];
 const pushed: { mountId: string; m: RoomPush }[] = [];
 
 const sql = (q: string): void => { const db = new DatabaseSync(file); db.exec(q); db.close(); };
@@ -32,12 +33,13 @@ const owns = (text: string): string => speakerLine("Scen", text);
 const cutover = (): void => sql(`INSERT INTO memory_meta (key, value) VALUES ('${MAIN_CUTOVER_KEY}', '2026-12-01T00:00:00.000Z')`);
 const post = (body: string, kind: "sprout" | "pulse" | "reminder" = "sprout"): string => insertHomePost(file, { sprout: "nightly", body, kind });
 const makeRooms = (): void => {
-  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: (mountId, m) => { pushed.push({ mountId, m }); return true; }, opened: (r) => ingest.opened(r) });
+  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: (mountId, m) => { pushed.push({ mountId, m }); return true; }, opened: (r) => ingest.opened(r), saved: (r) => ingest.changed(r) });
   const threads = buildChatThreadHandlers({
-    dbFile: file, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats,
-    discordOwner: () => owner,
+    blocksDelete: () => undefined,
+    dbFile: file, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats,
+    discordOwner: () => owner, mainLog: () => (mainCutover(file) ? store : undefined),
   });
-  ingest = createRoomIngest({ rooms, dbFile: file, threads, beanName: () => "Bean" });
+  ingest = createRoomIngest({ rooms, dbFile: file, threads, beanName: () => "Bean", outcomes: () => outcomes });
 };
 
 beforeEach(() => {
@@ -47,6 +49,7 @@ beforeEach(() => {
   store = new ConversationStore(file);
   owner = { ownerId: "u1", ownerName: "Scen" };
   pushed.length = 0;
+  outcomes = [];
   makeRooms();
 });
 afterEach(() => { rooms.closeAll(); vi.restoreAllMocks(); });
@@ -232,5 +235,44 @@ describe("a linked chat", () => {
     ingest.saved(CONV);
     expect(items(DESK)).toHaveLength(1);
     expect(room.meta.binding).toMatchObject({ delivery: { state: "owner-changed" } });
+  });
+});
+
+// #1891: with no shell saving chats, what a chat gains outside a Bean turn reaches its log from here.
+describe("a chat's own log", () => {
+  const settled = (): Promise<void> => new Promise((r) => setImmediate(r));
+  const logged = (): string[] => store.history(MAIN_CONVERSATION_ID).map((t) => t.content);
+  const note: ChatItem = { kind: "note", id: "n1", state: "pending", note: { title: "Plan", body: "b" } } as never;
+
+  test("a card's outcome goes on it once, however often the chat is saved", async () => {
+    cutover();
+    const room = rooms.open(HOME_THREAD_ID)!;
+    room.apply({ type: "card", step: "propose", cards: [note] });
+    room.apply({ type: "card", step: "claim", id: "n1" });
+    room.apply({ type: "card", step: "settle", id: "n1", outcome: { kind: "note", state: "saved" } });
+    await settled();
+    const once = logged();
+    expect(once.filter((t) => t.includes("saved"))).toHaveLength(1);
+    room.apply({ type: "appendSystem", row: { kind: "status", id: "s1", text: "hm" } });
+    await settled();
+    makeRooms(); // a restarted core tells it all again: the keys keep it once
+    rooms.open(HOME_THREAD_ID)!.apply({ type: "appendSystem", row: { kind: "status", id: "s2", text: "hm" } });
+    await settled();
+    expect(logged()).toEqual(once);
+  });
+
+  test("a chat from before rooms: what it holds already is never logged again", async () => {
+    cutover();
+    saveDesktopChat(file, { id: HOME_THREAD_ID, title: "Home", itemsJson: JSON.stringify([note]) });
+    rooms.open(HOME_THREAD_ID)!.apply({ type: "appendSystem", row: { kind: "status", id: "s1", text: "hm" } });
+    await settled();
+    expect(logged()).toEqual([]);
+  });
+
+  test("a run that ended while its chat was closed is told as the chat opens", () => {
+    const card = { kind: "sprout", id: "c1", plan: { routine: "digest" }, state: "running", jobId: "j1" };
+    saveDesktopChat(file, { id: DESK, title: "x", itemsJson: JSON.stringify([card]) });
+    outcomes = [{ jobId: "j1", status: "ok", text: "digest finished" }];
+    expect(rooms.open(DESK)!.state.items[0]).toMatchObject({ kind: "sprout", state: "done" });
   });
 });

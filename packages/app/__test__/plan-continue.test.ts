@@ -5,6 +5,7 @@ import { act } from "preact/test-utils";
 import type { InteractivePlan } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { roomBean } from "./room-bean.js";
 
 const listeners: Record<string, (e: unknown) => void> = {}; // kept across tests: core status subscribes once per module
 
@@ -53,16 +54,13 @@ describe("continuing an expired plan in the chat window", () => {
       chatThreadList: vi.fn(async () => []),
       syncedChatList: vi.fn(async () => []),
       chatRelease: vi.fn(),
-      chatThreadSave: vi.fn(async (t: { id: string; title: string }) => ({ id: t.id, title: t.title, updatedAt: new Date().toISOString() })),
       chat: vi.fn(async () => ({ reply: "Here's a plan:", model: "m", proposedPlan: { plan } })),
       planStart: vi.fn(async (_p: unknown, m: string) => { mountId = m; return { planId: `p${++starts}` }; }),
       planControl: vi.fn(async () => ({ ok: true })),
       hideChat: vi.fn(),
       showChatForReview: vi.fn(),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (e: unknown) => void) => { listeners[k] = cb; } : async () => undefined),
-    });
+    roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
     await act(async () => { render(h(ChatWindow, {}), root); });
@@ -140,7 +138,7 @@ describe("continuing an expired plan in the chat window", () => {
     expect(button("Continue from step 2")).toBeUndefined();
     expect(bean.planStart).toHaveBeenCalledTimes(1); // the first plan's own
     await click(button("Start"));
-    expect(bean.planStart).toHaveBeenLastCalledWith({ ...plan, steps: [plan.steps[1]] }, mountId);
+    expect(bean.planStart).toHaveBeenLastCalledWith({ ...plan, steps: [plan.steps[1]] }, mountId, expect.any(String));
   });
 });
 
@@ -172,15 +170,12 @@ describe("Use another agent in the chat window", () => {
       getModel: vi.fn(async () => "m"), listProjects: vi.fn(async () => []), listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => clis), availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => []), syncedChatList: vi.fn(async () => []), chatRelease: vi.fn(),
-      chatThreadSave: vi.fn(async (t: { id: string; title: string }) => ({ id: t.id, title: t.title, updatedAt: new Date().toISOString() })),
       chat: vi.fn(async () => ({ reply: "Here's a plan:", model: "m", proposedPlan: { plan } })),
       planStart: vi.fn(async (_p: unknown, m: string) => { mountId = m; return { planId: "p1" }; }),
       planControl: vi.fn(async () => ({ ok: true })), planReassign: vi.fn(async () => ({ ok: true })),
       handshake: vi.fn(async () => core.handshake),
     };
-    (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (e: unknown) => void) => { listeners[k] = cb; } : async () => undefined),
-    });
+    roomBean(bean, listeners);
     root = document.createElement("div");
     document.body.appendChild(root);
     await act(async () => { render(h(ChatWindow, {}), root); });

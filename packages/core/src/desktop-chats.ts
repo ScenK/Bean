@@ -89,6 +89,10 @@ export function updateDesktopChat(
 export const rememberableChats = (file: string): string[] =>
   openDb(file).prepare("SELECT id FROM desktop_chats WHERE remembered_through IS NOT NULL ORDER BY updated_at DESC, id").all().map((r) => r.id as string);
 
+/** A chat saved before the core owned chats, with nothing typed in it since (#1891). */
+export const isPreRoomChat = (file: string, id: string): boolean =>
+  openDb(file).prepare("SELECT 1 FROM desktop_chats WHERE id = ? AND remembered_through IS NULL").get(id) !== undefined;
+
 /** A chat's transcript and memory cursor; undefined when it is gone, or has none. */
 export function chatForMemory(file: string, id: string): { itemsJson: string; cursor: string } | undefined {
   const row = openDb(file)
@@ -108,7 +112,8 @@ export function commitEpisode(file: string, e: { chatId: string; from: string; t
   return moved;
 }
 
-/** Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only
+/** How a shell saved its chats until v11 (#1891); tests make a chat from before rooms with it, the host never calls it.
+ * Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only
  * later writer of `title`). `updated_at` (the sidebar order) moves to `now` only with `touch` — the
  * shell passes false when nothing conversational changed (an End or Stop row, a card settling).
  * Returns the stored title and `updated_at`. Throws on a non-UUID id or a transcript over

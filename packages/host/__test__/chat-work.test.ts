@@ -22,27 +22,26 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const save = (mount = "m1") => {
   saveDesktopChat(dbFile(dir), { id: CHAT, title: "Fix it", itemsJson: "[]" });
   pins.set(mount, CHAT);
-  work.saved(mount);
 };
 const detail = () => { const d = workGet(dir, CHAT, facts); return "gone" in d ? undefined : d; };
 const legs = () => detail()?.entries.map((e) => (e.kind === "leg" ? e.status : e.kind)) ?? [];
 const delegate = { runId: "t1", agent: "claude" as const, projectPath: "/proj", at: { mountId: "m1" } };
 
 describe("a delegate's run", () => {
-  it("goes on record at the chat's first save, with the project it ran in", async () => {
-    work.begin(delegate);
-    work.end("t1", { status: "ok", summary: "All done" });
-    expect(detail()).toBeUndefined();
+  it("goes on record as it begins, with the project it ran in", async () => {
     save();
+    work.begin(delegate);
+    expect(legs()).toEqual(["running"]);
+    work.end("t1", { status: "ok", summary: "All done" });
     await new Promise((r) => setTimeout(r));
     expect(detail()).toMatchObject({ work: { ask: "read", summary: "All done", project: "Proj" } });
     expect(work.running()).toEqual([]);
   });
 
-  it("keeps its CLI session, known before or after the chat's first save (#1840)", () => {
+  it("keeps its CLI session (#1840)", () => {
+    save();
     work.begin(delegate);
     work.session("t1", "sess-1");
-    save();
     const db = new DatabaseSync(dbFile(dir));
     expect(chatWorkSessions(db, CHAT)).toEqual(["sess-1"]);
     work.begin({ ...delegate, runId: "t2" });

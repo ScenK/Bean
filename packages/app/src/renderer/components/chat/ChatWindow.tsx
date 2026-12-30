@@ -10,13 +10,17 @@ import { isSyncedKey, SyncedChat, syncedKey } from "./SyncedChat.js";
 import { isTerminalToggle, tabShortcut } from "./TerminalPane.js";
 import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
-import type { SyncedChatListing } from "@bean/host";
+import type { RoomDeleted, RoomListChange, SyncedChatListing } from "@bean/host";
 import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
 import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { HOME_THREAD_ID } from "./chat-thread.js";
+import type { ChatDraft } from "./chat-session-types.js";
+import { forgetRoomMount, mountOfRoom } from "./room-view.js";
+import { goneText } from "./RoomNotices.js";
+import { markRead, patchThreads, unreadRoom } from "./room-list.js";
 import { FindBar } from "./FindBar.js";
 import { focusComposer } from "./focus-composer.js";
 
@@ -81,7 +85,7 @@ export function closeCard(busy: ChatTasks[]): { title: string; stop: string } {
  * event's mount id (or to the shown chat), along with the one-time pulled data. */
 export function ChatWindow() {
   const sessions = useRef(new Map<string, ChatSessionApi>()).current;
-  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; prompt?: ChatPrompt; incognito?: true; spinOff?: SpinOff }>>(() => [{ mountId: crypto.randomUUID() }]);
+  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; prompt?: ChatPrompt; incognito?: true; spinOff?: SpinOff; handover?: { draft?: ChatDraft; notice: string } }>>(() => [{ mountId: crypto.randomUUID() }]);
   const [shown, setShownState] = useState(() => mounts[0]!.mountId);
   const shownRef = useRef(shown);
   const setShown = (id: string): void => { shownRef.current = id; setShownState(id); };
@@ -93,6 +97,8 @@ export function ChatWindow() {
   const [live, setLive] = useState<Record<string, string>>({}); // mount → thread with an open agent session
   const [awaiting, setAwaiting] = useState<Record<string, string>>({}); // mount → thread whose latest card waits on you
   const [shells, setShells] = useState<Set<string>>(new Set()); // mounts with a live terminal shell
+  // Other computers have the chat open: deleting it closes it there, so ask first (#1890).
+  const [deleting, setDeleting] = useState<{ id: string; openOn: string[] } | null>(null);
   const [closing, setClosing] = useState<{ title: string; stop: string; stopping?: true } | null>(null);
   // main is answering whether the window may close (finish): the chat is inert meanwhile.
   const [claiming, setClaiming] = useState(false);
@@ -101,8 +107,7 @@ export function ChatWindow() {
   const [findInit, setFindInit] = useState<{ query: string; n: number } | undefined>(undefined);
   const pendingFindRef = useRef<{ target: string; query: string } | undefined>(undefined);
   const coreStatus = useCoreStatus();
-  // A remote core (re)attached (#1000): a restarted core lost Home's pin and a `main` ping acked before
-  // the drop may never replay, so Home re-opens on the core and pulls. A window opened while connecting
+  // A remote core (re)attached (#1000): every chat is viewed afresh. A window opened while connecting
   // (#1095) had its mount-time pulls refused, so the sidebar lists and each chat's pulls run again.
   const attached = coreStatus.kind === "remote" && coreStatus.state === "attached";
   useEffect(() => {
@@ -111,38 +116,17 @@ export function ChatWindow() {
     for (const s of sessions.values()) s.reattached();
   }, [attached]);
   const [droppedUrl, setDroppedUrl] = useState<ChatDrop | undefined>(undefined);
-  // A per-turn memory receipt is tagged with the mount that asked. One for a chat switched away
-  // mid-capture follows its thread: shown at once if that thread is back on screen, otherwise held
-  // until it's restored. ponytail: held for this window's lifetime only — a receipt for a chat never
-  // reopened before the window closes stays in Persona's memory list, not in the chat.
   const evictedRef = useRef(new Map<string, string>()); // evicted mount id → its thread id
-  const lateRef = useRef(new Map<string, Array<Array<{ id: string; text: string; category?: string }>>>()); // thread id → receipts
-  const onMemoryUpdated = (saved: Array<{ id: string; text: string; category?: string }>, from: string): void => {
-    const mounted = sessions.get(from);
-    if (mounted) { mounted.memoryUpdated(saved); return; }
-    const thread = evictedRef.current.get(from);
-    if (thread === undefined) return;
-    const holder = [...sessions.values()].find((s) => s.threadId() === thread);
-    if (holder) { holder.memoryUpdated(saved); return; }
-    lateRef.current.set(thread, [...(lateRef.current.get(thread) ?? []), saved]);
-  };
-  const takeLateReceipts = (thread: string): Array<Array<{ id: string; text: string; category?: string }>> => {
-    const late = lateRef.current.get(thread) ?? [];
-    lateRef.current.delete(thread);
-    return late;
-  };
   // Settings invalidates this catalog, so an already-open card immediately stops offering a
   // CLI the user just disabled.
   const { clis, models: runModels } = useCliAvailability();
-  // History sidebar: the list loads on mount and the active row follows each save ack. `busy` is the
-  // shown chat's switch-away save.
+  // History sidebar: the list loads on mount; the core pushes each row that changes.
   const [threads, setThreads] = useState<DesktopChatListing[]>([]);
   const [threadsProblem, setThreadsProblem] = useState<ThreadsProblem | undefined>({ kind: "loading" });
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [homeActive, setHomeActive] = useState(false);
   // Home posts waiting (#961): the avatar's Home bubble, from the job feed every window gets.
   const [homePending, setHomePending] = useState(false);
-  const [busy, setBusy] = useState(false);
   // Synced chats (Discord/Teams, SyncedChat.tsx): shown over the current desktop chat, which stays
   // mounted (hidden) underneath — picking a desktop row or New chat goes back through it.
   const [synced, setSynced] = useState<SyncedChatListing[]>([]);
@@ -324,10 +308,9 @@ export function ChatWindow() {
     window.bean.onSproutEvent((e) => sessions.get(e.mountId)?.sproutEvent(e));
     window.bean.onLiveEvent((e) => route(e.mountId)?.liveEvent(e));
     window.bean.onPlanState((e) => route(e.mountId)?.planState(e));
-    window.bean.onMemoryUpdated((saved, from) => onMemoryUpdated(saved, from));
-    // Progress for a chat that's gone is dropped, never shown in another one.
-    window.bean.onChatImageProgress((from) => sessions.get(from)?.imageProgress());
-    window.bean.onChatMainChanged((from) => sessions.get(from)?.mainChanged());
+    window.bean.onRoomChanged((m) => { for (const s of sessions.values()) s.roomPush(m); });
+    window.bean.onRoomListChanged((e) => onListChangeRef.current(e));
+    window.bean.onRoomDeleted((e) => onRoomGoneRef.current(e));
     window.bean.onTaskStatus((jobs) => setHomePending(jobs.some((j) => j.kind === "home")));
     // The Home bubble, the avatar with posts pending, or a sprout banner: show Home.
     window.bean.getPendingChatHome().then((h) => { if (h) openThreadRef.current("home"); }, () => {});
@@ -376,32 +359,23 @@ export function ChatWindow() {
   const closeReqRef = useRef<ChatCloseRequest | undefined>(undefined);
   const current = (requestId: number): boolean => closeReqRef.current?.requestId === requestId;
   const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
-  // Every chat's final save; spun-off task chats first (#1329): a first save landing now gives Home its
-  // pointer row, which Home's own final save must then carry.
-  const saveAll = async (dropQueued = false): Promise<void> => {
-    const all = [...sessions.values()];
-    const spun = all.filter((s) => spinsRef.current.has(s.mountId));
-    await Promise.all(spun.map((s) => s.closeOut(dropQueued)));
-    await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut(dropQueued)));
-  };
-  // Close-time memory goes out only once main has committed to the close (a re-summon can no longer
-  // keep the window open — the host treats a remembered chat as closed). The chat is inert while main
-  // answers, so nothing starts that the close would then discard.
+  const settleAll = async (dropQueued = false): Promise<void> => { await Promise.all([...sessions.values()].map((s) => s.closeOut(dropQueued))); };
+  // The chat is inert while main answers (a re-summon may still keep the window open), so nothing starts
+  // that the close would then discard.
   const finish = async (requestId: number): Promise<void> => {
     setClaiming(true);
     const claimed = await window.bean.claimChatClose(requestId).catch(() => false);
     if (!claimed) { setClaiming(false); return; }
-    for (const s of sessions.values()) s.remember();
     window.bean.allowChatClose(requestId);
   };
-  // Closing for real: writes and remembers each chat. Runs once at a time; it answers the newest
+  // Closing for real. Runs once at a time; it answers the newest
   // request (a quit that superseded the review it started for).
   const closingAllRef = useRef(false);
   const closeAll = async (): Promise<void> => {
     setClosing((c) => (c?.stopping ? c : null)); // Stop & close keeps its card up through the save and approval
     if (closingAllRef.current) return;
     closingAllRef.current = true;
-    try { await saveAll(true); } finally { closingAllRef.current = false; }
+    try { await settleAll(true); } finally { closingAllRef.current = false; }
     const req = closeReqRef.current;
     if (req) await finish(req.requestId);
   };
@@ -410,7 +384,7 @@ export function ChatWindow() {
   // write), which hides it after all — checked right before the claim, nothing in between.
   const tuck = async (requestId: number): Promise<void> => {
     if (shouldTuck()) { window.bean.hideChat(requestId); return; }
-    await saveAll().catch(() => undefined);
+    await settleAll().catch(() => undefined);
     if (!current(requestId)) return;
     if (shouldTuck() || ![...sessions.values()].every((s) => s.saved())) { window.bean.hideChat(requestId); return; }
     await finish(requestId);
@@ -467,12 +441,55 @@ export function ChatWindow() {
     };
   }, [stopping]);
 
+  // The sidebar's rows, as the core pushes them (#1890): each patched in place, so a rename, a drag or a selection goes on.
+  const viewing = (id: string): boolean => syncedRef.current === undefined && shownApi()?.threadId() === id && document.visibilityState === "visible";
+  const onListChange = (e: RoomListChange): void => {
+    if (e.kind === "refresh") { pullLists(); return; }
+    setThreads((prev) => patchThreads(prev, e));
+    if (e.kind === "delete") { markRead(e.id); return; }
+    const { id, newestConversationalId: newest } = e.row;
+    if (viewing(id)) markRead(id, newest);
+    else if (unreadRoom(id, newest)) setUnread((prev) => new Set(prev).add(id));
+  };
+  const onListChangeRef = useRef(onListChange);
+  onListChangeRef.current = onListChange;
+  // What a chat is read up to is this device's own: showing it marks its newest message.
+  const newestShown = threads.find((t) => t.id === (homeActive ? HOME_THREAD_ID : activeId)) as { id: string; newestConversationalId?: string } | undefined;
+  useEffect(() => {
+    if (newestShown?.newestConversationalId !== undefined && viewing(newestShown.id)) markRead(newestShown.id, newestShown.newestConversationalId);
+  }, [newestShown?.id, newestShown?.newestConversationalId, syncedShown]);
+  // A chat deleted, or taken off the record, on another device: what was typed here moves to a new chat.
+  const onRoomGone = (e: RoomDeleted): void => {
+    setThreads((prev) => prev.filter((t) => t.id !== e.chatId));
+    markRead(e.chatId);
+    const api = [...sessions.values()].find((s) => s.threadId() === e.chatId);
+    if (!api) return;
+    const draft = api.roomGone(e);
+    const notice = goneText(e);
+    const { mountId } = api;
+    const wasShown = mountId === shownRef.current;
+    dropMount(mountId);
+    evictedRef.current.delete(mountId);
+    if (!wasShown && !draft) return;
+    const slot = draftSlotRef.current?.mountId;
+    if (!wasShown && slot !== undefined) { sessions.get(slot)?.takeDraft(draft, notice); return; }
+    const next = crypto.randomUUID();
+    setMounts((prev) => [...prev, { mountId: next, handover: { draft, notice } }]);
+    if (!wasShown) { setDraftSlot({ mountId: next, preview: draft?.text.split("\n")[0]?.slice(0, 80) ?? "" }); return; }
+    setShown(next);
+    setActiveId(undefined);
+    setHomeActive(false);
+  };
+  const onRoomGoneRef = useRef(onRoomGone);
+  onRoomGoneRef.current = onRoomGone;
+
   const dropMount = (mountId: string): void => {
+    forgetRoomMount(mountId);
     const thread = sessions.get(mountId)?.threadId();
     if (thread !== undefined) evictedRef.current.set(mountId, thread);
     if (draftSlotRef.current?.mountId === mountId) setDraftSlot(undefined);
     const home = spinsRef.current.get(mountId);
-    if (home !== undefined) { spinsRef.current.delete(mountId); sessions.get(home)?.taskDropped(); } // left unsent
+    if (home !== undefined) { spinsRef.current.delete(mountId); sessions.get(home)?.spinSettled(); } // left unsent
     setMounts((prev) => prev.filter((m) => m.mountId !== mountId));
     setWorking(({ [mountId]: _, ...rest }) => rest);
     setLive(({ [mountId]: _, ...rest }) => rest);
@@ -506,7 +523,8 @@ export function ChatWindow() {
     pendingSpinRef.current = undefined;
     if (target === "task" && pendingDropRef.current !== undefined) setDroppedUrl(pendingDropRef.current);
     pendingDropRef.current = undefined;
-    const next = held?.mountId ?? crypto.randomUUID();
+    const kept = restore !== undefined ? mountOfRoom(restore === "home" ? HOME_THREAD_ID : restore) : undefined; // from before a reload
+    const next = held?.mountId ?? (kept !== undefined && !sessions.has(kept) ? kept : crypto.randomUUID());
     const spun: SpinOff | undefined = spin && { quote: spin.quote, name: spin.name, gather: spin.start() };
     if (spin) spinsRef.current.set(next, spin.home);
     if (!held) {
@@ -518,7 +536,6 @@ export function ChatWindow() {
     setShown(next);
     setActiveId(target === "home" ? held?.threadId() : restore ?? held?.threadId());
     setHomeActive(target === "home" || held?.home() === true);
-    setBusy(false);
     for (const s of sessions.values()) if (s.mountId !== next && s.mountId !== from) s.sweep();
   };
 
@@ -594,7 +611,7 @@ export function ChatWindow() {
   openThreadRef.current = openThread;
   const openSyncedRef = useRef(openSynced);
   openSyncedRef.current = openSynced;
-  useNewShortcut(() => openThreadRef.current("new"), busy);
+  useNewShortcut(() => openThreadRef.current("new"));
   // Control+` folds/unfolds the shown chat's terminal, Cmd+T / Cmd+1…4 / Cmd+Shift+[ ] drive its
   // tabs, Cmd/Ctrl+F opens (or refocuses) find — capture phase, so they win over the shell's own
   // keydown (xterm would send NUL) and work from the composer or the terminal alike.
@@ -638,9 +655,13 @@ export function ChatWindow() {
     setFind(0);
     setFindInit(undefined);
   }, [shown, syncedShown]);
-  const deleteThread = (id: string): void => {
-    window.bean.chatThreadDelete(id).then(
-      () => setThreads((prev) => prev.filter((t) => t.id !== id)),
+  const deleteThread = (id: string, force?: true): void => {
+    window.bean.chatThreadDelete(id, ...(force ? [{ force }] : [])).then(
+      (r) => {
+        if (r && "openOn" in r) setDeleting({ id, openOn: r.openOn });
+        else if (r && "running" in r) shownApi()?.error(`Couldn't delete that chat: ${r.reason}`);
+        else setThreads((prev) => prev.filter((t) => t.id !== id));
+      },
       (err: unknown) => shownApi()?.error(`Couldn't delete that chat: ${err instanceof Error ? err.message : String(err)}`),
     );
   };
@@ -697,7 +718,6 @@ export function ChatWindow() {
           activeId={syncedListing ? syncedShown : activeId}
           homeActive={homeActive && !syncedListing}
           homePending={homePending}
-          busy={busy}
           parked={draftSlot && (draftSlot.mountId !== shown || syncedListing) ? { preview: draftSlot.preview, terminal: shells.has(draftSlot.mountId) } : undefined}
           working={new Set([...Object.values(working), ...(syncedWorking ? [syncedWorking] : [])])}
           unread={unread}
@@ -708,14 +728,14 @@ export function ChatWindow() {
           onNew={() => openThread("new")}
           onOpen={openFromSidebar}
           onSearch={(q) => window.bean.chatThreadSearch(q)}
-          onDelete={deleteThread}
+          onDelete={(id) => deleteThread(id)}
           onStar={starThread}
           onRename={renameThread}
           onGroup={groupThread}
           onRenameGroup={renameGroup}
         />
       ) : null}
-      {mounts.map(({ mountId, restoreId, prompt, incognito, spinOff: spun }) => (
+      {mounts.map(({ mountId, restoreId, prompt, incognito, spinOff: spun, handover }) => (
         <ChatSession
           key={mountId}
           mountId={mountId}
@@ -723,12 +743,13 @@ export function ChatWindow() {
           prompt={prompt}
           startIncognito={incognito === true}
           spinOff={spun}
+          handover={handover}
           onSpinOff={(s) => spinOff(mountId, s)}
-          onFirstSave={(threadId, title) => {
+          onFirstSave={() => {
             const home = spinsRef.current.get(mountId);
             if (home === undefined) return;
             spinsRef.current.delete(mountId);
-            sessions.get(home)?.taskLinked(threadId, title);
+            sessions.get(home)?.spinSettled();
           }}
           onOpenThread={(id) => openThreadRef.current(id)}
           botHeldOf={botHeldOf}
@@ -748,7 +769,6 @@ export function ChatWindow() {
             setActiveId(id);
             setHomeActive(home === true);
           }}
-          onBusy={(b) => { if (mountId === shownRef.current) setBusy(b); }}
           onWorking={(thread) => setWorking(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
           onLive={(thread) => setLive(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
           onAwaiting={(thread) => setAwaiting(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
@@ -757,7 +777,6 @@ export function ChatWindow() {
             const thread = sessions.get(mountId)?.threadId();
             if (thread !== undefined && (mountId !== shownRef.current || syncedRef.current !== undefined)) setUnread((prev) => new Set(prev).add(thread));
           }}
-          takeLateReceipts={takeLateReceipts}
           discordBot={bots.discord === true}
           outdatedCore={botsRefused && coreStatus.kind === "remote" ? coreStatus.host : undefined}
           onOpenSynced={openSynced}
@@ -804,6 +823,17 @@ export function ChatWindow() {
               <button type="button" class="bean-btn bean-btn--ghost" disabled={closing.stopping} onClick={() => void stopAndClose()}>
                 {closing.stopping ? "Stopping…" : closing.stop}
               </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {deleting ? (
+        <div class="bean-memory-review" role="alertdialog" aria-label="Delete this chat?">
+          <div class="bean-memory-review-card">
+            <div class="bean-memory-review-title">Also open on {deleting.openOn.join(", ")} — delete it there too?</div>
+            <div class="bean-card-actions">
+              <button type="button" class="bean-btn" autoFocus onClick={() => setDeleting(null)}>Cancel</button>
+              <button type="button" class="bean-btn bean-btn--ghost" onClick={() => { setDeleting(null); deleteThread(deleting.id, true); }}>Delete</button>
             </div>
           </div>
         </div>

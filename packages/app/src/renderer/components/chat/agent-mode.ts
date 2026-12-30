@@ -1,11 +1,10 @@
 import type { AvailableModel, CliName, LiveCli, Project } from "@bean/core";
 import { normalizeModelSelection, pickEffort } from "@bean/core/models";
-import type { CloseTurn } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { newId, userLiveFor, userTargets, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import * as core from "@bean/core/chat-transcript";
-import { chatTurns, handoffItems, isLiveAgent, LIVE_AGENTS, sinceSummary } from "@bean/core/chat-transcript";
+import { handoffItems, isLiveAgent, LIVE_AGENTS } from "@bean/core/chat-transcript";
 import { activePlan } from "./chat-cards.js";
 
 // Agent mode's pure pieces (the history mapper is core's chat-transcript-history.ts, shared with the host) —
@@ -293,13 +292,6 @@ export const consumeLive = (items: ChatItem[], session: string, key: string, age
   core.consumeLive(items, session, key, agent, count, id, new Date().toISOString());
 export const applyLiveEvent = (items: ChatItem[], e: core.LiveUpdate, nextId = newId): ChatItem[] =>
   core.applyLiveEvent(items, e, nextId, new Date().toISOString());
-
-// Transcript handed to rememberOnClose — see chatTurns (typed agent steering is citable; agent finals are context).
-// Nothing typed since this window loaded = nothing new to remember (a restored chat's turns were
-// covered when it first closed), so no extraction call at all. Only the items after the latest
-// rolling summary (#975), so an episode's cost stays bounded.
-export const closeTranscript = (items: ChatItem[], typedSinceLoad: boolean): CloseTurn[] =>
-  typedSinceLoad ? chatTurns(sinceSummary(items), { memory: true }) : [];
 
 /** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
 export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>

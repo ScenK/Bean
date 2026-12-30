@@ -26,13 +26,19 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
-    const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged", "chatImageProgress",
-      "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
+    const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged",
+      "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
+      "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(149); // #1849: planReassign
+    expect(core).toHaveLength(149);
+    // The rooms took these over (#1891).
+    for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito"]) {
+      for (const list of [IPC, CHANNEL_CONTRACT, REMOTE_OPS]) expect(Object.hasOwn(list, gone), gone).toBe(false);
+      expect(SHELL_REMOTE_OPS).not.toContain(gone);
+    }
     expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
     expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
     for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
@@ -49,11 +55,11 @@ describe("service contract (#807)", () => {
     }
   });
 
-  it("a core-owned chat's rows change only inside the host (#1886): no channel takes a transcript action, and no shell turns rooms on yet", () => {
+  it("a core-owned chat's rows change only inside the host (#1886): no channel takes a transcript action", () => {
     expect(Object.keys(CHANNEL_CONTRACT).filter((k) => /mutate|transcript|roomApply/i.test(k))).toEqual([]);
     const src = join(import.meta.dirname, "../src");
     const shell = readdirSync(src).filter((f) => f.endsWith(".ts")).map((f) => [f, readFileSync(join(src, f), "utf8")] as const);
-    expect(shell.filter(([, text]) => /TranscriptAction|roomMutate|chatRooms/.test(text)).map(([f]) => f)).toEqual([]);
+    expect(shell.filter(([, text]) => /TranscriptAction|roomMutate/.test(text)).map(([f]) => f)).toEqual([]);
     // What a call may say about its chat is checked the same on both sides.
     const id = "a0000000-0000-4000-8000-000000000001";
     for (const [name, args, ok] of [
@@ -64,6 +70,29 @@ describe("service contract (#807)", () => {
       expect(contractRefusal(IPC[name], [...args], []) === undefined, name).toBe(ok);
       expect(argsOk(REMOTE_OPS[name]!.args, args), name).toBe(ok);
     }
+  });
+
+  it("core-owned rooms (#1890): ops and pushes are guarded the same on both sides", () => {
+    const key = { chatId: "a0000000-0000-4000-8000-000000000001", incarnation: "a0000000-0000-4000-8000-000000000002" };
+    const cursor = { ...key, rev: 3 };
+    const intent = { ...cursor, clientMsgId: key.incarnation, intent: { type: "setIncognito", on: true } };
+    for (const [name, args, ok] of [
+      ["roomSubscribe", [key.chatId, { mountId: "m" }], true], ["roomSubscribe", [key.chatId, { mountId: "m", sinceRev: 3 }], false], ["roomSubscribe", ["home", { mountId: "m" }], false],
+      ["roomLoadOlder", [cursor, "i1", 50], true], ["roomLoadOlder", [cursor, "i1", 0], false],
+      ["roomUnsubscribe", [key, "m"], true], ["roomUnsubscribe", [cursor, "m"], false],
+      ["roomIntent", [intent], true], ["roomIntent", [{ ...intent, intent: { type: "card", step: "settle" } }], false],
+      ["homeMarkSeen", ["p1"], true], ["homeMarkSeen", [1], false],
+    ] as const) {
+      expect(contractRefusal(IPC[name], [...args], []) === undefined, name).toBe(ok);
+      expect(argsOk(REMOTE_OPS[name]!.args, args), name).toBe(ok);
+      expect(SHELL_REMOTE_OPS).toContain(name);
+      expect(LEGACY_V9_OPS).not.toContain(name);
+    }
+    expect(contractRefusal(IPC.roomChanged, [{ type: "room", ...cursor, reset: true }], [])).toBeUndefined();
+    expect(contractRefusal(IPC.roomChanged, [{ type: "room", ...cursor }], [])).toBeDefined();
+    expect(contractRefusal(IPC.roomListChanged, [{ kind: "delete", id: key.chatId }], [])).toBeUndefined();
+    expect(contractRefusal(IPC.roomDeleted, [{ ...key, reason: "deleted", device: "Mac" }], [])).toBeUndefined();
+    expect([PUSH_ROUTES[IPC.roomChanged], PUSH_ROUTES[IPC.roomDeleted], PUSH_ROUTES[IPC.roomListChanged]]).toEqual(["mount", "mount", "broadcast"]);
   });
 
   it("planReassign (#1849) takes a plan, step, agent, generation and mount, and older cores are seen to lack it", () => {
@@ -357,8 +386,8 @@ describe("service contract (#807)", () => {
     expect(fn).toHaveBeenCalledTimes(7);
     // Events too.
     const all = ["systemControls", "terminalHandoff", "pty", "pathOpen"] as const;
-    expect(contractRefusal(IPC.memoryUpdated, [{ saved: 42, mountId: "m" }], all)).toMatch(/malformed/);
-    expect(contractRefusal(IPC.memoryUpdated, [{ saved: [{ id: "1", text: "t" }], mountId: "m" }], all)).toBeUndefined();
+    expect(contractRefusal(IPC.delegateEvent, [{ taskId: 42, type: "done", result: "" }], all)).toMatch(/malformed/);
+    expect(contractRefusal(IPC.delegateEvent, [{ taskId: "t", type: "done", result: "" }], all)).toBeUndefined();
     expect(contractRefusal(IPC.routinesPreviewWatch, [{ kind: "feed", command: "ls" }], all)).toMatch(/malformed/);
     expect(contractRefusal(IPC.routinesPreviewWatch, [{ kind: "command", command: "ls" }], all)).toBeUndefined();
     const sprout = { name: "s", enabled: true, cron: "0 8 * * *", steps: [], sinks: {} };

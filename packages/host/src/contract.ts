@@ -1,4 +1,4 @@
-import { CLI_NAMES, contractText, isLiveCli, validReactions, type CliName, type ContractRange, type DesktopChatListing, type ReactionName } from "@bean/core";
+import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ContractRange, type DesktopChatListing, type ReactionName } from "@bean/core";
 import type { BoundView } from "./chat.js";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
@@ -30,11 +30,14 @@ import type { BoundView } from "./chat.js";
  * `bindingGeneration` and may answer `unbound`, `chatThreadGet` returns `binding`, `chatThreadSave` takes
  * `bindingGeneration`/`bindingCursor` and may answer `unbound`; the new op `chatBoundSince` is advertised in
  * the handshake `ops`. A v9 shell would keep sending history for a bound chat, so its turns would miss the
- * thread. The bindings epic's only bump (#1573): later stories add ops or optional fields only. */
-export const CONTRACT_VERSION = 10;
+ * thread. The bindings epic's only bump (#1573): later stories add ops or optional fields only.
+ * v11 (#1891): the core owns every chat's transcript. A shell reads rooms (`roomSubscribe` and its pushes) and asks for
+ * changes (`roomIntent`); the ops that saved or pulled a transcript from the shell are gone (`chatThreadSave`,
+ * `chatMainSince`, `chatBoundSince`, `rememberOnClose`, `chatIncognito`). A v10 shell would keep a chat this core never sees. */
+export const CONTRACT_VERSION = 11;
 /** The oldest contract this build still speaks (#1883): below CONTRACT_VERSION only when it really
  * serves both. Peers whose ranges overlap run on the newest version both know. */
-const MIN_CONTRACT_VERSION = 10;
+const MIN_CONTRACT_VERSION = 11;
 export const CONTRACT_RANGE: ContractRange = { min: MIN_CONTRACT_VERSION, max: CONTRACT_VERSION };
 
 /** What the host machine offers beyond core: Mac system controls, a Terminal.app handoff, chat pty
@@ -247,7 +250,7 @@ export const workActionGuard: Guard = either(
 export const coRecipientsGuard: Guard = (v) =>
   Array.isArray(v) && v.length <= 4 && new Set(v).size === v.length && v.every(isLiveCli);
 
-// Core-owned chat rooms (#1885): what a client sees of one. Off until the cutover (#1891); no channel or remote op yet (#1890).
+// Core-owned chat rooms (#1885): what a client sees of one.
 /** One opening of a chat's room: a reopened room gets a new `incarnation`, and nothing of the old one applies to it. */
 export interface RoomKey { chatId: string; incarnation: string }
 export interface RoomCursor extends RoomKey { rev: number }
@@ -286,21 +289,23 @@ export type RoomPush = ({ type: "room" } & RoomDelta) | ({ type: "room"; reset: 
 export type RoomListChange =
   | { kind: "upsert"; row: DesktopChatListing & { activity: RoomActivity; newestConversationalId?: string } }
   | { kind: "delete"; id: string } | { kind: "refresh" };
-/** What the user changed on a card before its tap. */
-export type CardEdit =
-  | { kind: "note"; title: string; body: string } | { kind: "skill"; name: string; body: string } | { kind: "send"; pick: string }
-  | { kind: "delegate"; prompt: string; projectPath: string; cli?: CliName; model?: string; effort?: string };
-/** The user's own changes to a room (handled from #1889). */
+/** The user's own changes to a room (room-intents.ts). */
 export type RoomIntent =
   | { type: "setNote"; noteSlug: string | null } | { type: "setIncognito"; on: boolean }
   | { type: "react"; target: string; reaction: ReactionName; removed?: boolean }
   | { type: "cardDismiss"; cardId: string } | { type: "cardEdit"; cardId: string; edits: CardEdit }
   | { type: "retryDismiss"; rowId: string } | { type: "delegateRetry"; cardId: string; newCardId: string } | { type: "planCancel"; cardId: string }
+  /** Saves what a failed save left unsaved (or, off the record, deletes the saved copy). */
+  | { type: "retrySave" }
   | { type: "memoryUndo"; rowId: string } | { type: "forgotUndo"; rowId: string }
   | { type: "continuedPointer"; surface: "discord"; conversationId: string; title: string; partial: boolean };
 export type RoomIntentRequest = RoomCursor & { clientMsgId: string; intent: RoomIntent };
-/** The chat is gone for this viewer; `device` = where that was done. */
+/** `reason` = why it wasn't accepted, for the user. */
+export type RoomIntentReply = RoomCursor & { accepted: boolean; reason?: string };
+/** The chat is gone for this viewer; `device` = where that was done, when known. */
 export interface RoomDeleted extends RoomKey { reason: "private" | "deleted"; device?: string }
+/** `chatThreadDelete`'s answer. `openOn` = the computers that have the chat open: ask, then delete with `force`. */
+export type ThreadDeleteReply = { deleted: true } | { openOn: string[] } | { running: true; reason: string };
 
 export const ROOM_PAGE_MAX = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -312,12 +317,14 @@ export const roomIdGuard: Guard = (v) => typeof v === "string" && v.length > 0 &
 const { exact, nullable } = guard;
 // Which chat, card or row a call is about, for a host with core-owned rooms (#1886). One set for the IPC contract and REMOTE_OPS.
 const quoteGuard: Guard = shape({ id: str, from: str, text: str, excerpt: opt(str) });
-const spinOffGuard: Guard = shape({ title: opt(str) });
+const spinOffGuard: Guard = shape({ title: opt(str), brief: opt(str) });
 export const cardRefFields = { chatId: opt(uuidGuard), cardId: opt(roomIdGuard) };
 export const cardRefGuard: Guard = exact(cardRefFields);
-export const chatRefFields = { ...cardRefFields, jobId: opt(str), display: opt(str), quote: opt(quoteGuard), spinOff: opt(spinOffGuard) };
+export const chatRefFields = { ...cardRefFields, jobId: opt(str), display: opt(str), quote: opt(quoteGuard), spinOff: opt(spinOffGuard), notSaved: opt(bool) };
+/** A new chat's first message (#1891): off the record, now or once. */
+export const offRecordFields = { incognito: opt(bool), notSaved: opt(bool) };
 export const liveRefFields = {
-  ...cardRefFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
+  ...cardRefFields, ...offRecordFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
 };
 export const liveRefGuard: Guard = exact({ ...liveRefFields, relayed: opt(str) });
 const roomKey = { chatId: uuidGuard, incarnation: uuidGuard };
@@ -363,10 +370,11 @@ export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGu
   exact({ type: oneOf("setNote"), noteSlug: nullable(str) }), exact({ type: oneOf("setIncognito"), on: bool }),
   exact({ type: oneOf("react"), target: roomIdGuard, reaction: (v) => validReactions([v]) !== undefined, removed: opt(bool) }),
   exact({ type: oneOf("cardDismiss", "planCancel"), cardId: roomIdGuard }), exact({ type: oneOf("cardEdit"), cardId: roomIdGuard, edits: cardEditGuard }),
-  exact({ type: oneOf("retryDismiss", "memoryUndo", "forgotUndo"), rowId: roomIdGuard }),
+  exact({ type: oneOf("retrySave") }), exact({ type: oneOf("retryDismiss", "memoryUndo", "forgotUndo"), rowId: roomIdGuard }),
   exact({ type: oneOf("delegateRetry"), cardId: roomIdGuard, newCardId: roomIdGuard }),
   exact({ type: oneOf("continuedPointer"), surface: oneOf("discord"), conversationId: roomIdGuard, title: str, partial: bool }),
 ) });
+export const roomIntentReplyGuard: Guard = shape({ ...roomCursor, accepted: bool, reason: opt(str) });
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */
 export const homeMarkSeenGuard: Guard = roomIdGuard;
 export const homeSeenGuard: Guard = shape({ pending: nat });
