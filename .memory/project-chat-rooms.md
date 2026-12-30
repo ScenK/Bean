@@ -59,8 +59,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 
 - **The sink runs inside `apply`**: it only takes note; the turn starts later.
 - **The turn's row is `outcome:<runId>`.** The claim set forgets after 1000, the row in the chat doesn't: both are checked.
-- **Outcomes go before typed messages**, and a failed turn doesn't stop them. A read-only chat or one moved to Discord keeps its outcomes owed until it
-  is viewed or linked back (`wake`). Owed is memory only: a restart loses it until #1927.
+- **Outcomes go before typed messages**, and a failed turn doesn't stop them. A read-only chat, one moved to Discord or one whose thread has
+  another owner (`ownerChanged`) keeps its outcomes owed until it is viewed, linked back or `unfrozen` (`wake`). Owed is memory only: a restart loses it until #1927.
 - **With no window the turn runs as `HOST_CLIENT` on the key `roomScope(chatId)`**, `typed` false. Code that maps a mount to a chat must resolve scopes too (`scopedChat`).
 - **Only the user's Stop tells Bean**: a cancel from closing, release or quit carries `teardown: true` and gives no outcome turn.
 

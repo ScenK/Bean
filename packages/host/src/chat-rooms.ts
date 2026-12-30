@@ -65,6 +65,8 @@ export interface ChatRoomDeps {
   saved?: (room: ChatRoom) => void;
   /** What a change asks the host to do, once: a run's outcome turn (#1922). Called inside the change, so only take note of it. */
   effects?: (room: ChatRoom, effects: readonly TranscriptEffect[]) => void;
+  /** The chat's thread is no longer another owner's: unlinked, or its owner is back. It can take a turn again. */
+  unfrozen?: (chatId: string) => void;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
@@ -240,10 +242,17 @@ export class ChatRoom {
     return this.waiting || this.state.items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true));
   }
 
+  /** Its Discord thread belongs to another owner now: the chat is read-only until Unlink (#1581). */
+  get ownerChanged(): boolean {
+    return this.binding?.delivery.state === "owner-changed";
+  }
+
   /** The Discord thread this chat is linked to, as it stands now. */
   setBinding(binding: BoundView | undefined): void {
+    const frozen = this.ownerChanged;
     this.binding = binding;
     this.publish();
+    if (frozen && !this.ownerChanged) this.deps.unfrozen?.(this.chatId);
   }
 
   /** An agent session opened or ended in this chat. */

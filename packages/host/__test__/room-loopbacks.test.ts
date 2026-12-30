@@ -29,6 +29,7 @@ const talked = vi.fn();
 const boot = (hostLoopbacks = true): void => {
   const mine = new ChatRoomStore({
     dbFile: file, leaseHolder: () => "me", talked, effects: (room, effects) => made.effects(room, effects), opened: (room) => ingest.opened(room),
+    closed: (id, gone) => { if (gone) made.turns.forget(id); }, unfrozen: (id) => made.turns.wake(id),
   });
   const threads = { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: vi.fn(), boundOf: () => undefined, endedOf: () => undefined, log: vi.fn() } as never;
   const ingest = createRoomIngest({ rooms: mine, dbFile: file, threads, beanName: () => "Bean", outcomes: () => outcomes });
@@ -153,7 +154,7 @@ test("a chat that moved to Discord, or is read-only, takes no turn and stays owe
   rooms.open(A)!.apply({ type: "continued", step: "moved", id: "m", threadId: "th", title: "T", partial: false });
   adapters.sproutEnded(A, end());
   await tick();
-  expect([told(), adapters.owes(A, "j1"), adapters.turns.waiting()]).toEqual([[], true, 0]);
+  expect([told(), adapters.owes(A, "j1"), adapters.turns.waiting()]).toEqual([[], true, 1]); // a restart would lose it
   rooms.open(A)!.apply({ type: "continued", step: "reconnected" });
   rooms.leaseLost();
   adapters.turns.resume();
@@ -163,6 +164,32 @@ test("a chat that moved to Discord, or is read-only, takes no turn and stays owe
   adapters.turns.resume();
   await tick();
   expect([told(), adapters.owes(A, "j1")]).toEqual([["outcome:j1"], false]);
+});
+
+test("a chat whose thread has another owner now takes no turn and stays owed, until it is unlinked or the owner is back", async () => {
+  const link = (state: string) => rooms.open(A)!.setBinding({ surface: "discord", conversationId: "th", title: "T", generation: "g", cursor: 0, delivery: { state } } as never);
+  for (const [id, thaw] of [["j1", () => adapters.unlinked(M, { reason: "unlinked", title: "T", summary: "" })], ["j2", () => link("ok")]] as const) {
+    await sprout(id);
+    link("owner-changed");
+    adapters.sproutEnded(A, end(id));
+    await tick();
+    expect([told().includes(`outcome:${id}`), adapters.owes(A, id), adapters.turns.waiting()]).toEqual([false, true, 1]);
+    thaw();
+    await tick();
+    expect([told().includes(`outcome:${id}`), adapters.owes(A, id), adapters.turns.waiting()]).toEqual([true, false, 0]);
+    await answer();
+  }
+});
+
+test("a stuck outcome goes with its deleted chat, so it doesn't hold an update", async () => {
+  await sprout();
+  rooms.open(A)!.apply({ type: "continued", step: "moved", id: "m", threadId: "th", title: "T", partial: false });
+  adapters.sproutEnded(A, end());
+  await tick();
+  expect(adapters.turns.waiting()).toBe(1);
+  deleteDesktopChat(file, A);
+  rooms.deleted(A);
+  expect(adapters.turns.waiting()).toBe(0);
 });
 
 test("a deleted chat's outcome is dropped", async () => {

@@ -87,7 +87,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     all.set(room, s);
     return s;
   };
-  /** Outcomes Bean hasn't been told, by chat: they outlive its room. `stuck` = the chat can't take a turn now (read-only, or it moved to Discord). */
+  /** Outcomes Bean hasn't been told, by chat: they outlive its room. `stuck` = the chat can't take a turn now (read-only, moved to Discord, or its thread has another owner). */
   const owed = new Map<string, { outcomes: Outcome[]; stuck: boolean }>();
   const answering = (room: ChatRoom): boolean => all.get(room)?.active !== undefined || room.state.items.some((it) => it.kind === "working");
   const busy = (room: ChatRoom): boolean => answering(room) || room.state.queue.some((m) => !m.unsent);
@@ -132,7 +132,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
   const tell = (room: ChatRoom): boolean => {
     const own = owed.get(room.chatId);
     if (!own) return false;
-    own.stuck = room.refusal !== undefined || continuedTo(room.state.items) !== undefined;
+    own.stuck = room.refusal !== undefined || room.ownerChanged || continuedTo(room.state.items) !== undefined;
     if (own.stuck) return false;
     own.outcomes = own.outcomes.filter((o) => !room.state.items.some((it) => it.id === o.id));
     const k = deps.mountIn(room, "") ?? roomScope(room.chatId);
@@ -389,9 +389,11 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     owes: (chatId: string, id: string): boolean => owed.get(chatId)?.outcomes.some((o) => o.id === id) === true,
     /** An outcome of the chat goes to Bean as soon as it can. */
     telling: (chatId: string): boolean => owed.get(chatId)?.stuck === false,
-    /** What still waits for Bean and will go by itself: messages, and outcomes of chats that can take one. */
+    /** The chat is gone, so nothing is owed there. */
+    forget: (chatId: string): void => { owed.delete(chatId); },
+    /** What a restart would lose: messages that wait for Bean, and every outcome Bean is owed, also where the chat can't take one now. */
     waiting: (): number => [...rooms.activeIds()].reduce((n, id) => n + (rooms.peek(id)?.state.queue.filter((m) => !m.unsent).length ?? 0), 0)
-      + [...owed.values()].reduce((n, o) => n + (o.stuck ? 0 : o.outcomes.length), 0),
+      + [...owed.values()].reduce((n, o) => n + o.outcomes.length, 0),
     /** Turns can start again (a core update that didn't happen, or the scheduler lease came): every chat goes on. */
     resume: (): void => { for (const id of new Set([...owed.keys(), ...rooms.activeIds()])) wake(id); },
     release: (k: string): void => { reserved.delete(k); },

@@ -275,7 +275,8 @@ export async function createHost(deps: HostDeps) {
       return sent ?? true;
     },
     roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell?.roomDeleted(mountId, e); },
-    shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, closed: (id, gone) => chatClosed?.(id, gone),
+    shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); chatClosed?.(id, gone); },
+    unfrozen: (id) => roomAdapters?.turns.wake(id),
     listChanged: (e) => {
       roomShell?.listChanged(e);
       attachments.event("threads", e);
