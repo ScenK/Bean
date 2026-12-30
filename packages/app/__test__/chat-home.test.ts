@@ -4,7 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { HOME_THREAD_ID } from "../src/renderer/components/chat/chat-thread.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 // #960: Home — the pinned row opens it, and its posts are rows the core added (no model turn, #1891).
 describe("ChatWindow Home", () => {
@@ -37,6 +37,7 @@ describe("ChatWindow Home", () => {
     bean = {
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
+      ...LOCAL_CORE,
       listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => ["claude"]),
       availableModels: vi.fn(async () => []),

@@ -325,23 +325,13 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (chat-types.ts), never the raw fields. `pending` is `PerLive<string>` (one entry cleared per
   pickup, the map dropped once empty — an empty `{}` would pin `boundLive`); Bean's composer queue is
   `beanQueued`, not a `pending` sentinel. `HandoffItem.to` stays singular on the wire: a multi row
-  rides with no `to` and a `[to Claude Code, Codex]` text prefix (`addressedTo`). Close-time memory
-  (`rememberNow`) reads `shared()`, so unaccepted rows never become memory evidence.
-- **Multi-`@` fan-out (#1512, `fan-out.ts` + ChatSession `fansRef`)**: 2+ live recipients = one row
-  (`source: "typed"`, `targets`), one leg per agent through `sendToAgent(…, fanRow)` (open session /
-  reopen / fresh start, each on its own remembered picks), ask + `(Also sent to … — each replies
-  separately.)`. Pre-flight is synchronous and all-or-nothing (`fanBlocker`: bare, disabled, an
-  incompatible `/skill` (#1513), a pathless PDF beside Bean, stopping, `ASK_LIMIT`) and returns `held`
-  with an inline `hint` before any thread exists; a single live send runs the same stopping/length
-  checks (`liveBlocker`) on the composed ask (`composedAsk`: /skill prompt, pending-PDF path, quote,
-  image paths) before the addressee switches; the multi image check reads the quote too. A leg is accepted on admission (fresh), on the send ack (open) or ack + `session`
-  receipt in either order (reopen); `consumed` never accepts. Every answer is checked against the leg's
-  `attempt` (a Retry is a new one) and its session `key`; settled legs never move (`settleLeg`).
-  `shared()`/`unconfirmed()` project a fan row to its accepted agents (none = absent). A refused leg leaves
-  `targets` with a session-only `deliveryRetry` status row (stripped on save; its sibling-reply warning
-  is derived at render, `retryWarning`; Retry only into the project the row was sent to); every leg refused = row
-  out, draft back once (`refilledRef`); a lost `liveSend` answer is `unknown` — said so, never retried or
-  refilled. Fan rows hold no `unacceptedRef` entry, so `handBackRows` never refills per leg.
+  rides with no `to` and a `[to Claude Code, Codex]` text prefix (`addressedTo`). A refused
+  leg leaves `targets` on the core's row, so history and memory only name agents that got the message.
+- **Multi-`@` fan-out (#1512; sent by the core since #1946)**: 2+ recipients = one row, one leg per agent, each on its own remembered
+  picks, ask + `(Also sent to … — each replies separately.)`. The window's pre-flight is all-or-nothing (`fanBlocker`: bare, disabled, an
+  incompatible `/skill` (#1513), a pathless PDF beside Bean, stopping, `ASK_LIMIT`, a core without `roomAgentSend`) and returns `held`
+  with an inline `hint` before any thread exists; a single live send runs the same stopping/length checks (`liveBlocker`) before the
+  addressee switches. Everything after that is `roomAgentSend`: [project-chat-rooms](project-chat-rooms.md). Retry's sibling-reply warning is derived at render (`retryWarning`).
 - **`@bean` beside agents (#1513)**: the shared row is also Bean's turn — `roomSend` with `clientMsgId` = the row's id and
   `coRecipients`, whichever leg reaches the core first. `reservedRef` holds the row from
   enqueue/dispatch until Bean's turn settles (or its queue entry is given up / dropped on close): Bean's
@@ -431,7 +421,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   agent (the hint names it), else Bean's turn; several working elsewhere = no Esc target (chips stop
   them). The `@` menu badges each agent working/open/resumable/new (`agentStates`). close/tuck/hidden retention/`tasks().live` (an array) count every session. A send to a
   CLI with no open session **auto-resumes** the newest session of that CLI the chat records
-  (`resumableReceipt`: an ended one's status-row receipt, a user row's `live: {session, project}` —
+  (core's `resumableReceipt`, read by the host: an ended one's status-row receipt, a user row's `live: {session, project}` —
   stamped on every row of a session as soon as its `session` event arrives, so it survives a reload even
   if no turn completed — or a reply's `cursor.session`; never a delegate card's receipt — that's Continue
   live only; still `exiting` = "still stopping", draft kept), else starts fresh with the handoff. Stamps
@@ -442,15 +432,14 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   against the chat's **before anything is sent** (the resume is lazy) — a mismatch stops it, says so,
   hands the draft back, and the next send starts fresh. An explicit model/effort pick also starts fresh.
   **Unaccepted rows** (`unacceptedRef`: a start awaiting admission, a send awaiting its answer, anything
-  sent to a reopen before its `session` event) stay out of every shared read (`shared()`: the saved
-  snapshot, Bean history, Home log, handoffs, deltas, Discord carry); any refusal or abandonment (reply
+  sent to a reopen before its `session` event) are drafts the window can still take back; any refusal or abandonment (reply
   error, `RESUME_REJECTED`, a refused send, End/project change/`ended` with sends still unaccepted)
   removes them **by id** (a per-turn CLI's `consumed` clears `pending` first) and refills text + quote. A
   refused reopen marks its receipt rejected — never a silent fallback, never an older receipt. The chat's
   project, once a session ran or you picked one, no longer follows an agent switch (`projectSetRef`); a
   restore takes it from the newest stamped row. Sibling starts take
   the open session's project, never the chip's later value; a delegate confirmed meanwhile doesn't move
-  the chip; an offer's Start resolves its project (pinned if any session is open) before ending anything.
+  the chip; an offer starts in the project its card shows (pinned if any session is open).
 - **"Let them talk" (`relay.ts`)**: the roster's switch, per chat and never saved; only open sessions
   the user messaged (by session, not CLI name: a plan's adopted one isn't). Once every agent is quiet, the newest completed
   reply goes to the agent quiet the longest through `deliver(…, relayed)`: **no user row** (it would read as the
@@ -483,9 +472,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (chat window, a live CLI enabled, `liveTasks.canStart(owner)`) plus `liveSessionHost: "desktop"`,
   which swaps in `proposeDesktopLiveSessionTool` (offer wording, no cli/model, project optional =
   `scratchPath`). The chatops channel tool and its tests are untouched. The renderer shows an
-  `offer` item (`LiveOfferCard`); Start = `startOffer` → the same `startSession` handoff as
+  `offer` item (`LiveOfferCard`); Start = `roomCard` (#1946): the core claims it and starts the same handoff as
   `@claude <ask>` with the model's instruction as the ask, engine = `offerAgent(clis)` (claude
-  first), claimed once via `claimCard`; an unknown project path (core's scratch) maps to
+  first). It is refused, and stays offered, while that agent has a session open in the chat; an unknown project path (core's scratch) maps to
   `""`. Wording edits: re-run `converse-live-offer.live.test.ts`.
 - Continue live (#479): a desktop `DelegateReceipt` carries `sessionId` + `agent` only when the CLI
   is live-capable with its id shape (`isLiveSessionId`). The card's button (`canContinueLive`:

@@ -382,7 +382,10 @@ export type RoomLiveReply = RoomDone & { code?: LiveRefusalCode };
 export type RoomAgentSend = { chatId: string; mountId: string; clientMsgId: string } & (
   | { incarnation?: string; message: string; display?: string; to: LiveCli[]; bean?: boolean; projectPath?: string; picks?: Partial<Record<LiveCli, AgentLaunchPick>>;
       quote?: ChatQuote; skill?: { name: string; rest: string }; noteSlug?: string | null; images?: ImageAttachment[]; staged?: StagedRef[]; documentId?: string;
-      bindingGeneration?: string; create?: RoomSend["create"]; retry?: undefined }
+      /** The agents' version of `message` (of the skill's `rest`): what Bean gets as a picture or a file is a label or a path in it. */
+      agentText?: string;
+      /** Bean's. */
+      effort?: string; bindingGeneration?: string; create?: RoomSend["create"]; retry?: undefined }
   | { incarnation: string; retry: { rowId: string; agent: LiveCli | "bean" } });
 export interface AgentLaunchPick { model?: string; effort?: string; fresh?: true }
 /** `starting` = a new session, `queued` = it is on another turn. `reason` = why it was refused, or that nobody knows whether it got there. */
@@ -524,9 +527,9 @@ const pickGuard = opt(exact({ model: opt(str), effort: opt(str), fresh: opt(oneO
 const agentSendFields = { chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard };
 export const roomAgentSendGuard: Guard = either(
   exact({
-    ...agentSendFields, incarnation: opt(uuidGuard), message: str, display: opt(str), to: (v) => coRecipientsGuard(v) && (v as unknown[]).length > 0, bean: opt(bool), projectPath: opt(str),
+    ...agentSendFields, incarnation: opt(uuidGuard), message: str, agentText: opt(str), display: opt(str), to: (v) => coRecipientsGuard(v) && (v as unknown[]).length > 0, bean: opt(bool), projectPath: opt(str),
     picks: opt(exact({ claude: pickGuard, codex: pickGuard, opencode: pickGuard, agy: pickGuard })), quote: opt(quoteGuard), skill: opt(exact({ name: str, rest: str })), noteSlug: opt(nullable(str)),
-    images: opt(arr(shape({ data: str, mimeType: str }))), staged: opt(stagedGuard), documentId: opt(roomIdGuard), bindingGeneration: opt(str), create: opt(roomCreateGuard),
+    images: opt(arr(shape({ data: str, mimeType: str }))), staged: opt(stagedGuard), documentId: opt(roomIdGuard), effort: opt(str), bindingGeneration: opt(str), create: opt(roomCreateGuard),
   }),
   exact({ ...agentSendFields, incarnation: uuidGuard, retry: exact({ rowId: roomIdGuard, agent: (v) => v === "bean" || isLiveCli(v) }) }),
 );

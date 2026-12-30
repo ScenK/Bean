@@ -55,8 +55,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
 **Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
-(`roomSend.cardId`) and plans, which still have calls of their own. An offer's tap (#1945) names the room's `incarnation` and its `edits`; the window
-still starts offers with `liveStart` + `cardId` until #1946. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
+(`roomSend.cardId`) and plans, which still have calls of their own. An offer's tap (#1945, #1946) names the room's `incarnation` and, in its `edits`, the
+agent, project and model the card showed; `liveStart` with an offer's `cardId` (an app from before) is refused. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
@@ -175,10 +175,16 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
 - **A window subscribes to a new chat as it sends the first message**, before the checks are done, so that subscribe waits (`made`). Without it the
   message shows only once the agent has started.
 - **One agent alone, refused, leaves nothing in the chat**: the answer says why and the draft goes back. With others on the row it gets a Retry, whose
-  input is in room memory only (`RETRIES_KEPT`), so after a restart it can only be sent again.
+  input is in room memory only (`RETRIES_KEPT`): it outlives Cmd+R, not the room. The saved line has no Retry and says to send it again, and that
+  its images are gone when it had some (`withoutRetry` in core's `chat-transcript.ts`).
   A reopened session holds what it took until it reports itself (`ifNeverOpened`): failing before that, those messages get their Retry too.
 - **Delivery unknown is a row and stays one**: never retried by itself.
 - **In the window** `agent-sends.ts` shows the agent as opening until the answer, and keeps the chat mounted meanwhile. A message to a reopened session
-  comes back only if the CLI never took the session up. Fan-out, offers and "Let them talk" still use the old calls (#1946, #1947), as does an older core.
+  comes back only if the CLI never took the session up. "Let them talk" still uses the old calls (#1947), as does one agent on an older core, always
+  with a fresh session. Several agents, Retry and an offer's Start are off there.
+- **Several agents, or Bean beside them (#1946), are one `roomAgentSend`.** The draft comes back only when nobody got it, or every session it was opening
+  was ended first (`Draft.shared`); a refused leg is the room's to say. `agentText` = the agents' words where Bean gets a file or a picture instead of its path or label.
+- **Bean's leg starts before the agents join the row**, so its turn learns that the row is shared from `coRecipients`, not from the row.
+- All sessions a message opens share its `clientMsgId` as `requestId`: an End of one must not drop the send for the others (`remote-core.ts`).
 - **Viewing a linked chat takes back the sessions left running under its link** (`subscribe` in `host.ts`); no window calls `liveBoundAttach` any more.
 - Who you talk to is per chat and per device (`keepAddressee`, `localStorage`), never for a private chat; a reload restores an agent only while it runs.

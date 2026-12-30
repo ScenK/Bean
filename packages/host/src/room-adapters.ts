@@ -257,12 +257,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const said = (text: string, tone: StatusRow["tone"]): TranscriptAction => ({ type: "appendSystem", row: { id: newId(), text, tone } });
   const ends = cardEnds(said);
   const claim = (id: string): TranscriptAction => ({ type: "card", step: "claim", id });
-  /** Claims offer card `id` if nobody used it yet. */
-  const claimOffer = (room: ChatRoom, id: string): boolean => {
-    if (!cardIn(room, "offer", (it) => it.id === id)) return false;
-    const r = room.apply(claim(id));
-    return r.ok && r.changed;
-  };
   /** The card a tap from `shell` is on. */
   const refRoom = (shell: string | undefined, ref: RoomRef | undefined): { room: ChatRoom; id: string } | undefined => {
     if (ref?.chatId === undefined) return undefined;
@@ -554,7 +548,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     };
     return { op, send, turn: {
       id: turnId, working, owners: quoted ? [...from, turnId] : from, ...(doc ? { doc: doc.filename } : {}), attached,
-      edit: (req.source ?? "typed") === "typed" && !shared,
+      edit: (req.source ?? "typed") === "typed" && !shared && !req.coRecipients?.length, // the agents may join the row only after it starts
     } };
   };
   type Begun = ReturnType<typeof begin>;
@@ -790,9 +784,10 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const req = raw as (LiveRef & { agent?: unknown; ask?: unknown; label?: unknown; projectPath?: unknown }) | null;
       const agent = req?.agent;
       if (!req || !isLiveCli(agent) || typeof req.ask !== "string" || typeof req.projectPath !== "string") return run(raw);
+      // An app from before #1946 took up an offer card this way; the card's own confirm checks and claims it now.
+      if (req.cardId !== undefined) return { error: "Update this app to start from that card." };
       const row = req.row ?? { text: req.ask };
       let room: ChatRoom | undefined;
-      let offer: string | undefined;
       const rowId = req.userRowId ?? newId();
       const l: Live = { chatId: "", incarnation: "", key: newId(), agent, project: req.projectPath, rows: [rowId], turns: 0, batches: [] };
       let history: ReturnType<typeof liveHandoff> = [];
@@ -805,8 +800,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         l.chatId = room.chatId;
         l.incarnation = room.incarnation;
         l.batches = [{ ids: agentDelta(before, agent, undefined, new Set()).ids, consumed: false }];
-        if (req.cardId !== undefined && !claimOffer(room, req.cardId)) return { error: "That card was already used." };
-        offer = req.cardId;
         if (!address(room, rowId, l, agent, row)) return { error: `${LIVE_AGENT_NAMES[agent]} already has that message.` };
       } catch (err) {
         return { error: errorText(err) };
@@ -822,7 +815,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const res = await run({ ...req, ask: sent.text, ...(label !== undefined ? { label } : {}), history }).catch((err: unknown) => ({ error: errorText(err) }));
       unstart(l);
       if (!rooms.settle(op).ok) return res;
-      if (offer !== undefined) for (const a of ends.offerStarted(offer, res)) room.apply(a);
       if ("error" in res) {
         refuse(room, rowId, agent, res.error);
         return res;

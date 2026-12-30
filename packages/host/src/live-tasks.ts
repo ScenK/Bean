@@ -45,7 +45,7 @@ export interface LiveStartRequest {
   requestId?: string;
   // Core-owned rooms only (#1886, room-adapters.ts LiveRef); ignored without them.
   chatId?: string;
-  /** The hand-off offer it answers. */
+  /** The hand-off offer an app from before #1946 answers with it: refused (room-adapters.ts). */
   cardId?: string;
   /** The user row this start delivers: one row, however many agents it goes to. */
   userRowId?: string;

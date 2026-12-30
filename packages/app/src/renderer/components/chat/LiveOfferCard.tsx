@@ -1,5 +1,6 @@
-import type { LiveCli, ProposedLiveSession } from "@bean/core";
+import type { DeviceKind, LiveCli, ProposedLiveSession } from "@bean/core";
 import { cardStatus } from "./CardBubble.js";
+import { DEVICES } from "./card-draft.js";
 import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
 
 /** Bean's offer to hand this chat to a live agent. `agent` is undefined when no live agent is
@@ -12,6 +13,8 @@ export function LiveOfferCard({
   effortName,
   state,
   error,
+  actedBy,
+  blocked,
   onStart,
   onDismiss,
 }: {
@@ -25,6 +28,10 @@ export function LiveOfferCard({
   state: "pending" | "starting" | "started" | "dismissed" | "expired";
   /** Why the last Start didn't. */
   error?: string;
+  /** The computer that confirmed it. */
+  actedBy?: DeviceKind;
+  /** Why the core can't start it. */
+  blocked?: string;
   onStart: () => void;
   onDismiss: () => void;
 }) {
@@ -43,10 +50,12 @@ export function LiveOfferCard({
         {done ? cardStatus(state === "started" ? "Started" : state === "starting" ? "Starting…" : state === "dismissed" ? "Not now" : "Expired", state === "started" ? "done" : "idle") : null}
       </div>
       <div class="bean-offer-ask">{offer.instruction}</div>
-      {error ? <div class="bean-status bean-status--error">{error}</div> : null}
+      {actedBy && state !== "pending" ? <div class="bean-offer-ask" role="note">{`Confirmed on ${DEVICES[actedBy]}`}</div> : null}
+      {error && state === "pending" ? <div class="bean-status bean-status--error" role="alert">{`Didn't start: ${error.replace(/(?<![.\s])[.\s]+$/, "")}.`}</div> : null}
+      {blocked && !done ? <div class="bean-offer-ask" role="note">{blocked}</div> : null}
       {done ? null : (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" disabled={!agent} onClick={onStart}>Start</button>
+          <button type="button" class="bean-btn" disabled={!agent || blocked !== undefined} onClick={onStart}>Start</button>
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Not now</button>
         </div>
       )}

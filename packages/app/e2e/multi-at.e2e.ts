@@ -29,7 +29,7 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Codex exam
 echo '{"type":"turn.completed"}'
 `;
 
-test("multi-@: a trailing @claude,@codex fans out in one bubble; a failed leg keeps its sibling and Retry sends it", async () => {
+test("multi-@: a trailing @claude,@codex fans out in one bubble; a failed leg keeps its sibling and Retry sends it, also after a reload", async () => {
   test.setTimeout(90_000);
   const home = await makeBeanHome({ disabledClis: ["opencode", "agy"], autoMemory: false });
   const bin = join(home.homeDir, "fake-bin");
@@ -78,6 +78,11 @@ test("multi-@: a trailing @claude,@codex fans out in one bubble; a failed leg ke
     const argv = await readFile(join(home.homeDir, "argv-codex.txt"), "utf8");
     expect(argv).toContain("帮我拟定5条例子");
     expect(argv).toContain("Also sent to Claude Code");
+
+    // Cmd+R: the core keeps the refused message (#1946).
+    await chat.reload();
+    await chat.locator(".bean-chat-sidebar-home .bean-chat-sidebar-open").click();
+    await expect(chat.getByText(/Claude Code didn't get this/)).toBeVisible({ timeout: 15_000 });
 
     // Retry: that session is known refused now, so the same ask starts a fresh Claude Code, which rejoins the bubble.
     await chat.getByRole("button", { name: "Retry" }).click();

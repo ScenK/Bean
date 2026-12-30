@@ -61,6 +61,9 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       coordination: (id, kind) => fake(kind === "signal" ? "chatBoardConfirm" : "chatGroupPauseConfirm", id),
       terminalSkill: async (name) => ((await fake("listSkills")) ?? []).find((s: { name: string; target?: string }) => s.name === name && s.target !== "chat"),
       delegateRefusal: async (req) => fake("delegateRefusal", req), delegate: (k, req) => own(fake("delegateStart", req, k), k),
+      offerRefusal: async (chatId, choice) => ([...lives.values()].some((l) => l.chatId === chatId && l.view.agent === choice.cli) ? "This chat already has a session of it — end it first." : fake("offerRefusal", choice)),
+      offer: (_c, k, chatId, { cli, projectPath, model, effort }, ask) =>
+        calls.liveStart!({ chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, k),
       sproutRun: (k, chatId, name, _keepBrief, force) => fake("chatSproutRun", name, chatId, k, force), sproutCheck: (name, force) => fake("routinesCheckNow", name, force),
       sproutOnce: (name, once) => fake("routinesRunOnce", name, once), todo: (k, chatId, t, mode, force) => fake("chatTodoDispatch", t.routine, t.text, mode, chatId, k, force),
     },

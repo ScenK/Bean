@@ -192,7 +192,6 @@ export function ChatPanel({
   reactFailed = NO_KEYS,
   onTodoDismiss,
   onSproutDismiss,
-  onOfferStart,
   onOfferDismiss,
   onDelegateConfirm,
   autoFocusDelegateId,
@@ -340,7 +339,6 @@ export function ChatPanel({
   reactFailed?: ReadonlySet<string>;
   onTodoDismiss: (id: string) => void;
   onSproutDismiss: (id: string) => void;
-  onOfferStart: (id: string) => void;
   onOfferDismiss: (id: string) => void;
   onDelegateConfirm: (id: string, editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }) => void;
   /** The delegate card a `/` send just created — the only card that takes focus. */
@@ -436,7 +434,7 @@ export function ChatPanel({
   roster?: readonly RosterAgent[];
   /** The `@` menu's badge per enabled agent. */
   agentStates?: Partial<Record<LiveCli, AgentState>>;
-  /** What a hand-off offer's Start launches (the same function startOffer uses). */
+  /** What a hand-off offer's Start launches (what its tap says). */
   offerLaunch: (offerPath: string) => { projectPath: string; model?: string; effort?: string };
   onPickAgent: (agent: AgentId) => void;
   /** false = refused (an open session pins the project). */
@@ -1653,18 +1651,22 @@ export function ChatPanel({
           }
           if (it.kind === "plan") return <CardRow key={it.id}>{renderPlan(it)}</CardRow>;
           if (it.kind === "offer") {
-            const launch = offerLaunch(it.offer.projectPath);
+            // Once confirmed, what it was confirmed with (maybe on another computer).
+            const agent = it.state === "pending" ? offerAgent(clis) : it.offer.cli ?? offerAgent(clis);
+            const launch: ReturnType<typeof offerLaunch> = it.state === "pending" ? offerLaunch(it.offer.projectPath) : { projectPath: it.offer.projectPath, model: it.offer.model };
             return (
               <CardRow key={it.id}>
                 <LiveOfferCard
                   offer={it.offer}
-                  agent={offerAgent(clis)}
+                  agent={agent}
                   projectName={projectName(launch.projectPath)}
                   modelName={launch.model ? modelName(launch.model) : undefined}
                   effortName={launch.effort ? effortLabel(launch.effort) : undefined}
-                  state={it.state}
+                  state={it.state === "pending" && confirming?.has(it.id) ? "starting" : it.state}
                   error={it.error}
-                  onStart={() => onOfferStart(it.id)}
+                  actedBy={it.actedBy}
+                  blocked={opBlocked("roomAgentSend")}
+                  onStart={() => { if (agent) onCardConfirm(it.id, { edits: { kind: "offer", cli: agent, ...launch } }); }}
                   onDismiss={() => onOfferDismiss(it.id)}
                 />
               </CardRow>

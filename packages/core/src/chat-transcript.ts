@@ -546,12 +546,21 @@ function trimOldest(items: ChatItem[], max: number, keep: (it: ChatItem) => bool
   return same ? items : view(drop);
 }
 
+export const RETRY_GONE = "Send it again — the previous attempt is no longer available.";
+/** A refused leg's line without its Retry: the room keeps the message, with its images, only in memory (#1946). */
+const withoutRetry = (items: readonly ChatItem[], it: ChatItem): ChatItem => {
+  if (it.kind !== "status" || !it.deliveryRetry) return it;
+  const row = items.find((x) => x.id === it.deliveryRetry!.rowId);
+  const images = row?.kind === "user" && (row.images?.length || /\[Image #\d+\]/.test(row.text));
+  return { ...it, text: `${it.text}${/[.!?]$/.test(it.text) ? "" : "."} ${images ? "The images are gone — send it again." : RETRY_GONE}` };
+};
+
 /** The transcript as it is saved: transient state dropped, actions made inert, each text capped, at
  * most THREAD_ITEMS_MAX items (oldest dropped) and under THREAD_MAX_BYTES as JSON. Only the latest
  * rolling summary is kept, and never trimmed away: cut past, it stays first after the notice,
  * standing for what was dropped (#975). Never mutates. */
 export function normalizeForSave(items: readonly ChatItem[]): ChatItem[] {
-  const all = items.flatMap((it) => normalizeItem(it) ?? []);
+  const all = items.flatMap((it) => normalizeItem(withoutRetry(items, it)) ?? []);
   const latest = all.findLastIndex((it) => it.kind === "summary");
   return trimOldest(all.filter((it, i) => it.kind !== "summary" || i === latest), THREAD_ITEMS_MAX, () => false, THREAD_MAX_BYTES);
 }

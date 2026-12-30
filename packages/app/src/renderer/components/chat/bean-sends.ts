@@ -133,6 +133,13 @@ export function useBeanSends(on: {
     if (restarted) on.say(`${own!.filename} was unpinned because Bean restarted. Drop it again.`, "info");
   };
 
+  /** A message that named the document was answered. Refused, and the core has another one or none: the next send attaches this one again. */
+  const docAnswered = (documentId: string | undefined, took: boolean): void => {
+    const doc = pdfRef.current;
+    if (!doc || documentId === undefined || doc.id !== documentId) return;
+    if (took) { if (!doc.sent) setPdf({ ...doc, sent: true }); } else if (on.meta()?.document?.id !== documentId) setPdf({ ...doc, id: undefined });
+  };
+
   // --- Sending. ---
   const refused = (m: Mine, why: string, by?: DeviceKind): void => {
     if (!mine.delete(m.id)) return; // stopped meanwhile
@@ -158,12 +165,11 @@ export function useBeanSends(on: {
     try {
       const r = await on.viaRoom(chatId, request);
       if ("refused" in r) {
-        // The core has another document, or none: the next send attaches this one again.
-        if (documentId !== undefined && pdfRef.current?.id === documentId && on.meta()?.document?.id !== documentId) setPdf({ ...pdfRef.current, id: undefined });
+        docAnswered(documentId, false);
         refused(m, r.refused, r.actedBy);
         return;
       }
-      if (documentId !== undefined && pdfRef.current?.id === documentId && !pdfRef.current.sent) setPdf({ ...pdfRef.current, sent: true });
+      docAnswered(documentId, true);
       put({ ...m, state: "sent", at: r });
       settle(on.room.view());
     } catch (err) {
@@ -329,6 +335,16 @@ export function useBeanSends(on: {
   useEffect(() => { if (stopping !== undefined && turn()?.id !== stopping) setStop(undefined); });
 
   return {
+    docAnswered,
+    /** Before a message Bean shares with agents (agent-sends.ts): what was typed for Bean first is out, and the core has the note and the document. */
+    ready: async (chatId: string, withDoc: boolean): Promise<{ documentId?: string } | { refused: string }> => {
+      await line.current;
+      await on.note();
+      const refused = withDoc ? await pin(chatId) : undefined;
+      if (refused !== undefined) return { refused };
+      const documentId = withDoc ? pdfRef.current?.id : undefined;
+      return documentId === undefined ? {} : { documentId };
+    },
     send, stop, takeBack, rows, act, cancelAll, left, turn, busy,
     /** Something here still has to go, or come back. */
     waiting: (): boolean => mine.size > 0 || queue().length > 0,

@@ -371,6 +371,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         const ended = new Set<unknown>(stop.sessionIds);
         for (const q of [...queued]) {
           const ask = isObj(q.args[0]) ? q.args[0] : {};
+          if (q.op === "roomAgentSend" && (ask.bean === true || (Array.isArray(ask.to) && ask.to.length > 1))) continue; // others get it too
           if (!ended.has(q.op === "liveStart" ? ask.requestId : q.op === "roomAgentSend" || (q.op === "roomLive" && ask.do === "resume") ? ask.clientMsgId : undefined)) continue;
           queued.splice(queued.indexOf(q), 1);
           q.reject(new Error("Stopped before it was sent."));

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render, type VNode } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { LiveOfferCard } from "../src/renderer/components/chat/LiveOfferCard.js";
 import { NoteCard } from "../src/renderer/components/chat/NoteCard.js";
 import { SkillCard } from "../src/renderer/components/chat/SkillCard.js";
 import { SendCard } from "../src/renderer/components/chat/SendCard.js";
@@ -49,6 +50,20 @@ describe("confirm card states (#1540)", () => {
     show(h(RoutineDraftCard, { card: draft, state: "unknown", onSave: noop, onDismiss: noop }));
     expect(root.textContent).toContain("May have gone through — check Sprouts.");
     expect(buttons()).toEqual([]);
+  });
+
+  it("an offer: starting, back with why it didn't start, and who confirmed it (#1946)", () => {
+    const offer = { projectPath: "/p", instruction: "Fix it" };
+    const card = { offer, agent: "codex" as const, projectName: "P", onStart: noop, onDismiss: noop };
+    expect(show(h(LiveOfferCard, { ...card, modelName: "gpt", effortName: "High", state: "starting" })).textContent).toContain("Codex in P on gpt · High. Hand over this chat?Starting…");
+    expect(buttons()).toEqual([]);
+    show(h(LiveOfferCard, { ...card, state: "pending", error: "That project isn't configured in Bean." }));
+    expect(root.querySelector("[role=alert]")!.textContent).toBe("Didn't start: That project isn't configured in Bean.");
+    expect(buttons()).toEqual([["Start", false], ["Not now", false]]);
+    expect(show(h(LiveOfferCard, { ...card, state: "started", actedBy: "windows" })).textContent).toContain("Confirmed on Windows");
+    show(h(LiveOfferCard, { ...card, state: "pending", blocked: "Not on this core." }));
+    expect(root.textContent).toContain("Not on this core.");
+    expect(buttons()).toEqual([["Start", true], ["Not now", false]]);
   });
 
   it("blocked: the action is off and says why; Dismiss still works", () => {

@@ -233,14 +233,23 @@ describe("cards", () => {
     await expect(adapters.note("local", { chatId: A, cardId: "gone" }, "Plan", second)).rejects.toThrow(/isn't in this chat/);
   });
 
-  test("a skill run or an agent hand-off never claims another kind of card", async () => {
+  test("a skill run never claims another kind of card", async () => {
     await turn({ proposedNote: { title: "Plan", body: "- a" } });
     const cardId = card("note").id;
     const none = vi.fn();
     await expect(chat("p", "t2", none, { source: "skill", cardId })).rejects.toThrow(/isn't in this chat/);
-    expect(await adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, cardId }, none)).toHaveProperty("error");
     expect(none).not.toHaveBeenCalled();
     expect(card("note").state).toBe("pending");
+  });
+
+  test("a start that carries an offer's card, as an app from before #1946 sends it, runs nothing and leaves the card", async () => {
+    await turn({ proposedLiveSession: { projectPath: "/p", instruction: "fix" } });
+    const none = vi.fn();
+    const rows = items().length;
+    expect(await adapters.liveStart(M, { agent: "claude", ask: "fix", projectPath: "/p", chatId: A, cardId: card("offer").id }, none)).toEqual({ error: "Update this app to start from that card." });
+    expect(none).not.toHaveBeenCalled();
+    expect(card("offer").state).toBe("pending");
+    expect(items()).toHaveLength(rows);
   });
 
 });
