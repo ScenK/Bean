@@ -1,5 +1,5 @@
 import type { DesktopChatListing } from "@bean/core";
-import type { RoomListChange } from "@bean/host";
+import type { RoomActivity, RoomListChange } from "@bean/host";
 
 // The sidebar's side of core-owned chats (#1890).
 
@@ -12,6 +12,12 @@ export function patchThreads(threads: DesktopChatListing[], e: Exclude<RoomListC
   if (!old) return [row, ...threads];
   const newest = row.newestConversationalId ?? old.newestConversationalId; // none pushed = the core doesn't know it
   return threads.map((t) => (t === old ? { ...row, ...(newest !== undefined ? { newestConversationalId: newest } : {}) } : t));
+}
+
+/** The chats the sidebar marks `mark`: a chat open in this window by what it shows (`own`; a private or unsaved one has no row),
+ * every other by its row's activity, which the core keeps (#1943). */
+export function activityMarks(threads: readonly (DesktopChatListing & { activity?: RoomActivity })[], mark: keyof RoomActivity, mounted: ReadonlySet<string>, own: readonly string[]): Set<string> {
+  return new Set([...threads.flatMap((t) => (t.activity?.[mark] && !mounted.has(t.id) ? [t.id] : [])), ...own]);
 }
 
 const READ_KEY = "bean.chat.read"; // chat id → the newest message shown on this device

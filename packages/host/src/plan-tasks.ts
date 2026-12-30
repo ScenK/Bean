@@ -51,6 +51,8 @@ export interface PlanTasksDeps {
   };
   /** The client holding the chat now (undefined = released or its shell is gone). */
   holder: (mountId: string) => ClientId | undefined;
+  /** The chat a mount works in (`LiveOwner.chatId`). */
+  chatOf: (mountId: string) => string;
   /** The chat thread the mount is pinned to (undefined = unsaved / off the record). A plan binds the
    * task thread it was granted in; Home or any other thread refuses it at every dispatch. */
   threadOf: (mountId: string) => string | undefined;
@@ -276,7 +278,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
 
   const ownerOf = (k: string): LiveOwner | undefined => {
     const clientId = deps.holder(k);
-    return clientId === undefined ? undefined : { clientId, mountId: k };
+    return clientId === undefined ? undefined : { chatId: deps.chatOf(k), clientId, mountId: k };
   };
 
   /** One of the chat's open agent sessions works in another project than the plan's: no agent can start in this one. */
@@ -694,7 +696,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       return { ok: true };
     },
 
-    /** Every live event: a plan step settles only on the exact turn it dispatched. */
+    /** Every live event of the chat, once for each mount in it (`event.mountId`): a plan step settles only on the exact turn it dispatched. */
     observe(event: LiveEvent): void {
       const e = entries.get(event.mountId);
       if (!e) return;

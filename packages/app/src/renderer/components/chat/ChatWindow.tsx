@@ -21,7 +21,7 @@ import type { ChatDraft } from "./chat-session-types.js";
 import { forgetRoomMount, mountOfRoom } from "./room-view.js";
 import { takeKeptDraft, type KeptDraft } from "./staged-images.js";
 import { goneText } from "./RoomNotices.js";
-import { markRead, patchThreads, unreadRoom } from "./room-list.js";
+import { activityMarks, markRead, patchThreads, unreadRoom } from "./room-list.js";
 import { FindBar } from "./FindBar.js";
 import { focusComposer } from "./focus-composer.js";
 
@@ -102,7 +102,7 @@ export function ChatWindow() {
   const shownRef = useRef(shown);
   const setShown = (id: string): void => { shownRef.current = id; setShownState(id); };
   const shownApi = (): ChatSessionApi | undefined => sessions.get(shownRef.current);
-  // Sidebar state, keyed by thread so it outlives eviction: work in flight per mount (its thread),
+  // Sidebar state, keyed by thread: what each mounted chat says of itself (the core's rows say it of the others, `activityMarks`),
   // and threads with a reply or live turn that landed while hidden.
   const [working, setWorking] = useState<Record<string, string>>({});
   const [unread, setUnread] = useState<Set<string>>(new Set());
@@ -606,11 +606,6 @@ export function ChatWindow() {
     setSyncedNotice({ key, text: `Couldn't open #${row?.title ?? "that thread"} here — showing it read-only.` });
     setActiveId(undefined); // a later Open here leaves the empty chat for a fresh try
   };
-  // A desk chat bound to a conversation the Discord bot still runs a session in (#1588): that session's CLI.
-  const botHeldOf = (thread: string | undefined): SyncedChatListing["liveCli"] => {
-    const row = thread === undefined ? undefined : synced.find((c) => c.boundDesktopId === thread && c.live);
-    return row ? row.liveCli ?? "claude" : undefined;
-  };
   // Its first save landed (#1197): the parked chat has a sidebar row now, so the slot frees up.
   useEffect(() => {
     const slot = draftSlotRef.current;
@@ -718,6 +713,7 @@ export function ChatWindow() {
     (err: unknown) => shownApi()?.error(`Couldn't rename that group: ${err instanceof Error ? err.message : String(err)}`),
   );
 
+  const mounted = new Set([...sessions.values()].flatMap((s) => s.threadId() ?? []));
   return (
     <div ref={rootRef} class="bean-dashboard bean-chat-window">
       <ListFoldToggle folded={!sidebarOpen} onToggle={toggleSidebar} listId="bean-chat-sidebar" name="chat history" />
@@ -730,10 +726,10 @@ export function ChatWindow() {
           homeActive={homeActive && !syncedListing}
           homePending={homePending}
           parked={draftSlot && (draftSlot.mountId !== shown || syncedListing) ? { preview: draftSlot.preview, terminal: shells.has(draftSlot.mountId) } : undefined}
-          working={new Set([...Object.values(working), ...(syncedWorking ? [syncedWorking] : [])])}
+          working={activityMarks(threads, "working", mounted, [...Object.values(working), ...(syncedWorking ? [syncedWorking] : [])])}
           unread={unread}
-          live={new Set(Object.values(live))}
-          awaiting={new Set(Object.values(awaiting))}
+          live={activityMarks(threads, "live", mounted, Object.values(live))}
+          awaiting={activityMarks(threads, "awaiting", mounted, Object.values(awaiting))}
           terminal={new Set([...shells].map((m) => sessions.get(m)?.threadId()).filter((t): t is string => t !== undefined))}
           overlay={narrow}
           onNew={() => openThread("new")}
@@ -764,7 +760,6 @@ export function ChatWindow() {
             sessions.get(home)?.spinSettled();
           }}
           onOpenThread={(id) => openThreadRef.current(id)}
-          botHeldOf={botHeldOf}
           onRelinked={refreshSynced}
           onAdoptFailed={restoreId?.startsWith(ADOPT_PREFIX) ? () => { if (mountId === shownRef.current) adoptFailed(restoreId.slice(ADOPT_PREFIX.length)); } : undefined}
           sessions={sessions}

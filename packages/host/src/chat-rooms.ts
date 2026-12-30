@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import {
   activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
   holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease, withUnfinishedTurn,
-  type ChatItem, type DeviceKind, type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  type ChatItem, type DeviceKind, type LiveCli, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import {
@@ -71,6 +71,13 @@ export interface ChatRoomDeps {
   unfrozen?: (chatId: string) => void;
   /** The delegate card whose task grant the chat has now (#1925). Whoever changes it calls `publish`. */
   grantOf?: (chatId: string) => string | undefined;
+  /** The chat's agent sessions now (#1943, live-tasks.ts `liveOf`); `generation` = its Discord link's. Whoever changes one calls `publish`, as for the next two. */
+  liveOf?: (chatId: string, generation: string | undefined) => NonNullable<RoomMeta["live"]>;
+  /** The folder its sessions last ran in, and one as clients know it (`RoomMeta.project`). */
+  projectOf?: (chatId: string) => string | undefined;
+  projectView?: (path: string) => { path: string; name: string };
+  /** The agent whose session the Discord bot runs in that thread now. */
+  botHeldOf?: (conversationId: string) => LiveCli | undefined;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
@@ -128,6 +135,7 @@ export class ChatRoom {
   private readonly ops = new Set<string>();
   private liveOpen = false;
   private binding: BoundView | undefined;
+  private botHeld: RoomMeta["botHeld"];
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   /** What clients were last told. */
   private shown: { items: TranscriptState["items"]; meta: string; listed: string };
@@ -240,7 +248,7 @@ export class ChatRoom {
 
   /** Whether letting the room go would lose something besides unsaved text. */
   get held(): boolean {
-    return this.busy || this.staged || this.state.queue.length > 0 || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
+    return this.busy || this.staged || this.state.queue.length > 0 || this.liveOpen || this.lives.length > 0 || this.viewers.size > 0 || holdsWork(this.state.items);
   }
 
   /** A turn is running, or a message waits for one. */
@@ -259,6 +267,23 @@ export class ChatRoom {
     this.binding = binding;
     this.publish();
     if (frozen && !this.ownerChanged) this.deps.unfrozen?.(this.chatId);
+  }
+
+  private get lives(): NonNullable<RoomMeta["live"]> {
+    return this.deps.liveOf?.(this.chatId, this.binding && !this.ownerChanged ? this.binding.generation : undefined) ?? [];
+  }
+
+  private projectIn(lives: NonNullable<RoomMeta["live"]>): RoomMeta["project"] {
+    const holds = lives.find((l) => l.state !== "stopping")?.project ?? activePlan(this.state.items)?.plan.projectPath;
+    const path = holds ?? this.deps.projectOf?.(this.chatId);
+    return path === undefined ? undefined : { ...(this.deps.projectView?.(path) ?? { path, name: path }), pinned: holds !== undefined };
+  }
+
+  /** Whether the bot has this chat's session, read as the room tells its clients. */
+  private readBotHeld(): void {
+    const agent = this.binding && !this.ownerChanged ? this.deps.botHeldOf?.(this.binding.conversationId) : undefined;
+    if (agent) this.botHeld = { agent };
+    else if (this.botHeld) this.botHeld = this.binding && this.lives.length === 0 ? { agent: this.botHeld.agent, ended: true } : undefined;
   }
 
   /** An agent session opened or ended in this chat. */
@@ -297,10 +322,11 @@ export class ChatRoom {
 
   get activity(): RoomActivity {
     const { items } = this.state;
+    const { lives } = this;
     return {
-      working: this.busy || items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true))
+      working: this.busy || lives.some((l) => l.state === "starting" || l.state === "busy") || items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true))
         || hasActiveDelegates([...items], 0) || hasRunningSprouts(items) || activePlan(items) !== undefined,
-      live: this.liveOpen, awaiting: hasPendingCard(items),
+      live: this.liveOpen || lives.length > 0, awaiting: hasPendingCard(items),
     };
   }
 
@@ -308,12 +334,15 @@ export class ChatRoom {
     const newest = newestConversationalId(this.state.items);
     const { queue } = this.state;
     const grantCardId = this.deps.grantOf?.(this.chatId);
+    const { lives } = this;
+    const project = this.projectIn(lives);
     return {
       title: this.title, noteSlug: this.noteSlug, incognito: this.incognito, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
       ...(newest !== undefined ? { newestConversationalId: newest } : {}), ...(this.binding ? { binding: this.binding } : {}),
       ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
       ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}), ...(grantCardId !== undefined ? { grantCardId } : {}),
+      ...(project ? { project } : {}), ...(lives.length > 0 ? { live: lives } : {}), ...(this.botHeld ? { botHeld: this.botHeld } : {}),
     };
   }
 
@@ -327,6 +356,7 @@ export class ChatRoom {
     clearTimeout(this.pushTimer);
     this.pushTimer = undefined;
     if (this.closed) return;
+    this.readBotHeld();
     const ops = rowChanges(this.shown.items, this.state.items);
     const rev = this.rev + 1;
     if (ops.length > 0) this.rowsRev = rev;
@@ -565,9 +595,19 @@ export class ChatRoomStore {
     return room;
   }
 
-  /** What goes on in a chat now; nothing when its room isn't open. */
+  /** What goes on in a chat now; with its room closed, only a linked chat's session Discord opened. */
   activityOf(chatId: string): RoomActivity {
-    return this.rooms.get(chatId)?.activity ?? { working: false, live: false, awaiting: false };
+    const open = this.rooms.get(chatId)?.activity;
+    if (open) return open;
+    const lives = this.deps.liveOf?.(chatId, undefined) ?? [];
+    return { working: lives.some((l) => l.state === "starting" || l.state === "busy"), live: lives.length > 0, awaiting: false };
+  }
+
+  /** The chat's agent sessions changed: its clients hear it, or with its room closed its sidebar row does. */
+  livesChanged(chatId: string): void {
+    const room = this.rooms.get(chatId);
+    if (room) room.publish();
+    else this.listed(chatId);
   }
 
   /** The chat's sidebar row changed. One with no saved row (yet) has none. */
@@ -613,8 +653,9 @@ export class ChatRoomStore {
   blocksDelete(chatId: string, force: boolean, holders: string[] = []): Exclude<ThreadDeleteReply, { deleted: true }> | undefined {
     const room = this.rooms.get(chatId);
     if (room?.ephemeral) throw new Error("An off-the-record chat isn't in the history.");
-    if (room?.activity.live) return { running: true, reason: "An agent session is still open in that chat." };
-    if (room?.activity.working) return { running: true, reason: "Something is still running in that chat." };
+    const { live, working } = this.activityOf(chatId);
+    if (live) return { running: true, reason: "An agent session is still open in that chat." };
+    if (working) return { running: true, reason: "Something is still running in that chat." };
     const mounts = [...room?.viewerIds() ?? [], ...holders];
     return force || mounts.length === 0 ? undefined : { openOn: [...new Set(mounts.map((m) => this.device(this.shellOf(m))))] };
   }

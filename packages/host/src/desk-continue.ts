@@ -3,7 +3,7 @@ import {
   type DeskContinueBody, type DeskContinueLinkBody, type LiveCli, type DeskContinueRefusal, type DeskContinueResult, type DeskExcerpt, type DeskRefusal, type DeskSeed, type Destination,
 } from "@bean/core";
 import type { BoundView } from "./chat.js";
-import { buildCarryTail, type LiveOwner } from "./live-tasks.js";
+import { buildCarryTail } from "./live-tasks.js";
 
 // Continue in Discord (#697): the desktop side of desk-continue (core chatops/desk.ts, bot side #695).
 // An older shell's plain Continue: the renderer names a channel, a title and its recent chat; the host checks
@@ -42,7 +42,7 @@ export function excerptOf(req: Partial<DeskContinueRequest>): DeskExcerpt {
 export function buildDeskContinueHandler(deps: DeskContinueDeps) {
   // Mounts with a request in flight: a double click sends one.
   const inFlight = new Set<string>();
-  return async (owner: LiveOwner, incognito: boolean, raw: unknown): Promise<DeskContinueReply> => {
+  return async (owner: { mountId: string }, incognito: boolean, raw: unknown): Promise<DeskContinueReply> => {
     const req = raw as Partial<DeskContinueRequest> | null;
     if (!req || typeof req.channelId !== "string" || typeof req.title !== "string") return failed("Invalid request.");
     const title = req.title.trim();

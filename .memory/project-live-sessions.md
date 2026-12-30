@@ -267,8 +267,13 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
 - `host/src/live-tasks.ts` `createLiveTasks` hosts desktop sessions over core's `startLiveEngine`
   — not `LiveSessionRegistry` (its 1900-char rollover, 1.5s throttle and co-drivers are
   Discord/multi-user shapes). Registry is keyed by **session id**; "one session **per CLI** per chat"
-  (#1451) is only a check in `start()`/`resume()` (`refusal(owner, cli, project)`; owner `LiveOwner` =
-  sender `webContents.id` + chat mount id, #517; IPC refuses an unattached mount). **Project pin**: every
+  (#1451) is only a check in `start()`/`resume()` (`refusal(owner, cli, project)`). **The chat owns a session (#1943)**: `LiveOwner` =
+  `chatId` (`chatOf`: the chat's id, `mount:<id>` for a mount in none) + the holder (`clientId` + `mountId`, #517; IPC refuses an
+  unattached mount). Any window of the chat may send, stop or interrupt; only the holder gets `live` pushes, and its leaving (`stopMount` /
+  `stopClient`) still ends the session (until #1951). Every window shows the sessions from `RoomMeta.live` (`liveOf`: id from the start's first
+  moment, state, turns, model, effort) through `live-meta.ts`: ones it didn't start are *adopted* (dropped when the room stops listing them), its own
+  end by their `ended` event, which has the reason; an agent whose start or reopen is unanswered is left alone. `adopted` = held elsewhere, so it isn't
+  close work here: `liveBoundAttach` says so (`elsewhere`), and a live push for it means this window holds it. **Project pin**: every
   open (non-stopping) session of a chat runs in one project — compared by `canonicalPath`
   (`realpathSync.native`: `/p/` = `/p`, a symlink = its target; never JS `realpathSync`, which folds
   `..` before following links, or `resolve` — unresolvable stays as given), and every turn spawns in that resolved
@@ -276,7 +281,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   scratch included — reserved at registration, before the project check's await; a mismatched
   start/resume is refused until they all stop. At most `LIVE_SESSION_CAP`
   (10) sessions at once, global — they run with permissions bypassed — counting pending starts and
-  still-stopping ones; the cap refusal is `LIVE_CAP_REACHED`, shown as the chat's error row, and
+  still-stopping ones; the cap refusal names two holders and counts the rest (`capReached`; an off-the-record chat only as "an off-the-record chat"), and
   `canStart(owner, cli)` gates the hand-off offer (any enabled live CLI still free in the chat). (The
   Continue in Discord hand-over and its `HANDOVER_FREEZE` are gone since #1587: agent chats link.) A fresh start's
   renderer binds only the `started` whose `requestId` is its own key (a remote replay of an older
@@ -292,7 +297,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   the host has emitted more `turn`s than the renderer's `turns` (that turn already ended — don't cut the
   queued one). The host forwards `onTurnStart` as a `turn-start` event so the renderer's busy (and Stop)
   returns for a queued turn before its first output; the host's own `busy` never drives the button
-  (it can stick for claude, #725). An interrupted `turn` footers "— turn interrupted"; the bubble
+  (it can stick for claude, #725; `RoomMeta.live` follows the stream too, never `unread`). An interrupted `turn` footers "— turn interrupted"; the bubble
   keeps its streamed `display`.
 - **Pickup split + "Not read yet" (#746)**: the host forwards `onConsumed(n)` as a `consumed`
   LiveEvent. Live user rows carry `pending: { [agent]: <LiveState.key> }` (key, not session id — an old
@@ -490,13 +495,12 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `ended` event. `LiveEvent.sessionId` stays Bean's own id.
 - **Binding-owned sessions (#1582)**: a linked chat's (`conversation_bindings`) sessions outlive its window. No
   separate owner type: `LiveOwner` stays the *holder* mount. Whether a session is bound is decided when its chat
-  lets go of it (`stopMount` / `stopClient` → `letGo`, reading `boundOf(mountId)` = the mount's active, same-owner
+  lets go of it (`stopMount` / `stopClient` → `letGo`, reading `boundOf(chatId)` = the chat's active, same-owner
   binding — so a chat linked mid-session is promoted in place and an unlinked one simply keeps its sessions):
-  bound → **detached** (`mountId: ""`, `bound` = desktopId + generation; events still go to task status but are
-  pushed nowhere; no chat can drive it); else stopped. `chat-sessions` release calls `stopMount` **before**
+  bound → **detached** (`mountId: ""`, `bound` = desktopId + generation; events still go to task status and the chat's room but are
+  pushed to no window); else stopped. `chat-sessions` release calls `stopMount` **before**
   `threads.release` (the binding is read through the thread pin). `liveBoundAttach(mountId)` (new op, advertised
-  in `ops`) re-points matching detached sessions to the returning mount (not over a CLI or project it already
-  has open) and answers its open sessions; the renderer calls it after a bound restore and on `reattached`.
+  in `ops`) re-points matching detached sessions to the returning mount and answers the chat's open sessions; the renderer calls it after a bound restore and on `reattached`.
   A remote shell back after its grace expired holds mount ids the core released for good (`buildChatMounts`
   never re-attaches one): the bound chat's `reattached` sees `unknown chat session` and reopens its thread in
   a fresh mount — at once only when it's on screen with nothing unsent; otherwise (a draft, a queued message,
@@ -530,7 +534,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   under core `liveImagesDirFor(conv)`, and sent as id-only `bound-steer {seq, images?}`; `stop` → `bound-stop`.
   Host (`bound-steer.ts`): active binding + generation, the row must be a Discord-written user row (speaker line
   and `[image attached]` stripped), images must realpath into that conversation's staging dir (others dropped),
-  the target must be the current thread agent (`boundMount`), then the chat's running plan pauses ("Plan paused
+  the target must be the current thread agent (`boundCheck`), then the chat's running plan pauses ("Plan paused
   — you sent a message from Discord.") before `boundSend`. Stop ends a running plan ("Stopped from Discord.")
   and the `ended` event carries `by: "discord"` (desk row "… Stopped from Discord."). Each session keeps an
   `origins` FIFO: `consumed` reaches the desk only for desk sends, so a phone steer can't clear "Not read yet";

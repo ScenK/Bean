@@ -36,9 +36,7 @@ export interface ChatSessionsDeps {
     busy: (sessionId: string) => boolean;
     forgetMount?: (mountId: string) => void;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetMount">> & {
-    projectOf?: (mountId: string) => string | undefined;
-  };
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetChat" | "stopChat" | "dropChat" | "projectOf">>;
   /** Config/secret file paths that `previewFile` must never read. */
   secretPaths?: readonly string[];
   push: HostPush;
@@ -46,8 +44,8 @@ export interface ChatSessionsDeps {
   rooms: RoomAdapters;
   /** Called as a chat (mount) turn starts; the returned fn is called when it ends (with the failure, if any). */
   onChatTurn?: (mountId: string) => (error?: string) => void;
-  /** Shell-owned per-chat state (the desktop's terminals) to drop with the chat. */
-  onRelease?: (mountId: string) => void;
+  /** Shell-owned per-chat state (the desktop's terminals) to drop with the chat. `chatId` = nothing holds that chat any more. */
+  onRelease?: (mountId: string, chatId?: string) => void;
   /** Its page reloaded, and the chat stays (#1890): what lived in the page goes (the desktop's terminals). */
   onReload?: (mountId: string) => void;
   /** Why a new chat turn, delegate or live session can't start now (a core update, #837), or undefined. */
@@ -79,7 +77,7 @@ export interface ChatSessionsDeps {
   /** Continue in Discord from a plain chat (#1579, `buildDeskLinkHandlers`). Absent = refused. */
   deskLink?: ReturnType<typeof buildDeskLinkHandlers>;
   /** A chat was unlinked by its own Unlink (#1587), before its binding's detached sessions are swept. */
-  onUnlinked?: (mountKey: string, b: { desktopId: string; generation: string; conversationId: string }) => void;
+  onUnlinked?: (b: { desktopId: string; generation: string; conversationId: string }) => void;
   /** The owner's Discord/Teams chats in the sidebar (#1331, `buildSyncedChatHandlers`). Absent = refused. */
   synced?: ReturnType<typeof buildSyncedChatHandlers>;
   /** Interactive plans (#1455, `createPlanTasks`). Absent = refused. */
@@ -218,6 +216,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const dropChat = (c: string): void => {
     dropAllowed(c);
     epochs.delete(c);
+    deps.liveTasks.dropChat?.(c);
     for (const [thread, by] of sproutThreads) if (by === c) sproutThreads.delete(thread);
   };
   /** `chatId` only for a real chat: a mount in none has no work to go on. */
@@ -278,14 +277,14 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.plans?.release(id);
     deps.deskLink?.release(id);
   };
-  const letGo = (id: string): void => {
+  const letGo = (id: string, c: string): void => {
     deps.rooms.release(id);
-    deps.onRelease?.(id);
+    deps.onRelease?.(id, inUse(c) ? undefined : c);
   };
   /** A window left a chat that goes on without it: its waiting cards and its task grant stay while its room is open. */
   const leaveView = (id: string, c: string): void => {
     stopWork(id);
-    letGo(id);
+    letGo(id, c);
     if (inUse(c)) return;
     dropChat(c);
     dropStaged(id);
@@ -294,7 +293,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const endPrivate = (id: string, c: string): void => {
     beanTurns.get(id)?.abort();
     stopWork(id);
-    letGo(id);
+    deps.liveTasks.stopChat?.(c);
+    letGo(id, c);
     dropChat(c);
     dropStaged(id);
   };
@@ -309,9 +309,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   // The user acted in this chat themselves: a running plan pauses (#1455).
   const steer = (k: string | undefined): void => { if (k !== undefined) deps.plans?.steer(k); };
+  /** Read `chatId` as late as the call it is for: a first message's start puts the mount in its chat. */
+  const ownerIn = (client: ClientId, k: string): LiveOwner => ({ chatId: chatOf(k), clientId: client, mountId: k });
   const liveOwner = (client: ClientId, mountId: unknown): LiveOwner | undefined => {
     const k = tryKey(client, mountId);
-    return k === undefined ? undefined : { clientId: client, mountId: k };
+    return k === undefined ? undefined : ownerIn(client, k);
   };
   const resumeLive = (client: ClientId, mountId: unknown, sessionId: unknown, delta?: unknown): ReturnType<typeof deps.liveTasks.resume> => {
     const o = liveOwner(client, mountId);
@@ -321,7 +323,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     if (typeof sessionId === "string" && deps.delegateTasks.busy(sessionId)) return { error: DELEGATE_HOLDS };
     steer(o?.mountId);
     if (!o) return { error: NOT_LIVE };
-    const run = (d: unknown): ReturnType<typeof deps.liveTasks.resume> => deps.liveTasks.resume(o, sessionId, d);
+    const run = (d: unknown): ReturnType<typeof deps.liveTasks.resume> => deps.liveTasks.resume(ownerIn(client, o.mountId), sessionId, d);
     return deps.rooms.liveResume(o.mountId, sessionId, delta, run);
   };
   // The old way to stage an agent's image, by window (`chatStageImage`): no window calls it since `roomStageImage` (room-images.ts).
@@ -402,7 +404,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     if (!on || !deps.threads.latch(k)) return;
     steer(k);
     deps.delegateTasks.forgetMount?.(k);
-    deps.liveTasks.forgetMount?.(k);
+    deps.liveTasks.forgetChat?.(chatOf(k));
   };
   const runSprout = async (k: string, chatId: string, name: string, keepBrief: boolean, force: boolean): Promise<SproutRunAnswer> => {
     if (!deps.sproutRun) return { reason: "Sprouts don't run from chats on this Bean." };
@@ -551,7 +553,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const desktopId = deps.threads.pinnedOf(k);
       const r = deps.threads.unbind(k, generation);
       if (!("failed" in r) && was && desktopId && was.generation === generation && was.delivery.state !== "owner-changed") {
-        deps.onUnlinked?.(k, { desktopId, generation: was.generation, conversationId: was.conversationId });
+        deps.onUnlinked?.({ desktopId, generation: was.generation, conversationId: was.conversationId });
       }
       if (!("failed" in r)) deps.rooms.unlinked(k, r);
       deps.liveTasks.sweepBound?.(); // a detached session of the link no window took back stops (#1582)
@@ -588,7 +590,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     /** Dismiss on a delegate card: chat `c`'s task grant ends. The caller checked who asks (room-intents.ts). */
     revokeChatGrant: revoke,
-    // Sessions belong to one chat (client + attached mount); every payload is validated in live-tasks.
+    // Sessions belong to the chat, whichever window asks; every payload is validated in live-tasks.
     liveStart: (client: ClientId, mountId: unknown, req: unknown) => {
       const o = liveOwner(client, mountId);
       const refused = deps.refuseStart?.();
@@ -596,7 +598,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!o) return { error: NOT_LIVE };
       steer(o.mountId);
       const run = (r: unknown): ReturnType<typeof deps.liveTasks.start> => {
-        const started = deps.liveTasks.start(o, r);
+        const started = deps.liveTasks.start(ownerIn(client, o.mountId), r);
         return deps.track ? deps.track(started) : started;
       };
       return deps.rooms.liveStart(o.mountId, req, run);
@@ -605,7 +607,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = liveOwner(client, mountId);
       steer(o?.mountId);
       if (!o) return { error: NOT_LIVE };
-      const run = (d: unknown, t: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(o, sessionId, t, d);
+      const run = (d: unknown, t: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(ownerIn(client, o.mountId), sessionId, t, d);
       return deps.rooms.liveSend(o.mountId, sessionId, text, delta, ref, run);
     },
     /** `end` = the user pressed End, maybe before the session had an id: the chat's delegate task is over too. Without it a window
@@ -614,7 +616,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = liveOwner(client, mountId);
       steer(o?.mountId);
       if (!o) return;
-      if (end === true) revoke(chatOf(o.mountId));
+      if (end === true) revoke(o.chatId);
       deps.liveTasks.stop(o, sessionId);
     },
     liveInterrupt: (client: ClientId, mountId: unknown, sessionId: unknown, turns: unknown) => {
@@ -637,7 +639,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       // The Discord bot holds that session in this chat's adopted thread (#1589): it moves here first, then the
       // resume runs (every check again) on the desktop row the bot wrote.
       const o0 = liveOwner(client, mountId);
-      const moving = o0 && typeof sessionId === "string" ? deps.botHeld?.handOver(o0.mountId, sessionId) : undefined;
+      const moving = o0 && typeof sessionId === "string" ? deps.botHeld?.handOver(o0.chatId, sessionId) : undefined;
       if (moving) return moving.then((r) => (r ? { error: HAND_OVER_REFUSED[r] } : resumeLive(client, mountId, sessionId, delta)));
       return resumeLive(client, mountId, sessionId, delta);
     },
@@ -646,7 +648,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = liveOwner(client, mountId);
       if (!o || !deps.botHeld) return { error: NOT_LIVE };
       steer(o.mountId);
-      return deps.botHeld.steer(o.mountId, text);
+      return deps.botHeld.steer(o.chatId, text);
     },
     /** Continue in Discord (#697, #1330): one chat (client + attached mount), never Home; the chat's
      * incognito latch is read here, not sent — same guards for a local window and a remote shell. */
@@ -657,7 +659,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       // No plan may start in this chat while it moves (#1455); the handler ends a paused one first.
       const thaw = deps.plans?.freeze(k);
       try {
-        return await deps.deskContinue({ clientId: client, mountId: k }, deps.memory.isIncognito(k), req);
+        return await deps.deskContinue({ mountId: k }, deps.memory.isIncognito(k), req);
       } finally {
         thaw?.();
       }
@@ -743,7 +745,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** Read-only file preview for a clicked `file://` or path link in a chat mount. */
     previewFile: (client: ClientId, mountId: unknown, raw: unknown): Promise<ChatFilePreview> => {
       const k = key(client, mountId);
-      return readChatFilePreview(raw, deps.liveTasks.projectOf?.(k), homedir(), { secretPaths: deps.secretPaths });
+      return readChatFilePreview(raw, deps.liveTasks.projectOf?.(chatOf(k)), homedir(), { secretPaths: deps.secretPaths });
     },
   };
 }

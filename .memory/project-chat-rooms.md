@@ -30,7 +30,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
   work of a released window ends.
 
 **The executors move the room (#1886)** through `room-adapters.ts`, the only caller of `room.apply` besides the store and
-`room-ingest.ts`; `chat-sessions.ts` and `host.ts` wrap their handlers in it, and every host push goes through `observe` before it goes out.
+`room-ingest.ts`; `chat-sessions.ts` and `host.ts` wrap their handlers in it, and every host push goes through `observe` (delegate, plan) or `observeLive` before it goes out.
 
 - **Which room:** a request names its `chatId` (minted by the client), or the mount views / already works in one. Neither = it just runs, in no chat.
   A new chat's row is saved with its first message, before anything runs; if that save fails, or the only agent refuses, `discard` undoes the chat.
@@ -155,3 +155,12 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
 - The main cutover (#999) folds Home's posts with a model call at boot: an e2e that counts model calls must allow it. The sidebar's dots come from
   pushes only (`room-list.ts`): put `newestConversationalId` in the listing if one missed while the window is closed matters.
 - **Accepted at the cutover:** End while a start is unresolved hands the words back but their row stays in the chat.
+
+**Agent sessions in the room (#1943).** `RoomMeta.live` / `project` / `botHeld` are read from the live registry and the bot's status at each
+`publish()`, never stored: whoever changes one calls `livesChanged(chatId)`. `project.path` is the configured path, never the canonical one; `pinned` = a session holds it.
+
+- **A live event reaches its room once**, by `chatId`, before any window (`observeLive`). It is dropped unless the room still has the incarnation the
+  session started in. Plans still go by mount: `host.ts` turns the chat into its mounts for `plans.observe` until #1948.
+- **`activity` counts registry sessions, and holds the room.** A closed room's row takes them too (`activityOf`). The sidebar marks a chat this window
+  has open by the window's own state, any other by its row (`activityMarks`): `activity.working` stays on while a plan waits (#1948).
+- `botHeld.ended` stays until a session opens in the chat or the link goes. The synced listing no longer drives the pill.

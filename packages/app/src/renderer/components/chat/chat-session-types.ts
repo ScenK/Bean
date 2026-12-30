@@ -140,10 +140,7 @@ export interface ChatSessionProps {
   onFirstSave?: () => void;
   /** Show a desktop thread, as a sidebar pick would (Home's task-link rows). */
   onOpenThread?: (threadId: string) => void;
-  /** #1588: for this chat's thread, the CLI of a session the Discord bot still runs in its linked thread —
-   * the agent pill is read-only meanwhile. */
-  botHeldOf?: (threadId: string | undefined) => LiveCli | undefined;
-  /** #1589: Reconnect here linked this chat — the synced listing (which drives the bot-held pill) re-reads. */
+  /** #1589: Reconnect here linked this chat — the sidebar's synced listing re-reads. */
   onRelinked?: () => void;
   /** An `adoptTarget` restore the core refused: the shell shows the thread's read-only view instead. */
   onAdoptFailed?: () => void;

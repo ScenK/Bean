@@ -19,14 +19,14 @@ export interface BoundRequestDeps {
   /** One row of the conversation's log by seq (core turnAt). */
   turnAt: (conversationId: string, seq: number) => { role: ChatTurn["role"]; content: string; surface?: TurnSurface } | undefined;
   live: {
-    boundMount: (b: LiveBinding, sessionId: string) => { mountId: string } | BoundAnswer;
+    boundCheck: (b: LiveBinding, sessionId: string) => BoundAnswer;
     boundSend: (b: LiveBinding, sessionId: string, text: string, images?: readonly string[]) => BoundAnswer;
-    boundStop: (b: LiveBinding, sessionId: string) => { mountId: string } | BoundAnswer;
+    boundStop: (b: LiveBinding, sessionId: string) => BoundAnswer;
   };
-  /** The chat's running plan pauses (live-tasks mount id). */
-  pausePlan: (mountId: string, reason: string) => void;
+  /** The chat's running plan pauses. */
+  pausePlan: (chatId: string, reason: string) => void;
   /** The chat's running plan ends. */
-  endPlan: (mountId: string, reason: string) => void;
+  endPlan: (chatId: string, reason: string) => void;
   /** The bot's staging root (core liveImagesDirFor's); absent = its default. */
   imagesRoot?: string;
 }
@@ -53,9 +53,8 @@ export function answerBoundRequest(req: BoundSteer | BoundStop, deps: BoundReque
   if (!b || b.generation !== req.generation) return { refused: "stale-generation" };
   if (req.type === "bound-stop") {
     const r = deps.live.boundStop(b, req.sessionId);
-    if (!("mountId" in r)) return r;
-    if (r.mountId) deps.endPlan(r.mountId, PLAN_STOPPED_FROM_DISCORD);
-    return { ok: true };
+    if ("ok" in r) deps.endPlan(b.desktopId, PLAN_STOPPED_FROM_DISCORD);
+    return r;
   }
   // Only the bot's own append of a Discord line: never a desk row, a summary or Bean's reply.
   const row = deps.turnAt(req.conversationId, req.seq);
@@ -65,10 +64,10 @@ export function answerBoundRequest(req: BoundSteer | BoundStop, deps: BoundReque
     if (!ok) console.warn("bean: a bound steer named an image outside the staging dir; dropped");
     return ok;
   });
-  const at = deps.live.boundMount(b, req.sessionId);
-  if (!("mountId" in at)) return at;
+  const at = deps.live.boundCheck(b, req.sessionId);
+  if (!("ok" in at)) return at;
   // Before the steer goes in, so the plan's next step can't race it to the agent.
-  if (at.mountId) deps.pausePlan(at.mountId, PLAN_PAUSED_FROM_DISCORD);
+  deps.pausePlan(b.desktopId, PLAN_PAUSED_FROM_DISCORD);
   return deps.live.boundSend(b, req.sessionId, steerText(row.content, req.images !== undefined), images);
 }
 

@@ -148,7 +148,7 @@ it("the room takes over what its window staged, and keeps it until it closes", a
   adapters.release("m1");
   rooms.releaseMount("m1");
   expect(existsSync(path)).toBe(true); // another window is in it
-  adapters.observe("m1", "live", { type: "ended", sessionId: "s1" } as never);
+  adapters.observeLive(C, { type: "ended", sessionId: "s1" } as never);
   rooms.peek(C)!.close();
   expect(existsSync(dirname(path))).toBe(false);
 });
@@ -158,8 +158,8 @@ it("a reload keeps a cold chat's images and a saved chat's room for the window t
   const a = await stage();
   expect(adapters.leaveView("m1")).toBe(true);
   const at = await start("m1", { staged: [ref(a)] });
-  adapters.observe("m1", "live", { type: "started", sessionId: "s1", agent: "claude", projectPath: "/p" } as never);
-  adapters.observe("m1", "live", { type: "ended", sessionId: "s1" } as never);
+  adapters.observeLive(C, { type: "started", sessionId: "s1", agent: "claude", projectPath: "/p" } as never);
+  adapters.observeLive(C, { type: "ended", sessionId: "s1" } as never);
   const b = await stage("m1", C, at);
   expect(adapters.leaveView("m1")).toBe(true);
   adapters.release("m9"); // another window goes: the rooms nobody uses are swept
@@ -202,7 +202,7 @@ it("a start gets a path line only for the images it names and its agent may read
 
 it("a message to an open or a reopened session does the same, and one with an image that is gone never goes out", async () => {
   const at = await start();
-  adapters.observe("m1", "live", { type: "started", sessionId: "s1", agent: "claude", projectPath: "/p" } as never);
+  adapters.observeLive(C, { type: "started", sessionId: "s1", agent: "claude", projectPath: "/p" } as never);
   const a = await stage("m1", C, at);
   const run = vi.fn((_d: unknown, _t: unknown) => ({ caughtUp: 0, truncated: false }));
   const say = (session: string, staged: StagedRef[]) => adapters.liveSend("m1", session, "see [Image #1]", undefined, { userRowId: randomUUID(), row: { text: "see [Image #1]" }, staged }, run as never);

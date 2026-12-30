@@ -277,6 +277,16 @@ export interface RoomMeta {
   document?: RoomDocument;
   /** The delegate card whose task Bean may continue without asking (#1925); it goes when that ends or sat idle too long. */
   grantCardId?: string;
+  /** The folder the chat's agents work in (#1943): `path` "" = Bean's scratch workspace. `pinned` = an agent that starts or runs, or a plan, holds the chat to it. */
+  project?: { path: string; name: string; pinned: boolean };
+  /** The chat's agent sessions, whichever window or thread opened them; `sessionId` is there from the start's first moment.
+   * `project` as above. `steersDiscord` = the one its linked thread talks to. */
+  live?: {
+    agent: LiveCli; sessionId: string; project: string; projectName?: string; state: "starting" | "open" | "busy" | "stopping"; turns: number;
+    model?: string; effort?: string; steersDiscord?: true;
+  }[];
+  /** The Discord bot runs the linked thread's session; `ended` = it did, and nothing was opened here since. */
+  botHeld?: { agent: LiveCli; ended?: true };
 }
 export interface RoomQueued {
   id: string; text: string; quote?: ChatQuote; imageCount?: number; pdf?: { name: string; size: number }; coRecipients?: LiveCli[]; unsent?: true;
@@ -401,6 +411,12 @@ export const roomMetaGuard: Guard = shape({
   turn: opt(shape({ id: str, rowId: str, stopping: opt(oneOf(true)) })),
   queue: opt(arr(shape({ id: str, text: str, quote: opt(quoteGuard), imageCount: opt(nat), pdf: opt(shape({ name: str, size: nat })), coRecipients: opt(arr(str)), unsent: opt(oneOf(true)) }))),
   document: opt(roomDocumentShape), grantCardId: opt(str),
+  project: opt(shape({ path: str, name: str, pinned: bool })),
+  live: opt(arr(shape({
+    agent: (v) => isLiveCli(v), sessionId: str, project: str, projectName: opt(str), state: oneOf("starting", "open", "busy", "stopping"), turns: nat,
+    model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)),
+  }))),
+  botHeld: opt(shape({ agent: (v) => isLiveCli(v), ended: opt(oneOf(true)) })),
 });
 const wireRowGuard = shape({ id: str, kind: str, fallbackText: opt(str) });
 const roomChangeGuard = either(

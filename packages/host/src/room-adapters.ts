@@ -63,7 +63,8 @@ export interface RoomAdapterDeps {
 
 /** One agent session in a chat. `key` marks the messages waiting for it; a batch = what one send hands over with it. */
 interface Live {
-  chatId: string; key: string; agent?: LiveCli; project: string; rows: string[]; turns: number;
+  /** `incarnation` = the opening of the room that let it in: nothing it does later touches another one. */
+  chatId: string; incarnation: string; key: string; agent?: LiveCli; project: string; rows: string[]; turns: number;
   /** Its CLI session: the one it reported, else the one it reopened. */
   cli?: string; receipt?: Extract<LiveUpdate, { type: "session" }>["receipt"];
   batches: { ids: string[]; consumed: boolean; rowless?: true }[];
@@ -351,15 +352,18 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     showLive(room);
   };
 
-  const onLive = (k: string, e: LiveUpdate & { mountId?: string; seq?: number }): void => {
+  const onLive = (chatId: string, e: LiveUpdate & { mountId?: string; seq?: number }): void => {
     const { mountId: _m, seq: _s, ...event } = e;
-    const chatId = lives.get(e.sessionId)?.chatId ?? roomOf(k)?.chatId;
-    const room = chatId === undefined ? undefined : rooms.open(chatId);
-    if (!room) return;
+    const room = rooms.peek(chatId); // never opens one: what no room hears, a linked chat reads from its thread
+    const known = lives.get(e.sessionId);
+    if (!room || (known && known.incarnation !== room.incarnation)) {
+      if (event.type === "ended") lives.delete(e.sessionId);
+      return;
+    }
     if (event.type === "started") {
       // One this host was asked for, or one a plan opened.
-      const l = starting.find((x) => x.chatId === room.chatId && (x.agent ?? e.agent) === e.agent)
-        ?? { chatId: room.chatId, key: newId(), project: "", rows: [], turns: 0, batches: [] };
+      const l = starting.find((x) => x.incarnation === room.incarnation && (x.agent ?? e.agent) === e.agent)
+        ?? { chatId, incarnation: room.incarnation, key: newId(), project: "", rows: [], turns: 0, batches: [] };
       l.agent = e.agent;
       l.project = event.scratch ? "" : event.projectPath;
       linkLive(e.sessionId, l, room);
@@ -635,11 +639,21 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
 
     /** The turn is drawing an image, up to a minute: its bubble says so. */
     painting: (k: string): void => { roomOf(k)?.apply({ type: "bean", step: "progress", text: "🎨 Painting" }); },
-    /** A host push to a mount, before it goes out. */
+    /** A live event of `chatId`, before any window hears it: told here once, whoever holds the session. */
+    observeLive(chatId: string, e: LiveUpdate): void {
+      try {
+        onLive(chatId, e);
+      } catch (err) {
+        console.error("bean: chat room update failed:", errorText(err)); // never breaks the session it is about
+      }
+      if (![...chats.values()].includes(chatId)) sweep();
+    },
+    /** The mounts working in a chat. */
+    mountsOf: (chatId: string): string[] => [...chats].flatMap(([k, id]) => (id === chatId ? [k] : [])),
+    /** A host push to a mount, before it goes out. A live event isn't told here (`observeLive`). */
     observe(k: string, kind: MountPushKind, payload: unknown): void {
       try {
         if (kind === "delegate") onDelegate(k, payload as DelegateUpdate);
-        else if (kind === "live") onLive(k, payload as LiveUpdate);
         else if (kind === "plan") onPlan(k, payload as PlanUpdate);
       } catch (err) {
         console.error("bean: chat room update failed:", errorText(err)); // never breaks the run it is about
@@ -703,7 +717,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const row = req.row ?? { text: req.ask };
       let room: ChatRoom | undefined;
       const rowId = req.userRowId ?? newId();
-      const l: Live = { chatId: "", key: newId(), agent, project: req.projectPath, rows: [rowId], turns: 0, batches: [] };
+      const l: Live = { chatId: "", incarnation: "", key: newId(), agent, project: req.projectPath, rows: [rowId], turns: 0, batches: [] };
       let history: ReturnType<typeof liveHandoff> = [];
       const sent = images.expand(k, req.chatId, req.staged, agent, req.ask); // before a new chat takes over what was staged
       try {
@@ -712,6 +726,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         const before = room.state.items.filter((it) => it.id !== rowId);
         history = liveHandoff(before);
         l.chatId = room.chatId;
+        l.incarnation = room.incarnation;
         l.batches = [{ ids: agentDelta(before, agent, undefined, new Set()).ids, consumed: false }];
         if (req.cardId !== undefined && !claimOffer(room, req.cardId)) return { error: "That card was already used." };
         if (!address(room, rowId, l, agent, row)) return { error: `${LIVE_AGENT_NAMES[agent]} already has that message.` };
@@ -746,7 +761,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     liveSend(k: string, sessionId: unknown, text: unknown, delta: unknown, ref: LiveRef | undefined, run: (delta: unknown, text: unknown) => LiveSendResult): LiveSendResult {
       const l = typeof sessionId === "string" ? lives.get(sessionId) : undefined;
       const room = l && roomOf(k);
-      if (!l?.agent || room?.chatId !== l.chatId || typeof text !== "string" || !text.trim()) return ref?.staged?.[0] ? { error: stagedGone(ref.staged[0].label) } : run(delta, text);
+      if (!l?.agent || room?.incarnation !== l.incarnation || typeof text !== "string" || !text.trim()) return ref?.staged?.[0] ? { error: stagedGone(ref.staged[0].label) } : run(delta, text);
       const { agent } = l;
       const sent = images.expand(k, l.chatId, ref?.staged, agent, text);
       const relayed = isLiveCli(ref?.relayed) ? ref.relayed : undefined;
@@ -790,7 +805,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     liveResume(k: string, cliId: unknown, delta: unknown, run: (delta: unknown) => LiveResumeResult): LiveResumeResult {
       const room = roomOf(k);
       if (!room) return run(delta);
-      const l: Live = { chatId: room.chatId, key: newId(), project: "", rows: [], turns: 0, batches: [], reopened: true, ...(typeof cliId === "string" ? { cli: cliId } : {}) };
+      const l: Live = { chatId: room.chatId, incarnation: room.incarnation, key: newId(), project: "", rows: [], turns: 0, batches: [], reopened: true, ...(typeof cliId === "string" ? { cli: cliId } : {}) };
       starting.push(l);
       try {
         const res = run(undefined);

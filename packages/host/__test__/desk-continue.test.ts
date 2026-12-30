@@ -172,7 +172,7 @@ describe("chat.deskContinue (#1330): the host's guards, for a local window and a
     expect(await sessions.deskContinue(CLIENT, TASK, { ...req, incognito: false })).toEqual({ ok: true, threadId: "th-1" });
     offRecord.add(TASK);
     await sessions.deskContinue(CLIENT, TASK, req);
-    expect(deskContinue.mock.calls).toEqual([[{ clientId: CLIENT, mountId: TASK }, false, { ...req, incognito: false }], [{ clientId: CLIENT, mountId: TASK }, true, req]]);
+    expect(deskContinue.mock.calls).toEqual([[{ mountId: TASK }, false, { ...req, incognito: false }], [{ mountId: TASK }, true, req]]);
   });
 
   it("no handler = refused, not thrown", async () => {
@@ -387,7 +387,7 @@ describe("unlink receipt (#1587)", () => {
     expect(sessions.unbind(1, M, "stale")).toHaveProperty("failed");
     expect(onUnlinked).not.toHaveBeenCalled();
     sessions.unbind(1, M, generation);
-    expect(onUnlinked).toHaveBeenCalledWith(M, { desktopId: ID, generation, conversationId: "th-1" });
+    expect(onUnlinked).toHaveBeenCalledWith({ desktopId: ID, generation, conversationId: "th-1" });
     expect(order).toEqual(["sweep", "unlinked", "sweep"]);
   });
 });

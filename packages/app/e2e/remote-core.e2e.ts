@@ -76,7 +76,8 @@ let pushSeq = 0, orphaned = 0, pinged = false;
 /** What the core did in a chat: its room hears it first, then the shell. */
 const observe = (kind: "live" | "delegate", mountId: string, payload: object): object => {
   const e = { ...payload, mountId, seq: ++pushSeq };
-  adapters.observe(mountId, kind, e);
+  if (kind === "live") adapters.observeLive(adapters.chatOf(mountId), e as never);
+  else adapters.observe(mountId, kind, e);
   return { type: "push", mountId, seq: pushSeq, kind, payload: e };
 };
 const orphans: object[] = [];

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
@@ -200,7 +200,7 @@ export async function createHost(deps: HostDeps) {
     holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), disconnected: (id) => sessions.disconnected(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
-    working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
+    working: (c) => liveTasks.hasWorkingClient(c, sessions.ofClient(c).map(sessions.chatOf)) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
   });
   let roomAdapters: RoomAdapters | undefined;
   let roomIngest: RoomIngest | undefined;
@@ -239,6 +239,7 @@ export async function createHost(deps: HostDeps) {
   let stopScheduler: (() => void) | undefined;
   let chatClosed: ((chatId: string, gone: boolean) => void) | undefined; // set once `sessions` exists
   let grantOf: ((chatId: string) => string | undefined) | undefined; // this too
+  let roomLives: Pick<ChatRoomDeps, "liveOf" | "projectOf" | "projectView" | "botHeldOf"> | undefined; // set once `liveTasks` exists
   let unlockRooms: (() => void) | undefined; // set once `chatRooms` exists; a lease won before that finds none open
   const lease = holdSchedulerLease({
     file: db, label: !deps.headless ? DESKTOP_LEASE_LABEL : deps.headless.installed ? INSTALLED_CORE_LEASE_LABEL : "bean-core",
@@ -277,6 +278,8 @@ export async function createHost(deps: HostDeps) {
     shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, unmade: (id) => roomAdapters?.images.unmade(id),
     closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); roomAdapters?.images.closed(id); chatClosed?.(id, gone); },
     unfrozen: (id) => roomAdapters?.turns.wake(id), grantOf: (id) => grantOf?.(id),
+    liveOf: (id, generation) => roomLives?.liveOf?.(id, generation) ?? [], projectOf: (id) => roomLives?.projectOf?.(id),
+    projectView: (path) => roomLives?.projectView?.(path) ?? { path, name: path }, botHeldOf: (id) => roomLives?.botHeldOf?.(id),
     listChanged: (e) => {
       roomShell?.listChanged(e);
       attachments.event("threads", e);
@@ -325,8 +328,16 @@ export async function createHost(deps: HostDeps) {
 
   // A configured project's path or Bean's scratch workspace — the only cwds a chat delegate,
   // live session or terminal may spawn in, whatever path the renderer sent.
-  const projectAllowed = async (path: string): Promise<boolean> =>
-    path === scratchDir(dir) || (await loadProjects(projectsFile(dir))).some((p) => p.path === path);
+  const projectAllowed = async (path: string): Promise<boolean> => {
+    if (path === scratchDir(dir)) return true;
+    const found = (await loadProjects(projectsFile(dir))).find((p) => p.path === path);
+    if (found) projectNames.set(path, found.name);
+    return found !== undefined;
+  };
+  /** What the projects agents were let into are called. shortcut: a rename shows from the next start there; read the registry if that is missed. */
+  const projectNames = new Map<string, string>();
+  const projectView = (path: string): { path: string; name: string } =>
+    (!path || path === scratchDir(dir) ? { path: "", name: "Scratch" } : { path, name: projectNames.get(path) ?? basename(path) });
   const loadSkills = (): ReturnType<typeof loadLayeredSkills> => loadLayeredSkills(skillsDir(projectDir), skillsDir(dir));
 
   // What chats' agents do, on their works (#1792); `threads` is built below, before any chat.
@@ -378,6 +389,10 @@ export async function createHost(deps: HostDeps) {
     const title = row && new ConversationCatalog(db, "discord").get(row.conversationId)?.title;
     if (row && title !== undefined) applyBoundLiveJob(taskStatus, sessionId, agent, title, row.conversationId);
   };
+  /** The CLI whose session the Discord bot runs in a thread now. `botLives` = the bots, which start last (below). */
+  let botLives: ReadonlySet<string> | undefined;
+  const botHeldOf = (conversationId: string): LiveCli | undefined =>
+    (botLives?.has(conversationId) ? new ConversationCatalog(db, "discord").get(conversationId)?.liveCli ?? "claude" : undefined);
   const liveTasks = createLiveTasks({
     resolvedPath,
     dir,
@@ -396,18 +411,25 @@ export async function createHost(deps: HostDeps) {
     onTurnBegin: chatWork.begin,
     onTurnEnd: chatWork.end,
     onTurnSession: chatWork.session,
-    send: (event) => {
+    onChange: (chatId) => chatRooms.livesChanged(chatId),
+    titleOf: (chatId) => {
+      const room = chatRooms.peek(chatId);
+      return room?.ephemeral ? undefined : chatId === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : room?.title ?? getDesktopChat(db, chatId)?.title;
+    },
+    send: (event, chatId) => {
       applyLiveJob(taskStatus, event);
       // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.
       if (event.type === "started") boundBubble(event.sessionId, event.agent, liveTasks.bindingOfSession(event.sessionId));
-      if (!event.mountId) return; // a linked chat's detached session (#1582): no chat to push to
-      push(event.mountId, "live", event);
-      plans?.observe(event);
+      // The room and the plans first, held by a window or not; a detached session (#1582) has none to push to.
+      roomAdapters?.observeLive(chatId, event);
+      // Plans still go by mount (until #1948): each one in the chat hears it.
+      for (const mountId of new Set([...(roomAdapters?.mountsOf(chatId) ?? []), ...(event.mountId ? [event.mountId] : [])])) plans?.observe({ ...event, mountId });
+      if (event.mountId) pushOut(event.mountId, "live", event);
     },
     // The adopted thread's bot-recorded session (#1588), once the bot no longer runs it.
-    boundRun: (k) => {
-      const log = threads.logOf(k);
-      if (log?.kind !== "bound" || log.ownerChanged) return undefined;
+    boundRun: (chatId) => {
+      const log = threads.boundOf(chatId);
+      if (!log || log.ownerChanged) return undefined;
       const id = log.binding.conversationId;
       const row = new ConversationCatalog(db, "discord").get(id);
       return row?.liveSessionId && !bots.liveIds("discord").has(id) ? row.liveSessionId : undefined;
@@ -415,15 +437,14 @@ export async function createHost(deps: HostDeps) {
     // A session linked after it started (Continue in Discord, #1588) gets its thread bubble when its chat lets go.
     onDetached: (id, agent, b) => boundBubble(id, agent, b),
     // The adopted thread's session the Discord bot still runs (#1588): desk starts wait for it.
-    botHeld: (k) => {
-      const log = threads.logOf(k);
-      if (log?.kind !== "bound" || log.ownerChanged || !bots.liveIds("discord").has(log.binding.conversationId)) return undefined;
-      return new ConversationCatalog(db, "discord").get(log.binding.conversationId)?.liveCli ?? "claude";
+    botHeld: (chatId) => {
+      const log = threads.boundOf(chatId);
+      return !log || log.ownerChanged ? undefined : botHeldOf(log.binding.conversationId);
     },
     // A linked chat's sessions belong to its binding (#1582); `threads` is built below, before any release.
-    boundOf: (k) => {
-      const log = threads.logOf(k);
-      return log?.kind === "bound" && !log.ownerChanged ? { desktopId: log.binding.desktopId, generation: log.binding.generation } : undefined;
+    boundOf: (chatId) => {
+      const log = threads.boundOf(chatId);
+      return log && !log.ownerChanged ? { desktopId: log.binding.desktopId, generation: log.binding.generation } : undefined;
     },
     bindingActive: (b) => {
       const now = getBinding(db, b.desktopId);
@@ -442,6 +463,11 @@ export async function createHost(deps: HostDeps) {
       if (row && !row.ended && row.generation === b.generation && boundBinding(row.conversationId)?.generation === b.generation) boundLive?.({ type: "bound-live-event", conversationId: row.conversationId, generation: b.generation, sessionId, n, event });
     },
   });
+  roomLives = {
+    liveOf: (chatId, generation) => liveTasks.liveOf(chatId, generation === undefined ? undefined : { desktopId: chatId, generation })
+      .map((l) => (l.project ? { ...l, projectName: projectView(l.project).name } : l)),
+    projectOf: liveTasks.projectOf, projectView, botHeldOf,
+  };
   // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
   let plans: PlanTasks | undefined;
   // Every child process tree the host spawned, reaped by a normal quit and by the app's update
@@ -806,7 +832,7 @@ export async function createHost(deps: HostDeps) {
     availableClis: enabledClis,
     // An enabled live CLI this chat could open a session of now (#478, cap #517, one per CLI #1451).
     liveSessionAvailable: (clientId, mountId) => isChatClient(clientId)
-      && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),
+      && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ chatId: sessions.chatOf(mountId), clientId, mountId }, cli)),
     // propose_plan (#1454, the PlanCard #1456): task chats only, never Home.
     planAvailable: (mountId) => threads.pinnedOf(mountId) !== HOME_THREAD_ID,
     // update_note (#1541): local windows, and remote shells that keep the chat's note link.
@@ -872,6 +898,7 @@ export async function createHost(deps: HostDeps) {
   plans = createPlanTasks({
     live: liveTasks,
     holder: (k) => sessions.holder(k),
+    chatOf: (k) => sessions.chatOf(k),
     // Off the record = no task thread to bind: a plan isn't granted, and one running stops.
     threadOf: (k) => (memory.isIncognito(k) ? undefined : threads.pinnedOf(k)),
     enabledClis,
@@ -898,9 +925,9 @@ export async function createHost(deps: HostDeps) {
   // An adopted thread's session the Discord bot still runs (#1589): desk steering, and the hand-over to this host.
   // `bots` starts last (below); these only run once the host is up.
   const botHeld = createBotHeld({
-    boundOf: (k) => {
-      const log = threads.logOf(k);
-      return log?.kind === "bound" && !log.ownerChanged ? { conversationId: log.binding.conversationId, generation: log.binding.generation } : undefined;
+    boundOf: (chatId) => {
+      const log = threads.boundOf(chatId);
+      return log && !log.ownerChanged ? { conversationId: log.binding.conversationId, generation: log.binding.generation } : undefined;
     },
     botHolds: (id) => bots.liveIds("discord").has(id),
     sessionOf: (id) => new ConversationCatalog(db, "discord").get(id)?.liveSessionId,
@@ -950,12 +977,12 @@ export async function createHost(deps: HostDeps) {
       send: (body) => bots.deskContinueLink("discord", body),
       pinned: (k) => threads.pinnedOf(k),
       bound: (k) => threads.bindingOf(k),
-      cliIdOf: (k, cli) => liveTasks.cliIdOf(k, cli),
+      cliIdOf: (k, cli) => liveTasks.cliIdOf(sessions.chatOf(k), cli),
     }),
     // Unlink with no session running (#1587): the chat's last session gets a Discord row and is the thread's
     // catalogued session, so the thread's Continue live takes it over (the desk's own receipt refuses it from then).
-    onUnlinked: (k, b) => {
-      const cliId = liveTasks.unlinkedReceipt(k, b);
+    onUnlinked: (b) => {
+      const cliId = liveTasks.unlinkedReceipt(b);
       if (cliId) unlinkReceipt(db, cliId, b.conversationId);
     },
     // The owner's Discord/Teams chats (#1331): the same owner-scoped view for a local window and a remote shell.
@@ -974,7 +1001,7 @@ export async function createHost(deps: HostDeps) {
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onReload: (k) => deps.onChatRelease?.(k),
-    onRelease: (k) => { chatWork.release(k); chatRooms.releaseMount(k); deps.onChatRelease?.(k); },
+    onRelease: (k, chatId) => { chatWork.release(k, chatId); chatRooms.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
     linkedNote: async (slug) => {
       const n = (await loadNotes(db)).find((x) => x.slug === slug);
@@ -1247,7 +1274,7 @@ export async function createHost(deps: HostDeps) {
     /** A chat bubble's in-place Translate (#1322): stateless text in, text out. */
     translate: buildTranslate(runtime),
     /** A chat's live-session project (mount key) — what a relative Cmd+click path resolves against. */
-    liveProjectOf: liveTasks.projectOf,
+    liveProjectOf: (mountId: string): string | undefined => liveTasks.projectOf(sessions.chatOf(mountId)),
     /** Whether each bot runs (#1330: a remote shell's Continue in Discord asks this). */
     chatopsStatus: () => bots.status(),
     /** Settings' bot Start/Stop (#1538): settle once the enabled set is on disk, so a failed write
@@ -1275,13 +1302,17 @@ export async function createHost(deps: HostDeps) {
       // The Discord bot started or stopped (#1581): every bound chat re-reads its delivery.
       if (e.bot === "discord") roomIngest?.relink();
     },
-    onSynced: (e) => routeSynced(e, {
-      sidebar: (ev) => {
-        deps.bots.onSynced(ev);
-        attachments.event("synced", ev); // a remote shell's sidebar too (#1331)
-      },
-      saved: (id) => { if (id === MAIN_CONVERSATION_ID) roomIngest?.home(); else roomIngest?.saved(id); },
-    }),
+    onSynced: (e) => {
+      // The bot opened or ended a session (#1589): a chat linked to its thread says so.
+      if (e.surface === "discord" && !e.saved) for (const id of chatRooms.activeIds()) chatRooms.peek(id)?.publish();
+      routeSynced(e, {
+        sidebar: (ev) => {
+          deps.bots.onSynced(ev);
+          attachments.event("synced", ev); // a remote shell's sidebar too (#1331)
+        },
+        saved: (id) => { if (id === MAIN_CONVERSATION_ID) roomIngest?.home(); else roomIngest?.saved(id); },
+      });
+    },
     // A bound thread mirror's outcome (#1578): the chats bound to it hear of a delivery change.
     onMirrorStatus: (s) => { if (threads.mirrorStatus(s)) roomIngest?.relink(); },
     // A `/new` ended a desk chat's binding (#1580): the chat holding it reads the tombstone.
@@ -1309,19 +1340,20 @@ export async function createHost(deps: HostDeps) {
           const open = threads.holdersOf(b.desktopId);
           const k = open.findLast(attachments.connected) ?? open.at(-1);
           const clientId = k === undefined ? undefined : sessions.holder(k);
-          return liveTasks.boundStart(b, k !== undefined && clientId !== undefined ? { clientId, mountId: k } : undefined, r);
+          return liveTasks.boundStart(b, k !== undefined && clientId !== undefined ? { chatId: b.desktopId, clientId, mountId: k } : undefined, r);
         },
       })
       : answerBoundRequest(req, {
         binding: boundBinding, turnAt: boundTurnAt,
         live: liveTasks,
-        pausePlan: (k, reason) => plans?.steer(k, reason),
-        endPlan: (k, reason) => plans?.end(k, reason),
+        pausePlan: (chatId, reason) => { for (const k of roomCalls.mountsOf(chatId)) plans?.steer(k, reason); },
+        endPlan: (chatId, reason) => { for (const k of roomCalls.mountsOf(chatId)) plans?.end(k, reason); },
       }),
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
     onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });
   boundLive = (m) => bots.boundLive("discord", m);
+  botLives = bots.liveIds("discord");
   // The owner's daily memory digest (#859): under the scheduler lease, to every bot running now.
   deps.onQuit(startMemoryDigest({
     dbFile: db, canRun: schedulerLease.held, ownerIds: () => ownerSubjectIds(db, dir), labels: sourceLabels,

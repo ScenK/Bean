@@ -29,6 +29,8 @@ export interface LiveState {
   continuing?: boolean; receipt?: LiveReceipt; stopping?: boolean;
   /** The ended session (its receipt id) this one resumes — refused, it isn't offered again. */
   resumedFrom?: string;
+  /** The room told of it (live-meta.ts) and another window holds it: leaving this one ends nothing. */
+  adopted?: boolean;
   /** Its user rows: stamped with the session (`live`) once it reports its id. */
   rows: string[];
 }

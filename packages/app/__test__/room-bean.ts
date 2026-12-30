@@ -6,7 +6,7 @@ import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease
 import type { BoundView } from "../../host/dist/chat.js";
 import { CAPABILITIES } from "../../host/dist/contract.js";
 import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
-import { buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom } from "@bean/host";
+import { buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom, type RoomMeta } from "@bean/host";
 
 /** A local core with its handshake in: what the confirm cards need before they can run (#1540). */
 export const LOCAL_CORE = {
@@ -28,13 +28,16 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const off = new Set<string>();
   const unsaved = new Set<string>();
   const mountOf = new Map<string, string>(); // a session, run or plan → the chat that started it
-  const opened = new Set<string>(); // sessions the room knows are running
+  /** The sessions that run, as the host's registry answers its rooms (`liveOf`). */
+  const lives = new Map<string, { chatId: string; view: NonNullable<RoomMeta["live"]>[number] }>();
+  const botHeld = new Map<string, LiveCli>(); // a thread's conversation → the session the bot runs there
   let last = "";
   const rooms: ChatRoomStore = new ChatRoomStore({
     dbFile, leaseHolder: () => "me", effects: (room, e) => adapters.effects(room, e), saved: (room) => adapters.saved(room.chatId),
     push: (_m, change) => { listeners.onRoomChanged?.(change); return true; },
     listChanged: (e) => listeners.onRoomListChanged?.(e),
     roomDeleted: (_m, e) => listeners.onRoomDeleted?.(e),
+    liveOf: (id) => [...lives.values()].filter((l) => l.chatId === id).map((l) => ({ ...l.view })), botHeldOf: (id) => botHeld.get(id),
     unmade: (id) => adapters.images.unmade(id), closed: (id) => adapters.images.closed(id),
   });
   /** Sprout ends their chats still have to take, as the host's dispatch rows. */
@@ -87,10 +90,15 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     if (was?.binding) bind(id, was.binding);
   };
   const live = (k: string, e: any): void => {
-    if (e.type === "started" && opened.has(e.sessionId)) return;
-    if (e.type === "started") opened.add(e.sessionId);
-    if (e.type === "ended") opened.delete(e.sessionId);
-    adapters.observe(k, "live", e);
+    if (e.type === "started" && lives.has(e.sessionId)) return;
+    const chatId = adapters.chatOf(k);
+    if (e.type === "started") lives.set(e.sessionId, { chatId, view: { agent: e.agent, sessionId: e.sessionId, project: e.scratch ? "" : e.projectPath ?? "", state: "open", turns: 0 } });
+    const view = lives.get(e.sessionId)?.view;
+    if (view && e.type === "turn") { view.turns++; view.state = "open"; }
+    else if (view && (e.type === "turn-start" || e.type === "output" || e.type === "text")) view.state = "busy";
+    if (e.type === "ended") lives.delete(e.sessionId);
+    adapters.observeLive(chatId, e);
+    rooms.livesChanged(chatId);
   };
   const handlers = buildRoomHandlers(rooms, { key: (_c, m) => m as string, holder: () => 1, view: adapters.view });
   const intent = buildRoomIntents({
@@ -113,10 +121,25 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       const res = await fake("liveStart", r, k);
       const { agent, projectPath } = req as { agent: LiveCli; projectPath: string };
       if (res?.sessionId) live(k, { type: "started", sessionId: res.sessionId, agent, projectPath, handedOver: res.handedOver ?? 0 }); // as the host does, whether or not a test says so
+      const l = lives.get(res?.sessionId);
+      if (l && l.view.turns === 0) l.view.state = "busy";
       return res;
     }), k, "sessionId"); },
-    liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d, t) => fake("liveSend", ...given([s, t, k, d]))),
+    liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d, t) => {
+      const r = fake("liveSend", ...given([s, t, k, d]));
+      const l = lives.get(s);
+      if (l && !r?.error) l.view.state = "busy";
+      return r;
+    }),
     liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => fake("liveResume", s, k)) as never, k, "sessionId"); },
+    liveInterrupt: async (s: string, ...rest: unknown[]) => {
+      const l = lives.get(s);
+      if (l) l.view.state = "stopping";
+      const ok = await fake("liveInterrupt", s, ...rest);
+      if (l && ok === false && l.view.state === "stopping") l.view.state = "busy";
+      if (l) rooms.livesChanged(l.chatId);
+      return ok;
+    },
     planStart: (plan: unknown, k: string, cardId?: string) => { last = k; return own(adapters.planStart(k, () => fake("planStart", ...given([plan, k, cardId])), { plan, ...(cardId ? { cardId } : {}) }), k, "planId"); },
     planControl: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planControl", id, ...rest)),
     planReassign: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planReassign", id, ...rest)),
@@ -157,6 +180,8 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     rooms, adapters, dbFile, seed,
     /** A link's view of the chat: its thread, and how delivery to it goes. */
     bind,
+    /** The bot runs `cli`'s session in that thread; undefined = it let go. */
+    botHolds: (conversationId: string, cli: LiveCli | undefined): void => { if (cli) botHeld.set(conversationId, cli); else botHeld.delete(conversationId); publish(); },
     /** By call: what becomes of an answer on its way back to the window (late, or lost). The room has it already. */
     wire,
     /** A push only this window gets again: a remote core's replay. */

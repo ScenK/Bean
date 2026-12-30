@@ -5,7 +5,7 @@ export interface ChatTurnStart {
   runId: string;
   agent: CliName;
   projectPath: string;
-  /** The saved chat it runs in (a delegate's, or a linked session's while no window holds it), or the mount. */
+  /** The chat it runs in, or the mount when it is in none. */
   at: { mountId: string } | { threadId: string };
 }
 export interface ChatTurnEnd { status: "ok" | "failed" | "stopped"; summary?: string }
@@ -91,9 +91,9 @@ export function createChatWork(deps: ChatWorkDeps) {
       plans.set(progress.planId, entry.id);
       setProject(entry.workId, projectPath);
     }),
-    /** The chat is gone: turns that never got on record go with it. */
-    release(mountId: string): void {
-      for (const [runId, t] of [...turns]) if (!t.legId && "mountId" in t.at && t.at.mountId === mountId) turns.delete(runId);
+    /** A window left, and `chatId` when nothing holds that chat any more: turns that never got on record go too. */
+    release(mountId: string, chatId?: string): void {
+      for (const [runId, t] of [...turns]) if (!t.legId && ("mountId" in t.at ? t.at.mountId === mountId : t.at.threadId === chatId)) turns.delete(runId);
     },
     /** Runs of this process that are still going: a recovery must not call them interrupted. */
     running: (): string[] => [...[...turns].flatMap(([runId, t]) => (t.legId ? [runId] : [])), ...plans.keys()],

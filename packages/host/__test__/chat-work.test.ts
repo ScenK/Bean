@@ -72,7 +72,7 @@ describe("a delegate's run named by its chat (#1920)", () => {
     expect(detail()).toBeUndefined(); // it had no saved row
     work.begin(run(HOME_THREAD_ID, "t2"));
     work.begin(run(CHAT, "t3"));
-    work.release("m1");
+    work.release("m1", CHAT);
     expect(work.running()).toEqual(["t3"]);
     work.end("t3", { status: "ok", summary: "Done" });
     expect(legs()).toEqual(["ok"]);
@@ -89,9 +89,9 @@ describe("a live session's turns", () => {
       boundOf: () => link.on, bindingActive: () => true, onTurnBegin: work.begin, onTurnEnd: work.end, onTurnSession: work.session,
       engine: (_req, cb) => { cbs.push(cb); return { pid: undefined, send: () => true, stop: () => {}, interrupt: () => true } as never; },
     });
-    return { tasks, cbs, start: () => tasks.start({ clientId: 1, mountId: "m1" }, { agent, projectPath: "/proj", ask: "go", history: [] }) };
+    return { tasks, cbs, start: () => tasks.start({ chatId: CHAT, clientId: 1, mountId: "m1" }, { agent, projectPath: "/proj", ask: "go", history: [] }) };
   };
-  const owner = { clientId: 1, mountId: "m1" };
+  const owner = { chatId: CHAT, clientId: 1, mountId: "m1" };
   const done = (cb: LiveSessionCallbacks, result = "ok", more = {}) => cb.onTurnComplete?.({ result, ...more } as never);
 
   it("are one leg each, however many signs of a turn there are", async () => {
@@ -130,6 +130,23 @@ describe("a live session's turns", () => {
     expect(run()).toMatchObject({ run: { instruction: "" } });
   });
 
+  it("go on record with no window in the chat; one with no saved chat goes with it", async () => {
+    save();
+    const { start, cbs } = live("codex");
+    pins.clear(); // no window has it
+    await start();
+    expect(legs()).toEqual(["running"]);
+    done(cbs[0]!);
+    expect(legs()).toEqual(["ok"]);
+    deleteDesktopChat(dbFile(dir), CHAT, true);
+    const off = live("claude");
+    await off.start();
+    work.release("m1", CHAT);
+    save(); // a chat saved under that id later gets nothing of it
+    done(off.cbs[0]!);
+    expect(detail()).toBeUndefined();
+  });
+
   it("fail with the session, stop with it, and stay running when the host quits", async () => {
     save();
     const { cbs, start, tasks } = live("codex");
@@ -156,8 +173,8 @@ describe("a live session's turns", () => {
     expect(tasks.boundSend(bound, r.sessionId, "and this")).toEqual({ ok: true });
     done(cbs[0]!);
     pins.set("m2", CHAT);
-    tasks.attachBound({ clientId: 2, mountId: "m2" });
-    tasks.send({ clientId: 2, mountId: "m2" }, r.sessionId, "last");
+    tasks.attachBound({ chatId: CHAT, clientId: 2, mountId: "m2" });
+    tasks.send({ chatId: CHAT, clientId: 2, mountId: "m2" }, r.sessionId, "last");
     expect(legs()).toEqual(["ok", "ok", "running"]);
     expect(detail()!.entries.map((e) => e.workId)).toEqual(Array(3).fill(detail()!.work.id));
   });
@@ -193,7 +210,7 @@ describe("a plan (#1793)", () => {
     let last: PlanStateEvent | undefined;
     let ids = 0;
     const plans = createPlanTasks({
-      live: tasks, holder: () => 1, threadOf: () => CHAT, enabledClis: () => ["claude", "codex"], projectAllowed: async () => true,
+      live: tasks, holder: () => 1, chatOf: () => CHAT, threadOf: () => CHAT, enabledClis: () => ["claude", "codex"], projectAllowed: async () => true,
       runCommand: unused, evaluate: unused, summarize: unused, saveNote: unused, archiveNote: unused, record: work.plan, push: (_k, e) => { last = e; }, newId: () => `p${++ids}`,
     });
     const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -223,7 +240,7 @@ describe("a plan (#1793)", () => {
     });
     const unused = async (): Promise<never> => { throw new Error("not in this plan"); };
     const plans = createPlanTasks({
-      live: tasks, holder: () => 1, threadOf: () => CHAT, enabledClis: () => ["codex"], projectAllowed: async () => true,
+      live: tasks, holder: () => 1, chatOf: () => CHAT, threadOf: () => CHAT, enabledClis: () => ["codex"], projectAllowed: async () => true,
       runCommand: unused, evaluate: unused, summarize: unused, saveNote: unused, archiveNote: unused, record: work.plan, push: () => {}, newId: () => "p1",
     });
     await plans.start("m1", { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }, { kind: "command", id: "b", command: "true" }] });

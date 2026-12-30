@@ -151,7 +151,7 @@ describe("ChatWindow bound chat", () => {
     const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
     expect(bean.liveBoundAttach).toHaveBeenCalledWith(mountId);
     expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
-    chats.adapters.observe(mountId, "live", { sessionId: "s9", agent: "claude", type: "started", projectPath: "/proj", handedOver: 0 } as never); // before this window was here
+    chats.adapters.observeLive(chats.adapters.chatOf(mountId), { sessionId: "s9", agent: "claude", type: "started", projectPath: "/proj", handedOver: 0 } as never); // before this window was here
     await act(async () => { listeners.onLiveEvent!({ sessionId: "s9", agent: "claude", mountId, seq: 9, type: "turn", result: "done while you were away" }); });
     await flush();
     expect(shownChat().textContent).toContain("done while you were away");

@@ -351,8 +351,8 @@ describe("sprout and todo cards", () => {
 });
 
 describe("live agents", () => {
-  const started = (sessionId: string, agent: string) => adapters.observe(M, "live", { sessionId, agent, mountId: M, seq: 1, type: "started", projectPath: "/p", handedOver: 0 });
-  const event = (sessionId: string, agent: string, e: object) => adapters.observe(M, "live", { sessionId, agent, mountId: M, seq: 2, ...e });
+  const started = (sessionId: string, agent: string) => adapters.observeLive(A, { sessionId, agent, mountId: M, seq: 1, type: "started", projectPath: "/p", handedOver: 0 });
+  const event = (sessionId: string, agent: string, e: object) => adapters.observeLive(A, { sessionId, agent, mountId: M, seq: 2, ...e });
   const start = (agent: string, more: object = {}, over: object = {}) => {
     const run = vi.fn(async (_req: unknown) => { started(`s-${agent}`, agent); return { sessionId: `s-${agent}`, handedOver: 0, ...over } as never; });
     return { run, res: adapters.liveStart(M, { agent, ask: "look", projectPath: "/p", chatId: A, userRowId: "u1", ...more }, run) };
@@ -439,6 +439,37 @@ describe("live agents", () => {
     adapters.liveSend(M, "s-codex", "Claude Code said:", undefined, { relayed: "claude" }, () => ({ caughtUp: 1 }) as never);
     expect(items().filter((it) => it.kind === "user").map((it) => it.id)).toEqual(["u1", "u2"]);
     expect(items().some((it) => it.kind === "status" && it.text === "Claude Code → Codex")).toBe(true);
+  });
+
+  test("a late event reaches only the opening of the room that let its session in, and opens none (#1943)", async () => {
+    await start("claude").res;
+    const was = room();
+    was.close();
+    event("s-claude", "claude", { type: "text", text: "late" });
+    expect(rooms.peek(A)).toBeUndefined();
+    const now = room();
+    const before = now.state.items;
+    event("s-claude", "claude", { type: "text", text: "late" });
+    event("s-claude", "claude", { type: "turn", result: "late" });
+    expect(adapters.liveSend(M, "s-claude", "hi", undefined, { userRowId: "u9" }, () => ({ caughtUp: 0, truncated: false }))).toEqual({ caughtUp: 0, truncated: false });
+    event("s-claude", "claude", { type: "ended", reason: "ended" });
+    expect(now.state.items).toBe(before);
+    expect(now.activity.live).toBe(false);
+    event("s-other", "claude", { type: "text", text: "whose?" }); // no such session here
+    expect(now.state.items).toBe(before);
+  });
+
+  test("a live push to a mount isn't told a second time; one no window holds still lands (#1943)", async () => {
+    await start("claude").res;
+    const push = { sessionId: "s-claude", agent: "claude", mountId: M, seq: 3, type: "turn", result: "once" };
+    adapters.observeLive(A, push as never);
+    adapters.observe(M, "live", push);
+    expect(items().filter((it) => it.kind === "reply" && it.text === "once")).toHaveLength(1);
+    expect(adapters.mountsOf(A)).toEqual([M]);
+    rooms.open(A)!.setLive(true);
+    adapters.release(M); // a linked chat's session runs on
+    adapters.observeLive(A, { ...push, mountId: "", result: "while away" } as never);
+    expect(rooms.peek(A)!.state.items.some((it) => it.kind === "reply" && it.text === "while away")).toBe(true);
   });
 
   test("a new chat whose only message the agent refused never was", async () => {

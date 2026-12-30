@@ -76,6 +76,7 @@ function setup(opts: {
   const plans = createPlanTasks({
     live, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout,
     holder: () => holder,
+    chatOf: () => TASK,
     threadOf: opts.thread ?? (() => TASK),
     ...(opts.refuse ? { refuseStart: opts.refuse } : {}),
     enabledClis: opts.clis ?? (() => ["claude", "codex"]),
@@ -989,11 +990,11 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     await u.plans.start(K, multiHop);
     await flush();
     await u.plans.control(K, "plan-1", "stop", u.last().generation, "");
-    expect(u.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(u.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
     expect(u.last()).toMatchObject({ state: "stopped" });
     // Pause, then Stop: the turn the plan dispatched still gets ended.
     await t.plans.control(K, "plan-1", "stop", t.last().generation, "");
-    expect(t.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(t.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
     // Pause → Skip → Stop across two agents: Skip ends the skipped step's turn, Stop ends the next.
     const v = setup();
     const twoAgents: InteractivePlan = { projectPath: P, steps: [
@@ -1006,9 +1007,9 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     expect(v.live.interrupt).not.toHaveBeenCalled();
     expect(await v.plans.control(K, "plan-1", "skip", v.last().generation, "")).toEqual({ ok: true });
     await flush();
-    expect(v.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(v.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
     expect(await v.plans.control(K, "plan-1", "stop", v.last().generation, "")).toEqual({ ok: true });
-    expect(v.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s2", 0);
+    expect(v.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s2", 0);
   });
 
   it("One more: an exhausted backward gate loops back once more, then pauses again (#1456)", async () => {
@@ -1206,7 +1207,7 @@ describe("another agent for a step whose agent failed (#1849)", () => {
     const t = await failedAt();
     expect(await give(t, "codex")).toEqual({ ok: true });
     await flush();
-    expect(t.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(t.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
     expect(t.last()).toMatchObject({ planId: "plan-2", replaces: "plan-1", state: "running", active: { kind: "delegate", agent: "codex" }, reassigned: [{ stepId: "fix", from: "claude", cli: "codex" }] });
     expect(t.last().reassignable).toBeUndefined();
     expect(t.started[1]!.req).toMatchObject({ agent: "codex", ask: "fix it" });

@@ -80,12 +80,12 @@ it("the off-the-record switch reaches both agent registries, never from Home (#1
   const forgetDelegates = vi.fn();
   const forgetLive = vi.fn();
   Object.assign(t.delegateTasks, { forgetMount: forgetDelegates });
-  Object.assign(t.liveTasks, { forgetMount: forgetLive });
+  Object.assign(t.liveTasks, { forgetChat: forgetLive });
   t.sessions.setPrivate(A, false);
   expect(forgetDelegates).not.toHaveBeenCalled();
   t.sessions.setPrivate(A, true);
   expect(forgetDelegates).toHaveBeenCalledExactlyOnceWith(A);
-  expect(forgetLive).toHaveBeenCalledExactlyOnceWith(A);
+  expect(forgetLive).toHaveBeenCalledExactlyOnceWith(t.sessions.chatOf(A));
   t.sessions.attach(CLIENT, B);
   t.threads.bind(B, HOME_THREAD_ID);
   t.sessions.setPrivate(B, true);

@@ -17,9 +17,9 @@ function deps(o: Partial<BoundRequestDeps> = {}) {
     binding: (c) => (c === "th1" ? LINK : undefined),
     turnAt: (_c, seq) => (seq === 2 ? { role: "user", content: speakerLine("Scen", "cover the edge case"), surface: "discord" } : undefined),
     live: {
-      boundMount: () => ({ mountId: "m1" }),
+      boundCheck: () => ({ ok: true }),
       boundSend: (_b, _id, text, images = []) => { log.push("send"); sends.push({ text, images }); return { ok: true }; },
-      boundStop: () => { log.push("stop"); return { mountId: "m1" }; },
+      boundStop: () => { log.push("stop"); return { ok: true }; },
     },
     pausePlan: (k, reason) => { log.push(`pause ${k} ${reason}`); },
     endPlan: (k, reason) => { log.push(`end ${k} ${reason}`); },
@@ -32,7 +32,7 @@ describe("answerBoundRequest (#1585)", () => {
   it("reads the owner's line from the log, pauses the chat's plan first, then steers", () => {
     const { d, log, sends } = deps();
     expect(answerBoundRequest(steer, d)).toEqual({ ok: true });
-    expect(log).toEqual([`pause m1 ${PLAN_PAUSED_FROM_DISCORD}`, "send"]);
+    expect(log).toEqual([`pause chat-1 ${PLAN_PAUSED_FROM_DISCORD}`, "send"]);
     expect(sends).toEqual([{ text: "cover the edge case", images: [] }]);
   });
 
@@ -51,22 +51,15 @@ describe("answerBoundRequest (#1585)", () => {
       expect(log).toEqual([]);
     }
     const { d, log } = deps();
-    d.live.boundMount = () => ({ refused: "no-session" });
+    d.live.boundCheck = () => ({ refused: "no-session" });
     expect(answerBoundRequest(steer, d)).toEqual({ refused: "no-session" });
     expect(log).toEqual([]);
-  });
-
-  it("a detached session's steer pauses no plan (it has no chat)", () => {
-    const { d, log } = deps();
-    d.live.boundMount = () => ({ mountId: "" });
-    expect(answerBoundRequest(steer, d)).toEqual({ ok: true });
-    expect(log).toEqual(["send"]);
   });
 
   it("`stop` stops the thread agent and ends the chat's running plan", () => {
     const { d, log } = deps();
     expect(answerBoundRequest(stop, d)).toEqual({ ok: true });
-    expect(log).toEqual(["stop", `end m1 ${PLAN_STOPPED_FROM_DISCORD}`]);
+    expect(log).toEqual(["stop", `end chat-1 ${PLAN_STOPPED_FROM_DISCORD}`]);
     d.live.boundStop = () => ({ refused: "stopping" });
     expect(answerBoundRequest(stop, d)).toEqual({ refused: "stopping" });
   });

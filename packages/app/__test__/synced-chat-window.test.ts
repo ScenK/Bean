@@ -417,6 +417,9 @@ describe("ChatWindow synced chats", () => {
       await openRow("Fix CI");
       await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
       await flush();
+      const { room } = chats;
+      act(() => { room(DESK).setBinding({ surface: "discord", conversationId: "th1", title: "Fix CI", generation: "g1", cursor: 0, delivery: { state: "ok" } } as never); });
+      await act(async () => { chats.botHolds("th1", "claude"); });
       const banner = (): Element => shownChat().querySelector(".bean-agent-banner--bot")!;
       expect(banner().textContent).toContain("Claude Code · running in Discord bot");
       expect(banner().getAttribute("title")).toBe("Tool steps show in Discord until this session ends; then Continue live moves it to this Mac.");
@@ -452,8 +455,7 @@ describe("ChatWindow synced chats", () => {
       expect(bean.liveResume).toHaveBeenCalledWith("s1", mountId);
       expect(shownChat().textContent).toContain("It's mid-task in Discord — Continue live here once it's idle.");
       // The bot let it go (exited, or the session ended there): ended · Continue live.
-      bean.syncedChatList!.mockResolvedValue([dm, { ...thread, live: false, boundDesktopId: DESK }]);
-      await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
+      await act(async () => { chats.botHolds("th1", undefined); });
       await flush();
       expect(banner().textContent).toContain("Claude Code · ended · Continue live");
       expect(button("Continue live")).toBeTruthy();

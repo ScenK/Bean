@@ -127,6 +127,7 @@ const B = "b0000000-0000-4000-8000-000000000002";
 type BrainDeps = ChatHandlerDeps & MemoryHandlerDeps & { onChatTurn: (mountId: string) => (error?: string) => void };
 // Every dep a test doesn't give is a no-op: registration only stores handlers.
 const noRooms = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => { // no chat here has a room: every call just runs
+  if (name === "allows") return true;
   const run = args.at(-1);
   return typeof run === "function" ? run(args[name === "liveSend" ? 3 : name === "liveResume" ? 2 : 1], args[2]) : undefined;
 } }) as Parameters<typeof createChatSessions>[0]["rooms"];
@@ -310,21 +311,21 @@ describe("chat thread IPC", () => {
     expect(await invoke(IPC.liveStart, chat, { agent: "claude", projectPath: "", ask: "hi" }, "not-a-uuid")).toEqual({ error: expect.stringMatching(/chat window/) });
     expect(await invoke(IPC.liveStart, other, { agent: "claude", projectPath: "", ask: "hi" }, B)).toEqual({ error: expect.stringMatching(/chat window/) });
     emit(IPC.liveStop, chat, "s1", B);
-    expect(liveTasks.start.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }, { agent: "claude", projectPath: "", ask: "hi" }]]);
-    expect(liveTasks.stop.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }, "s1"]]);
+    expect(liveTasks.start.mock.calls).toEqual([[{ chatId: OTHER, clientId: chat.id, mountId: B }, { agent: "claude", projectPath: "", ask: "hi" }]]);
+    expect(liveTasks.stop.mock.calls).toEqual([[{ chatId: OTHER, clientId: chat.id, mountId: B }, "s1"]]);
     // Stop / Esc Esc: same ownership gate; refused senders and mounts never reach live-tasks.
     expect(invoke(IPC.liveInterrupt, other, "s1", B, 0)).toBe(false);
     expect(invoke(IPC.liveInterrupt, chat, "s1", "not-a-uuid", 0)).toBe(false);
     expect(invoke(IPC.liveInterrupt, chat, "s1", B, 2)).toBe(true);
-    expect(liveTasks.interrupt.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }, "s1", 2]]);
+    expect(liveTasks.interrupt.mock.calls).toEqual([[{ chatId: OTHER, clientId: chat.id, mountId: B }, "s1", 2]]);
     // liveBoundAttach (#1582): the same ownership gate; a refused mount never reaches live-tasks.
     expect(invoke(IPC.liveBoundAttach, other, B)).toEqual({ sessions: [] });
     expect(invoke(IPC.liveBoundAttach, chat, B)).toEqual({ sessions: [] });
-    expect(liveTasks.attachBound.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }]]);
+    expect(liveTasks.attachBound.mock.calls).toEqual([[{ chatId: OTHER, clientId: chat.id, mountId: B }]]);
     // liveBoundSelect (#1583): the same gate; live-tasks checks the generation and the session.
     expect(invoke(IPC.liveBoundSelect, other, "s1", "g1", B)).toEqual({ error: expect.stringMatching(/chat window/) });
     expect(invoke(IPC.liveBoundSelect, chat, "s1", "g1", B)).toEqual({ threadAgent: { sessionId: "s1", cli: "claude" } });
-    expect(liveTasks.selectBound.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }, "s1", "g1"]]);
+    expect(liveTasks.selectBound.mock.calls).toEqual([[{ chatId: OTHER, clientId: chat.id, mountId: B }, "s1", "g1"]]);
     // Release: A's tasks stop, its id is never re-attachable, and a stray release is ignored. live-tasks
     // hears it while the chat still pins its thread, so a linked chat's sessions outlive it (#1582).
     emit(IPC.chatRelease, chat, A);
@@ -349,7 +350,7 @@ describe("chat thread IPC", () => {
       send: () => {}, newId: () => `s${++n}`,
       engine: (req) => ({ pid: undefined, send: () => true, interrupt: () => true, stop: () => { stops.push(req.prompt); } }),
       // ID's chat is linked; OTHER's isn't.
-      boundOf: (k) => (threads.pinnedOf(k) === ID ? { desktopId: ID, generation: "g1" } : undefined),
+      boundOf: (id) => (id === ID ? { desktopId: ID, generation: "g1" } : undefined),
       bindingActive: () => true,
     }));
     const C = "c0000000-0000-4000-8000-000000000003";
