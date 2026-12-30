@@ -494,6 +494,14 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   onRelease?: (mountId: string) => void;
 }) {
   const ipc = guardIpc(electronIpc, []);
+  // mount id → the thread it writes, read off the chat calls passing through (#1887) and kept after the release, for a late
+  // click; never an off-the-record chat's.
+  const threads = new Map<string, string>();
+  const learnThread = (key: string, args: unknown[], result: unknown): void => {
+    const mountId = args[1];
+    if (typeof mountId !== "string" || !isObj(result) || typeof result.id !== "string") return;
+    if (key === "chatThreadSave" || key === "chatThreadGet" || key === "chatAdopt") threads.set(mountId, result.id);
+  };
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
     if (CHAT_WINDOW_OPS.has(key) && !deps.isChatClient(sender)) return Promise.reject(new Error(`${key} is only for the chat window.`));
     // The live handshake (#1531): not attached = the call's own offline/busy/revoked error wins (and a
@@ -517,13 +525,14 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       deps.mounts.delete(mountId);
       deps.onRelease?.(mountId);
     }
+    if (key === "chatIncognito" && args[0] === true && typeof args[1] === "string") threads.delete(args[1]);
     // saveNoteImage (#1541): the channel's bytes can't ride JSON, so they go as canonical base64 (the core decodes and re-checks).
     if (key === "saveNoteImage") {
       const bytes = args[0];
       if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_NOTE_IMAGE_BYTES) return Promise.reject(new Error("image is larger than 10 MB"));
       return deps.core.call(key, [Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")]);
     }
-    const done = deps.core.call(key, args);
+    const done = deps.core.call(key, args).then((v) => { learnThread(key, args, v); return v; });
     if (key === "savePersona") {
       const name = isObj(args[0]) && typeof args[0].name === "string" ? args[0].name.trim() : "";
       return done.then((v) => { deps.onPersonaSaved?.(name || "Bean"); return v; });
@@ -554,6 +563,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     }
   }
   return {
+    /** The thread a chat (mount) writes, or wrote, once a load or save told this shell. */
+    threadOf: (mountId: string): string | undefined => threads.get(mountId),
     /** After every (re)attach: the core keeps a reconnecting shell's chats, but a chat opened while it was
      * away never reached it. A chat it already holds is refused there, harmlessly. */
     reattach: (): void => {

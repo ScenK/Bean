@@ -117,7 +117,7 @@ contextBridge.exposeInMainWorld("bean", {
   onTaskStatus: (cb: (jobs: TaskJob[]) => void) =>
     ipcRenderer.on(IPC.taskStatus, (_e, jobs: TaskJob[]) => cb(jobs)),
   dismissTask: (id: string): void => ipcRenderer.send(IPC.dismissTask, id),
-  openChatMount: (mountId: string): void => ipcRenderer.send(IPC.openChatMount, mountId),
+  openChatMount: (mountId: string, chatId?: string): void => ipcRenderer.send(IPC.openChatMount, mountId, chatId),
   onShowChatMount: (cb: (mountId: string) => void) =>
     ipcRenderer.on(IPC.showChatMount, (_e, mountId: string) => cb(mountId)),
   openChatHome: (): void => ipcRenderer.send(IPC.openChatHome),
@@ -127,7 +127,7 @@ contextBridge.exposeInMainWorld("bean", {
   getPendingChatHome: (): Promise<boolean> => ipcRenderer.invoke(IPC.getPendingChatHome),
   openChatSynced: (surface: string, conversationId: string): void => ipcRenderer.send(IPC.openChatSynced, surface, conversationId),
   onChatShowSynced: (cb: () => void) => ipcRenderer.on(IPC.chatShowSynced, () => cb()),
-  getPendingChatSynced: (): Promise<{ surface: string; conversationId: string } | undefined> => ipcRenderer.invoke(IPC.getPendingChatSynced),
+  getPendingChatSynced: (): Promise<{ surface: string; conversationId: string; mountId?: string } | undefined> => ipcRenderer.invoke(IPC.getPendingChatSynced),
   runInChat: (prompt: string, label: string, noteSlug?: string, here?: boolean): void =>
     ipcRenderer.send(IPC.runInChat, { prompt, label, noteSlug, here }),
   getPendingChatPrompt: (): Promise<{ prompt: string; label: string; noteSlug?: string; here?: boolean } | undefined> =>

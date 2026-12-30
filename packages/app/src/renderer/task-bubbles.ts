@@ -115,7 +115,7 @@ export const HOLD_MS = 10_000;
 export function createTaskBubbles(
   container: HTMLElement, onHeight: (h: number) => void, onDismiss: (id: string) => void, onOpenMemory: () => void = () => {},
   onOpenRun: (target: DashboardTarget) => void = () => {},
-  onOpenChat: (mountId: string) => void = () => {},
+  onOpenChat: (mountId: string, chatId?: string) => void = () => {},
   onStop: (routine: string, run: string) => void = () => {},
   onOpenHome: () => void = () => {},
   onOpenSynced: (synced: NonNullable<TaskJob["synced"]>) => void = () => {},
@@ -263,7 +263,7 @@ export function createTaskBubbles(
     }
     if (job && opensChat(job)) {
       if (job.state !== "running") { dismiss(id); render(); } // finished: the chat holds the result now
-      if (job.mountId) onOpenChat(job.mountId);
+      if (job.mountId) onOpenChat(job.mountId, job.chatId);
       else if (job.synced) onOpenSynced(job.synced);
       return;
     }

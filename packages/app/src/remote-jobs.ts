@@ -54,11 +54,13 @@ export const remoteWorking = (jobs: readonly TaskJob[]): boolean =>
 export function createRemoteJobs(deps: {
   send: (jobs: TaskJob[]) => void;
   timers?: { set: typeof setTimeout; clear: typeof clearTimeout };
+  /** The thread a chat (mount) writes, as far as this shell saw (remote-core.ts). */
+  chatOf?: (mountId: string) => string | undefined;
 }) {
   const timers = deps.timers ?? { set: setTimeout, clear: clearTimeout };
   let home: TaskJob | undefined;
   const list = (): TaskJob[] => [...(home ? [home] : []), ...work.list().map(generic)];
-  const work = createTaskStatus(() => deps.send(list()), timers);
+  const work = createTaskStatus(() => deps.send(list()), timers, deps.chatOf);
   let stale: ReturnType<typeof setTimeout> | undefined;
   /** Taken over, busy or mismatched: a turn that fails after the clear (its call fails on the drop)
    * isn't a bubble to chase — the chat window says it, and the core is another machine's now. */
@@ -74,6 +76,7 @@ export function createRemoteJobs(deps: {
 
   return {
     list,
+    tagChats: work.tagChats,
     /** The polled Home count's bubble (undefined = no posts). */
     setHome(job: TaskJob | undefined): void {
       home = job;

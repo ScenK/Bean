@@ -8,6 +8,7 @@ import {
   argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
   type RoomActivity, type RoomCursor, type RoomDelta, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed,
 } from "./contract.js";
+import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
 import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow } from "./room-wire.js";
 import type { ClientId } from "./shell-ops.js";
@@ -28,7 +29,8 @@ const RING_MAX_BYTES = MAX_FRAME_BYTES - 1024;
 /** An async operation a room is waiting on, answered once through `ChatRoomStore.settle`. */
 export interface RoomOp { chatId: string; incarnation: string; opId: string }
 
-export type RoomRefusal = "unreadable" | "readOnly" | "closed" | "stale";
+/** `unsaved` = a `commit` whose transaction failed: nothing of it happened. */
+export type RoomRefusal = "unreadable" | "readOnly" | "closed" | "stale" | "unsaved";
 /** `changed: false` = nothing to do (a duplicate, a stale card tap). `effects` = IO for the caller to run once. */
 export type RoomApply = { ok: true; changed: boolean; effects: readonly TranscriptEffect[] } | { ok: false; refused: RoomRefusal };
 
@@ -42,6 +44,8 @@ export interface ChatRoomDeps {
   listChanged?: (e: RoomListChange) => void;
   /** Home's name in the sidebar. */
   homeName?: () => string;
+  /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
+  opened?: (room: ChatRoom) => void;
 }
 
 /** What a room tells its store. */
@@ -86,6 +90,7 @@ export class ChatRoom {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly ops = new Set<string>();
   private liveOpen = false;
+  private binding: BoundView | undefined;
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   /** What clients were last told. */
   private shown: { items: TranscriptState["items"]; meta: string; listed: string };
@@ -112,8 +117,12 @@ export class ChatRoom {
     this.shown = { items: this.state.items, meta: JSON.stringify(this.meta), listed: this.listed };
   }
 
+  private get refusal(): RoomRefusal | undefined {
+    return this.closed ? "closed" : this.unreadable ? "unreadable" : this.readOnly ? "readOnly" : undefined;
+  }
+
   apply(action: TranscriptAction): RoomApply {
-    const refused = this.closed ? "closed" : this.unreadable ? "unreadable" : this.readOnly ? "readOnly" : undefined;
+    const refused = this.refusal;
     if (refused) return { ok: false, refused };
     const { state, effects = [] } = reduceTranscript(this.state, action);
     // A queued message is in no item yet, so its retry after it was sent needs its own check (Bean's leg of a
@@ -130,6 +139,27 @@ export class ChatRoom {
     } else if (itemsChanged) this.flush();
     else this.publish();
     return { ok: true, changed: true, effects };
+  }
+
+  /** `actions` and the database writes that go with them (`also`: what the rows were read from is marked taken), saved in
+   * one transaction (#1887): all of it happens, or none of it, here and in the database. `also` runs even when no row
+   * changed; it throws to refuse. */
+  commit(actions: readonly TranscriptAction[], also: () => void): RoomApply {
+    const refused = this.refusal ?? (this.ephemeral ? "unsaved" : undefined);
+    if (refused) return { ok: false, refused };
+    const { state: before, dirty, saveError } = this;
+    this.state = actions.reduce((s, a) => reduceTranscript(s, a).state, before);
+    const changed = this.state !== before;
+    if (this.state.items !== before.items) this.dirty = true;
+    const saved = this.save(also);
+    if (!saved) {
+      this.state = before;
+      this.dirty = dirty;
+      if (!dirty) this.saveError = saveError; // what the chat shows is saved
+    }
+    this.publish();
+    if (this.closed) return { ok: false, refused: "closed" };
+    return saved ? { ok: true, changed, effects: [] } : { ok: false, refused: this.refusal ?? "unsaved" };
   }
 
   /** Marks async work begun for this room. It holds off eviction until `ChatRoomStore.settle` answers it. */
@@ -153,6 +183,17 @@ export class ChatRoom {
   /** Whether letting the room go would lose something besides unsaved text. */
   get held(): boolean {
     return this.busy || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
+  }
+
+  /** A turn is running, or a message waits for one. */
+  hasInFlightTurn(): boolean {
+    return this.state.queue.length > 0 || this.state.items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true));
+  }
+
+  /** The Discord thread this chat is linked to, as it stands now. */
+  setBinding(binding: BoundView | undefined): void {
+    this.binding = binding;
+    this.publish();
   }
 
   /** An agent session opened or ended in this chat. */
@@ -180,13 +221,13 @@ export class ChatRoom {
     };
   }
 
-  // A chat turned off the record midway comes with #1889, `binding` with linked ones (#1887).
+  // A chat turned off the record midway comes with #1889.
   get meta(): RoomMeta {
     const newest = newestConversationalId(this.state.items);
     return {
       title: this.title, noteSlug: this.noteSlug, incognito: this.ephemeral, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
-      ...(newest !== undefined ? { newestConversationalId: newest } : {}),
+      ...(newest !== undefined ? { newestConversationalId: newest } : {}), ...(this.binding ? { binding: this.binding } : {}),
     };
   }
 
@@ -275,10 +316,11 @@ export class ChatRoom {
     return saved;
   }
 
-  private save(): boolean {
+  /** `also` = writes that go in the same transaction, after the row's. */
+  private save(also?: () => void): boolean {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (!this.dirty || this.closed) return true;
+    if ((!this.dirty && !also) || this.closed) return true;
     if (this.readOnly) return false;
     if (this.ephemeral) {
       this.dirty = false;
@@ -289,26 +331,33 @@ export class ChatRoom {
     try {
       const items = normalizeForSave(this.state.items);
       const itemsJson = JSON.stringify(items);
-      if (itemsJson !== this.savedJson) {
+      const changed = itemsJson !== this.savedJson;
+      if (changed || also) {
         const keys = conversationKeys(items);
         const touch = [...keys].some((k) => !this.savedKeys.has(k)); // only conversation moves a chat up the sidebar
         const chat = { id: this.chatId, title: this.title, itemsJson, noteSlug: this.noteSlug };
-        const write = withSchedulerLease(dbFile, leaseHolder(), () =>
-          (this.stored ? updateDesktopChat(dbFile, chat, at, touch) : { updated: true, ...createDesktopChat(dbFile, chat, at) }));
+        const write = withSchedulerLease(dbFile, leaseHolder(), () => {
+          const row = !changed ? undefined
+            : this.stored ? updateDesktopChat(dbFile, chat, at, touch) : { updated: true, ...createDesktopChat(dbFile, chat, at) };
+          if (row?.updated !== false) also?.();
+          return row;
+        });
         if (!write.held) {
           this.readOnly = true;
           return false;
         }
-        if (!write.value.updated) { // deleted, or gone off the record: never brought back
+        if (write.value?.updated === false) { // deleted, or gone off the record: never brought back
           this.close();
           this.events.gone();
           return true;
         }
-        this.stored = true;
-        this.title = write.value.title ?? this.title;
-        this.updatedAt = write.value.updatedAt;
-        this.savedJson = itemsJson;
-        this.savedKeys = keys;
+        if (write.value) {
+          this.stored = true;
+          this.title = write.value.title ?? this.title;
+          this.updatedAt = write.value.updatedAt;
+          this.savedJson = itemsJson;
+          this.savedKeys = keys;
+        }
       }
       this.dirty = false;
       this.saveError = undefined;
@@ -355,10 +404,12 @@ export class ChatRoomStore {
     const row = getDesktopChat(this.deps.dbFile, chatId);
     if (!row && chatId !== HOME_THREAD_ID) return undefined;
     const saved = row ? hydrateTranscript(row.itemsJson, randomUUID) : { ok: true as const, items: [] };
-    return this.add(chatId, {
+    const room = this.add(chatId, {
       title: row?.title ?? DEFAULT_PERSONA.name, ...(row ? { updatedAt: row.updatedAt } : {}), noteSlug: row?.noteSlug ?? null, stored: row !== undefined,
       state: { items: saved.ok ? saved.items : [], queue: [] }, unreadable: !saved.ok, readOnly: !owned,
     });
+    this.deps.opened?.(room);
+    return room;
   }
 
   /** A new chat's room; its row is created by its first save. `ephemeral` = off the record: it never has one. */

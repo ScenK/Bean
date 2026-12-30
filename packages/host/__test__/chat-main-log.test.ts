@@ -834,12 +834,23 @@ describe("Reconnect here (#1581)", () => {
   });
 });
 
+it("the thread a chat wrote is known after its release, unless it went off the record (#1887)", () => {
+  const { threads } = setup();
+  const [T, U] = ["11111111-2222-4333-8444-555555555555", "21111111-2222-4333-8444-555555555555"];
+  threads.save("a", { id: T, title: "x", items: [] });
+  threads.save("b", { id: U, title: "y", items: [] });
+  threads.setIncognito("b", true);
+  for (const k of ["a", "b"]) threads.release(k);
+  expect([threads.threadOf("a"), threads.threadOf("b"), threads.pinnedOf("a")]).toEqual([T, undefined, undefined]);
+});
+
 describe("routeSynced (#1000, #1576)", () => {
   it("a `saved` ping for a bound conversation pushes `main` to its chats and still emits the sidebar event; the main log only pings Home", () => {
     const threads = { holderOf: () => "home", isMain: (k: string) => k === "home", mountsBoundTo: (id: string) => (id === "discord:th1" ? ["a", "b"] : []) };
     const sidebar: unknown[] = [];
     const pings: string[] = [];
-    const out = { sidebar: (e: unknown) => sidebar.push(e), ping: (k: string) => pings.push(k) };
+    const saved: string[] = [];
+    const out = { sidebar: (e: unknown) => sidebar.push(e), ping: (k: string) => pings.push(k), saved: (id: string) => saved.push(id) };
     routeSynced({ surface: "discord", conversationId: "discord:th1", saved: true }, threads, out);
     expect(pings).toEqual(["a", "b"]);
     expect(sidebar).toEqual([{ surface: "discord", conversationId: "discord:th1", saved: true }]);
@@ -850,5 +861,6 @@ describe("routeSynced (#1000, #1576)", () => {
     routeSynced({ surface: "discord", conversationId: MAIN_CONVERSATION_ID, saved: true }, threads, out);
     expect(pings).toEqual(["a", "b", "home"]);
     expect(sidebar).toHaveLength(3);
+    expect(saved).toEqual(["discord:th1", "discord:other", MAIN_CONVERSATION_ID]); // the rooms, #1887
   });
 });
