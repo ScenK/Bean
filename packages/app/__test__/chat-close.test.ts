@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatClose } from "../src/chat-close.js";
 import { createCoreSwitch, REVIEW_CLAIM_MS } from "../src/core-switch.js";
+import type { BusyItem } from "@bean/host";
 import type { ChatCloseRequest } from "../src/channels.js";
 
 const WIN = 7; // the chat window's webContents id
@@ -230,9 +231,9 @@ describe("chat window close coordinator", () => {
 describe("core switch", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
-  const agent = { kind: "live", name: "Claude Code · bean" };
+  const agent = { kind: "live", name: "Claude Code · bean", ids: ["live:1"] };
   const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
-  const world = (busy: Array<{ kind: string; name: string }> | undefined = []) => {
+  const world = (busy: BusyItem[] | undefined = []) => {
     const w = {
       busy, selected: "local" as string | null, saves: [] as Array<string | null>, failSave: false, quitting: false,
       win: undefined as (ReturnType<typeof setup> & { gone: () => void }) | undefined,
@@ -372,15 +373,20 @@ describe("core switch", () => {
   });
 
   it("work that arrived while deciding is reviewed again before anything is saved; work that ended isn't", async () => {
-    const plans = (n: number) => ({ kind: "plan", name: `${n} chat plan(s) running` });
-    const x = world([agent, plans(2)]);
+    const plans = (...ids: string[]) => ({ kind: "plan", name: `${ids.length} chat plan(s) running`, ids });
+    const x = world([agent, plans("p", "q")]);
     const out = x.sw.to("r");
     const chat = mountOpened(x);
-    x.w.busy = [agent, plans(1), { kind: "routine", name: "nightly" }];
+    x.w.busy = [agent, plans("q"), { kind: "routine", name: "nightly", ids: ["n@1"] }];
     expect(await x.w.stop(chat)).toBe(false);
     expect(chat.last()).toEqual({ mode: "review", requestId: 2, host: { items: x.w.busy, to: "studio" } });
     expect(x.w.saves).toEqual([]);
-    x.w.busy = [plans(1)];
+    // The next run of the same sprout, or another plan in the same number, isn't what the user agreed to stop.
+    x.w.busy = [plans("q"), { kind: "routine", name: "nightly", ids: ["n@2"] }];
+    expect(await x.w.stop(chat)).toBe(false);
+    x.w.busy = [plans("z"), { kind: "routine", name: "nightly", ids: ["n@2"] }];
+    expect(await x.w.stop(chat)).toBe(false);
+    x.w.busy = [plans("z")];
     expect(await x.w.stop(chat)).toBe(true);
     expect(await out).toBe("restarting");
   });

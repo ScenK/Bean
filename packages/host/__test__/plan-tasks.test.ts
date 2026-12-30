@@ -509,7 +509,7 @@ describe("plan executor (#1455)", () => {
 
   it("counts a plan that waits apart from one that works; a paused one works until its command ends", async () => {
     const t = setup();
-    const counts = (): number[] => [t.plans.workingCount(), t.plans.waitingCount()];
+    const counts = (): number[] => [t.plans.working().length, t.plans.waiting().length];
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }, { kind: "command", id: "b", command: "y", checkpoint: "push" }] });
     await flush();
     expect(counts()).toEqual([1, 0]);

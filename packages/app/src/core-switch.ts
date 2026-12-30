@@ -38,19 +38,9 @@ interface Switch {
   saved?: Promise<boolean>;
 }
 
-/** Plans and starting requests come as one item each that says how many ("2 chat plan(s) running"). */
-const tally = (items: readonly BusyItem[]): Map<string, number> => {
-  const n = new Map<string, number>();
-  for (const b of items) {
-    const counted = b.kind === "plan" || b.kind === "request";
-    const key = counted ? b.kind : `${b.kind}:${b.name}`;
-    n.set(key, (n.get(key) ?? 0) + (counted ? parseInt(b.name, 10) || 1 : 1));
-  }
-  return n;
-};
 const arrived = (reviewed: readonly BusyItem[], now: readonly BusyItem[]): boolean => {
-  const seen = tally(reviewed);
-  return [...tally(now)].some(([key, n]) => n > (seen.get(key) ?? 0));
+  const seen = new Set(reviewed.flatMap((b) => b.ids));
+  return now.some((b) => b.ids.some((id) => !seen.has(id)));
 };
 
 /** A core switch, one at a time. It waits for the chat window to close through its Keep/Stop review; a busy

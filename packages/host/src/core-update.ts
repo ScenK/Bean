@@ -40,19 +40,20 @@ export function isInstalledCore(file: string, root: string = installRoot(), cont
   }
 }
 
-/** One piece of running work an update would stop. */
-export interface BusyItem { kind: string; name: string }
+/** Running work an update would stop. `ids` = each piece's own identity, so a later run of the same name is told
+ * apart; one item with several is a counted line ("2 chat plan(s) running"). */
+export interface BusyItem { kind: string; name: string; ids: string[] }
 
 /** Busy = any running job on the host (an open live session counts while it waits for input), any
  * sprout holding a scheduler slot (admitted, maybe before its bubble exists), or any live run record
  * (`~/.bean/runs/`, where the bots' runs show up). Work the host already lists isn't listed twice. */
 export function busyWork(jobs: readonly TaskJob[], runs: readonly TrackedRun[], sprouts: readonly string[] = []): BusyItem[] {
   const running = jobs.filter((j) => j.state === "running");
-  const items: BusyItem[] = running.map((j) => ({ kind: j.kind, name: j.name }));
-  for (const name of sprouts) if (!running.some((j) => j.routine === name)) items.push({ kind: "routine", name });
+  const items: BusyItem[] = running.map((j) => ({ kind: j.kind, name: j.name, ids: [`${j.id}@${j.startedAt}`] })); // a job id can be reused
+  for (const name of sprouts) if (!running.some((j) => j.routine === name)) items.push({ kind: "routine", name, ids: [`slot:${name}`] });
   for (const r of runs) {
     if (running.some((j) => j.id === r.id || j.id.endsWith(`:${r.id}`))) continue;
-    items.push({ kind: "run", name: basename(r.projectPath) || r.projectPath });
+    items.push({ kind: "run", name: basename(r.projectPath) || r.projectPath, ids: [r.id] });
   }
   return items;
 }

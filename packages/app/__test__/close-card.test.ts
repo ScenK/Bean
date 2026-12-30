@@ -75,15 +75,15 @@ describe("close and leave cards", () => {
   });
 
   it("leaving a local core (#1950): what stops there, plus this window's terminals", () => {
-    const live = { kind: "live", name: "Claude Code · bean" };
-    expect(switchCard({ to: "studio", items: [live, { kind: "routine", name: "nightly" }, live, { kind: "plan", name: "1 chat plan(s) waiting for approval" }] }, 0))
+    const live = (id: string) => ({ kind: "live", name: "Claude Code · bean", ids: [id] });
+    const nightly = { kind: "routine", name: "nightly", ids: ["s"] };
+    expect(switchCard({ to: "studio", items: [live("a"), nightly, live("b"), { kind: "plan", name: "1 chat plan(s) waiting for approval", ids: ["p"] }] }, 0))
       .toEqual({ title: "Switching to studio stops 2 agents, 1 plan waiting for approval and 1 sprout on this Mac.", stop: "Stop & switch" });
-    expect(switchCard({ to: "studio", items: [{ kind: "plan", name: "2 chat plan(s) running" }] }, 1).title)
+    expect(switchCard({ to: "studio", items: [{ kind: "plan", name: "2 chat plan(s) running", ids: ["p", "q"] }] }, 1).title)
       .toBe("Switching to studio stops 2 running plans and 1 terminal command on this Mac.");
-    expect(switchCard({ to: "studio", items: [{ kind: "chat", name: "Chat" }] }, 0).title).toBe("Switching to studio stops 1 reply on this Mac.");
-    // A sprout run by hand is a starting request too, until it ends: one thing, counted once.
-    const run = [{ kind: "routine", name: "nightly" }, { kind: "request", name: "1 start request(s) in progress" }];
-    expect(switchCard({ to: "studio", items: run }, 0).title).toBe("Switching to studio stops 1 sprout on this Mac.");
-    expect(switchCard({ to: "studio", items: [run[1]!] }, 0).title).toBe("Switching to studio stops 1 other task on this Mac.");
+    expect(switchCard({ to: "studio", items: [{ kind: "chat", name: "Chat", ids: ["c"] }] }, 0).title).toBe("Switching to studio stops 1 reply on this Mac.");
+    // A builder agent beside a scheduled sprout is said too.
+    expect(switchCard({ to: "studio", items: [nightly, { kind: "request", name: "1 start request(s) in progress", ids: ["r"] }] }, 0).title)
+      .toBe("Switching to studio stops 1 sprout and 1 other task on this Mac.");
   });
 });

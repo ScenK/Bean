@@ -57,7 +57,7 @@ crash or a close = `kept`, never consent. One switch at a time (a second shares 
 meets an already-claimed tuck waits for that window to go, then looks again. The request's `host.items`
 (`coreUpdate.busy()`) already count the chats' agents, plans, delegates and turns, so the renderer adds
 only terminals. Before anything stops, `chatCloseStopping` / `claimChatClose` ask main, which re-reviews
-newly arrived work and saves `cores.json` (put back if the switch is then called off). Local Cmd+Q
+newly arrived work (by `BusyItem.ids`, never by name: a sprout's next run has the same one) and saves `cores.json` (put back if the switch is then called off). Local Cmd+Q
 stays card-free. Covered by `chat-close.test.ts`.
 
 **Cmd+W hides the avatar, it does not destroy it.** The avatar's `close` event is

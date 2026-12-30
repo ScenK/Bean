@@ -72,13 +72,9 @@ export function switchCard({ items, to }: ChatCloseHost, terminals: number): { t
   const counts = new Map<string, number>();
   const add = (what: string, n: number): void => { counts.set(what, (counts.get(what) ?? 0) + n); };
   for (const b of items) {
-    // Plans and starting requests come as one item that says how many ("2 chat plan(s) running").
-    if (b.kind === "plan") add(/waiting/.test(b.name) ? "waiting plan" : "running plan", parseInt(b.name, 10) || 1);
-    else if (b.kind === "request") add("request", parseInt(b.name, 10) || 1);
-    else add(["live", "delegate", "routine", "run", "chat", "message"].includes(b.kind) ? b.kind : "other", 1);
+    if (b.kind === "plan") add(/waiting/.test(b.name) ? "waiting plan" : "running plan", b.ids.length);
+    else add(["live", "delegate", "routine", "run", "chat", "message"].includes(b.kind) ? b.kind : "other", b.ids.length);
   }
-  // A sprout started by hand also counts as a starting request until it ends (host.ts `admit`).
-  add("other", Math.max(0, (counts.get("request") ?? 0) - (counts.get("routine") ?? 0)));
   if (terminals > 0) add("terminal", terminals);
   const s = (n: number): string => (n === 1 ? "" : "s");
   const parts = ([

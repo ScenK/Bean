@@ -829,13 +829,14 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     /** Deliberating, running a command, or writing the note — counts as work for a remote takeover. */
     isWorking,
 
-    /** Chats whose plan is working or starting — a core update's busy check. */
-    workingCount(): number {
-      return new Set([...admitting.keys(), ...[...entries.keys()].filter(isWorking)]).size;
+    /** The plans working or starting, by id — a core update's busy check. */
+    working(): string[] {
+      return [...new Set([...admitting.keys(), ...[...entries.keys()].filter(isWorking)])]
+        .map((k) => { const t = admitting.get(k); return t ? t.planId ?? t.cardId ?? k : entries.get(k)!.grant.id; });
     },
 
-    /** Chats whose plan only waits for the user: a core update would end it too. */
-    waitingCount: (): number => [...entries].filter(([k, e]) => isPlanWaiting(e.grant) && !isWorking(k)).length,
+    /** The plans that only wait for the user: a core update would end them too. */
+    waiting: (): string[] => [...entries].filter(([k, e]) => isPlanWaiting(e.grant) && !isWorking(k)).map(([, e]) => e.grant.id),
   };
 }
 

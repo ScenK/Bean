@@ -604,8 +604,8 @@ describe("remote attach over the unix socket", () => {
     dir = mkdtempSync(join(tmpdir(), "bean-remote-"));
     chmodSync(dir, 0o700);
     const answers: CoreUpdateResult[] = [
-      { status: "busy", version: "0.2.0", busy: [{ kind: "delegate", name: "bean" }] },
-      { status: "updated", from: "0.1.0", version: "0.2.0", stopped: [{ kind: "delegate", name: "bean" }] },
+      { status: "busy", version: "0.2.0", busy: [{ kind: "delegate", name: "bean", ids: ["d"] }] },
+      { status: "updated", from: "0.1.0", version: "0.2.0", stopped: [{ kind: "delegate", name: "bean", ids: ["d"] }] },
     ];
     const update = vi.fn(async (_force: boolean) => answers.shift()!);
     const onUpdated = vi.fn();
@@ -625,8 +625,8 @@ describe("remote attach over the unix socket", () => {
   // #838: an attached shell's About — status, then an apply that must keep this contract.
   it("updates from an attached shell: labelled busy list, contract pinned, exits once the answer is out", async () => {
     const update = vi.fn(async (force: boolean, _contract?: number): Promise<CoreUpdateResult> => (force
-      ? { status: "updated", from: "1.0.0", version: "1.1.0", stopped: [{ kind: "routine", name: "nightly" }] }
-      : { status: "busy", version: "1.1.0", busy: [{ kind: "delegate", name: "bean" }, { kind: "routine", name: "nightly" }] }));
+      ? { status: "updated", from: "1.0.0", version: "1.1.0", stopped: [{ kind: "routine", name: "nightly", ids: ["r"] }] }
+      : { status: "busy", version: "1.1.0", busy: [{ kind: "delegate", name: "bean", ids: ["d"] }, { kind: "routine", name: "nightly", ids: ["r"] }] }));
     const updateStatus = vi.fn(async () => ({ current: "1.0.0", latest: "1.1.0", busy: ["delegate bean"] }));
     const onUpdated = vi.fn();
     const { path } = await serve({ update, updateStatus, onUpdated });

@@ -18,7 +18,7 @@ import {
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, insertHomePost, countPendingHomePosts, unseenHomePosts, markHomeSeen, MAIN_CONVERSATION_ID, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, deliverOwnerNotice, dispatchNotice, runOnceSkipText, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
-  saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
+  saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, isSproutStepRun, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
   type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
@@ -187,18 +187,19 @@ export async function createHost(deps: HostDeps) {
   // Starts admitted while open whose work isn't a running job yet (async checks before a delegate or
   // live session registers, a sprout run before its bubble, a builder agent that never gets one):
   // busy until they settle, or a latch closed in that gap would read idle.
-  let pendingStarts = 0;
-  const track = <T>(start: Promise<T>): Promise<T> => {
-    pendingStarts++;
-    return start.finally(() => { pendingStarts--; });
+  const pendingStarts = new Map<string, string | undefined>(); // id → the sprout it runs
+  const track = <T>(start: Promise<T>, sprout?: string): Promise<T> => {
+    const id = randomUUID();
+    pendingStarts.set(id, sprout);
+    return start.finally(() => { pendingStarts.delete(id); });
   };
   /** A run-now/retry (#1534): answers on admission, never the run's end (an SSH call would hold its
    * slot for the whole run, then fail on a reconnect). `track` spans admission through the end so a
    * core update waits for it; the background end never rejects unhandled. */
-  const admit = async (start: () => Promise<SchedulerAdmission>): Promise<Admission> => {
+  const admit = async (name: string, start: () => Promise<SchedulerAdmission>): Promise<Admission> => {
     if (updating) return { started: false, reason: UPDATING };
     const admission = start();
-    void track(admission.then((a) => (a.started ? a.done : undefined))).catch(() => {});
+    void track(admission.then((a) => (a.started ? a.done : undefined)), name).catch(() => {});
     const a = await admission;
     return a.started ? { started: true } : a;
   };
@@ -607,7 +608,7 @@ export async function createHost(deps: HostDeps) {
     // Busy until the admitted run finishes, not just until it is admitted.
     let finished: Promise<unknown> = Promise.resolve();
     const admitted = routineScheduler.trigger(name, action, opts, force).then((t) => { if (t.status === "started") finished = t.done; return t; });
-    void track(admitted.then(() => finished)).catch(() => {});
+    void track(admitted.then(() => finished), name).catch(() => {});
     return admitted;
   };
   /** A one-time run whose time has come (#1760). Its result also goes to the chat that scheduled it: a bot's
@@ -632,7 +633,7 @@ export async function createHost(deps: HostDeps) {
     if (updating) return Promise.resolve({ status: "refused" as const, reason: UPDATING });
     let finished: Promise<unknown> = Promise.resolve();
     const admitted = routineScheduler.runTodo(name, todoId, force).then((t) => { if (t.status === "started") finished = t.done; return t; });
-    void track(admitted.then(() => finished)).catch(() => {});
+    void track(admitted.then(() => finished), name).catch(() => {});
     return admitted;
   };
   // A bot's sprout-run tap (#637). The host runs the scheduler, so it also records the dispatch and
@@ -1221,7 +1222,7 @@ export async function createHost(deps: HostDeps) {
       withSprout: routineScheduler.withSprout,
       standby: () => (schedulerLease.held() ? undefined : SPROUTS_STANDBY),
       runTodo: runTodoNow,
-      startRun: (name, works) => admit(() => routineScheduler.startRunNow(name, { works })),
+      startRun: (name, works) => admit(name, () => routineScheduler.startRunNow(name, { works })),
       // Its job has the id that `stopRuns` takes, which the sprout's next run uses again.
       stopRun: (name, runId) => {
         const job = jobOfRun(runId);
@@ -1248,13 +1249,13 @@ export async function createHost(deps: HostDeps) {
         const todos = await listTodos(db, name);
         return { pending: todos.filter((t) => t.status === "pending").length, running: todos.filter((t) => t.status === "running").length };
       },
-      runNow: (name, force) => admit(() => routineScheduler.startRunNow(name, {}, force)),
+      runNow: (name, force) => admit(name, () => routineScheduler.startRunNow(name, {}, force)),
       settleHeld: routineScheduler.settleHeld,
       board: { signals: boardSignals, heldSlots: () => listHeldSlots(db), rejections: () => listSignalRejections(db), groups: () => listGroupHolds(db, new Date()) },
       unreadable: () => unreadableRoutineFiles(routinesPath),
       dropHeld: (name, slotAt) => routineScheduler.dropHeld(name, slotAt),
       handoffProblems: () => handoffProblems(db, new Date()),
-      retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
+      retryLast: (name, runId, force) => admit(name, () => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
       stopRuns,
       onRoutineDeleted: async (name) => {
@@ -1467,14 +1468,21 @@ export async function createHost(deps: HostDeps) {
     coreUpdate: {
       close: () => { updating = true; roomCalls.relay.stopAll("Let them talk is off: Bean is updating."); },
       open: () => { updating = false; roomCalls.turns.resume(); void routines.deliverDispatches(); },
-      busy: () => [
-        ...busyWork(taskStatus.list(), liveRuns(dir), routineScheduler.runningNames()),
-        ...(pendingStarts > 0 ? [{ kind: "request", name: `${pendingStarts} start request(s) in progress` }] : []),
-        ...(plans && plans.workingCount() > 0 ? [{ kind: "plan", name: `${plans.workingCount()} chat plan(s) running` }] : []),
-        ...(plans && plans.waitingCount() > 0 ? [{ kind: "plan", name: `${plans.waitingCount()} chat plan(s) waiting for approval` }] : []),
-        // One each, so a shell counts them; never a chat's title.
-        ...Array.from({ length: roomCalls.turns.waiting() }, () => ({ kind: "message", name: "waiting for Bean" })),
-      ],
+      busy: () => {
+        const sprouts = routineScheduler.runningNames();
+        // A sprout's own request isn't listed beside its run.
+        const starts = [...pendingStarts].filter(([, sprout]) => sprout === undefined || !sprouts.includes(sprout)).map(([id]) => id);
+        const working = plans?.working() ?? [];
+        const waiting = plans?.waiting() ?? [];
+        return [
+          ...busyWork(taskStatus.list(), liveRuns(dir).filter((r) => !isSproutStepRun(r.id)), sprouts),
+          ...(starts.length > 0 ? [{ kind: "request", name: `${starts.length} start request(s) in progress`, ids: starts }] : []),
+          ...(working.length > 0 ? [{ kind: "plan", name: `${working.length} chat plan(s) running`, ids: working }] : []),
+          ...(waiting.length > 0 ? [{ kind: "plan", name: `${waiting.length} chat plan(s) waiting for approval`, ids: waiting }] : []),
+          // One each, so a shell counts them; never a chat's title.
+          ...roomCalls.turns.waiting().map((id) => ({ kind: "message", name: "waiting for Bean", ids: [id] })),
+        ];
+      },
     } satisfies CoreLatch,
   };
 }

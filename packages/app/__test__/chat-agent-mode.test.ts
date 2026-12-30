@@ -1061,7 +1061,7 @@ describe("ChatWindow agent mode", () => {
     expect(bean.claimPendingReview).toHaveBeenCalledTimes(1);
     await send("@claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
-    const host = { items: [{ kind: "live", name: "Claude Code · scratch" }], to: "studio" };
+    const host = { items: [{ kind: "live", name: "Claude Code · scratch", ids: ["live:s1"] }], to: "studio" };
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5, host }); });
     await flush();
     expect(root.querySelector(".bean-memory-review-title")?.textContent).toBe("Switching to studio stops 1 agent on this Mac.");
