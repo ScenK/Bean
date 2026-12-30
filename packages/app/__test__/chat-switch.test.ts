@@ -502,4 +502,21 @@ describe("ChatWindow switches chats in place", () => {
     expect(bean.liveStop!.mock.calls.map((c) => c[0])).toEqual(["s1"]);
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { core: { kind: "local" }, asks: true },
+    { core: { kind: "remote", host: "me@box", state: "attached" }, asks: false },
+  ])("Bean answering in a saved chat: closing on a $core.kind core asks first = $asks (#1926)", async ({ core, asks }) => {
+    bean.coreStatus = vi.fn(async () => core);
+    bean.chat = vi.fn(() => new Promise(() => {}));
+    vi.resetModules();
+    const fresh = (await import("../src/renderer/components/chat/ChatWindow.js")).ChatWindow;
+    await act(async () => { render(h(fresh, {}), root); });
+    await flush();
+    await send("hello there");
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
+    await flush();
+    expect(root.textContent!.includes("Bean is still answering in this chat")).toBe(asks);
+    expect(bean.allowChatClose).toHaveBeenCalledTimes(asks ? 0 : 1);
+  });
 });

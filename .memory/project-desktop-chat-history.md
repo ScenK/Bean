@@ -180,7 +180,7 @@ one is evicted (re-shown meanwhile = stays).
 a running task the Keep/Stop card asks first ("Leaving discards this chat and stops its task.").
 **Window close** = one shell card over every chat's `tasks()` (`closeCard`: single-chat wording, else
 "Closing stops N tasks in M chats."); Stop & close `stopTasks` everywhere, then every chat `closeOut`s
-before `allowChatClose`; main's `closed` stops live agents, plans and terminals; Bean's turns and their queue (#1923) and saved chats' delegates (#1926) go on in the room. The card counts no Bean turns, and delegates only on a local core (a remote one keeps them running). Sidebar: a spinner
+before `allowChatClose`; main's `closed` stops live agents, plans and terminals; Bean's turns and their queue (#1923) and saved chats' delegates (#1926) go on in the room. On a local core the card counts them all (its switch ends them); a remote one keeps a saved chat's running, so they aren't counted. Sidebar: a spinner
 while a chat has work (`onWorking`, per mount → its thread; a live session counts only mid-turn), a
 glowing green left bar while an agent session is open (`onLive`, `.bean-chat-sidebar-row--live`) — bar
 without spinner = waiting for you; an unread dot when a reply or live turn

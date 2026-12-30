@@ -44,7 +44,7 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `revoked`/`busy`/`mismatch`
   clear the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
   A chat no window here `holds` gets no pushes: one generic `room:<chatId>` bubble while its `roomListChanged` row says
-  `activity.working` (#1926), seeded on every attach from `chatThreadList` (rows carry `activity`; an older core's don't, and seed nothing).
+  `activity.working` (#1926), seeded on every attach from `chatThreadList` (only if the core `supports` it: every call main makes itself needs that gate; rows carry `activity`; an older core's don't, and seed nothing).
   Chat-window ops (`CHAT_WINDOW_OPS`) are refused from any other window (`isChatClient`).
 - A remote quit waits on the chat's Keep/Stop card only while it's up (`chatClose.reviewing()`, ended the
   moment Stop & close is clicked — `chatCloseStopping`, before the stop that can hang); otherwise it goes ahead `QUIT_MEMORY_WAIT_MS` after the card was last up (a hung

@@ -157,8 +157,9 @@ export function createRemoteJobs(deps: {
         // One a window here has shows by its pushes, unless the sweep took its bubbles.
         if (!deps.holds?.(id) || !work.list().some((j) => j.chatId === id && j.state === "running")) detach(id);
       }
-      // A delegate that ended while this shell was away too long to be told.
-      for (const j of work.list()) if (j.kind === "delegate" && j.state === "running" && j.chatId !== undefined && !on.has(j.chatId)) work.dismiss(j.id);
+      // A delegate that ended while this shell was away too long to be told. An off-the-record chat isn't listed: not known.
+      const idle = new Set(known.flatMap((r) => (on.has(r.id) ? [] : [r.id])));
+      for (const j of work.list()) if (j.kind === "delegate" && j.state === "running" && j.chatId !== undefined && idle.has(j.chatId)) work.dismiss(j.id);
       deps.send(list());
     },
     /** The connection's state: a core this shell lost for good (taken over, busy, mismatch) clears every

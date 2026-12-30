@@ -69,7 +69,9 @@ export function closeCard(busy: ChatTasks[], host?: string): { title: string; st
 function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
   const queued = busy.reduce((n, t) => n + (t.queued ?? 0), 0);
   const plans = busy.filter((t) => t.plan).length;
-  const count = busy.reduce((n, t) => n + t.delegates + (t.live?.length ?? 0) + (t.terminal?.length ?? 0), 0) + queued + plans;
+  const turns = busy.filter((t) => t.turn).length;
+  const count = busy.reduce((n, t) => n + t.delegates + (t.live?.length ?? 0) + (t.terminal?.length ?? 0), 0) + queued + plans + turns;
+  if (turns === 1 && count === 1) return { title: "Bean is still answering in this chat — closing stops it.", stop: "Stop & close" };
   if (plans === 1 && count === 1) return { title: "A plan is still running in this chat — closing stops it.", stop: "Stop & close" };
   if (queued === count) return { title: queued === 1 ? "A message you queued hasn't been sent yet — closing drops it." : `${queued} messages you queued haven't been sent yet — closing drops them.`, stop: "Close anyway" };
   const only = busy.length === 1 ? busy[0] : undefined;
@@ -77,8 +79,8 @@ function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
   if (cmds.length === 1 && count === 1) return { title: `${cmds[0]} is still running in the terminal — closing stops it.`, stop: "Stop & close" };
   if (cmds.length > 1 && count === cmds.length) return { title: `${commandList(cmds)} are still running in this chat's terminals — closing stops them.`, stop: "Stop & close" };
   const name = only?.live?.length === 1 && !only.terminal ? AGENT_NAMES[only.live[0]!] : undefined;
-  if (only && name && only.delegates === 0 && !only.plan) return { title: `${name} is still running — closing ends the session.`, stop: `End ${name} session & close` };
-  if (only && name && only.delegates === 1 && !only.plan) return { title: `A delegated task and a ${name} session are still running — closing stops both.`, stop: "Stop & close" };
+  if (only && name && only.delegates === 0 && count === 1) return { title: `${name} is still running — closing ends the session.`, stop: `End ${name} session & close` };
+  if (only && name && only.delegates === 1 && count === 2) return { title: `A delegated task and a ${name} session are still running — closing stops both.`, stop: "Stop & close" };
   if (count === 1) return { title: "A delegated task is still running — closing will stop it.", stop: "Stop & close" };
   return { title: `Closing stops ${count} tasks in ${busy.length} chat${busy.length === 1 ? "" : "s"}.`, stop: "Stop & close" };
 }
@@ -398,7 +400,7 @@ export function ChatWindow() {
   const review = async (requestId: number): Promise<void> => {
     const all = await Promise.all([...sessions.values()].map((s) => s.tasks()));
     if (!current(requestId)) return;
-    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan);
+    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan || t.turn);
     if (busy.length === 0) { void closeAll(); return; }
     window.bean.showChatForReview(requestId);
     setClosing(closeCard(busy, coreStatus.kind === "remote" ? coreStatus.host : undefined));

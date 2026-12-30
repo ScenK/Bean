@@ -200,6 +200,12 @@ describe("createRemoteJobs (#1440)", () => {
       expect(ids()).toEqual([]);
     });
 
+    it("a reattach keeps the delegate of a chat the list doesn't name (off the record)", () => {
+      start();
+      jobs.seedRooms([row(false, C2)]);
+      expect(ids()).toEqual(["t1"]);
+    });
+
     it("goes at once when another machine takes the core", () => {
       tell(true, C2);
       jobs.onStatus(remote("revoked"));

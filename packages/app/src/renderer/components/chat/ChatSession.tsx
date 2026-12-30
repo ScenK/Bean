@@ -1937,16 +1937,16 @@ export function ChatSession({
   /** Delegates that run, or were just told to. */
   const activeDelegates = (): Extract<ChatItem, { kind: "delegate" }>[] => withLocalRows(itemsRef.current, localRef.current).filter((it): it is Extract<ChatItem, { kind: "delegate" }> =>
     it.kind === "delegate" && (it.state === "starting" || it.state === "running" || confirmingRef.current.has(it.id)));
-  /** This window only detaches from a remote core: a saved chat's delegates run on there without it (#1926). */
-  const delegatesStay = (): boolean => coreStatus.kind === "remote" && !unsavableRef.current;
+  /** This window only detaches from a remote core: a saved chat's delegates and Bean's turns run on there without it (#1926). */
+  const workStays = (): boolean => coreStatus.kind === "remote" && !unsavableRef.current;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
     return {
-      delegates: delegatesStay() ? 0 : activeDelegates().length,
+      delegates: workStays() ? 0 : activeDelegates().length,
       ...(heldLives().length > 0 ? { live: heldLives().map((l) => l.agent) } : {}),
       ...(terminal.length > 0 ? { terminal } : {}),
-      // A saved chat's messages wait in the core, with or without this window.
-      ...(unsavableRef.current && roomMetaRef.current?.queue?.length ? { queued: roomMetaRef.current.queue.length } : {}),
+      ...(!workStays() && bean.turn() ? { turn: true as const } : {}),
+      ...(!workStays() && roomMetaRef.current?.queue?.length ? { queued: roomMetaRef.current.queue.length } : {}),
       ...(activePlan(itemsRef.current) ? { plan: true as const } : {}),
     };
   };
@@ -2149,12 +2149,12 @@ export function ChatSession({
     if (evictable()) onEvicted();
   };
 
-  /** `left` = you chose to leave this chat for good. Otherwise only a private one's messages go: a saved chat's wait in the core. */
+  /** `left` = you chose to leave this chat for good. Otherwise a saved chat's messages wait in a remote core; a local one ends with this window's review. */
   const stopTasks = async (left = false): Promise<void> => {
-    if (left || unsavableRef.current) await bean.cancelAll();
+    if (left || !workStays()) await bean.cancelAll();
     await Promise.allSettled(confirmingRef.current.values());
     // One still starting has no id to stop by: the chat's release stops it.
-    if (left || !delegatesStay()) for (const it of activeDelegates()) cancelDelegateTask(it.id);
+    if (left || !workStays()) for (const it of activeDelegates()) cancelDelegateTask(it.id);
     // A plan ends with its chat's release too; Stop now waits for its command to be reaped (#1456).
     const p = activePlan(itemsRef.current);
     if (p?.planId) await controlPlan(p.id, "stop");

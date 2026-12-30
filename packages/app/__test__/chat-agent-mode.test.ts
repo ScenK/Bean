@@ -1352,9 +1352,9 @@ describe("ChatWindow agent mode", () => {
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 2 }); });
     await flush();
     expect(bean.showChatForReview).toHaveBeenCalledWith(2);
-    expect(root.textContent).toContain("A message you queued hasn't been sent yet — closing drops it.");
+    expect(root.textContent).toContain("Closing stops 2 tasks in 1 chat.");
     expect(bean.allowChatClose).not.toHaveBeenCalled();
-    await click("Close anyway");
+    await click("Stop & close");
     expect(waiting()).toEqual([]);
     expect(bean.chat).toHaveBeenCalledTimes(1);
   });

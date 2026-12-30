@@ -873,6 +873,8 @@ app.whenReady().then(async () => {
     } else if (remoteTarget) {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.
       mkdirSync(userData, { recursive: true });
+      const remoteOps = new Set(SHELL_REMOTE_OPS);
+      const supports = (op: string): boolean => coreSupportsOp(r.handshake(), op, remoteOps);
       // Mid-reload the old document is gone; the finished reload replays the current list.
       const jobs = remoteJobs = createRemoteJobs({
         chatOf,
@@ -921,7 +923,7 @@ app.whenReady().then(async () => {
           if (status.kind === "remote" && status.state === "attached") {
             remoteIpc?.reattach();
             // What goes on in chats no window here holds (#1926): it may have started or ended while this shell was away.
-            r.call("chatThreadList", []).then(jobs.seedRooms, () => {});
+            if (supports("chatThreadList")) r.call("chatThreadList", []).then(jobs.seedRooms, () => {});
             // A window that asked for the CLI catalog before the core was reachable refetches it now.
             push.broadcast(IPC.cliAvailabilityChanged, undefined);
           }
@@ -942,10 +944,9 @@ app.whenReady().then(async () => {
           });
         },
       });
-      const remoteOps = new Set(SHELL_REMOTE_OPS);
       remoteTray = createRemoteTray({
         call: (op, args) => r.call(op, args),
-        supports: (op) => coreSupportsOp(r.handshake(), op, remoteOps),
+        supports,
         onToggleError: (bot, message) => {
           if (!trayMenuOpen) new Notification({ title: "Chat Bots", body: `${botLabel(bot)}: ${message}` }).show();
         },
