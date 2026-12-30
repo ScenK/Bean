@@ -519,9 +519,9 @@ app.whenReady().then(async () => {
   const chatCrashed = (): void => {
     if (host) {
       host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat", line: "Chat closed unexpectedly",
-        detail: "The chat window closed unexpectedly. Its agents and background tasks were stopped; Bean's replies continue." });
+        detail: "The chat window closed unexpectedly. Its live agents and plans were stopped; Bean's other work continues." });
     } else if (Notification.isSupported()) {
-      new Notification({ title: "Bean", body: "The chat window closed unexpectedly. Its agents and background tasks were stopped; Bean's replies continue." }).show();
+      new Notification({ title: "Bean", body: "The chat window closed unexpectedly. Its live agents and plans were stopped; Bean's other work continues." }).show();
     }
   };
   const closeChatThen = (mode: "review" | "quit", run: () => void, kept?: () => void): void => {
@@ -619,7 +619,6 @@ app.whenReady().then(async () => {
         remoteIpc?.reloadClient(clientId);
       });
       win.on("closed", () => {
-        host?.delegateTasks.cancelAll();
         host?.liveTasks.stopClient(clientId);
         host?.handlers.chat.releaseClient(clientId);
         remoteIpc?.releaseClient(clientId);
@@ -874,9 +873,12 @@ app.whenReady().then(async () => {
     } else if (remoteTarget) {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.
       mkdirSync(userData, { recursive: true });
+      const remoteOps = new Set(SHELL_REMOTE_OPS);
+      const supports = (op: string): boolean => coreSupportsOp(r.handshake(), op, remoteOps);
       // Mid-reload the old document is gone; the finished reload replays the current list.
       const jobs = remoteJobs = createRemoteJobs({
         chatOf,
+        holds: (chatId) => remoteIpc?.holds(chatId) === true,
         send: (list) => {
           keepAwake.setWorking(remoteWorking(list)); // before the avatar check, as the local core's setJobs
           if (!avatarControls.reloading()) broadcastJobs(list);
@@ -906,7 +908,10 @@ app.whenReady().then(async () => {
             remoteTray?.onChatopsEvent(payload);
           }
           else if (kind === "synced") push.broadcast(IPC.syncedChatEvent, payload);
-          else if (kind === "threads") push.broadcast(IPC.roomListChanged, payload);
+          else if (kind === "threads") {
+            push.broadcast(IPC.roomListChanged, payload);
+            jobs.onRoomList(payload);
+          }
         },
         // Core-owned chats' own messages (#1890), to this machine's chat window.
         onRoom: (m) => remoteIpc?.onRoom(m, push),
@@ -917,6 +922,8 @@ app.whenReady().then(async () => {
           else { homePoll.detached(); remoteTray?.detached(); }
           if (status.kind === "remote" && status.state === "attached") {
             remoteIpc?.reattach();
+            // What goes on in chats no window here holds (#1926): it may have started or ended while this shell was away.
+            if (supports("chatThreadList")) r.call("chatThreadList", []).then(jobs.seedRooms, () => {});
             // A window that asked for the CLI catalog before the core was reachable refetches it now.
             push.broadcast(IPC.cliAvailabilityChanged, undefined);
           }
@@ -937,10 +944,9 @@ app.whenReady().then(async () => {
           });
         },
       });
-      const remoteOps = new Set(SHELL_REMOTE_OPS);
       remoteTray = createRemoteTray({
         call: (op, args) => r.call(op, args),
-        supports: (op) => coreSupportsOp(r.handshake(), op, remoteOps),
+        supports,
         onToggleError: (bot, message) => {
           if (!trayMenuOpen) new Notification({ title: "Chat Bots", body: `${botLabel(bot)}: ${message}` }).show();
         },

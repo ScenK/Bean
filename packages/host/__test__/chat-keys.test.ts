@@ -9,6 +9,7 @@ import {
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { ChatRoomStore } from "../src/chat-rooms.js";
 import { createChatSessions, type ChatSessions } from "../src/chat-sessions.js";
+import type { RoomSend } from "../src/contract.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "../src/delegate-tasks.js";
 import { createRoomAdapters } from "../src/room-adapters.js";
 import { buildRoomIntents } from "../src/room-intents.js";
@@ -32,16 +33,16 @@ let offered: OfferedSession | undefined;
 let asked: ChatRequest | undefined;
 let askedBy: unknown[];
 let starts: { req: DelegateStartRequest; opts: DelegateStartOpts }[];
-let turn = 0;
+let answered: Promise<ConverseResult>;
 let thinking: Promise<void> | undefined; // holds Bean's answer back
 const shells = new Map<string, string>(); // a mount on another computer
-const sends = { send: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, label: "x" })), release: vi.fn() };
-const drafts = { save: vi.fn(async (..._a: unknown[]) => ({ ok: true as const, name: "x" })), release: vi.fn() };
-const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), busy: () => false };
-const liveTasks = { stopMount: vi.fn(), holds: () => false, forgetMount: vi.fn() };
+const sends = { release: vi.fn() };
+const drafts = { release: vi.fn() };
+const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), cancelChat: vi.fn(), busy: () => false };
+const liveTasks = { stop: vi.fn(), stopMount: vi.fn(), holds: () => false, forgetMount: vi.fn() };
 const plans = { release: vi.fn(), steer: vi.fn() };
 
-/** Off, a test sends a run's outcome turn itself, as an older window does. */
+/** Off, a test runs a run's outcome turn itself. */
 let coreTells: boolean;
 beforeEach(() => {
   coreTells = false;
@@ -68,7 +69,8 @@ beforeEach(() => {
   const memory = { open: vi.fn(), release: (k: string) => off.delete(k), isIncognito: (k: string) => off.has(k), setIncognito: (k: string, on: boolean) => { if (on) off.add(k); else off.delete(k); } };
   rooms = createRoomAdapters({
     rooms: store, threads, isIncognito: memory.isIncognito, setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => sessions.dropAllowed(id), beanName: () => "Bean",
-    runner: { run: (...a) => sessions.runTurn(...a), refuse: () => undefined, cancelTask: vi.fn() },
+    runner: { run: (...a) => (answered = sessions.runTurn(...a)), refuse: () => undefined, cancelTask: vi.fn() },
+    cards: { delegateRefusal: async () => undefined, delegate: (k, req) => sessions.runDelegate(k, req) } as never,
   });
   sessions = createChatSessions({
     rooms, threads, sends, delegateTasks, coordination, routineDrafts: drafts, liveTasks: liveTasks as never, plans: plans as never, memory: memory as never,
@@ -86,31 +88,49 @@ beforeEach(() => {
 });
 afterEach(() => store.closeAll());
 
-const say = (mount: string, more: Partial<ConverseResult> = {}, req: Partial<ChatRequest> = {}): Promise<ConverseResult> => {
+/** A message to Bean, and his answer. */
+const say = async (mount: string, more: Partial<ConverseResult> = {}, create: RoomSend["create"] = {}): Promise<ConverseResult> => {
   reply = { reply: "ok", ...more };
-  return sessions.chat(ME, mount, { history: [], message: "hi", source: "typed", turnId: `t${++turn}`, chatId: A, ...req });
+  const r = rooms.turns.send(ME, mount, { chatId: A, mountId: mount, clientMsgId: crypto.randomUUID(), message: "hi", source: "typed", ...(store.open(A) ? {} : { create }) });
+  if ("refused" in r) throw new Error(r.refused);
+  const res = await answered;
+  await new Promise((done) => setImmediate(done));
+  return res;
 };
-const view = (mount: string) => store.subscribe(A, { mountId: mount });
-/** A chat in M1 whose confirmed delegate card reported its session. */
-const confirmed = async (more: Partial<ConverseResult> = {}, req: Partial<ChatRequest> = {}): Promise<DelegateStartOpts> => {
-  await say(M1, more, req);
-  view(M1);
-  await sessions.delegateStart(ME, M1, { projectPath: "/p", prompt: "fix", instruction: "fix", cli: "claude", chatId: A });
+/** A turn of the window's, whatever chat it is in. */
+const turn = (mount: string, req: Partial<ChatRequest> = {}): Promise<ConverseResult> => {
+  reply = { reply: "ok", proposedDelegate: FOLLOW };
+  return sessions.runTurn(mount, { history: [], message: "hi", source: "typed", ...req }, new AbortController(), null);
+};
+/** A delegate card confirmed in a window of the chat, whose run reported its session. */
+const delegated = async (mount: string): Promise<DelegateStartOpts> => {
+  const cardId = crypto.randomUUID();
+  store.open(A)!.apply({ type: "delegate", step: "propose", id: cardId, proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } });
+  expect(await rooms.cards.confirm(ME, () => mount, { chatId: A, mountId: mount, clientMsgId: crypto.randomUUID(), cardId, do: "confirm" })).toMatchObject({ accepted: true });
+  await new Promise((done) => setImmediate(done));
   const { opts } = starts.at(-1)!;
   opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
   return opts;
+};
+const view = (mount: string) => store.subscribe(A, { mountId: mount });
+/** A chat in M1 whose confirmed delegate card reported its session. */
+const confirmed = async (more: Partial<ConverseResult> = {}, create: RoomSend["create"] = {}): Promise<DelegateStartOpts> => {
+  await say(M1, more, create);
+  view(M1);
+  return delegated(M1);
 };
 const settle = (opts: DelegateStartOpts, taskId = "task-1"): void => {
   opts.onEnd?.({ taskId, type: "failed", message: "one sub-task" });
   store.peek(A)!.apply({ type: "delegate", step: "event", id: "e", event: { taskId, type: "failed", message: "one sub-task" } });
 };
-const loopback = (mount: string) => say(mount, { proposedDelegate: FOLLOW }, { source: "loopback", settledTask: "task-1" });
+const loopback = (mount: string) => turn(mount, { source: "loopback", settledTask: "task-1" });
 
 it("a window leaving stops its own work and nothing else: another one goes on with the chat's grant, settled run and cards", async () => {
   settle(await confirmed({ sendCard: SEND }));
   expect(starts[0]!.req).toMatchObject({ chatId: A, mountId: M1 });
   sessions.release(ME, M1);
   for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledExactlyOnceWith(M1);
+  expect(delegateTasks.cancelChat).not.toHaveBeenCalled(); // its delegates run on (#1926)
   expect(sends.release).not.toHaveBeenCalledWith(A); // the waiting card keeps the room open
   view(M2);
   const followed = await loopback(M2);
@@ -118,21 +138,15 @@ it("a window leaving stops its own work and nothing else: another one goes on wi
   expect(starts.at(-1)).toMatchObject({ req: { chatId: A, mountId: M2 }, opts: { resume: SESSION } });
   await say(M2);
   expect(offered).toMatchObject({ lastInstruction: "add a test" });
-  await sessions.sendToDestination(ME, M2, "s1", "0");
-  expect(sends.send).toHaveBeenCalledWith("s1", "0", A, expect.any(Function));
-  await sessions.routineDraftSave(ME, M2, "d1");
-  expect(drafts.save).toHaveBeenCalledWith("d1", A, expect.any(Function));
 });
 
 it("a window whose own id is another chat's reaches nothing that chat holds, and takes nothing with it", async () => {
   settle(await confirmed({ sendCard: SEND }, { incognito: true }));
   sessions.attach(ME, A); // the client picks a mount's id
-  const roomless = await say(A, { proposedDelegate: FOLLOW }, { chatId: undefined });
+  const roomless = await turn(A);
   expect(offered).toBeUndefined();
   expect(roomless.continuedDelegate).toBeUndefined();
-  await sessions.sendToDestination(ME, A, "s1", "0");
-  expect(sends.send).not.toHaveBeenCalledWith("s1", "0", A, expect.anything());
-  sessions.revokeGrant(ME, A);
+  sessions.liveStop(ME, A, "", true);
   sessions.release(ME, A);
   expect(sends.release).not.toHaveBeenCalledWith(A);
   await say(M1);
@@ -151,27 +165,24 @@ it("a window on another shell reaches nothing of a chat that went off the record
   // Bean still answers M2 as the chat goes private and gets a new grant.
   let answer = (): void => {};
   thinking = new Promise((r) => { answer = r; });
-  const answering = say(M2, { proposedDelegate: FOLLOW }, { chatId: undefined });
+  const answering = turn(M2);
   expect(offered).toBeDefined();
   expect(sessions.incognito(ME, M3, true)).toBeUndefined();
-  await sessions.delegateStart(ME, M3, { projectPath: "/p", prompt: "fix", instruction: "fix", cli: "claude", chatId: A });
-  starts.at(-1)!.opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
+  await delegated(M3);
   const runs = starts.length;
   answer();
   expect((await answering).continuedDelegate).toBeUndefined();
 
-  const roomless = await say(M2, { proposedDelegate: FOLLOW }, { chatId: undefined });
+  const roomless = await turn(M2);
   expect(offered).toBeUndefined();
   expect(roomless.continuedDelegate).toBeUndefined();
   expect(starts).toHaveLength(runs);
   expect(sessions.threadsOf(M2)).toEqual([]);
-  await sessions.sendToDestination(ME, M2, "s1", "0");
-  expect(sends.send).not.toHaveBeenCalledWith("s1", "0", A, expect.anything());
   sends.release.mockClear();
-  sessions.revokeGrant(ME, M2);
+  sessions.liveStop(ME, M2, "", true);
   sessions.release(ME, M2);
   expect(sends.release).not.toHaveBeenCalledWith(A);
-  await say(M3, {}, { incognito: true });
+  await say(M3);
   expect(offered).toBeDefined();
 });
 
@@ -198,16 +209,13 @@ it("what a chat holds goes when its room does: retired, deleted, or off the reco
   await say(M2);
   expect(offered).toBeUndefined();
 
-  await sessions.delegateStart(ME, M2, { projectPath: "/p", prompt: "fix", instruction: "fix", cli: "claude", chatId: A });
-  const { opts } = starts.at(-1)!;
-  opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
-  settle(opts, "task-2");
+  settle(await delegated(M2), "task-2");
   await say(M2);
   expect(offered).toBeDefined();
   sends.release.mockClear();
   expect(sessions.incognito(ME, M2, true)).toBeUndefined();
   expect(sends.release).toHaveBeenCalledWith(A);
-  await say(M2, {}, { incognito: true });
+  await say(M2);
   expect(offered).toBeUndefined();
 });
 
@@ -217,6 +225,7 @@ it("a deleted chat's waiting cards go, though a window still works in it", async
   expect(sessions.history(ME).delete(A, { force: true })).toEqual({ deleted: true });
   expect(sessions.holder(M1)).toBe(ME);
   expect(sends.release).toHaveBeenCalledWith(A);
+  expect(delegateTasks.cancelChat).toHaveBeenCalledWith(A);
 });
 
 it("a reload keeps a saved chat's window, its grant and its cards, and stops nothing", async () => {
@@ -233,14 +242,16 @@ it("a reload keeps a saved chat's window, its grant and its cards, and stops not
 
 it("an off-the-record chat ends with its last window, with all it held", async () => {
   const opts = await confirmed({ sendCard: SEND }, { incognito: true });
-  await sessions.sproutRun(ME, M1, "digest", A);
+  await sessions.runSprout(M1, A, "digest", false, false);
   view(M2);
   sessions.release(ME, M1);
   expect(store.peek(A)).toBeDefined();
   expect(sessions.threadsOf(M2)).toEqual([A]); // the sprout run belongs to the chat
   expect(sends.release).not.toHaveBeenCalledWith(A);
+  expect(delegateTasks.cancelChat).not.toHaveBeenCalled();
   sessions.release(ME, M2);
   expect(store.peek(A)).toBeUndefined();
+  expect(delegateTasks.cancelChat).toHaveBeenCalledWith(A);
   for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledWith(M2);
   for (const s of [sends, drafts, coordination]) expect(s.release).toHaveBeenCalledWith(A);
   opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" }); // late: it grants nothing
@@ -265,7 +276,7 @@ it("dismissing a card cancels the chat's change and revokes its grant, whichever
   expect(offered).toBeUndefined();
 });
 
-it("a turn the core runs gets the chat's linked note from the core, and a client's own turns none (#1921)", async () => {
+it("a turn the core runs gets the chat's linked note from the core (#1921)", async () => {
   reply = { reply: "ok" };
   const id = crypto.randomUUID();
   sessions.key(ME, M1);
@@ -275,8 +286,6 @@ it("a turn the core runs gets the chat's linked note from the core, and a client
   expect(asked).toMatchObject({ turnId: id, message: "hi", linkedNote: { slug: "trip", title: "Trip", version: 2, body: "pack" } });
   expect(sessions.mountIn(ME, A)).toBe(M1);
   expect(() => sessions.mountIn(99 as never, A)).toThrow(/chat window/);
-  await say(M1);
-  expect(asked!.linkedNote).toBeUndefined();
 });
 
 it("with no window, a run's outcome turn still has the chat's grant, and may follow the run up (#1922)", async () => {

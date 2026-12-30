@@ -76,7 +76,7 @@ describe("attachments", () => {
     // Bean's own turn goes on without the shell (#1923), past the grace too.
     let signal: AbortSignal | undefined;
     t.setChat((_r, _c, _k, s) => { signal = s; return new Promise(() => {}); });
-    void t.sessions.chat(clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+    void t.sessions.runTurn(R, { history: [], message: "hi", source: "typed", turnId: "x" }, new AbortController(), null);
 
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS); // no heartbeat → disconnected
     expect(() => t.attachments.heartbeat(g1)).toThrow(StaleAttachmentError);
@@ -108,7 +108,7 @@ describe("attachments", () => {
     const { generation, clientId } = t.attachments.attach(SHELL_A, t.inbox().send);
     t.attachments.resume(generation, {});
     t.sessions.attach(clientId, R);
-    await t.sessions.chat(clientId, R, { history: [], message: "I live in Camas", source: "typed", turnId: "u1" });
+    await t.sessions.runTurn(R, { history: [], message: "I live in Camas", source: "typed", turnId: "u1" }, new AbortController(), null);
 
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
     expect(t.delegateTasks.cancelMount.mock.calls).toEqual([[R]]);
@@ -167,7 +167,7 @@ describe("attachments", () => {
     t.push(R, "live", { sessionId: "s", type: "turn", result: "the answer" });
     for (let i = 0; i < REPLAY_LIMIT + 50; i++) t.push(R, "delegate", { taskId: "t2", type: "output", line: `${i}` });
     t.push(R, "live", { sessionId: "s", type: "ended", reason: "ended" });
-    t.push(R2, "sprout", { saved: [] });
+    t.push(R2, "plan", { saved: [] });
 
     const back = t.inbox();
     const g2 = t.attachments.attach(SHELL_A, back.send).generation;
@@ -186,8 +186,8 @@ describe("attachments", () => {
   it("local windows' pushes pass through unnumbered", () => {
     const t = setup();
     t.sessions.attach(LOCAL, L);
-    t.push(L, "sprout", { saved: [] });
-    expect(t.local).toHaveBeenCalledWith(L, "sprout", { saved: [] });
+    t.push(L, "plan", { saved: [] });
+    expect(t.local).toHaveBeenCalledWith(L, "plan", { saved: [] });
     t.sessions.releaseClient(LOCAL); // window close still releases at once
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledWith(L);
   });
@@ -231,7 +231,7 @@ describe("attachments", () => {
       t.liveTasks.hasWorkingClient.mockReturnValue(false);
       let finish = (): void => {};
       t.setChat(() => new Promise((resolve) => { finish = () => resolve({ reply: "done" }); }));
-      const turn = t.sessions.chat(a.clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+      const turn = t.sessions.runTurn(R, { history: [], message: "hi", source: "typed", turnId: "x" }, new AbortController(), null);
       expect(busyFor()).toMatchObject({ ok: false, busy: { working: true } });
       finish();
       await turn;
@@ -273,7 +273,7 @@ describe("attachments", () => {
       t2.sessions.attach(first.clientId, R);
       let signal: AbortSignal | undefined;
       t2.setChat((_r, _c, _k, s) => { signal = s; return new Promise(() => {}); });
-      void t2.sessions.chat(first.clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+      void t2.sessions.runTurn(R, { history: [], message: "hi", source: "typed", turnId: "x" }, new AbortController(), null);
       const again = ok(t2.attachments.attach(SHELL_A, vi.fn(), { ifFree: true }));
       expect(signal!.aborted).toBe(false);
       expect(closeOld).toHaveBeenCalledTimes(1);

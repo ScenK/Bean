@@ -142,6 +142,9 @@ test("a Bean turn's bubble opens its chat: running stays, a failed one is dismis
   el("chat:error:m1").click();
   expect(onDismiss).toHaveBeenCalledExactlyOnceWith("chat:error:m1");
   expect(onChat).toHaveBeenLastCalledWith("m1", undefined);
+  b.update([job("room:t9", { kind: "delegate", steps: undefined, line: "Working…", chatId: "t9" })]); // no window has it (#1926)
+  el("room:t9").click();
+  expect(onChat).toHaveBeenLastCalledWith("", "t9");
 });
 
 test("a live session waiting on the user has no caret and doesn't count as running", () => {

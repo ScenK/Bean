@@ -339,18 +339,30 @@ describe("createDelegateTasks", () => {
     expect(h2.reqs).toHaveLength(1);
   });
 
-  it("cancelAll cancels every running task and emits cancelled for each", async () => {
+  it("cancelChat cancels a chat's runs, whichever window started them, and emits cancelled for each", async () => {
     const h = harness();
-    const a = await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it" });
-    const b = await h.tasks.start({ projectPath: "/q", prompt: "two", instruction: "do it too" });
-    h.tasks.cancelAll();
+    const a = await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it", mountId: "a", chatId: "c" });
+    const b = await h.tasks.start({ projectPath: "/q", prompt: "two", instruction: "do it too", mountId: "b", chatId: "c" });
+    await h.tasks.start({ projectPath: "/r", prompt: "three", instruction: "another chat", mountId: "a", chatId: "d" });
+    h.tasks.cancelChat("c");
     expect(h.cancels).toEqual(["one", "two"]);
     expect(h.sent.filter((e) => e.type === "cancelled")).toEqual([]);
     h.cancelCallbacks.forEach((cb) => cb());
     expect(h.sent.filter((e) => e.type === "cancelled").map((e) => e.taskId)).toEqual([a, b]);
   });
 
-  it("cancelMount cancels only that chat's tasks", async () => {
+  it("a chat's run goes on without the window that started it, also while it is still starting (#1926)", async () => {
+    const h = harness();
+    const starting = h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it", mountId: "a", chatId: "c" });
+    h.tasks.cancelMount("a");
+    const id = await starting;
+    h.tasks.cancelMount("a");
+    expect(h.cancels).toEqual([]);
+    h.cbs().onDone("done");
+    expect(h.sent.at(-1)).toMatchObject({ taskId: id, type: "done", result: "done" });
+  });
+
+  it("cancelMount cancels only that window's tasks that run for no chat", async () => {
     const h = harness();
     await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it", mountId: "a" });
     await h.tasks.start({ projectPath: "/q", prompt: "two", instruction: "do it too", mountId: "b" });
@@ -369,12 +381,12 @@ describe("createDelegateTasks", () => {
     expect(h.sent.map((e) => [e.type, e.mountId])).toEqual([["started", "a"], ["output", "a"], ["done", "a"], ["started", undefined]]);
   });
 
-  it("cancelAll skips already-finished tasks and is idempotent", async () => {
+  it("cancelChat skips already-finished tasks and is idempotent", async () => {
     const h = harness();
-    await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it" });
+    await h.tasks.start({ projectPath: "/p", prompt: "one", instruction: "do it", chatId: "c" });
     h.cbs().onDone("done");
-    h.tasks.cancelAll();
-    h.tasks.cancelAll();
+    h.tasks.cancelChat("c");
+    h.tasks.cancelChat("c");
     expect(h.cancels).toEqual([]);
     expect(h.sent.filter((e) => e.type === "cancelled")).toEqual([]);
   });
@@ -479,6 +491,22 @@ describe("delegate session receipts", () => {
     const rows = db.prepare("SELECT session_id, instruction FROM delegate_runs").all();
     db.close();
     expect(rows.map((r) => ({ ...r }))).toEqual([{ session_id: "sess-3", instruction: "" }]);
+  });
+
+  it("a chat that goes off the record silences its runs whose window has left (#1926)", async () => {
+    const dir = tmp();
+    const h = harness({ dir });
+    await h.tasks.start({ projectPath: "/p", prompt: "p", instruction: "secret plan", mountId: "m1", chatId: "c" });
+    const mine = h.cbs();
+    await h.tasks.start({ projectPath: "/p", prompt: "p", instruction: "another plan", mountId: "m1", chatId: "d" });
+    h.tasks.cancelMount("m1");
+    h.tasks.forgetChat("c");
+    mine.onSessionStart?.(1, "mine");
+    h.cbs().onSessionStart?.(1, "other");
+    const db = new DatabaseSync(join(dir, "bean.db"));
+    const rows = db.prepare("SELECT session_id, instruction FROM delegate_runs").all();
+    db.close();
+    expect(Object.fromEntries(rows.map((r) => [r.session_id, r.instruction]))).toEqual({ mine: "", other: "another plan" });
   });
 
   it("off the record switched on later: no instruction stays, before or after the session id (#1840)", async () => {
@@ -637,7 +665,7 @@ describe("createDelegateTasks — cancel during the async checks (#1442)", () =>
       skillBrowser: gate === "skill" ? deferred : async () => false,
       resolveCli: () => ({ cli: "claude" }), send: (e) => { sent.push(e); }, newId: () => `t${++n}`, dir, run,
     });
-    const start = (mountId: string) => tasks.start({ projectPath: "/p", prompt: "go", instruction: "go", skillName: "web", mountId });
+    const start = (mountId: string, chatId?: string) => tasks.start({ projectPath: "/p", prompt: "go", instruction: "go", skillName: "web", mountId, chatId });
     // Wait until the start is parked on the gated check (skillBrowser runs after a resolved projectAllowed).
     const parked = async (): Promise<void> => { while (resolvers.length === 0) await new Promise((r) => setImmediate(r)); };
     return { tasks, sent, run, dir, start, parked, resolve: (ok: boolean) => resolvers.shift()!(ok) };
@@ -657,11 +685,11 @@ describe("createDelegateTasks — cancel during the async checks (#1442)", () =>
     expect(readdirSync(h.dir).filter((f) => f.startsWith("run"))).toEqual([]); // no recordRun
   });
 
-  it("cancelAll while skillBrowser is pending spawns nothing", async () => {
+  it("cancelChat while skillBrowser is pending spawns nothing", async () => {
     const h = pendingHarness("skill");
-    const started = h.start("m");
+    const started = h.start("m", "c");
     await h.parked();
-    h.tasks.cancelAll();
+    h.tasks.cancelChat("c");
     h.resolve(true);
     await started;
     expect(h.run).not.toHaveBeenCalled();

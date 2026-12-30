@@ -51,7 +51,7 @@ export interface DelegateStartRequest {
   cardId?: string;
   incognito?: boolean;
   notSaved?: boolean;
-  // The chat (mount) that started it, set by main — its release stops the task.
+  // The chat (mount) that started it, set by main. Its release stops the task only when it runs for no chat (`chatId`).
   mountId?: string;
 }
 
@@ -101,7 +101,7 @@ export function resolvedPathSpawnFn(resolvedPath: string | undefined): DelegateS
 export { resolveDelegateSelection } from "@bean/core";
 
 /** A start, from its checks to its end. `offRecord` is read when its session is recorded: the chat may go off the record meanwhile. */
-interface Slot { mountId?: string; cancelled: boolean; offRecord: boolean }
+interface Slot { mountId?: string; chatId?: string; cancelled: boolean; offRecord: boolean }
 
 interface Task {
   slot: Slot;
@@ -153,10 +153,10 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
   };
 
   /** The chats these ran for are going: not a Stop (`teardown`). */
-  const cancelWhere = (pick: (t: { mountId?: string }) => boolean): void => {
+  const cancelWhere = (pick: (s: Slot) => boolean): void => {
     for (const p of pending.values()) if (pick(p)) p.cancelled = true;
     for (const [taskId, t] of [...tasks]) {
-      if (t.cancelling || !pick(t)) continue;
+      if (t.cancelling || !pick(t.slot)) continue;
       t.cancelling = true;
       t.cancel((given) => emit({ taskId, type: "cancelled", teardown: true, ...t.ending(given) }));
     }
@@ -179,7 +179,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       setImmediate(() => deps.send({ taskId, type: "failed", message, ...(req.mountId ? { mountId: req.mountId } : {}) }));
       return taskId;
     };
-    const slot: Slot = { ...(req.mountId ? { mountId: req.mountId } : {}), cancelled: false, offRecord: req.offRecord === true };
+    const slot: Slot = { ...(req.mountId ? { mountId: req.mountId } : {}), ...(req.chatId !== undefined ? { chatId: req.chatId } : {}), cancelled: false, offRecord: req.offRecord === true };
     pending.set(taskId, slot);
     let allowed: boolean;
     let browser: boolean | "" | undefined;
@@ -190,7 +190,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     } finally {
       pending.delete(taskId);
     }
-    // Stopped (chat released, window closed, quitting) while the checks ran: nothing was spawned.
+    // Stopped (its chat ended, quitting) while the checks ran: nothing was spawned.
     if (slot.cancelled) {
       setImmediate(() => deps.send({ taskId, type: "cancelled", teardown: true, ...(req.mountId ? { mountId: req.mountId } : {}) }));
       return taskId;
@@ -312,16 +312,17 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       t.cancel((given) => emit({ taskId, type: "cancelled", ...t.ending(given) }));
     },
 
-    cancelAll: (): void => cancelWhere(() => true),
-
     /** A running (or stopping) task drives this CLI session — a second writer must not resume it. */
     busy: (sessionId: string): boolean => reserved.has(sessionId) || [...tasks.values()].some((t) => t.sessionId === sessionId),
 
-    /** A chat (mount) was released: stop just the tasks it started. */
+    /** A window left (its mount was released). A run of a chat goes on without it (#1926); one for no chat has nobody to tell. */
     cancelMount(mountId: string): void {
       recorded.delete(mountId);
-      cancelWhere((t) => t.mountId === mountId);
+      cancelWhere((s) => s.mountId === mountId && s.chatId === undefined);
     },
+
+    /** The chat is over (an off-the-record one that was left, or deleted): its runs stop, whichever window started them. */
+    cancelChat: (chatId: string): void => cancelWhere((s) => s.chatId === chatId),
 
     /** A chat (mount) went off the record (#1840): what it asked leaves the run log, and its runs still starting write none. */
     forgetMount(mountId: string): void {
@@ -329,7 +330,13 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       eraseDelegateInstructions(dbFile(deps.dir), [...(recorded.get(mountId) ?? [])]);
     },
 
-    // Called only when Bean itself is quitting (before-quit) — unlike cancelAll(), doesn't wait
+    /** The same for a chat whose runs may outlive the window that started them: one with no session yet writes none of what
+     * was asked. The logged ones are erased with the chat's saved row. */
+    forgetChat(chatId: string): void {
+      for (const slot of [...pending.values(), ...[...tasks.values()].map((t) => t.slot)]) if (slot.chatId === chatId) slot.offRecord = true;
+    },
+
+    // Called only when Bean itself is quitting (before-quit) — unlike cancelChat(), doesn't wait
     // for the child to confirm termination or emit any chat event (the window is closing right
     // along with it); instead leaves a durable outbox notice so the chat window can report the
     // interruption next launch (see main.ts's startup claimOutbox("chat")).

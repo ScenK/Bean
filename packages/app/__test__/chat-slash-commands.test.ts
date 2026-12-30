@@ -308,6 +308,16 @@ describe("ChatWindow slash commands", () => {
     expect(root.querySelectorAll(".bean-card").length).toBe(2);
   });
 
+  it("Dismiss on a terminal skill's card ends the chat's delegate task: the next follow-up asks again (#1928)", async () => {
+    bean.liveStop = vi.fn();
+    await mount();
+    await send("/deploy fix X");
+    await act(async () => { [...root.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-card")).toBeNull();
+    expect(bean.liveStop).toHaveBeenCalledExactlyOnceWith("", expect.any(String), true);
+  });
+
   it("a terminal skill's card runs where the user picks — another project, then scratch", async () => {
     bean.listProjects!.mockResolvedValue([{ name: "Other", path: "/p/other" }, { name: "Bean", path: "/p/bean", skills: ["deploy"] }]);
     bean.delegateStart = vi.fn(async () => "t2");

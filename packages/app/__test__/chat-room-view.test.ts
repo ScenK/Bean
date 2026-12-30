@@ -349,7 +349,7 @@ describe("a chat window on the core's rooms", () => {
   });
 
   it("the task grant's line follows the room, on its card only (#1925)", async () => {
-    const line = "Follow-ups of this task continue this session automatically";
+    const line = "Follow-ups continue this session without asking";
     for (const id of ["d1", "d2"]) rooms[CHAT]!.items.push({ kind: "delegate", id, state: "done", tail: [], result: "ok", taskId: id, proposal: { projectPath: "", instruction: "fix", composedPrompt: "fix" } } as unknown as WireRow);
     await open();
     expect(said()).not.toContain(line);

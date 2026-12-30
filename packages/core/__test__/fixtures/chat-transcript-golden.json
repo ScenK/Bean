@@ -859,7 +859,7 @@
         }
       },
       "state": "done",
-      "result": "May have been scheduled, check Sprouts"
+      "result": "Started — see the Dashboard for how it went"
     },
     {
       "kind": "sprout",
@@ -3103,7 +3103,7 @@
         }
       },
       "state": "done",
-      "result": "May have been scheduled, check Sprouts"
+      "result": "Started — see the Dashboard for how it went"
     },
     {
       "kind": "sprout",

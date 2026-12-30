@@ -1,23 +1,23 @@
 import type {
-  ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
+  Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan, LiveCli } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { CoordinationAnswer, GuardRefusal, DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
 
 declare global {
   interface Window {
@@ -25,19 +25,7 @@ declare global {
       /** The host's contract version, core version, platform and capabilities (channel-contract.ts). */
       handshake(): Promise<Handshake>;
       launch(req: LaunchRequest): void;
-      delegateStart(req: DelegateStartRequest, mountId: string): Promise<string>;
-      delegateCancel(taskId: string): void;
-      /** Dismiss / End: this chat's task grant ends (follow-ups get a card again). */
-      delegateRevoke(mountId: string): void;
       onDelegateEvent(cb: (e: DelegateEvent) => void): void;
-      /** A sprout card's Run (#921): resolves at admission — `jobId`, or `reason` it didn't start (`blocked` = a
-       * hold's own words). `force` (#1673) = past a hold, once: only for a core that supports `chatBoardConfirm`. */
-      chatSproutRun(name: string, thread: string, mountId: string, force?: boolean, cardId?: string): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }>;
-      /** A todo card's Run now / Queue (#923): `jobId` names the dispatch its result returns under.
-       * `force` as in `chatSproutRun`; it runs the task a held Run now queued, not a second one. */
-      chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string, cardId?: string): Promise<TodoDispatchAnswer | { reason: string }>;
-      /** A sprout run this chat started has ended (its result turn's text). */
-      onSproutEvent(cb: (e: SproutPush) => void): void;
       /** Start an agent session in this chat (mount); history is handed over as quoted context. */
       liveStart(req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult>;
       /** Undefined = sent; otherwise why it wasn't (e.g. the next-turn queue is full). */
@@ -96,9 +84,6 @@ declare global {
       /** A chat session (mount id, a UUID) starts / ends in this window; every per-chat request names one. */
       chatAttach(mountId: string): void;
       chatRelease(mountId: string): void;
-      chat(req: ChatRequest, mountId: string): Promise<ConverseResult>;
-      /** Stop that chat's running Bean turn — ignored unless `turnId` is the one running; its `chat()` then resolves `stopped`. */
-      chatStop(mountId: string, turnId: string): void;
       /** Writes a pasted/dragged image (base64) to a private temp file for an agent to read; its path. */
       chatStageImage(data: string, mime: string, offRecord: boolean, mountId: string): Promise<string>;
       getModel(): Promise<string>;
@@ -367,14 +352,6 @@ declare global {
       channelProjectsList(): Promise<ChannelScopeView[]>;
       /** Replaces one channel's exposed projects (registry paths); returns the refreshed list. */
       channelProjectsSet(surface: "discord" | "teams", scopeId: string, projectPaths: string[]): Promise<ChannelScopeView[]>;
-      /** Confirms a propose_send card: queues its frozen body to the picked option. Only the chat (mount) whose turn built it. */
-      sendToDestination(proposalId: string, optionId: string, mountId: string): Promise<SendResult>;
-      /** Saves a propose_routine card's draft, switched on (#982). Only the chat (mount) whose turn built it. */
-      routineDraftSave(id: string, mountId: string): Promise<RoutineDraftResult>;
-      /** A signal card's answer (#1673): its id confirms, `{ cancel }` cancels. `changed` = nothing was applied. */
-      chatBoardConfirm(answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer>;
-      /** The same for a group-pause card. */
-      chatGroupPauseConfirm(answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer>;
       chatopsStart(bot: ChatopsBot): Promise<void>;
       chatopsStop(bot: ChatopsBot): Promise<void>;
       onChatopsEvent(cb: (e: ChatopsEvent) => void): void;

@@ -16,8 +16,11 @@ export const LEGACY_V9_OPS: readonly string[] = Object.freeze([
   "listReminders", "cancelReminder", "coreUpdateStatus", "coreUpdateApply",
 ]);
 
-/** v9 ops gone since v11 (#1891): the core saves every chat itself. */
-const RETIRED_OPS: ReadonlySet<string> = new Set(["chatThreadSave", "chatMainSince", "rememberOnClose", "chatIncognito"]);
+/** v9 ops gone since v11: the core saves every chat itself (#1891) and runs its turns, cards and delegates (#1928). */
+const RETIRED_OPS: ReadonlySet<string> = new Set([
+  "chatThreadSave", "chatMainSince", "rememberOnClose", "chatIncognito",
+  "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
+]);
 
 /** The ops this build's shell can dispatch: exactly the keys of this build's REMOTE_OPS (a test holds
  * them equal), so a new op goes in both. */
@@ -52,7 +55,7 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "chatopsStart", "chatopsStop",
   // Chat history sidebar, model preferences, mount-owned cards and image staging (#1539).
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup",
-  "chatThreadGroupRename", "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "getModelMemory",
+  "chatThreadGroupRename", "planGraduate", "chatStageImage", "getModelMemory",
   "setModelMemory",
   // Persona, memories and notes (#1541).
   "savePersona", "listMemories", "appendMemories", "updateMemory", "deleteMemories", "updateMemoryCategory",
@@ -66,8 +69,6 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "boardList", "boardSet", "routinesDropHeld",
   // Pause and resume a sprout group (#1671).
   "groupHold",
-  // A chat's signal and group-pause cards (#1673).
-  "chatBoardConfirm", "chatGroupPauseConfirm",
   // A sprout's one-time run (#1760).
   "routinesRunOnce",
   // Reading and closing work (#1784).

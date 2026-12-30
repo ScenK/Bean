@@ -155,18 +155,23 @@ describe("additive v9 handshake fields (#1531)", () => {
     const at = (contract: number, min = contract, max = contract) => checkHandshake({ ...base, contract, minContract: min, maxContract: max });
     expect(at(10)).toMatchObject({ ok: false, reason: "version", older: "core" });
     expect(at(12, 11, 12)).toMatchObject({ ok: true, handshake: { contract: 11, maxContract: 12 } });
-    for (const op of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito"]) {
+    for (const op of [
+      "chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito",
+      "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
+      "sendToDestination", "routineDraftSave", "chatBoardConfirm", "chatGroupPauseConfirm", // #1928, the last four never in a v9 core
+    ]) {
       expect(REMOTE_OPS).not.toHaveProperty(op);
       expect(coreSupportsOp({ ...base, ops: [op] }, op, new Set(SHELL_REMOTE_OPS))).toBe(false);
     }
   });
 
   it("a chat's first request says how private the chat already is (#1891)", () => {
-    for (const op of ["chat", "delegateStart", "liveStart"]) {
-      const req = op === "chat" ? { history: [], message: "hi" } : op === "liveStart" ? { agent: "claude", projectPath: "/p", ask: "go" } : { projectPath: "/p", prompt: "go", instruction: "go" };
-      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, incognito: true, notSaved: true }, "m1"]), op).toBe(true);
-      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, notSaved: "yes" }, "m1"]), op).toBe(false);
-    }
+    const live = { agent: "claude", projectPath: "/p", ask: "go" };
+    expect(argsOk(REMOTE_OPS.liveStart!.args, [{ ...live, incognito: true, notSaved: true }, "m1"])).toBe(true);
+    expect(argsOk(REMOTE_OPS.liveStart!.args, [{ ...live, notSaved: "yes" }, "m1"])).toBe(false);
+    const send = { chatId: "a0000000-0000-4000-8000-000000000001", mountId: "m1", clientMsgId: "a0000000-0000-4000-8000-000000000002", message: "hi", source: "typed" };
+    expect(argsOk(REMOTE_OPS.roomSend!.args, [{ ...send, create: { incognito: true, notSaved: true } }])).toBe(true);
+    expect(argsOk(REMOTE_OPS.roomSend!.args, [{ ...send, create: { notSaved: "yes" } }])).toBe(false);
   });
 });
 

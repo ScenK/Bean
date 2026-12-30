@@ -17,6 +17,10 @@ field's type, optional ones in `opt(…)`, unlisted fields pass through — not 
 preload's types exactly; optional trailing args are `opt(…)`. An optional arg skipped
 before a given one goes as its empty value (`withRef` in the preload): over SSH, JSON makes `undefined` null, which `opt` refuses.
 
+**Retiring an op (#1928):** remove it from `IPC`, `CHANNEL_CONTRACT`, `REMOTE_OPS`, the preload and `bean.d.ts`, and lower the op count in
+`channel-contract.test.ts`. One that is in `LEGACY_V9_OPS` goes in `RETIRED_OPS` (`legacy-ops.ts`): the legacy list is what a v9 core really has and is never
+edited. Then grep the renderer for `window.bean.<op>`: one call can do two jobs (`delegateRevoke` was also a `/skill` card's Dismiss).
+
 Split a channel whose handler does both host and shell work rather than classifying it twice. The
 chat-mount checks (`chats.key`) are authorization, not shell work.
 
