@@ -9,8 +9,12 @@ export interface LeaseHolder { holder: string; label: string; expires: number }
 
 export const SCHEDULER_LEASE_TTL_MS = 90_000;
 export const SCHEDULER_LEASE_HEARTBEAT_MS = 30_000;
-/** The desktop app's `label`: the only one whose dead holder is taken over before expiry. */
+/** The desktop app's `label`. */
 export const DESKTOP_LEASE_LABEL = "desktop app";
+/** A `bean-core` installed directly on its machine. Every other one is a plain "bean-core". */
+export const INSTALLED_CORE_LEASE_LABEL = "installed bean-core";
+/** Labels whose dead holder is taken over before expiry, by a process with the same one. */
+const TAKEOVER_LABELS: readonly string[] = [DESKTOP_LEASE_LABEL, INSTALLED_CORE_LEASE_LABEL];
 
 /** Atomic claim/renew of the `scheduler` lease — one statement, so two processes can't both win.
  * Succeeds when the row is free, expired (holder crashed or gone), or already ours (renewal).
@@ -63,11 +67,12 @@ export function withSchedulerLease<T>(file: string, holder: string, write: () =>
 
 const leaseLabel = (label: string, pid: number | string, host: string): string => `${label} (pid ${pid} on ${host})`;
 
-/** `label` is a desktop app's on this machine whose process is gone. Never a `bean-core`'s: a
+/** `heldBy` is the label of a process like ours (`own`) on this machine that is gone. Never a plain `bean-core`'s: a
  * container has its own pids, so a pid missing here proves nothing about it. */
-function isDeadDesktop(label: string): boolean {
-  const pid = /\(pid ([1-9]\d*) on /.exec(label)?.[1];
-  return pid !== undefined && label === leaseLabel(DESKTOP_LEASE_LABEL, pid, hostname()) && !pidAlive(Number(pid));
+function isDeadPeer(own: string, heldBy: string): boolean {
+  if (!TAKEOVER_LABELS.includes(own)) return false;
+  const pid = /\(pid ([1-9]\d*) on /.exec(heldBy)?.[1];
+  return pid !== undefined && heldBy === leaseLabel(own, pid, hostname()) && !pidAlive(Number(pid));
 }
 
 export interface HoldSchedulerLeaseOpts {
@@ -87,8 +92,8 @@ export interface HoldSchedulerLeaseOpts {
 }
 
 /** Takes the scheduler lease and heartbeats it. A refused process stands by and takes over once
- * the holder's heartbeat expires (crash) or it releases (clean quit) — a desktop app at once when the
- * holder was a desktop app on this machine that is gone (#1839). A sleeping Mac's own expired
+ * the holder's heartbeat expires (crash) or it releases (clean quit) — at once when both are
+ * desktop apps (#1839) or both installed `bean-core`s (#1913) on this machine and the holder is gone. A sleeping Mac's own expired
  * lease is just renewed on wake, unless another process took it meanwhile (→ onLost). */
 export function holdSchedulerLease(opts: HoldSchedulerLeaseOpts): { stop: () => void; held: () => boolean; holderId: () => string } {
   const ttl = opts.ttlMs ?? SCHEDULER_LEASE_TTL_MS;
@@ -109,7 +114,7 @@ export function holdSchedulerLease(opts: HoldSchedulerLeaseOpts): { stop: () => 
     const t = now();
     try {
       by = claimSchedulerLease(opts.file, holder, label, t, ttl);
-      if (by && state === "waiting" && opts.label === DESKTOP_LEASE_LABEL && isDeadDesktop(by.label)) {
+      if (by && state === "waiting" && isDeadPeer(opts.label, by.label)) {
         // Drops only that dead holder's row, so of two processes here the claim still picks one.
         releaseSchedulerLease(opts.file, by.holder);
         by = claimSchedulerLease(opts.file, holder, label, t, ttl);

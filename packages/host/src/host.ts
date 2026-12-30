@@ -7,7 +7,7 @@ import {
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
-  deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, DESKTOP_LEASE_LABEL, enqueueOutbox, countOutbox,
+  deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, DESKTOP_LEASE_LABEL, INSTALLED_CORE_LEASE_LABEL, enqueueOutbox, countOutbox,
   answerRoutineTrigger, answerTodoRun, createCoordinationCards, getDispatch, getTodo, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, openOfDispatch, enqueueDispatchNotice, threadDispatches, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
   applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
@@ -90,7 +90,11 @@ export interface HostDeps {
   /** No desktop shell (`bean-core`, #806): the lease is labelled for it, a lost lease calls this
    * (the service manager restarts the process, which then stands by), and missed sprouts get a
    * notice and are rebased to their next slot — there is no Run-now button to clear them. */
-  headless?: { onLeaseLost: () => void };
+  headless?: {
+    onLeaseLost: () => void;
+    /** Installed directly on this machine (`isInstalledCore`): takes over at once from one like it that crashed (#1913). */
+    installed?: boolean;
+  };
   /** Where this machine's own chat windows hear of their rooms (#1891). Absent = it has none (`bean-core`). */
   chatRooms?: RoomShell;
 }
@@ -230,12 +234,14 @@ export async function createHost(deps: HostDeps) {
   let episodes: ReturnType<typeof createMemoryEpisodes> | undefined;
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
+  let unlockRooms: (() => void) | undefined; // set once `chatRooms` exists; a lease won before that finds none open
   const lease = holdSchedulerLease({
-    file: db, label: deps.headless ? "bean-core" : DESKTOP_LEASE_LABEL,
+    file: db, label: !deps.headless ? DESKTOP_LEASE_LABEL : deps.headless.installed ? INSTALLED_CORE_LEASE_LABEL : "bean-core",
     onAcquired: () => {
       schedulerLeaseHeld = true;
       taskStatus.dismiss("scheduler:lease");
       startScheduler?.();
+      unlockRooms?.();
     },
     onBlocked: (by) => taskStatus.error("scheduler:lease", {
       kind: "routine", name: "Sprouts", line: "Sprouts and reminders paused: another Bean is scheduling",
@@ -269,6 +275,7 @@ export async function createHost(deps: HostDeps) {
       attachments.event("threads", e);
     },
   });
+  unlockRooms = () => chatRooms.leaseWon();
   // The rooms' last saves need the lease, on every way out (the update relaunch stops it without the quit hooks).
   const schedulerLease = { ...lease, stop: () => { chatRooms.closeAll(); lease.stop(); } };
   deps.onQuit(() => schedulerLease.stop());

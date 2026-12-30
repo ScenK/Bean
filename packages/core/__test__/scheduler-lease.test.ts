@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, openDb } from "../src/db.js";
-import { claimSchedulerLease, DESKTOP_LEASE_LABEL, holdSchedulerLease } from "../src/scheduler-lease.js";
+import { claimSchedulerLease, DESKTOP_LEASE_LABEL, holdSchedulerLease, INSTALLED_CORE_LEASE_LABEL } from "../src/scheduler-lease.js";
 import { createRoutineScheduler } from "../src/routine-scheduler.js";
 import type { Routine, RoutineRunResult, RoutineState } from "../src/index.js";
 
@@ -139,9 +139,9 @@ describe("scheduler lease", () => {
       return { ...cb, lease };
     };
 
-    it("a dead desktop app's on this machine is taken over at once, by one process only", () => {
-      left(`desktop app (pid ${deadPid()} on ${hostname()})`);
-      const [a, b] = [hold(), hold()];
+    it.each([DESKTOP_LEASE_LABEL, INSTALLED_CORE_LEASE_LABEL])("a dead %s's on this machine is taken over at once, by one process only", (label) => {
+      left(`${label} (pid ${deadPid()} on ${hostname()})`);
+      const [a, b] = [hold(label), hold(label)];
       expect(a.acquired).toHaveBeenCalledOnce();
       expect(a.blocked).not.toHaveBeenCalled();
       expect(b.acquired).not.toHaveBeenCalled();
@@ -157,10 +157,19 @@ describe("scheduler lease", () => {
       ["a bean-core claim", () => `bean-core (pid ${deadPid()} on ${hostname()})`, undefined],
       ["a bean-core claimant", () => `desktop app (pid ${deadPid()} on ${hostname()})`, "bean-core"],
       ["a label that doesn't parse", () => "desktop app", undefined],
+      ["an installed core's live pid", () => `installed bean-core (pid ${process.pid} on ${hostname()})`, INSTALLED_CORE_LEASE_LABEL],
+      ["a pid we may not signal, for an installed core", () => `installed bean-core (pid 4242 on ${hostname()})`, INSTALLED_CORE_LEASE_LABEL],
+      ["an installed core on another host", () => `installed bean-core (pid ${deadPid()} on elsewhere.${hostname()})`, INSTALLED_CORE_LEASE_LABEL],
+      ["a plain bean-core claim, for an installed one", () => `bean-core (pid ${deadPid()} on ${hostname()})`, INSTALLED_CORE_LEASE_LABEL],
+      ["an installed core's claim, for a plain one", () => `installed bean-core (pid ${deadPid()} on ${hostname()})`, "bean-core"],
+      ["a plain bean-core claim, for a plain one", () => `bean-core (pid ${deadPid()} on ${hostname()})`, "bean-core"],
+      ["an installed core's claim, for a desktop app", () => `installed bean-core (pid ${deadPid()} on ${hostname()})`, undefined],
+      ["a desktop app's claim, for an installed core", () => `desktop app (pid ${deadPid()} on ${hostname()})`, INSTALLED_CORE_LEASE_LABEL],
+      ["an installed core's label that doesn't parse", () => "installed bean-core", INSTALLED_CORE_LEASE_LABEL],
     ])("%s waits for expiry", (name, label, claimant) => {
       const text = label();
       vi.useFakeTimers({ now: 0 });
-      const kill = name === "a pid we may not signal"
+      const kill = name.startsWith("a pid we may not signal")
         ? vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("not permitted"), { code: "EPERM" }); }) : undefined;
       try {
         left(text);

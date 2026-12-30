@@ -15,7 +15,7 @@ import { createInterface } from "node:readline/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname } from "node:path";
 import { buildHandshake, CONTRACT_RANGE } from "./contract.js";
-import { busyWork, coreUpdateStatus, installRoot, updateCore, type CoreUpdateResult } from "./core-update.js";
+import { busyWork, coreUpdateStatus, installRoot, isInstalledCore, updateCore, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
 import { auditCommand, botLogger, CHATOPS_BOTS, cliAuthPresent, jobLogger, ownerNotices, seedChatopsEnabled, tzProblem } from "./headless.js";
 import { attachStdio, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.js";
@@ -132,7 +132,7 @@ const host = await createHost({
     onSynced: () => {},
   },
   // Exit non-zero: the service manager restarts it, and the new process stands by for the lease.
-  headless: { onLeaseLost: () => shutdown(1) },
+  headless: { onLeaseLost: () => shutdown(1), installed: isInstalledCore(import.meta.filename) },
 });
 rememberOnQuit = host.rememberOnQuit;
 

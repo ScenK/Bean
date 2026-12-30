@@ -16,11 +16,13 @@ re-checked after `tick()`'s awaits and inside automatic watch polls before every
 notify delivery — also after its history save —, seen-mark, state). A lost poll drops its results
 so the new holder re-offers them.
 
-**Early takeover (#1839)**: a waiting desktop app doesn't sit out the 90s of a crashed one. Only when the
-claim's label is exactly `desktop app (pid <n> on <this hostname>)` and that pid is gone (`pidAlive`; `EPERM`
+**Early takeover (#1839, #1913)**: a waiting desktop app doesn't sit out the 90s of a crashed one, nor an installed
+`bean-core` those of another. Only when the claim's label is exactly `<own label> (pid <n> on <this hostname>)`, own label
+`desktop app` or `installed bean-core`, and that pid is gone (`pidAlive`; `EPERM`
 = alive): it deletes the row for that holder id, then claims it the normal way, so two reopened apps
-still end with one holder. Keep it this narrow: `bean-core` is out on both sides (a container has its own pids,
-so a missing one proves nothing), and a live or reused pid, another host or an odd label waits for expiry.
+still end with one holder. "Installed" needs proof (`isInstalledCore`: the bundle's real path is under install.sh's
+`versions/`, and no container mark file). Keep it this narrow: a plain `bean-core` (Docker, a checkout, an older version) is out
+on both sides (a container has its own pids, so a missing one proves nothing), desktop and core never take each other over, and a live or reused pid, another host or an odd label waits for expiry.
 
 - **Desktop** (`createHost` without `headless`): refused → standby + a sticky "Sprouts and reminders paused" bubble, takes
   over (recover todos, then start) when the holder releases or expires. Lost (Mac slept past the TTL and the bot took it) →
@@ -33,3 +35,5 @@ so a missing one proves nothing), and a live or reused pid, another host or an o
 - `createHost` passes `canSchedule: schedulerLease.held` to the scheduler: a standby app's manual Run-now
   still runs that one sprout, but its follow-up `tick()` (watch re-check, Check now) fires nothing.
 - The Electron single-instance lock is separate and unchanged.
+- **Chats follow the lease**: winning it after standby calls `ChatRoomStore.leaseWon()` (saved rooms close and are read again,
+  off-the-record ones unlock in place); losing it calls `leaseLost()`, which is final until a restart.

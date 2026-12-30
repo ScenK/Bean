@@ -2,12 +2,12 @@ import type { RoomDeleted, RoomMeta } from "@bean/host";
 import type { ChatItem } from "../../shared/chat-types.js";
 import { coreStatusNow } from "../../shared/core-status.js";
 
-/** What a core-owned chat (#1890) has to say above its composer: it can't be read, it is another Bean's, or it isn't saved. */
+/** What a core-owned chat (#1890) has to say above its composer: it can't be read, another Bean may own it, or it isn't saved. */
 export function RoomNotices({ meta, offline, onRetrySave }: { meta: RoomMeta; offline: boolean; onRetrySave: () => void }) {
   return (
     <>
       {meta.unreadable ? <div class="bean-status bean-status--error bean-chat-unreadable" role="alert">This chat couldn't be read</div>
-        : meta.readOnly ? <div class="bean-status bean-status--info bean-chat-readonly">Another Bean runs this chat's data, so it's read-only here.</div> : null}
+        : meta.readOnly ? <div class="bean-status bean-status--info bean-chat-readonly">Another Bean may still be running this chat's data, so it's read-only for now.</div> : null}
       {meta.saveError !== undefined ? (
         <div class="bean-status bean-status--error bean-chat-save-error" role="alert">
           Couldn't save this chat: {meta.saveError}{" · "}
