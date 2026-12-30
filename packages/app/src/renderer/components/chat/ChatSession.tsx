@@ -1085,7 +1085,7 @@ export function ChatSession({
     const no = await room.live({ do: "resume", rowId }, id);
     if (no) return { error: no.refused, ...(no.code ? { code: no.code } : {}) };
     const chatId = room.view()?.cursor.chatId;
-    if (!listed(agent) && chatId !== undefined) await room.join(chatId, true).catch(() => undefined); // its push is still on the way
+    if (listed(agent)?.project === undefined && chatId !== undefined) await room.join(chatId, true).catch(() => undefined); // its push, or the one with its project, is still on the way
     const m = listed(agent);
     if (!m) return { error: `${AGENT_NAMES[agent]}'s session has ended again.` };
     return { sessionId: m.sessionId, agent, projectPath: m.project ?? "", ...(m.project ? {} : { scratch: true as const }), ...(m.model ? { model: m.model } : {}) };

@@ -56,6 +56,8 @@ export const buildProjectGate = (deps: {
   planIn: (chatId: string) => string | undefined;
   openRefusal: (chatId: string, agent: LiveCli, path: string) => { error: string; code?: LiveRefusalCode } | undefined;
   projectAllowed: (path: string) => Promise<boolean>;
+  /** An existing directory: a configured project's may have been moved or deleted. */
+  isFolder: (path: string) => boolean;
   /** `path` "" = Bean's scratch workspace. */
   projectView: (path: string) => { path: string; name: string };
 }) => {
@@ -68,9 +70,13 @@ export const buildProjectGate = (deps: {
     return pin === undefined || pin === deps.projectView(path).path ? undefined
       : { refused: `Already working in ${deps.projectView(pin).name}. Send again to use it there, or end its agents to switch.`, code: "project" };
   };
+  const allowed = async (path: string): Promise<boolean> => deps.projectView(path).path === "" || deps.projectAllowed(path);
   return {
-    pinOf, taken, view: deps.projectView,
-    allowed: async (path: string): Promise<boolean> => deps.projectView(path).path === "" || deps.projectAllowed(path),
+    pinOf, taken, allowed, view: deps.projectView,
+    /** Why no agent can open in `path`, whatever the chat works in. */
+    unusable: async (path: string): Promise<Refused | undefined> =>
+      !await allowed(path) ? { refused: `${path} isn't a configured project.`, code: "project" }
+        : deps.projectView(path).path !== "" && !deps.isFolder(path) ? { refused: `The project folder ${path} doesn't exist anymore.`, code: "project" } : undefined,
     /** Why `agent` can't open a session in `path` now. */
     refusal: (chatId: string, agent: LiveCli, path: string): Refused | undefined => {
       const no = taken(chatId, path);
@@ -81,7 +87,6 @@ export const buildProjectGate = (deps: {
   };
 };
 export type ProjectGate = ReturnType<typeof buildProjectGate>;
-export const notConfigured = (path: string): Refused => ({ refused: `${path} isn't a configured project.`, code: "project" });
 
 export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
   const { rooms, adapters, sessions, gate } = deps;
@@ -112,6 +117,9 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
   };
 
   const wayOf = async (chatId: string, room: ChatRoom | undefined, { agent, project, pick }: Leg): Promise<Way> => {
+    // Also for an open session: it may be another window's, in another project.
+    const elsewhere = gate.taken(chatId, project);
+    if (elsewhere) return { to: "nobody", ...elsewhere };
     const open = deps.sessionOf(chatId, agent);
     if (open) return { to: "session", ...open };
     const name = LIVE_AGENT_NAMES[agent];
@@ -193,10 +201,8 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
       if (no !== undefined) return { refused: no };
     }
     const project = gate.view(req.projectPath ?? gate.pinOf(chatId) ?? room?.meta.project?.path ?? "").path;
-    if (opens.length > 0) {
-      const no = gate.taken(chatId, project) ?? (await gate.allowed(project) ? undefined : notConfigured(project));
-      if (no) return no;
-    }
+    const no = gate.taken(chatId, project) ?? (opens.length > 0 ? await gate.unusable(project) : undefined);
+    if (no) return no;
     const isPrivate = room ? room.ephemeral : req.create?.incognito === true || req.create?.notSaved === true;
     if (isPrivate && req.staged?.length) return { refused: "An off-the-record chat can't attach images for an agent.", code: "private" };
     let text = req.message;
@@ -316,6 +322,8 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     const { leg } = was;
     const off = deps.pickRefusal(leg.agent, leg.pick.model, leg.pick.effort);
     if (off !== undefined) return { refused: off };
+    const closed = deps.sessionOf(req.chatId, leg.agent) ? undefined : await gate.unusable(leg.project);
+    if (closed) return closed;
     const way = await wayOf(req.chatId, room, leg);
     if (way.to === "nobody") return { refused: way.refused, ...(way.code ? { code: way.code } : {}) };
     if (room.closed || !mine!.delete(id)) return { refused: RETRY_GONE, code: "gone" };

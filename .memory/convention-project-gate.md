@@ -34,7 +34,8 @@ in `chat/agent-mode.ts`):
 
 - The first launch in a chat reserves its project as the session registers (`live-tasks` `start`), before any await; there is no second
   reservation to release. Another project is refused with "Already working in <project>. Send again to use it there, or end its agents to
-  switch." (`code: "project"`), and the window keeps the draft, quote and images. Sends to one chat run one after the other.
+  switch." (`code: "project"`), also when the agent asked for is open already (it may be another window's) and on Retry; the window keeps
+  the draft, quote and images. A project that isn't configured, or whose folder is gone, is refused before the chat is made. Sends to one chat run one after the other.
 - The pin lasts while a session runs or starts, or a plan is active (`pinOf`); `RoomMeta.project` shows it. Home then has no project
   again (`projectIn`), and the window goes back to `unset` with it as the suggestion.
 - The window's own gate stays: it is what opens the picker. Models and efforts are remembered (`persistPicks`) only once a fresh start was accepted.

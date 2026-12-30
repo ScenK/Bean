@@ -187,7 +187,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     rooms, adapters, refuseStart: () => undefined, pickRefusal: () => undefined, projectOf: (id) => bean.ranIn?.(id), beanName: () => "Bean",
     gate: buildProjectGate({
       sessionsIn: (id) => [...lives.values()].find((l) => l.chatId === id)?.view.project, planIn: () => undefined,
-      openRefusal: () => undefined, projectView,
+      openRefusal: () => undefined, projectView, isFolder: () => true,
       projectAllowed: async (path) => ((await fake("listProjects")) ?? []).some((p: { path: string }) => p.path === path),
     }),
     sessionOf: (id, agent) => { const l = [...lives.values()].find((x) => x.chatId === id && x.view.agent === agent)?.view; return l && { sessionId: l.sessionId, busy: l.state === "busy" }; },

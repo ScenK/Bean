@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -63,7 +63,7 @@ import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { buildRoomImageHandler } from "./room-images.js";
-import { buildProjectGate, buildRoomAgentSendHandler, notConfigured } from "./room-agent-send.js";
+import { buildProjectGate, buildRoomAgentSendHandler } from "./room-agent-send.js";
 import { buildRoomLiveHandler } from "./room-live.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
@@ -940,8 +940,9 @@ export async function createHost(deps: HostDeps) {
     isDesktopRun: (cliId) => "run" in findDelegateRun(db, cliId, undefined, "desktop"),
     deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
   });
+  const isFolder = (path: string): boolean => { try { return statSync(path).isDirectory(); } catch { return false; } };
   const planOf = (chatId: string): string | undefined => { const items = chatRooms.peek(chatId)?.state.items; return items && activePlan(items)?.plan.projectPath; };
-  const gate = buildProjectGate({ sessionsIn: liveTasks.pinnedIn, planIn: planOf, openRefusal: liveTasks.openRefusal, projectAllowed, projectView });
+  const gate = buildProjectGate({ sessionsIn: liveTasks.pinnedIn, planIn: planOf, openRefusal: liveTasks.openRefusal, projectAllowed, projectView, isFolder });
   // Before anything can start in a chat (#1886).
   const roomCalls = roomAdapters = createRoomAdapters({
     rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
@@ -955,7 +956,7 @@ export async function createHost(deps: HostDeps) {
       terminalSkill: async (name) => (await loadSkills()).find((s) => s.name === name && s.target !== "chat" && s.enabled !== false && !s.hidden),
       delegateRefusal: delegateTasks.refusal, delegate: (k, req) => sessions.runDelegate(k, req),
       offerRefusal: async (chatId, { cli, projectPath, model, effort }) =>
-        liveTasks.pickRefusal(cli, model, effort) ?? gate.taken(chatId, projectPath)?.refused ?? (await gate.allowed(projectPath) ? gate.refusal(chatId, cli, projectPath) : notConfigured(projectPath))?.refused,
+        liveTasks.pickRefusal(cli, model, effort) ?? gate.taken(chatId, projectPath)?.refused ?? (await gate.unusable(projectPath) ?? gate.refusal(chatId, cli, projectPath))?.refused,
       // In the send's own way of starting, so its row and handoff are the same.
       offer: async (client, k, chatId, { cli, projectPath, model, effort }, ask) =>
         sessions.liveStart(client, k, { chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }),

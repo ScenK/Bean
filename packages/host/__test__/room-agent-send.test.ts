@@ -8,7 +8,7 @@ import { ChatRoomStore, ROOM_GONE } from "../src/chat-rooms.js";
 import { roomAgentSendGuard, type RoomAgentSend, type RoomAgentSendReply, type RoomCard } from "../src/contract.js";
 import { createLiveTasks } from "../src/live-tasks.js";
 import { createRoomAdapters } from "../src/room-adapters.js";
-import { buildProjectGate, buildRoomAgentSendHandler, notConfigured, RETRY_GONE } from "../src/room-agent-send.js";
+import { buildProjectGate, buildRoomAgentSendHandler, RETRY_GONE } from "../src/room-agent-send.js";
 import { buildRoomCardHandler } from "../src/room-cards.js";
 
 // A message to a chat's agents (#1945), on real rooms and a real session registry; only the CLIs are fake.
@@ -27,6 +27,7 @@ let cbs: LiveSessionCallbacks[];
 let turns: ((r: ConverseResult) => void)[];
 let takes: boolean; // what an engine's send answers
 let allowed: (path: string) => Promise<boolean>;
+let missing: string | undefined; // a configured project whose folder is gone
 let latch: string | undefined;
 let beanLatch: string | undefined;
 
@@ -35,7 +36,7 @@ beforeEach(() => {
   const dbFile = join(dir, "bean.db");
   ownsSchedulerLease(dbFile, "me"); // makes the tables
   claimSchedulerLease(dbFile, "me", "me", Date.now(), 90_000);
-  [started, sent, cbs, turns, takes, latch, beanLatch] = [[], [], [], [], true, undefined, undefined];
+  [started, sent, cbs, turns, takes, latch, beanLatch, missing] = [[], [], [], [], true, undefined, undefined, undefined];
   allowed = async (p) => ["/p", "/q", "/scratch"].includes(p);
   const view = (path: string) => (!path || path === "/scratch" ? { path: "", name: "Scratch" } : { path, name: path.slice(1) });
   let n = 0;
@@ -52,7 +53,7 @@ beforeEach(() => {
   rooms = new ChatRoomStore({ dbFile, leaseHolder: () => "me", liveOf: (id) => live.liveOf(id), projectOf: live.projectOf, projectView: view, deviceOf: () => "mac" });
   const gate = buildProjectGate({
     sessionsIn: live.pinnedIn, planIn: (id) => activePlan(rooms.peek(id)?.state.items ?? [])?.plan.projectPath,
-    openRefusal: live.openRefusal, projectAllowed: (p) => allowed(p), projectView: view,
+    openRefusal: live.openRefusal, projectAllowed: (p) => allowed(p), projectView: view, isFolder: (p) => p !== missing,
   });
   const o = (k: string) => ({ chatId: adapters.chatOf(k)!, clientId: 1, mountId: k });
   const sessions = {
@@ -66,7 +67,7 @@ beforeEach(() => {
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn() } as never,
     runner: { run: () => new Promise((done) => turns.push(done)), refuse: () => beanLatch, cancelTask: () => {} },
     cards: {
-      offerRefusal: async (chatId, { cli, projectPath }) => gate.taken(chatId, projectPath)?.refused ?? (await gate.allowed(projectPath) ? gate.refusal(chatId, cli, projectPath) : notConfigured(projectPath))?.refused,
+      offerRefusal: async (chatId, { cli, projectPath }) => gate.taken(chatId, projectPath)?.refused ?? (await gate.unusable(projectPath) ?? gate.refusal(chatId, cli, projectPath))?.refused,
       offer: async (_c, k, chatId, { cli, projectPath }, ask) => sessions.liveStart(1, k, { chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask }),
     } as never,
   });
@@ -151,6 +152,41 @@ it("two launches at once in different projects: the first pins it, the second ke
   const [bad, good] = await Promise.all([ask({ projectPath: "/nope" }), ask({ to: ["codex"], projectPath: "/q", picks: { codex: { fresh: true } } })]);
   expect(bad).toMatchObject({ code: "project" });
   expect(legs(good)).toEqual(["codex:starting"]);
+});
+
+it("the same agent asked for in two projects at once: the second isn't sent into the first one's session", async () => {
+  const other = randomUUID();
+  const [first, second] = await Promise.all([ask(), ask({ clientMsgId: other, mountId: "m2", projectPath: "/q" }, 2)]);
+  expect(legs(first)).toEqual(["claude:starting"]);
+  expect(second).toEqual({ refused: TAKEN, code: "project" });
+  expect(row(other)).toBeUndefined();
+  expect(started).toHaveLength(1);
+  expect(sent).toEqual([]);
+  expect(legs(await ask({ projectPath: undefined }, 2))).toEqual(["claude:queued"]); // no project named: where it is
+});
+
+it("a Retry stays in the project it was asked in", async () => {
+  await ask({ to: ["claude", "codex"] });
+  const id = randomUUID();
+  vi.spyOn(live, "send").mockReturnValueOnce({ error: "Full." } as never).mockReturnValueOnce({ ok: true } as never);
+  expect(legs(await ask({ clientMsgId: id, to: ["claude", "codex"] }))).toEqual(["claude:refused", "codex:queued"]);
+  for (const s of ["s1", "s2"]) live.stop({ chatId: C, clientId: 1, mountId: "m1" }, s);
+  missing = "/p";
+  expect(await retry(id, "claude")).toEqual({ refused: "The project folder /p doesn't exist anymore.", code: "project" });
+  missing = undefined;
+  expect(legs(await ask({ projectPath: "/q", picks: { claude: { fresh: true } } }))).toEqual(["claude:starting"]);
+  expect(await retry(id, "claude")).toEqual({ refused: TAKEN.replace("in p", "in q"), code: "project" });
+  expect(sent).toEqual([]);
+});
+
+it("a configured project whose folder is gone makes no chat", async () => {
+  missing = "/p";
+  expect(await cold()).toEqual({ refused: "The project folder /p doesn't exist anymore.", code: "project" });
+  expect(await cold({ bean: true })).toMatchObject({ code: "project" });
+  expect(rooms.peek(NEW)).toBeUndefined();
+  expect(started).toEqual([]);
+  missing = undefined;
+  expect(legs(await cold())).toEqual(["claude:starting"]);
 });
 
 it("the project is free again only with no session and no plan", async () => {
