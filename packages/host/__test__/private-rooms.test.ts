@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { getDesktopChat, HOME_THREAD_ID, saveDesktopChat, searchDesktopChats, type ChatRequest } from "@bean/core";
+import { getDesktopChat, HOME_THREAD_ID, saveDesktopChat, searchDesktopChats } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, type AttachmentMessage } from "../src/attachments.js";
 import { THREAD_SAVE_MS } from "../src/chat-rooms.js";
 import { argsOk, roomDeletedGuard, roomIntentReplyGuard, type RoomIntent } from "../src/contract.js";
@@ -23,7 +23,6 @@ let dir: string;
 let db: string;
 let host: Awaited<ReturnType<typeof createHost>>;
 let quit: (() => void)[];
-let n: number;
 const push = vi.fn();
 const listChanged = vi.fn();
 const roomDeleted = vi.fn();
@@ -32,7 +31,6 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "bean-private-"));
   db = join(dir, "bean.db");
   quit = [];
-  n = 0;
   for (const f of [push, listChanged, roomDeleted]) f.mockClear();
   host = await createHost({
     dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push, listChanged, roomDeleted },
@@ -58,8 +56,13 @@ const shell = () => {
   return { got, client: at.clientId, generation: at.generation };
 };
 /** No API key here: a turn ends in its error row. */
-const say = (message: string, more: Partial<ChatRequest> = {}, client = LOCAL, mount = M) =>
-  host.handlers.chat.chat(client, mount, { history: [], message, turnId: `t${++n}`, source: "typed", chatId: A, ...more });
+const say = async (message: string, { chatId = A, incognito }: { chatId?: string; incognito?: true } = {}, client = LOCAL, mountId = M): Promise<void> => {
+  const known = host.chatRooms!.open(chatId) !== undefined;
+  const r = rooms().send(client, { chatId, mountId, clientMsgId: crypto.randomUUID(), message, source: "typed", ...(incognito || !known ? { create: { ...(incognito ? { incognito } : {}) } } : {}) });
+  if ("refused" in r) throw new Error(r.refused);
+  while (host.chatRooms!.peek(chatId)?.state.items.some((it) => it.kind === "working")) await new Promise((done) => setImmediate(done));
+  await new Promise((done) => setImmediate(done));
+};
 const view = (chatId = A, client = LOCAL, mountId = M) => rooms().subscribe(client, chatId, { mountId });
 const intent = async (i: RoomIntent, client = LOCAL, chatId = A) => {
   const { cursor } = host.chatRooms!.peek(chatId)!;
@@ -121,11 +124,34 @@ test("a remote shell that drops finds its private chat again inside the grace, a
   const remote = shell();
   await say("psst", { incognito: true }, remote.client, R);
   view(A, remote.client, R);
+  const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS - 1);
   expect(shell().client).toBe(remote.client);
   expect(view(A, remote.client, R)).toMatchObject({ mode: "snapshot", totalCount: 2 });
+  expect(cancelChat).not.toHaveBeenCalled();
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.chatRooms!.peek(A)).toBeUndefined();
+  expect(cancelChat).toHaveBeenCalledWith(A); // its delegates end with it
+});
+
+test("a saved chat's delegate runs on past a lost shell's grace, and the chat list says so (#1926)", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  saved();
+  const remote = shell();
+  view(A, remote.client, R);
+  const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const room = host.chatRooms!.peek(A)!;
+  room.apply({ type: "delegate", step: "propose", id: "d1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } });
+  room.apply({ type: "delegate", step: "starting", id: "d1", prompt: "fix", choice: { projectPath: "/p" } });
+  room.apply({ type: "delegate", step: "attachTaskId", id: "d1", taskId: "t1", instruction: "fix", buffered: [] });
+  const working = () => host.handlers.chat.history(LOCAL).list().map((r) => (r as { activity?: { working: boolean } }).activity?.working);
+  expect(working()).toEqual([true]);
+  vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
+  expect(host.handlers.chat.holder(R)).toBeUndefined();
+  expect(cancelChat).not.toHaveBeenCalled();
+  expect(working()).toEqual([true]);
+  host.chatRooms!.peek(A)!.apply({ type: "delegate", step: "event", id: "e", event: { taskId: "t1", type: "done", result: "ok" } });
+  expect(working()).toEqual([false]);
 });
 
 test("(c, d) going off the record drops a waiting save and the row, tells other viewers, and stays unsaved once off again", async () => {
@@ -153,7 +179,7 @@ test("(c, d) going off the record drops a waiting save and the row, tells other 
   expect(host.handlers.chat.isIncognito(M)).toBe(false);
   await say("still here");
   expect(getDesktopChat(db, A)).toBeUndefined();
-  expect(room.state.items).toHaveLength(4);
+  expect(room.state.items).toHaveLength(5); // the saved chat's own two (its turn was never answered), the agent's, and this turn's
 });
 
 test("a shell that lost a chat to another's private mode can't use its cards by the ids it still knows", async () => {
@@ -174,13 +200,33 @@ test("a shell that lost a chat to another's private mode can't use its cards by 
   for (const tap of [
     () => run("saveNote", { title: "Plan", body: "b" }, undefined, card("n")), () => run("saveSkill", "tidy", "b", card("k")),
     () => run("routinesCheckNow", "r", undefined, card("s")), () => run("routinesRunOnce", "r", { at: "2030-01-01T00:00:00Z" }, card("s")),
-    () => h.chat.sproutRun(client, R, "r", A, undefined, "s"), () => h.chat.todoDispatch(client, R, "r", "x", "queue", A, undefined, "d"),
     () => h.notes.save({ title: "Plan", body: "b" }, undefined, card("n")), // a caller that isn't known
-  ]) await expect(tap()).rejects.toThrow(/isn't here any more|different chat thread/);
-  expect(room.state.items.slice(1).map((it) => (it as { state?: string }).state)).toEqual(["pending", "pending", "pending", "pending"]);
+  ]) await expect(tap()).rejects.toThrow(/isn't here any more/);
+  const confirm = (cardId: string) => run("roomCard", { chatId: A, mountId: R, clientMsgId: crypto.randomUUID(), cardId, do: "confirm" });
+  for (const cardId of ["s", "d"]) expect(await confirm(cardId)).toEqual({ accepted: false, reason: expect.stringMatching(/isn't here any more/) });
+  expect(room.state.items.slice(2).map((it) => (it as { state?: string }).state)).toEqual(["pending", "pending", "pending", "pending"]);
   expect(await h.notes.list()).toEqual([]);
   await h.notes.save({ title: "Plan", body: "b" }, undefined, card("n"), LOCAL);
-  expect(room.state.items[1]).toMatchObject({ state: "saved" });
+  expect(room.state.items[2]).toMatchObject({ state: "saved" });
+});
+
+test("another window of the same computer that never entered a private chat can't queue its todo", async () => {
+  await say("psst", { incognito: true });
+  const room = host.chatRooms!.peek(A)!;
+  room.apply({ type: "card", step: "propose", cards: [{ kind: "todo", id: "d", todo: { routine: "r", text: "walrus" } as never, state: "pending" }] });
+  host.handlers.chat.attach(LOCAL, M2);
+  const refused = { accepted: false, reason: "This chat is off the record, so it can't queue tasks. Ask in a new chat." };
+  const tap = async (): Promise<void> => {
+    for (const mode of ["confirm", "queue"] as const) {
+      expect(await rooms().card(LOCAL, { chatId: A, mountId: M2, clientMsgId: crypto.randomUUID(), cardId: "d", do: mode })).toMatchObject(refused);
+    }
+  };
+  await tap();
+  view();
+  expect(await intent({ type: "setIncognito", on: false })).toMatchObject({ accepted: true });
+  await tap(); // still never saved
+  expect(room.state.items.at(-1)).toMatchObject({ kind: "todo", state: "pending" });
+  expect(onDisk("walrus")).toBe(false);
 });
 
 test("another window of the same computer is off the record as soon as it views a private chat", async () => {
@@ -276,7 +322,9 @@ test("a sidebar delete: refused while work runs, asks when a window has the chat
   room.setLive(true);
   expect(history.delete(A, { force: true })).toEqual({ running: true, reason: expect.stringMatching(/agent/) });
   room.setLive(false);
-  expect(history.delete(A)).toEqual({ openOn: ["another computer"] });
+  expect(history.delete(A)).toEqual({ openOn: ["another device"] });
+  host.attachments.attach(SHELL, (m) => remote.got.push(m), { device: { kind: "windows" } });
+  expect(history.delete(A)).toEqual({ openOn: ["a Windows PC"] });
   expect(getDesktopChat(db, A)).toBeDefined();
   expect(history.delete(A, { force: true })).toEqual({ deleted: true });
   expect(remote.got.at(-2)).toEqual({ type: "roomDeleted", chatId: A, incarnation: room.incarnation, reason: "deleted" });

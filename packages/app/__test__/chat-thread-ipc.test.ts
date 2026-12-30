@@ -175,8 +175,8 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}, live
 }
 
 describe("chat thread IPC", () => {
-  it("per-chat requests need the chat window and a mount attached to it", async () => {
-    const { chat, other, invoke, emit, delegateTasks } = ipcHarness();
+  it("per-chat requests need the chat window and a mount attached to it", () => {
+    const { chat, other, invoke, emit } = ipcHarness();
     emit(IPC.chatAttach, chat, A);
     emit(IPC.chatAttach, other, B); // non-chat senders can't attach
     emit(IPC.chatAttach, chat, "not-a-uuid");
@@ -184,9 +184,6 @@ describe("chat thread IPC", () => {
     expect(() => invoke(IPC.chatThreadGet, chat, ID)).toThrow(/malformed payload/); // no mount id: refused before the host
     expect(() => invoke(IPC.chatThreadGet, other, ID, A)).toThrow(/chat window/);
     expect(() => invoke(IPC.chatThreadGet, chat, ID, B)).toThrow(/unknown chat session/);
-    expect(() => invoke(IPC.delegateStart, chat, { projectPath: "", prompt: "p", instruction: "i" }, B)).toThrow(/unknown chat session/);
-    await expect(invoke(IPC.chat, chat, { history: [], message: "hi" }, B)).rejects.toThrow(/unknown chat session/);
-    expect(delegateTasks.start).not.toHaveBeenCalled();
   });
 
   it("terminal calls need the chat window and an attached mount; release and window close stop every tab", async () => {
@@ -300,10 +297,10 @@ describe("chat thread IPC", () => {
     expect(invoke(IPC.chatThreadGet, chat, OTHER, B)).toMatchObject({ id: OTHER });
     expect(() => invoke(IPC.chatThreadDelete, chat, ID)).toThrow(/open chat/);
     expect(() => invoke(IPC.chatThreadDelete, chat, OTHER)).toThrow(/open chat/);
-    // Delegate starts take main's mount key and that chat's live chip — never the renderer's.
+    // A run takes its chat's own live chip.
     sessions.setPrivate(A, true);
-    await invoke(IPC.delegateStart, chat, { projectPath: "", prompt: "p", instruction: "i", mountId: B, offRecord: false }, A);
-    await invoke(IPC.delegateStart, chat, { projectPath: "", prompt: "p", instruction: "i", offRecord: true }, B);
+    await sessions.runDelegate(A, { projectPath: "", prompt: "p", instruction: "i" });
+    await sessions.runDelegate(B, { projectPath: "", prompt: "p", instruction: "i" });
     expect(delegateTasks.start.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
       expect.objectContaining({ mountId: A, offRecord: true }),
       expect.objectContaining({ mountId: B, offRecord: false }),
@@ -389,22 +386,17 @@ describe("chat thread IPC", () => {
     });
     h.emit(IPC.chatAttach, h.chat, A);
     h.emit(IPC.chatAttach, h.chat, B);
-    const turn = (mount: string, turnId: string) =>
-      h.invoke(IPC.chat, h.chat, { history: [], message: "I live in Seattle", source: "typed", turnId }, mount) as Promise<{ stopped?: true; error?: string }>;
+    const turn = (mount: string, ctl = new AbortController()) =>
+      h.sessions.runTurn(mount, { history: [], message: "I live in Seattle", source: "typed" }, ctl, null);
     return { ...h, extractMemories, ended, turn };
   }
 
-  it("chatStop aborts only its own mount's running turn; a stopped turn raises no error and captures nothing", async () => {
-    const { chat, other, emit, turn, ended, extractMemories } = hangingChat();
-    let settled = false;
-    const running = turn(A, "t1").finally(() => { settled = true; });
-    emit(IPC.chatStop, other, A, "t1"); // not the chat window
-    emit(IPC.chatStop, chat, B, "t1"); // another chat's mount
-    emit(IPC.chatStop, chat, A, "t0"); // a stale turn id
-    emit(IPC.chatStop, chat, A); // no turn id
+  it("a stopped turn raises no error and captures nothing", async () => {
+    const { chat, turn, ended, extractMemories } = hangingChat();
+    const ctl = new AbortController();
+    const running = turn(A, ctl);
     await new Promise((r) => setTimeout(r, 20));
-    expect(settled).toBe(false);
-    emit(IPC.chatStop, chat, A, "t1");
+    ctl.abort();
     expect(await running).toMatchObject({ reply: "", stopped: true });
     expect(ended).toEqual([undefined]);
     await new Promise((r) => setTimeout(r, 20));
@@ -412,14 +404,14 @@ describe("chat thread IPC", () => {
     expect(chat.send).not.toHaveBeenCalled();
   });
 
-  it("releasing a chat aborts its running turn", async () => {
+  it("releasing a chat leaves its running turn to finish: the answer goes to the chat's room (#1923)", async () => {
     const { chat, emit, turn, releaseChatClient } = hangingChat();
-    const a = turn(A, "t1");
-    const b = turn(B, "t2");
+    const a = turn(A);
+    const b = turn(B);
     emit(IPC.chatRelease, chat, A);
-    expect(await a).toMatchObject({ stopped: true });
     releaseChatClient(chat.id);
-    expect(await b).toMatchObject({ stopped: true });
+    const waited = new Promise((r) => setTimeout(r, 20, "still running"));
+    expect(await Promise.race([a, b, waited])).toBe("still running");
   });
 
   it("list/delete/star/rename/group are chat-window only", () => {
@@ -437,15 +429,6 @@ describe("chat thread IPC", () => {
     expect(invoke(IPC.chatThreadList, chat)).toEqual([]);
     expect(() => invoke(IPC.chatThreadSearch, other, "q")).toThrow(/chat window/);
     expect(invoke(IPC.chatThreadSearch, chat, "q")).toEqual([]);
-  });
-  it("a send / sprout-draft card confirms only in an attached chat of the chat window (#1539: the mount id rides along)", async () => {
-    const { chat, other, invoke, emit } = ipcHarness();
-    emit(IPC.chatAttach, chat, A);
-    expect(() => invoke(IPC.sendToDestination, other, "p1", "0", A)).toThrow(/chat window/);
-    expect(() => invoke(IPC.sendToDestination, chat, "p1", "0", B)).toThrow(/unknown chat session/);
-    expect(() => invoke(IPC.routineDraftSave, chat, "d1")).toThrow(/malformed payload/); // no mount id: refused before the host
-    expect(() => invoke(IPC.routineDraftSave, chat, "d1", B)).toThrow(/unknown chat session/);
-    expect(() => invoke(IPC.routineDraftSave, chat, "d1", A)).toThrow(/aren't available/); // this harness wires no draft store
   });
 
   it("chatStageImage stages to a private file and rejects a bad mime, an oversize payload and an unattached mount", async () => {

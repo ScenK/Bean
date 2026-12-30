@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { claimSchedulerLease, getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, releaseSchedulerLease, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
+import { undeliveredDispatches, openDispatch, closeDispatch, claimSchedulerLease, getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, releaseSchedulerLease, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
@@ -290,7 +290,7 @@ test("an ifFree attach is busy while the attached shell's delegate is still star
     host.handlers.chat.attach(a.clientId, R);
     host.attachments.heartbeat(a.generation, {}, IDLE_TAKEOVER_S);
     const B = "5b000000-0000-4000-8000-00000000000b";
-    const delegate = host.handlers.chat.delegateStart(a.clientId, R, { projectPath: "/not/configured", prompt: "p", instruction: "i" });
+    const delegate = host.handlers.chat.runDelegate(R, { projectPath: "/not/configured", prompt: "p", instruction: "i" });
     expect(host.attachments.attach(B, vi.fn(), { ifFree: true })).toMatchObject({ ok: false, busy: { working: true } });
     await delegate; // refused: nothing runs now
     expect(host.attachments.attach(B, vi.fn(), { ifFree: true })).toMatchObject({ ok: true });
@@ -316,14 +316,17 @@ test("a closed update latch refuses new chat turns, delegates, live sessions and
     expect(host.coreUpdate.busy()).toEqual([]);
     // Admitted just before the latch closed, still in their async checks: busy, not idle.
     const run = host.handlers.routines.runNow("demo");
-    const delegate = chats.delegateStart(1, L, { projectPath: "/not/configured", prompt: "p", instruction: "i" });
+    const delegate = chats.runDelegate(L, { projectPath: "/not/configured", prompt: "p", instruction: "i" });
     host.coreUpdate.close();
     expect(host.coreUpdate.busy()).toEqual([{ kind: "request", name: "2 start request(s) in progress" }]);
     await Promise.all([run, delegate]);
     expect(host.coreUpdate.busy()).toEqual([]);
     const msg = /Bean is updating/;
-    await expect(chats.chat(1, L, { history: [], message: "hi" })).rejects.toThrow(msg);
-    await expect(chats.delegateStart(1, L, { projectPath: dir, prompt: "p", instruction: "i" })).rejects.toThrow(msg);
+    const T = "b0000000-0000-4000-8000-000000000001";
+    const said = { chatId: T, mountId: L, clientMsgId: "d0000000-0000-4000-8000-000000000001" };
+    expect(host.handlers.rooms.send(1, { ...said, message: "hi", source: "typed", create: {} })).toEqual({ refused: expect.stringMatching(msg) });
+    host.chatRooms!.create(T, { title: "t" }).apply({ type: "delegate", step: "propose", id: "d", proposal: { projectPath: dir, instruction: "i", composedPrompt: "p" } });
+    expect(await host.handlers.rooms.card(1, { ...said, cardId: "d", do: "confirm" })).toMatchObject({ accepted: false, reason: expect.stringMatching(msg) });
     expect(chats.liveStart(1, L, {})).toEqual({ error: expect.stringMatching(msg) });
     expect(chats.liveResume(1, L, "s")).toEqual({ error: expect.stringMatching(msg) });
     expect(await host.handlers.routines.runNow("any")).toMatchObject({ started: false, reason: expect.stringMatching(msg) });
@@ -475,7 +478,7 @@ test("Run 1 task anyway runs the job its card queued, not a twin with the same t
     const [A, T] = ["a0000000-0000-4000-8000-000000000001", "b0000000-0000-4000-8000-000000000001"];
     const chats = host.handlers.chat;
     chats.attach(1, A);
-    const run = (force?: true | string, thread = T) => chats.todoDispatch(1, A, "drain", "fix it", "run", thread, force);
+    const run = (force?: true | string, thread = T) => chats.handTodo(A, thread, { routine: "drain", text: "fix it" }, "run", force);
     const [one, two] = [await run() as { jobId: string }, await run() as { jobId: string }];
     expect(one).toMatchObject({ outcome: "queued", blocked: { on: "ready" } });
     const db = join(dir, "bean.db");
@@ -486,6 +489,31 @@ test("Run 1 task anyway runs the job its card queued, not a twin with the same t
     expect(pendingTodoCount(db, "drain")).toBe(1);
     expect(await run(one.jobId)).toEqual({ reason: "That task isn't in the queue any more" });
     expect(pendingTodoCount(db, "drain")).toBe(1);
+  } finally {
+    for (const fn of quit) fn();
+  }
+});
+
+test("a sprout that ended for a chat nobody shows is told there at boot, once, also when its card had settled already (#1927)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const T = "b0000000-0000-4000-8000-000000000001";
+  const plan = { routine: "digest", action: "run", actionLine: "Runs", resultsTo: "this chat", paused: false, queuesNew: false };
+  saveDesktopChat(db, { id: T, title: "t", itemsJson: JSON.stringify([
+    { kind: "user", id: "u", text: "run it" }, { kind: "sprout", id: "s1", plan, state: "done", result: "Failed", jobId: "j1" }, { kind: "sprout", id: "s2", plan, state: "running", jobId: "j2" },
+  ]) });
+  for (const id of ["j1", "j2"]) openDispatch(db, { surface: "desktop", routine: "digest", conversation: T }, () => id);
+  closeDispatch(db, "j1", { status: "failed" }); // the core stopped before it could tell; j2 is cut off by the restart
+  const quit: (() => void)[] = [];
+  await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), notification: { name: "n", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn), bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    await vi.waitFor(() => expect(undeliveredDispatches(db)).toEqual([]), { timeout: 5000 });
+    const items = JSON.parse(getDesktopChat(db, T)!.itemsJson) as { id: string; result?: string }[];
+    expect(items.filter((it) => /^outcome:j\d$/.test(it.id)).map((it) => it.id).sort()).toEqual(["outcome:j1", "outcome:j2"]);
+    expect(items.find((it) => it.id === "s2")!.result).toContain("Interrupted");
   } finally {
     for (const fn of quit) fn();
   }
@@ -582,10 +610,10 @@ test("rooms on: a chat window reads its chat's room, and sidebar changes are tol
   }
 });
 
-test("rooms on: a chat's cards and loopbacks work through createHost, and a reload gets the claim refused (#1886)", async () => {
+test("rooms on: a chat's turns and cards work through createHost (#1886)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
   const db = join(dir, "bean.db");
-  const [chatId, first, second] = ["b0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"];
+  const [chatId, mount] = ["b0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000001"];
   const quit: (() => void)[] = [];
   const host = await createHost({
     dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
@@ -595,20 +623,13 @@ test("rooms on: a chat's cards and loopbacks work through createHost, and a relo
   });
   try {
     const { chat } = host.handlers;
-    const say = (mount: string, turnId: string, settledTask?: string) =>
-      chat.chat(1, mount, { history: [], message: "hi", turnId, chatId, source: settledTask ? "loopback" : "typed", ...(settledTask ? { settledTask } : {}) });
-    chat.attach(1, first);
-    await say(first, "t1"); // no API key here: the turn ends in its error row
+    chat.attach(1, mount);
+    expect(host.handlers.rooms.send(1, { chatId, mountId: mount, clientMsgId: crypto.randomUUID(), message: "hi", source: "typed", create: {} })).toMatchObject({ state: "running" });
     const kinds = () => host.chatRooms!.open(chatId)!.state.items.map((it) => it.kind);
-    expect(kinds()).toEqual(["user", "status"]);
+    await vi.waitFor(() => expect(kinds()).toEqual(["user", "status"])); // no API key here: the turn ends in its error row
     host.chatRooms!.open(chatId)!.apply({ type: "card", step: "propose", cards: [{ kind: "note", id: "n1", note: { title: "Plan", body: "- a" }, state: "pending" }] });
     await host.handlers.notes.save({ title: "Plan", body: "- a" }, undefined, { chatId, cardId: "n1" });
     expect(getDesktopChat(db, chatId)?.itemsJson).toContain('"state":"saved"');
-    expect((await say(first, "t2", "task1")).loopback).toEqual({ claimed: true });
-    chat.release(1, first); // the window reloads: its room is let go, the claim is not
-    expect(host.chatRooms!.peek(chatId)).toBeUndefined();
-    chat.attach(1, second);
-    expect(await say(second, "t3", "task1")).toEqual({ reply: "", loopback: { claimed: false, duplicate: true } });
   } finally {
     for (const fn of quit) fn();
   }

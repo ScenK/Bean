@@ -85,7 +85,7 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup();
     s.enableWatch.mockRejectedValueOnce(new Error("feed down"));
     await s.propose(feed);
-    expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/switched off — couldn't check its feed: feed down/) });
+    expect(await s.confirm("d1")).toEqual({ ok: false, partial: true, error: expect.stringMatching(/switched off — couldn't check its feed: feed down/) });
     expect(s.store[0]?.enabled).toBe(false);
   });
 
@@ -237,6 +237,14 @@ describe("desktop sprout drafts (#982)", () => {
     expect(await t.confirm("d2")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
   });
 
+  test("a save that fails after its write isn't offered again (#1924)", async () => {
+    const s = setup();
+    await s.propose(cron);
+    s.save.mockImplementationOnce(async (r) => { s.store.push(r); throw new Error("no lease"); });
+    expect(await s.confirm("d1")).toEqual({ ok: false, partial: true, error: expect.stringMatching(/was saved, but.*no lease/) });
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
+  });
+
   test("the tool's names: every sprout, the live and archived lists sorted", () => {
     const s = setup();
     expect(s.h.authoring([{ ...cron, name: "b" }, { ...cron, name: "a" }, { ...cron, name: "old", enabled: false, until: "2026-01-01" }])).toMatchObject({
@@ -246,7 +254,7 @@ describe("desktop sprout drafts (#982)", () => {
 });
 
 test("propose_routine reaches local windows and only the remote shells that announce routineDrafts (#1539)", () => {
-  const a = createAttachments({ holder: () => undefined, ofClient: () => [], abortTurn: () => {}, expire: () => {}, release: () => {}, working: () => false });
+  const a = createAttachments({ holder: () => undefined, ofClient: () => [], disconnected: () => {}, expire: () => {}, release: () => {}, working: () => false });
   expect(canSaveDrafts(a, 1)).toBe(true);
   const old = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {});
   if (!old.ok) throw new Error("busy");

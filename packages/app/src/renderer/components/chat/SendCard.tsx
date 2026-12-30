@@ -16,7 +16,7 @@ export function SendCard({
 }: {
   card: SendProposal;
   state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired";
-  /** Why Send is off: this core can't post (`sendToDestination` unsupported). */
+  /** Why Send is off: this core can't confirm cards (`roomCard` unsupported). */
   blocked?: string;
   onSend: (optionId: string) => void;
   onDismiss: () => void;
@@ -28,8 +28,8 @@ export function SendCard({
       if (st) setBotOn({ discord: st.discord.running, teams: st.teams.running });
     }, () => {});
   }, []);
-  const chosen = card.options.find((o) => o.id === pick);
   const open = state === "pending";
+  const chosen = card.options.find((o) => o.id === (open ? pick : card.pick)); // the card names the row it went to
   const groups = (["discord", "teams"] as const)
     .map((surface) => ({ surface, options: card.options.filter((o) => o.surface === surface) }))
     .filter((g) => g.options.length > 0);

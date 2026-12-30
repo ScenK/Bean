@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { LOCAL_SHELL } from "./chat-rooms.js";
-import type { RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
+import type { DeviceKind, RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
 import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
@@ -9,12 +9,12 @@ import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 // a shell with running work, or not idle for IDLE_TAKEOVER_S, keeps the core and the contender gets
 // `busy` (with the generation a confirmed takeover must name). A reconnect from the same install
 // replaces its old connection quietly. A shell that stops heartbeating is disconnected (not
-// released): its chats keep their delegates and live sessions for DISCONNECT_GRACE_MS, their pushes
+// released): its chats keep their live sessions for DISCONNECT_GRACE_MS (a delegate runs on past it, #1926), their pushes
 // are numbered and buffered, and a reconnect from the same install replays what it missed. Explicit
 // detach releases at once, like a closed local chat window. The in-process Electron shell never
 // attaches — local behavior is untouched. Nothing here is persisted (incognito content included).
 
-/** How long a lost shell's chats keep their work (same length as LIVE_SESSION_IDLE_MS, on purpose a
+/** How long a lost shell's chats keep their live agents, and its off-the-record chats everything (same length as LIVE_SESSION_IDLE_MS, on purpose a
  * separate constant: one is a network drop, the other an idle agent). */
 export const DISCONNECT_GRACE_MS = 30 * 60_000;
 /** No heartbeat for this long = the shell is gone (it beats every 10 s). */
@@ -61,6 +61,8 @@ export interface AttachOptions {
   close?: () => void;
   /** The features this connection's shell announced (#1531); none when omitted. */
   features?: ReadonlySet<ShellFeature>;
+  /** What the shell runs on; an older one doesn't say. */
+  device?: { kind: DeviceKind };
 }
 
 /** The core is held by another shell: who, and why it wasn't taken over. */
@@ -72,9 +74,9 @@ export interface AttachmentsDeps {
   /** The client a chat is attached to now (never a released chat). */
   holder: (mountId: string) => ClientId | undefined;
   ofClient: (clientId: ClientId) => string[];
-  /** Disconnect: abort Bean's own turn in flight in this chat. */
-  abortTurn: (mountId: string) => void;
-  /** Grace ran out: close catch-up, then release every chat of the client (cancels its work). */
+  /** The shell that has this chat dropped. Its turns and runs go on. */
+  disconnected: (mountId: string) => void;
+  /** Grace ran out: close catch-up, then release every chat of the client (stops its live agents). */
   expire: (clientId: ClientId) => void;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;
@@ -84,6 +86,8 @@ export interface AttachmentsDeps {
 
 interface Shell {
   clientId: ClientId;
+  /** From its last attach; kept while it is disconnected. */
+  device?: DeviceKind;
   /** The attached connection; undefined while disconnected (in grace) or revoked. */
   conn?: {
     generation: number; send: (m: AttachmentMessage) => void; close?: () => void; resumed: boolean; beat: ReturnType<typeof setTimeout>;
@@ -137,7 +141,7 @@ export function createAttachments(deps: AttachmentsDeps) {
     clearTimeout(shell.conn.beat);
     shell.conn = undefined;
     if (current === shell) current = undefined;
-    for (const id of deps.ofClient(shell.clientId)) deps.abortTurn(id);
+    for (const id of deps.ofClient(shell.clientId)) deps.disconnected(id);
     clearTimeout(shell.grace);
     shell.grace = setTimeout(() => {
       shell.grace = undefined;
@@ -160,7 +164,7 @@ export function createAttachments(deps: AttachmentsDeps) {
         clearTimeout(old.beat);
         prev.conn = undefined;
         old.close?.();
-        for (const id of deps.ofClient(prev.clientId)) deps.abortTurn(id); // their replies had nowhere to go
+        for (const id of deps.ofClient(prev.clientId)) deps.disconnected(id);
       } else if (prev) {
         const conn = prev.conn!;
         const working = deps.working(prev.clientId);
@@ -172,6 +176,7 @@ export function createAttachments(deps: AttachmentsDeps) {
       }
       let shell = shells.get(shellId);
       if (!shell) shells.set(shellId, shell = { clientId: nextClientId-- });
+      shell.device = opts.device?.kind;
       clearTimeout(shell.grace);
       shell.grace = undefined;
       generation += 1;
@@ -239,6 +244,8 @@ export function createAttachments(deps: AttachmentsDeps) {
       return clientId === undefined ? "" : installOf(clientId);
     },
     installOf,
+    /** What an install runs on; undefined = it didn't say. Only the Mac app has windows of its own. */
+    deviceOf: (install: string): DeviceKind | undefined => (install === LOCAL_SHELL ? "mac" : shells.get(install)?.device),
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
      * goes to `local` unchanged. */
     push: (local: HostPush): HostPush => (mountId, kind, payload) => {

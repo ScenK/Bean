@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, pauseGuard, PLAN_CONTROLS, roomCursorGuard, roomDeletedGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -20,18 +20,11 @@ const core = (...args: Guard[]): ChannelContract => ({ owner: "core", args });
 const bound = (needs: Capability, ...args: Guard[]): ChannelContract => ({ owner: "host-bound", needs, args });
 const shell: ChannelContract = { owner: "shell" };
 const bot = oneOf("discord", "teams");
-const list = arr(() => true);
 
 // Request payloads: required fields and their types (handlers still check ids, paths, sizes, enums).
-const turn = shape({ role: oneOf("user", "assistant", "system"), content: str, id: opt(str) });
 // A main-log turn (#997): the shell's stable key for it.
 const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: str });
 const image = shape({ data: str, mimeType: str });
-const chatRequest = shape({
-  history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
-  linkedNote: opt(obj), images: opt(arr(image)), documents: opt(list), turnId: opt(str), delta: opt(arr(keyedTurn)), effort: opt(str),
-  coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str), ...chatRefFields,
-});
 const project = shape({ name: str, path: str, skills: opt(arr(str)) });
 const persona = shape({ name: str, tags: arr(str) });
 // A patch (#812): each field optional, an omitted one keeps its value — `{}` changes nothing.
@@ -46,7 +39,6 @@ const memory = shape({
   id: str, text: str, createdAt: str, projectPath: opt(str), subjectId: opt(str), category: opt(str),
   sourceId: opt(str), sourceTitle: opt(str),
 });
-const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields, ...offRecordFields });
 const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
@@ -68,7 +60,6 @@ const brief = briefGuard;
 
 // Push payloads: the fields a subscriber reads.
 // A sprout run's admission (`name`) or its end (`status`, `text`).
-const sproutEvent = shape({ mountId: str, jobId: str, name: opt(str), status: opt(str), text: opt(str) });
 const delegateEvent = shape({ taskId: str, type: oneOf("started", "output", "done", "failed", "cancelled"), mountId: opt(str) });
 const liveEvent = shape({ sessionId: str, agent: str, mountId: str, seq: num, type: str });
 const planState = shape({ mountId: str, planId: str, generation: num, state: str, steps: arr(obj), cause: oneOf("user", "system") });
@@ -80,16 +71,10 @@ const syncedChatEvent = shape({ surface: str, conversationId: opt(str), saved: o
 export const CHANNEL_CONTRACT = {
   handshake: core(),
   launch: bound("terminalHandoff", launch),
-  delegateStart: core(delegateStart, str),
-  delegateCancel: core(str),
-  delegateRevoke: core(str),
   delegateEvent: core(delegateEvent),
-  chatSproutRun: core(str, str, str, opt(bool), opt(roomIdGuard)),
-  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
-  sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
   liveSend: core(str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
-  liveStop: core(str, str),
+  liveStop: core(str, str, liveEndGuard),
   liveInterrupt: core(str, str, num),
   liveBotSteer: core(str, str),
   liveResume: core(str, str, opt(arr(handoffItem))),
@@ -118,8 +103,6 @@ export const CHANNEL_CONTRACT = {
   cliAvailabilityChanged: core(none),
   getModelMemory: core(str),
   setModelMemory: core(str, str),
-  chat: core(chatRequest, str),
-  chatStop: core(str, str),
   chatStageImage: core(str, str, bool, str),
   listSkills: core(),
   listProjects: core(),
@@ -206,6 +189,11 @@ export const CHANNEL_CONTRACT = {
   roomLoadOlder: core(roomCursorGuard, roomIdGuard, roomLimitGuard),
   roomUnsubscribe: core(roomKeyGuard, str),
   roomIntent: core(roomIntentGuard),
+  roomSend: core(roomSendGuard),
+  roomStop: core(roomStopGuard),
+  roomQueue: core(roomQueueGuard),
+  roomDocument: core(roomDocumentGuard),
+  roomCard: core(roomCardGuard),
   homeMarkSeen: core(homeMarkSeenGuard),
   roomChanged: core(roomPushGuard),
   roomListChanged: core(roomListChangeGuard),
@@ -246,10 +234,6 @@ export const CHANNEL_CONTRACT = {
   destinationsNameRaw: core(str, str, str),
   channelProjectsList: core(),
   channelProjectsSet: core(oneOf("discord", "teams"), str, arr(str)),
-  sendToDestination: core(str, str, str),
-  routineDraftSave: core(str, str),
-  chatBoardConfirm: core(cardAnswerGuard, str),
-  chatGroupPauseConfirm: core(cardAnswerGuard, str),
   skillProposalsList: core(),
   skillProposalsApprove: core(str),
   skillProposalsReject: core(str),

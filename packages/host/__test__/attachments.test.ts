@@ -30,7 +30,7 @@ function setup() {
   };
   const local = vi.fn();
   const attachments = createAttachments({
-    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), abortTurn: (id) => sessions.abortTurn(id),
+    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), disconnected: (id) => sessions.disconnected(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // As createHost wires it.
     working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id)),
@@ -41,7 +41,7 @@ function setup() {
     isChatClient: (c) => c === LOCAL || attachments.isClient(c),
     chat: ((req: ChatRequest, c: number, k: string, signal: AbortSignal) => chatImpl(req, c, k, signal)) as never,
     memory: memory as never,
-    threads: { release: vi.fn(), setIncognito: vi.fn() } as never,
+    threads: { release: vi.fn(), setIncognito: vi.fn(), pinnedOf: () => undefined, holderOf: () => undefined } as never,
     delegateTasks, liveTasks: liveTasks as never, push,
   });
   const inbox = (): { msgs: AttachmentMessage[]; send: (m: AttachmentMessage) => void } => {
@@ -73,14 +73,12 @@ describe("attachments", () => {
     expect(seqs(a1.msgs)).toEqual([1]);
     t.attachments.heartbeat(g1, { [R]: 1 });
 
-    // Bean's own turn in flight is aborted on disconnect.
-    let aborted = false;
-    t.setChat((_r, _c, _k, signal) => new Promise((resolve) => signal.addEventListener("abort", () => { aborted = true; resolve({ reply: "", stopped: true }); })));
-    const turn = t.sessions.chat(clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+    // Bean's own turn goes on without the shell (#1923), past the grace too.
+    let signal: AbortSignal | undefined;
+    t.setChat((_r, _c, _k, s) => { signal = s; return new Promise(() => {}); });
+    void t.sessions.runTurn(R, { history: [], message: "hi", source: "typed", turnId: "x" }, new AbortController(), null);
 
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS); // no heartbeat → disconnected
-    await turn;
-    expect(aborted).toBe(true);
     expect(() => t.attachments.heartbeat(g1)).toThrow(StaleAttachmentError);
     t.push(R, "delegate", { taskId: "t1", type: "output", line: "two" });
     t.push(R, "delegate", { taskId: "t1", type: "done", result: "fixed" });
@@ -99,6 +97,9 @@ describe("attachments", () => {
 
     vi.advanceTimersByTime(DISCONNECT_GRACE_MS); // the grace was cleared at reconnect (a new one starts after this drop)
     expect(t.delegateTasks.cancelMount).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(DISCONNECT_GRACE_MS); // this drop's grace is over: the chat is released
+    expect(t.delegateTasks.cancelMount).toHaveBeenCalled();
+    expect(signal!.aborted).toBe(false);
   });
 
   it("expiry cancels only that client's work", async () => {
@@ -107,7 +108,7 @@ describe("attachments", () => {
     const { generation, clientId } = t.attachments.attach(SHELL_A, t.inbox().send);
     t.attachments.resume(generation, {});
     t.sessions.attach(clientId, R);
-    await t.sessions.chat(clientId, R, { history: [], message: "I live in Camas", source: "typed", turnId: "u1" });
+    await t.sessions.runTurn(R, { history: [], message: "I live in Camas", source: "typed", turnId: "u1" }, new AbortController(), null);
 
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
     expect(t.delegateTasks.cancelMount.mock.calls).toEqual([[R]]);
@@ -166,7 +167,7 @@ describe("attachments", () => {
     t.push(R, "live", { sessionId: "s", type: "turn", result: "the answer" });
     for (let i = 0; i < REPLAY_LIMIT + 50; i++) t.push(R, "delegate", { taskId: "t2", type: "output", line: `${i}` });
     t.push(R, "live", { sessionId: "s", type: "ended", reason: "ended" });
-    t.push(R2, "sprout", { saved: [] });
+    t.push(R2, "plan", { saved: [] });
 
     const back = t.inbox();
     const g2 = t.attachments.attach(SHELL_A, back.send).generation;
@@ -185,8 +186,8 @@ describe("attachments", () => {
   it("local windows' pushes pass through unnumbered", () => {
     const t = setup();
     t.sessions.attach(LOCAL, L);
-    t.push(L, "sprout", { saved: [] });
-    expect(t.local).toHaveBeenCalledWith(L, "sprout", { saved: [] });
+    t.push(L, "plan", { saved: [] });
+    expect(t.local).toHaveBeenCalledWith(L, "plan", { saved: [] });
     t.sessions.releaseClient(LOCAL); // window close still releases at once
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledWith(L);
   });
@@ -230,7 +231,7 @@ describe("attachments", () => {
       t.liveTasks.hasWorkingClient.mockReturnValue(false);
       let finish = (): void => {};
       t.setChat(() => new Promise((resolve) => { finish = () => resolve({ reply: "done" }); }));
-      const turn = t.sessions.chat(a.clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+      const turn = t.sessions.runTurn(R, { history: [], message: "hi", source: "typed", turnId: "x" }, new AbortController(), null);
       expect(busyFor()).toMatchObject({ ok: false, busy: { working: true } });
       finish();
       await turn;
@@ -264,18 +265,17 @@ describe("attachments", () => {
       expect(t2.log).toEqual([]);
     });
 
-    it("the same install reattaching closes its old socket quietly: never busy, no revoked, no grace, stranded turn aborted", async () => {
+    it("the same install reattaching closes its old socket quietly: never busy, no revoked, no grace, its turn goes on", async () => {
       const log: string[] = [];
       const closeOld = vi.fn();
       const t2 = setup();
       const first = ok(t2.attachments.attach(SHELL_A, (m) => log.push(`A:${m.type}`), { close: closeOld }));
       t2.sessions.attach(first.clientId, R);
-      let aborted = false;
-      t2.setChat((_r, _c, _k, signal) => new Promise((resolve) => signal.addEventListener("abort", () => { aborted = true; resolve({ reply: "", stopped: true }); })));
-      const turn = t2.sessions.chat(first.clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+      let signal: AbortSignal | undefined;
+      t2.setChat((_r, _c, _k, s) => { signal = s; return new Promise(() => {}); });
+      void t2.sessions.runTurn(R, { history: [], message: "hi", source: "typed", turnId: "x" }, new AbortController(), null);
       const again = ok(t2.attachments.attach(SHELL_A, vi.fn(), { ifFree: true }));
-      await turn;
-      expect(aborted).toBe(true);
+      expect(signal!.aborted).toBe(false);
       expect(closeOld).toHaveBeenCalledTimes(1);
       expect(log).toEqual([]);
       expect(again.clientId).toBe(first.clientId);

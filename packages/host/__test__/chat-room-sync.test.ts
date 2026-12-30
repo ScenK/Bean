@@ -239,9 +239,9 @@ test("without tailLimit the whole room comes, its summary uncounted and without 
   const items: ChatItem[] = [user("a"), { kind: "summary", id: "sum", text: "hidden" }, ...Array.from({ length: 200 }, (_, i) => user(`u${i}`))];
   seed(A, items);
   const r = store.subscribe(A, { mountId: "m" });
-  expect(r).toMatchObject({ mode: "snapshot", hasMoreBefore: false, totalCount: 201 });
+  expect(r).toMatchObject({ mode: "snapshot", hasMoreBefore: false, totalCount: 202 }); // with the line that nobody answered the last one
   if (r.mode !== "snapshot") return;
-  expect(r.items.map((it) => it.id)).toEqual(items.map((it) => it.id));
+  expect(r.items.map((it) => it.id)).toEqual([...items.map((it) => it.id), "u199:unfinished"]);
   expect(r.items[1]).toEqual({ id: "sum", kind: "summary", text: "hidden" });
   expect(r).not.toHaveProperty("newestAtBefore");
 });
@@ -341,6 +341,12 @@ test("a row carries only its kind's listed fields: no picture bytes, no deleted 
   ].map((it) => wireRow(it as ChatItem));
   expect(JSON.stringify(rows)).not.toMatch(/base64|createdAt|secret/);
   expect(rows).toMatchObject([{ imageCount: 2 }, { agentImages: ["/a.png"] }, { imageCount: 1, fallbackText: "[card: note — pending]" }, { fallbackText: "Forgot — fact" }]);
+});
+
+test("a card says where it was acted on, but for a live offer and a plan (#1920)", () => {
+  const wire = (kind: string) => wireRow({ kind, id: "c", state: "pending", actedBy: "ipad", note: {}, skill: {}, todo: {}, plan: { steps: [] }, card: {}, run: {}, proposal: {}, offer: {}, tail: [] } as never);
+  for (const kind of ["proposal", "delegate", "note", "skill", "send", "routine", "todo", "sprout", "coordination"]) expect(wire(kind), kind).toMatchObject({ actedBy: "ipad" });
+  for (const kind of ["offer", "plan"]) expect(wire(kind), kind).not.toHaveProperty("actedBy");
 });
 
 test("letting go of a view closes only a room nothing holds", () => {

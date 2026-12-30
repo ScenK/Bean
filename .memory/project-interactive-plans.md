@@ -53,7 +53,7 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   send. Commands: exit code = pass/fail; timeout/abort/spawn error = pause, no round spent. Any user
   action in the chat (typed/skill turn, live start/send/stop/interrupt/resume, delegate) = `steer` →
   paused; a Pause lets a running command finish, Stop/release/handover kill it, and Resume/Skip/approve
-  chain after the old loop (process group gone first). A shell drop (`abortTurn`) pauses. Notices are
+  chain after the old loop (process group gone first). A shell drop (`disconnected`) pauses. Notices are
   the mount's `plan` push (`cause` user/system) — never `deps.notification`/owner DMs. Note finale =
   `summarizePlanNote` then host `saveNote` (always new), Undo = `archiveNote(…, expectedVersion)`.
   `touchPlan` after each await: a long running step isn't idle. One `planControl` channel carries

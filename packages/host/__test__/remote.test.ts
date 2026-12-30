@@ -16,6 +16,7 @@ import { deleteSkill, saveSkill } from "@bean/core";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const SHELL = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+const SAID = { chatId: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", mountId: "m1", clientMsgId: "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c", message: "hi", source: "typed" };
 const OTHER = "4e2d3c5b-6e7f-4a81-9b0c-1d2e3f4a5b6c";
 
 describe("frames", () => {
@@ -222,18 +223,13 @@ describe("chat history, model preferences, mount-owned cards and staging over a 
   });
 
   it("routes the mount-owned ops to the chat sessions with this client and the mount id last on the wire", async () => {
-    const chat = { sendToDestination: vi.fn(), routineDraftSave: vi.fn(), planGraduate: vi.fn(), stageImage: vi.fn() };
+    const chat = { planGraduate: vi.fn(), stageImage: vi.fn() };
     const h = { chat } as unknown as HostHandlers;
-    await run(h, "sendToDestination", "p1", "0", "m1");
-    await run(h, "routineDraftSave", "d1", "m1");
     await run(h, "planGraduate", "plan", "Nightly", "m1");
     await run(h, "chatStageImage", "aGk=", "image/png", true, "m1");
-    expect(chat.sendToDestination).toHaveBeenCalledWith(-1, "m1", "p1", "0");
-    expect(chat.routineDraftSave).toHaveBeenCalledWith(-1, "m1", "d1");
     expect(chat.planGraduate).toHaveBeenCalledWith(-1, "m1", "plan", "Nightly");
     expect(chat.stageImage).toHaveBeenCalledWith(-1, "m1", "aGk=", "image/png", true);
-    expect(ok("sendToDestination", "p1", "0")).toBe(false);
-    expect(ok("routineDraftSave", "d1")).toBe(false);
+    expect(ok("planGraduate", "plan", "Nightly")).toBe(false);
   });
 
   it("the history sidebar goes through the host's chat-window check", async () => {
@@ -432,7 +428,7 @@ describe("remote attach over the unix socket", () => {
     const attachments = createAttachments({
       holder: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
-      abortTurn: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      disconnected: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
       working: (c) => working.has(c),
     });
     const send = attachments.push(() => {});
@@ -441,14 +437,16 @@ describe("remote attach over the unix socket", () => {
     const handlers = {
       chat: {
         attach: (c: number, m: string) => { mounts.set(m, c); },
-        chat: async (c: number, m: string, req: { message: string }) => {
-          if (mounts.get(m) !== c) throw new Error("not your chat");
-          push(m, "delegate", { taskId: "t1", type: "started", mountId: m });
-          return { reply: `echo: ${req.message}` };
-        },
         threadGet: (c: number, m: string, id: string) => {
           if (mounts.get(m) !== c) throw new Error("not your chat");
           return { id: id === "home" ? "home-id" : id, title: "Home" };
+        },
+      },
+      rooms: {
+        send: (c: number, req: { mountId: string }) => {
+          if (mounts.get(req.mountId) !== c) throw new Error("not your chat");
+          push(req.mountId, "delegate", { taskId: "t1", type: "started", mountId: req.mountId });
+          return { state: "running" };
         },
       },
       getConfig,
@@ -579,6 +577,28 @@ describe("remote attach over the unix socket", () => {
     await a3.closed;
   });
 
+  it("attach device: malformed is refused before anyone is displaced; an older shell says none (#1920)", async () => {
+    const { path, attachments } = await serve();
+    const a = shellOverBridge(path);
+    a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, device: { kind: "windows" } });
+    const { generation } = await a.next((m) => m.type === "attached");
+    expect(attachments.deviceOf(SHELL)).toBe("windows");
+    for (const device of ["mac", null, {}, { kind: "toaster" }, { kind: "mac", name: "Studio" }]) {
+      const x = shellOverBridge(path);
+      x.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, device });
+      expect(await x.next((m) => m.type === "error")).toMatchObject({ message: "malformed device" });
+      await x.closed;
+    }
+    expect(() => attachments.check(generation)).not.toThrow();
+    expect(attachments.deviceOf(OTHER)).toBeUndefined();
+    const b = shellOverBridge(path);
+    b.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+    await b.next((m) => m.type === "attached");
+    expect(attachments.deviceOf(SHELL)).toBeUndefined();
+    b.end();
+    await b.closed;
+  });
+
   // #837: `bean-core update` asks the running core, which answers before it exits.
   it("answers one update request without attaching, and exits only after an \"updated\" answer is out", async () => {
     dir = mkdtempSync(join(tmpdir(), "bean-remote-"));
@@ -647,25 +667,16 @@ describe("remote attach over the unix socket", () => {
     expect(hello.handshake).toMatchObject({ contract: CONTRACT_VERSION, core: "1.0.0", capabilities: [] });
     expect(await shell.call("chatAttach", "m1")).toMatchObject({ ok: true });
     shell.send({ type: "resume", acks: {} });
-    const result = await shell.call("chat", { history: [], message: "hi", source: "typed" }, "m1");
-    expect(result).toMatchObject({ ok: true, value: { reply: "echo: hi" } });
-    // v4 (#997): a keyed delta passes the wire guard; a malformed one is refused before the handler.
-    const delta = [{ key: "u1", role: "user", content: "earlier" }];
-    expect(await shell.call("chat", { history: [], message: "hi", delta }, "m1")).toMatchObject({ ok: true });
-    expect(await shell.call("chat", { history: [], message: "hi", delta: [{ key: 1, role: "user", content: "x" }] }, "m1"))
-      .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
-    // #1132: an outcome turn names its settled task (the host decides what it's worth).
-    expect(await shell.call("chat", { history: [], message: "hi", source: "loopback", settledTask: "t1" }, "m1")).toMatchObject({ ok: true });
-    expect(await shell.call("chat", { history: [], message: "hi", settledTask: 1 }, "m1"))
-      .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
-    // #1508: an additive `coRecipients` hint — distinct allowlisted live CLIs, at most 4 — added under v9.
+    expect(await shell.call("roomSend", SAID)).toMatchObject({ ok: true, value: { state: "running" } });
+    // The core keeps the history and settles the runs: a shell that names either is refused before the handler.
+    for (const extra of [{ history: [] }, { settledTask: "t1" }, { source: "loopback" }]) {
+      expect(await shell.call("roomSend", { ...SAID, ...extra })).toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
+    }
+    // #1508: `coRecipients` = distinct allowlisted live CLIs, at most 4.
     expect(CONTRACT_VERSION).toBe(11);
-    // An older v9 peer's guard has no coRecipients field: shape() passes the unlisted field through.
-    expect(guard.shape({ history: guard.arr(guard.obj), message: guard.str })({ history: [], message: "hi", coRecipients: ["claude"] })).toBe(true);
-    expect(await shell.call("chat", { history: [], message: "hi", coRecipients: ["claude", "codex", "opencode", "agy"] }, "m1")).toMatchObject({ ok: true });
+    expect(await shell.call("roomSend", { ...SAID, coRecipients: ["claude", "codex", "opencode", "agy"] })).toMatchObject({ ok: true });
     for (const bad of [["claude", "claude"], ["bean"], "claude", [1], ["claude", "codex", "opencode", "agy", "claude"]]) {
-      expect(await shell.call("chat", { history: [], message: "hi", coRecipients: bad }, "m1"))
-        .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
+      expect(await shell.call("roomSend", { ...SAID, coRecipients: bad })).toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
     }
     const event = await shell.next((m) => m.type === "push");
     expect(event).toMatchObject({ mountId: "m1", seq: 1, kind: "delegate", payload: { taskId: "t1", type: "started" } });
@@ -705,8 +716,8 @@ describe("remote attach over the unix socket", () => {
       expect(await shell.call(op)).toMatchObject({ ok: false, error: expect.stringContaining("not allowed") });
     }
     expect(getConfig).not.toHaveBeenCalled();
-    expect(await shell.call("chat", { message: 1 }, "m1")).toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
-    expect(await shell.call("chat", { history: [], message: "hi" }, "m1")).toMatchObject({ ok: false, error: "not your chat" });
+    expect(await shell.call("roomSend", { ...SAID, message: 1 })).toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
+    expect(await shell.call("roomSend", SAID)).toMatchObject({ ok: false, error: "not your chat" });
     shell.end();
     await shell.closed;
   });

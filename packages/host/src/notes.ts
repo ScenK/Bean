@@ -25,12 +25,15 @@ export function buildNotesHandlers(deps: NotesHandlerDeps) {
     list: (opts?: unknown): Promise<Note[]> =>
       deps.loadNotes(deps.dbFile, { includeArchived: (opts as { includeArchived?: unknown } | undefined)?.includeArchived === true }),
     // `images` = the chat's latest attached images carried into a desktop propose_note save;
-    // core stores them and appends code-written bean-image refs (limits re-checked there).
-    save: async (draft: NoteDraft, images?: unknown): Promise<string> => {
+    // core stores them and appends code-written bean-image refs (limits re-checked there). `stored` = the ids an
+    // earlier try got, by position: it is filled in here, so a retry stores no image twice.
+    save: async (draft: NoteDraft, images?: unknown, stored: string[] = []): Promise<string> => {
       const valid = Array.isArray(images)
         ? images.filter((i): i is ImageAttachment => typeof (i as ImageAttachment)?.data === "string")
         : [];
-      const body = valid.length > 0 ? await attachNoteImages(storeImage, draft.body, valid) : draft.body;
+      let i = 0;
+      const storeOnce = async (bytes: Uint8Array): Promise<string> => (stored[i++] ??= await storeImage(bytes));
+      const body = valid.length > 0 ? await attachNoteImages(storeOnce, draft.body, valid) : draft.body;
       // Copy known fields only — never spread the renderer payload into core.
       const { title, project, source, slug, expectedVersion } = draft;
       return deps.saveNote(deps.dbFile, { title, body, project, source, slug, expectedVersion });

@@ -45,7 +45,7 @@ a tucked window as-is (no Home switch); the Home bubble still goes to Home. Chat
 `componentWindows` only when its close passes through or on `closed` (`trackComponentWindow` skips
 `once("close")` for chat). A chat `render-process-gone` (not `clean-exit`, not quitting) never counts as
 Stop/Switch consent: the waiting switch is kept, the window destroyed (its `closed` cleanup stops
-the work) and a sticky `chat:crashed` bubble posted. Covered by `chat-close.test.ts` and
+live agents, plans and terminals; Bean's turns and saved chats' delegates go on, #1926) and a sticky `chat:crashed` bubble posted. Covered by `chat-close.test.ts` and
 `terminal-pane.e2e.ts` (a core switch to a spare `cores.json` entry, relaunch stubbed, is the
 e2e's reviewed close).
 

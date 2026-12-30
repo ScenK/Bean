@@ -8,7 +8,8 @@ import type { ClientId } from "./shell-ops.js";
 // drafted. The host keeps each draft (as checked when the card was built) and the saved definition
 // it would replace; the renderer hands back only the card id, so it can't change what gets saved.
 
-export type RoutineDraftResult = { ok: true; name: string } | { ok: false; error: string };
+/** `partial` = something was saved: the draft is used up. */
+export type RoutineDraftResult = { ok: true; name: string } | { ok: false; error: string; partial?: true };
 
 /** Who gets propose_routine (#1539): local windows, and a remote shell that announced it renders the card —
  * an older v9 shell would show nothing to Save. */
@@ -41,7 +42,7 @@ export interface RoutineDraftDeps {
 }
 
 /** `prior` = the replaced sprout's definition the draft was written from: Save refuses once it changed.
- * `owner` = the chat (mount key) whose turn built the card: only it may Save, and its release drops the card. */
+ * `owner` = the chat whose turn built the card: only it may Save, and it goes when the chat does. */
 interface PendingDraft { routine: Routine; replaces: DraftReplaces | undefined; prior: string | undefined; owner: string; problem?: string }
 
 /** Unconfirmed cards kept here; the oldest is dropped past this (its Save then says so). */
@@ -89,7 +90,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
     /** Saves it on (a watch seeded from now). Everything the card showed is checked again first:
      * the draft, its end date, and the sprout it replaces (its state and its whole definition).
      * The card is claimed before the first await, so a double tap saves once; a refusal or a failed
-     * save gives it back only while its chat (`live`) still holds it. */
+     * save gives it back only while its chat is still there (`live`). */
     save: async (id: unknown, owner: string, live: () => boolean): Promise<RoutineDraftResult> => {
       const p = typeof id === "string" ? pending.get(id) : undefined;
       if (!p || p.owner !== owner) return { ok: false, error: EXPIRED };
@@ -124,17 +125,21 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
           try {
             await deps.enableWatch(name, draft.until ?? null);
           } catch (err) {
-            return { ok: false, error: `Saved "${name}" switched off — couldn't check its feed: ${err instanceof Error ? err.message : String(err)}` };
+            return { ok: false, partial: true, error: `Saved "${name}" switched off — couldn't check its feed: ${err instanceof Error ? err.message : String(err)}` };
           }
         } else {
           if (await deps.save({ ...draft, enabled: true }, p.prior) === "changed") return giveBack(changed);
         }
       } catch (err) {
-        return giveBack(err instanceof Error ? err.message : String(err)); // nothing was saved: the card can try again
+        const why = err instanceof Error ? err.message : String(err);
+        // The save can fail after its write (a restored sprout's schedule): that card must not be offered again.
+        const after = await deps.loadRoutines().catch(() => undefined);
+        if (after && definitionSnapshot(name, after) !== p.prior) return { ok: false, partial: true, error: `"${name}" was saved, but its schedule may not be right — check Sprouts: ${why}` };
+        return giveBack(why); // nothing was saved: the card can try again
       }
       return { ok: true, name };
     },
-    /** A chat (mount key) was released: its unconfirmed cards go with it. */
+    /** A chat ended or went off the record: its unconfirmed cards go with it. */
     release: (owner: string): void => {
       for (const [id, p] of pending) if (p.owner === owner) pending.delete(id);
     },

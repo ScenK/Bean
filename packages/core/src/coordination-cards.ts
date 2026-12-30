@@ -151,12 +151,12 @@ function groupEffect(p: ProposedGroupPause, s: StandingSnapshot, dbFile: string)
 }
 
 export interface CoordinationCards {
-  /** `owner` = who may answer it and where: a chat mount, or a bot's conversation and person. */
+  /** `owner` = who may answer it and where: a desktop chat, or a bot's conversation and person. */
   propose(p: CoordinationProposal, owner: string): Promise<{ card: CoordinationCard } | { problem: string }>;
   confirm(id: string, kind: CoordinationCard["kind"], owner: string): Promise<CoordinationAnswer>;
   /** False = it wasn't open. */
   cancel(id: string, kind: CoordinationCard["kind"], owner: string): boolean;
-  /** Its owner is gone (a closed chat): their cards are too. */
+  /** Its owner is gone (a chat that ended or went off the record): their cards are too. */
   release(owner: string): void;
 }
 

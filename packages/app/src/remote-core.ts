@@ -2,7 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
   checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
-  type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomPush, type ShellFeature,
+  type DeviceKind, type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomMeta, type RoomPush, type ShellFeature,
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
@@ -12,7 +12,7 @@ import type { Push } from "./push.js";
 // calls and the core's pushes as length-prefixed JSON frames (@bean/host remote.ts). The core is the
 // gate (default-deny REMOTE_OPS, generation checks); this side only keeps the connection: attach →
 // resume past its acks → heartbeat every 10 s. A lost connection retries with backoff (the core keeps
-// the chats' work for its 30-minute grace and replays what was missed); a takeover, a `busy` core
+// the chats' live agents for its 30-minute grace and replays what was missed); a takeover, a `busy` core
 // (another machine is using it) or a contract version mismatch stops for good until the user acts.
 // Every attach is a safe one (`ifFree: true`: the core refuses if the other machine is in use) except
 // the one right after Take over, which names the `busy` generation the user saw — once, so a retry
@@ -21,7 +21,7 @@ import type { Push } from "./push.js";
 /** Same beat the core's watchdog expects (HEARTBEAT_TIMEOUT_MS is 30 s). */
 export const HEARTBEAT_MS = 10_000;
 const RETRY_MS = [2_000, 5_000, 10_000, 30_000];
-/** How long after a reattach a delegate or sprout start whose reply was lost waits for the core's `started`. */
+/** How long after a reattach a live session start whose reply was lost waits for the core's `started`. */
 export const ORPHAN_START_MS = 30_000;
 
 export interface SshChild {
@@ -62,11 +62,14 @@ export interface RemoteCoreDeps {
   retryMs?: readonly number[];
 }
 
+/** What this computer is, told on `attach`; nothing on a platform the core has no name for. */
+const DEVICE = ({ darwin: "mac", win32: "windows" } as Partial<Record<NodeJS.Platform, DeviceKind>>)[process.platform];
+export const SHELL_DEVICE: { device?: { kind: DeviceKind } } = DEVICE ? { device: { kind: DEVICE } } : {};
 /** What this shell announces on `attach` (#1531): grows as the features it names land. */
 export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"];
 
 /** Stop/cancel controls: never stuck behind reads or uploads waiting for an in-flight slot (#1531). */
-const STOP_OPS = new Set(["chatStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
+const STOP_OPS = new Set(["roomStop", "routineStop", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
 export const isStopCall = (op: string, args: readonly unknown[]): boolean =>
   STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"));
 
@@ -102,12 +105,10 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   let takeover: number | undefined;
   /** The current connection was a Take over (its `busy` = the other machine changed meanwhile). */
   let tookOver = false;
-  // A delegate, chat sprout or live session start, as its `started` push will name it. A live start
-  // is paired only by its own requestId (#1451) — never by agent or project, which a newer start of
-  // the same agent in that chat would share; one without a requestId isn't recovered.
-  type Start = { kind: "delegate"; mountId: string; projectPath: string; instruction: string }
-    | { kind: "sprout"; mountId: string; name: string }
-    | { kind: "live"; mountId: string; requestId: string; handedOver?: number };
+  // A live session start, as its `started` push will name it: paired only by its own requestId (#1451), never
+  // by agent or project, which a newer start of the same agent in that chat would share; one without a
+  // requestId isn't recovered.
+  type Start = { mountId: string; requestId: string; handedOver?: number };
   type Settle = { resolve: (v: unknown) => void; reject: (e: Error) => void };
   const pending = new Map<number, Settle & { start?: Start }>();
   /** Calls past the core's MAX_IN_FLIGHT wait here (a window opening fires dozens at once); sent as answers
@@ -118,7 +119,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   const pump = (): void => {
     while (pending.size < MAX_IN_FLIGHT && (urgent.length > 0 || queued.length > 0)) (urgent.shift() ?? queued.shift())!.send();
   };
-  // The renderer learns a delegate's task id (a sprout run's job id) only from its start's reply. A drop
+  // The renderer learns a live session's id only from its start's reply. A drop
   // can lose that reply after the core started it, so an in-flight start isn't failed: it waits
   // ("orphan") for the core's `started` push for the same chat and request — live before the drop, or
   // in the resume replay — and resolves as the reply would have. Never re-sent: starts aren't.
@@ -153,29 +154,12 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     c.stdin.write(frame);
     return true;
   };
-  /** `asked` = the request, `seen` = a `started` event. The core keeps mount and instruction as sent but
-   * resolves an empty project ("no project") to its own scratch workspace, which this side can't know. */
-  const sameStart = (seen: Start, asked: Start): boolean => {
-    if (seen.mountId !== asked.mountId) return false;
-    if (seen.kind === "sprout" || asked.kind === "sprout") return seen.kind === "sprout" && asked.kind === "sprout" && seen.name === asked.name;
-    if (seen.kind === "live" || asked.kind === "live") return seen.kind === "live" && asked.kind === "live" && seen.requestId === asked.requestId;
-    return seen.instruction === asked.instruction && (asked.projectPath === "" || seen.projectPath === asked.projectPath);
-  };
+  /** `asked` = the request, `seen` = a `started` event. */
+  const sameStart = (seen: Start, asked: Start): boolean => seen.mountId === asked.mountId && seen.requestId === asked.requestId;
   const startOf = (op: string, args: unknown[]): Start | undefined => {
-    if (op === "chatSproutRun") {
-      const [name, , mountId] = args;
-      return typeof name === "string" && typeof mountId === "string" ? { kind: "sprout", mountId, name } : undefined;
-    }
     const [req, mountId] = args;
-    if (op === "liveStart") {
-      return isObj(req) && typeof req.requestId === "string" && typeof mountId === "string" ? { kind: "live", mountId, requestId: req.requestId } : undefined;
-    }
-    if (op !== "delegateStart" || !isObj(req) || typeof mountId !== "string") return undefined;
-    const { projectPath, instruction } = req;
-    return typeof projectPath === "string" && typeof instruction === "string" ? { kind: "delegate", mountId, projectPath, instruction } : undefined;
+    return op === "liveStart" && isObj(req) && typeof req.requestId === "string" && typeof mountId === "string" ? { mountId, requestId: req.requestId } : undefined;
   };
-  /** The id a start's reply carries: a delegate's task id, a sprout run's `{ jobId }`, a live session's `{ sessionId }`. */
-  const replyId = (v: unknown): unknown => (isObj(v) ? v.jobId ?? v.sessionId : v);
   /** Pairs orphans with `started` events seen for them, oldest first. */
   const matchOrphans = (): void => {
     for (let i = 0; i < orphans.length;) {
@@ -184,7 +168,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       if (j < 0) { i++; continue; }
       const [u] = unclaimed.splice(j, 1);
       orphans.splice(i, 1);
-      o.resolve(u!.kind === "sprout" ? { jobId: u!.id } : u!.kind === "live" ? { sessionId: u!.id, handedOver: u!.handedOver ?? 0 } : u!.id);
+      o.resolve({ sessionId: u!.id, handedOver: u!.handedOver ?? 0 });
     }
   };
   const failOrphans = (why: string): void => {
@@ -266,7 +250,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         if (!p) return; // a late answer to a call already failed by a drop
         pending.delete(m.id as number);
         if (p.start && m.ok === true) {
-          const id = replyId(m.value);
+          const id = isObj(m.value) ? m.value.sessionId : undefined;
           const i = unclaimed.findIndex((u) => u.id === id);
           if (i >= 0) unclaimed.splice(i, 1);
         }
@@ -280,13 +264,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         const p = m.payload as Record<string, unknown> | null;
         deps.onPush(m.mountId, m.kind as MountPushKind, m.payload);
         const seen: (Start & { id: string }) | undefined = !isObj(p) ? undefined
-          : m.kind === "delegate" && p.type === "started" && typeof p.taskId === "string"
-            && typeof p.projectPath === "string" && typeof p.instruction === "string"
-            ? { kind: "delegate", mountId: m.mountId, id: p.taskId, projectPath: p.projectPath, instruction: p.instruction }
-          : m.kind === "sprout" && p.status === undefined && typeof p.jobId === "string" && typeof p.name === "string"
-            ? { kind: "sprout", mountId: m.mountId, id: p.jobId, name: p.name }
           : m.kind === "live" && p.type === "started" && typeof p.sessionId === "string" && typeof p.requestId === "string"
-            ? { kind: "live", mountId: m.mountId, id: p.sessionId, requestId: p.requestId, ...(typeof p.handedOver === "number" ? { handedOver: p.handedOver } : {}) }
+            ? { mountId: m.mountId, id: p.sessionId, requestId: p.requestId, ...(typeof p.handedOver === "number" ? { handedOver: p.handedOver } : {}) }
           : undefined;
         if (seen) {
           unclaimed.push(seen);
@@ -351,7 +330,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", () => lost(c, stderr));
-    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ...how, features: SHELL_ATTACH_FEATURES });
+    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ...how, features: SHELL_ATTACH_FEATURES, ...SHELL_DEVICE });
   }
 
   return {
@@ -369,14 +348,14 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           : `Not connected to ${deps.label} — reconnecting.`;
         return Promise.reject(new Error(why));
       }
-      // A Stop for a turn still waiting for a slot: that turn is dropped unsent and fails like any unsent
-      // call (so its history stays unacknowledged for the next turn), and the Stop has nothing to send.
+      // A Stop for a turn still waiting for a slot: that turn is dropped unsent, and the Stop has nothing to send.
       // Queued behind its turn, the Stop would arrive only after that turn had run.
-      if (op === "chatStop") {
-        const i = queued.findIndex((q) => q.op === "chat" && q.args[1] === args[0] && isObj(q.args[0]) && q.args[0].turnId === args[1]);
+      const stop = isObj(args[0]) ? args[0] : {};
+      if (op === "roomStop" && typeof stop.turnId === "string") {
+        const i = queued.findIndex((q) => q.op === "roomSend" && isObj(q.args[0]) && q.args[0].chatId === stop.chatId && q.args[0].clientMsgId === stop.turnId);
         if (i >= 0) {
           queued.splice(i, 1)[0]!.reject(new Error("Stopped before it was sent."));
-          return Promise.resolve(undefined);
+          return Promise.resolve({ ok: true });
         }
       }
       const start = startOf(op, args);
@@ -468,14 +447,14 @@ const SHELL_OPS: ReadonlySet<string> = new Set(Object.keys(REMOTE_OPS));
 /** Ops only the chat window makes (all mount-scoped): another window's call is refused here, as the
  * local host refuses one for a mount it doesn't hold — the core can't tell this shell's windows apart. */
 const CHAT_WINDOW_OPS = new Set([
-  "chatAttach", "chatRelease", "chat", "chatStop", "chatThreadGet", "chatUnbind", "chatReconnect", "chatAdopt",
-  "chatReact", "chatGatherContext", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
-  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveBotSteer", "liveResume", "liveBoundAttach", "liveBoundSelect", "chatPreviewFile", "deskContinue", "deskContinueLink", "deskContinueRelink", "planStart", "planControl", "planReassign",
+  "chatAttach", "chatRelease", "chatThreadGet", "chatUnbind", "chatReconnect", "chatAdopt",
+  "chatReact", "chatGatherContext", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveBotSteer", "liveResume", "liveBoundAttach", "liveBoundSelect", "chatPreviewFile", "deskContinue", "deskContinueLink", "deskContinueRelink", "planStart", "planControl", "planReassign",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
-  // #1539: the history sidebar (no mount) and the mount-owned cards and staging.
+  // #1539: the history sidebar (no mount) and what a mount owns.
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
-  "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "chatBoardConfirm", "chatGroupPauseConfirm",
+  "planGraduate", "chatStageImage",
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
+  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat
@@ -497,11 +476,12 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   onPersonaSaved?: (name: string) => void;
   /** Whether a client is the chat window: the only one that may make chat ops. */
   isChatClient: (clientId: number) => boolean;
-  /** A Bean turn went to the core: its bubble, ended with the turn's error (if any) when it settles. */
-  onChatTurn?: (mountId: string) => (error?: string) => void;
+  /** Bean's turn in the chat a mount views (#1923), whichever window asked: `turn` = the one that runs, none = it is over. `failed` =
+   * the last one's failure is in the chat now. */
+  onBeanTurn?: (mountId: string, turn: { id: string } | undefined, failed?: boolean) => void;
   /** A bubble's dismiss: local only — the core has no job list for this shell. */
   dismissTask?: (id: unknown) => void;
-  /** A chat this shell held was released (its work stops on the core). */
+  /** A chat this shell held was released (its live agents stop on the core; its delegates run on). */
   onRelease?: (mountId: string) => void;
 }) {
   const ipc = guardIpc(electronIpc, []);
@@ -513,15 +493,29 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     if (typeof mountId !== "string" || !isObj(result) || typeof result.id !== "string") return;
     if (key === "chatThreadGet" || key === "chatAdopt") threads.set(mountId, result.id);
   };
+  // mount id → the chat it works in, from its first request that names one: a chat's row may change before the mount views it.
+  const chats = new Map<string, string>();
+  const learnChat = (args: unknown[]): void => {
+    const [ref, second] = args;
+    if (!isObj(ref) || typeof ref.chatId !== "string") return;
+    const mountId = ref.mountId ?? second;
+    if (typeof mountId === "string" && deps.mounts.has(mountId)) chats.set(mountId, ref.chatId);
+  };
   // mount id → the core-owned chat it views (#1890): room messages name only the chat. `incarnation` = once the core answered.
-  const views = new Map<string, Partial<RoomKey> & { chatId: string }>();
+  type View = Partial<RoomKey> & { chatId: string; turn?: RoomMeta["turn"] };
+  const views = new Map<string, View>();
+  const showTurn = (mountId: string, view: View, meta: Partial<RoomMeta>): void => {
+    if (meta.turn) view.turn = meta.turn; // kept once it is over: its failure is told after it
+    deps.onBeanTurn?.(mountId, meta.turn);
+  };
   /** Mounts whose chat is a saved room: they outlive their view, however often the page reloads before it views the chat again. */
   const roomMounts = new Set<string>();
   /** Subscribes: noted before the call, since the chat's changes may beat its answer. */
   const subscribe = (args: unknown[]): Promise<unknown> => {
     const [chatId, opts] = args as [string, { mountId: string }];
-    const view: Partial<RoomKey> & { chatId: string } = { chatId };
+    const view: View = { chatId };
     views.set(opts.mountId, view);
+    chats.set(opts.mountId, chatId);
     return deps.core.call("roomSubscribe", args).then((r) => {
       if (!isObj(r)) return r;
       if (typeof r.incarnation === "string") view.incarnation = r.incarnation;
@@ -529,6 +523,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         if (r.meta.notSaved === true) threads.delete(opts.mountId); else threads.set(opts.mountId, chatId);
         if (r.meta.notSaved !== true && deps.mounts.has(opts.mountId)) roomMounts.add(opts.mountId); else roomMounts.delete(opts.mountId);
         deps.onChatSeen?.();
+        if (deps.mounts.has(opts.mountId)) showTurn(opts.mountId, view, r.meta as Partial<RoomMeta>);
       }
       return r;
     }, (err: unknown) => {
@@ -539,6 +534,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   const forget = (mountId: string): void => {
     deps.mounts.delete(mountId);
     views.delete(mountId);
+    chats.delete(mountId);
     roomMounts.delete(mountId);
     deps.onRelease?.(mountId);
   };
@@ -550,13 +546,6 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     if (h !== undefined && !coreSupportsOp(h, key, SHELL_OPS)) {
       const behind = deps.shellVersion !== undefined && compareVersions(h.core, deps.shellVersion) < 0;
       return Promise.reject(new Error(behind ? `${key} needs a newer core — update the core in About.` : `${key} isn't available on remote cores yet.`));
-    }
-    if (key === "chat" && typeof args[1] === "string" && deps.onChatTurn) {
-      const end = deps.onChatTurn(args[1]);
-      const done = deps.core.call(key, args);
-      done.then((v) => end(isObj(v) && typeof v.error === "string" && v.error ? v.error : undefined),
-        (err: unknown) => end(err instanceof Error ? err.message : String(err)));
-      return done;
     }
     const mountId = args[0];
     // Recorded before the call: a chat opened while reconnecting is attached again once the core is back.
@@ -572,6 +561,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_NOTE_IMAGE_BYTES) return Promise.reject(new Error("image is larger than 10 MB"));
       return deps.core.call(key, [Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")]);
     }
+    learnChat(args);
     const done = deps.core.call(key, args).then((v) => { learnThread(key, args, v); return v; });
     if (key === "savePersona") {
       const name = isObj(args[0]) && typeof args[0].name === "string" ? args[0].name.trim() : "";
@@ -609,6 +599,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   return {
     /** The thread a chat (mount) writes, or wrote, once a load or save told this shell. */
     threadOf: (mountId: string): string | undefined => threads.get(mountId),
+    /** Whether a chat window here has this chat. */
+    holds: (chatId: string): boolean => [...chats.values()].includes(chatId),
     /** After every (re)attach: the core keeps a reconnecting shell's chats, but a chat opened while it was
      * away never reached it. A chat it already holds is refused there, harmlessly. */
     reattach: (): void => {
@@ -616,7 +608,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         deps.core.call("chatAttach", [mountId]).catch(() => {});
       }
     },
-    /** A chat window closed: release its chats on the core (their work stops), like a local window close. */
+    /** A chat window closed: release its chats on the core (their live agents stop), like a local window close. */
     releaseClient: (sender: number): void => {
       for (const [mountId, s] of deps.mounts) {
         if (s !== sender) continue;
@@ -640,6 +632,10 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       for (const [mountId, view] of [...views]) {
         if (view.chatId !== m.chatId) continue;
         if ("ops" in m && m.ops.some((op) => op.op === "meta" && op.meta.notSaved)) roomMounts.delete(mountId); // went off the record
+        for (const op of "ops" in m && deps.mounts.has(mountId) ? m.ops : []) {
+          if (op.op === "meta") showTurn(mountId, view, op.meta);
+          else if (op.op === "put" && op.row.kind === "status" && op.row.tone === "error" && isObj(op.row.retry) && op.row.retry.turn === view.turn?.rowId) deps.onBeanTurn?.(mountId, undefined, true);
+        }
         if (m.type === "room") { push.send(mountId, IPC.roomChanged, m); continue; }
         views.delete(mountId);
         roomMounts.delete(mountId);

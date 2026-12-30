@@ -36,7 +36,9 @@ export type DelegateUpdate =
   // `completionUnconfirmed` = claude answered but never exited and was stopped (DelegateUnconfirmedError):
   // no automatic follow-up may run on it.
   | { taskId: string; type: "failed"; message: string; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; completionUnconfirmed?: true; images?: string[] }
-  | { taskId: string; type: "cancelled"; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true };
+  | { taskId: string; type: "cancelled"; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true;
+    /** Its chat or window went, nobody pressed Stop: it gets no outcome turn (#1922). */
+    teardown?: true };
 
 /** A move of a chat's plan (the host's `PlanStateEvent` adds the chat). */
 export interface PlanUpdate extends PlanRunState {
@@ -246,9 +248,10 @@ export function stoppedTurnRow(id: string, turn: string, edit: boolean, actionsR
  * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
 export function retryRow(items: readonly ChatItem[]):
   { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true; doc?: string } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
-  const row = items.findLast((it) => it.kind === "status" && it.retry !== undefined);
   const turn = items.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user");
-  if (row?.kind !== "status" || !row.retry || turn?.id !== row.retry.turn) return undefined;
+  // By its turn, not just the newest row: an earlier turn's Stop may land after this one was given up.
+  const row = turn && items.findLast((it) => it.kind === "status" && it.retry?.turn === turn.id);
+  if (!turn || row?.kind !== "status" || !row.retry) return undefined;
   return row.retry.edit && turn.source !== "typed" ? undefined : { row: { ...row, retry: row.retry }, turn };
 }
 
@@ -299,7 +302,7 @@ function delegateLoopback(instruction: string, e: DelegateUpdate): QueuedSend | 
   const turn = (o: DelegateOutcome, display: string): QueuedSend => ({ text: delegateOutcomeTurn(instruction, o, DESKTOP_DELEGATE_FINAL_MAX), display, source: "loopback", settledTask: e.taskId });
   if (e.type === "done") return turn({ type: "done", result: e.result }, "📦 Delegate finished");
   if (e.type === "failed") return turn({ type: "failed", message: e.message, final: e.final, originalLength: e.originalLength }, "📦 Delegate failed");
-  if (e.type === "cancelled") return turn({ type: "cancelled", final: e.final, originalLength: e.originalLength }, "📦 Delegate stopped");
+  if (e.type === "cancelled" && !e.teardown) return turn({ type: "cancelled", final: e.final, originalLength: e.originalLength }, "📦 Delegate stopped");
   return undefined;
 }
 
@@ -326,17 +329,6 @@ export function adoptContinued(items: readonly ChatItem[], e: DelegateUpdate, id
 export function placeContinued(next: ChatItem[], taskId: string, fresh: readonly ChatItem[]): ChatItem[] {
   const i = next.findIndex((it) => it.kind === "delegate" && it.taskId === taskId);
   return i < 0 ? [...next, ...fresh] : [...next.slice(0, i), ...next.slice(i + 1), next[i]!];
-}
-
-/** The delegate card that announces the chat's task grant (its first, confirmed card), after a
- * settled event: `granted` = the host's grant anchors that run. A continuation keeps the current
- * card; a run without it ends the announcement if it was the grant's. */
-export function grantCardAfter(current: string | undefined, items: readonly ChatItem[], e: DelegateUpdate): string | undefined {
-  if (e.type !== "done" && e.type !== "failed" && e.type !== "cancelled") return current;
-  const it = items.find((x): x is Extract<ChatItem, { kind: "delegate" }> => x.kind === "delegate" && x.taskId === e.taskId);
-  if (!it) return current;
-  if (e.granted) return it.continued ? current : it.id;
-  return it.continued || it.id === current ? undefined : current;
 }
 
 export function attachDelegateTaskId(

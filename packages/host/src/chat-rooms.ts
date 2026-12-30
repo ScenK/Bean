@@ -1,18 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
-  activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease,
-  type ChatItem, type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease, withUnfinishedTurn,
+  type ChatItem, type DeviceKind, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import {
   argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
-  type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ThreadDeleteReply,
+  type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomDocument, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ThreadDeleteReply,
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
-import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow } from "./room-wire.js";
+import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
 import type { ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
@@ -53,15 +53,27 @@ export interface ChatRoomDeps {
   roomDeleted?: (mountId: string, e: RoomDeleted) => void;
   /** The shell a chat window's mount belongs to (LOCAL_SHELL = this computer). Absent = all are local. */
   shellOf?: (mountId: string) => string;
+  /** What a shell runs on, when it said. */
+  deviceOf?: (shell: string) => DeviceKind | undefined;
   /** Home's name in the sidebar. */
   homeName?: () => string;
   /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
   opened?: (room: ChatRoom) => void;
+  /** A chat's room closed; `gone` = the chat itself is over (deleted, or an off-the-record one that was left). */
+  closed?: (chatId: string, gone: boolean) => void;
   /** A chat's saved row changed. */
   saved?: (room: ChatRoom) => void;
+  /** What a change asks the host to do, once: a run's outcome turn (#1922). Called inside the change, so only take note of it. */
+  effects?: (room: ChatRoom, effects: readonly TranscriptEffect[]) => void;
+  /** The chat's thread is no longer another owner's: unlinked, or its owner is back. It can take a turn again. */
+  unfrozen?: (chatId: string) => void;
+  /** The delegate card whose task grant the chat has now (#1925). Whoever changes it calls `publish`. */
+  grantOf?: (chatId: string) => string | undefined;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
+
+const DEVICE_NAMES: Record<DeviceKind, string> = { mac: "a Mac", windows: "a Windows PC", ios: "an iPhone", ipad: "an iPad" };
 
 /** What a room tells its store. */
 interface RoomEvents { closed: () => void; gone: () => void; listed: () => void }
@@ -97,6 +109,9 @@ export class ChatRoom {
   owner: string | undefined;
   /** Off the record now. Switching it off doesn't make the chat saved again. */
   incognito: boolean;
+  /** Bean's running turn and the attached document, as clients see them (#1921). Whoever sets one calls `publish`. */
+  turn: RoomMeta["turn"];
+  document: RoomDocument | undefined;
   dirty = false;
   /** Why the last save failed; the next change, `flush` or eviction tries again. */
   saveError: string | undefined;
@@ -171,6 +186,7 @@ export class ChatRoom {
       this.pushTimer ??= setTimeout(() => this.publish(), ROOM_PUSH_MS);
     } else if (itemsChanged) this.flush();
     else this.publish();
+    if (effects.length > 0) this.deps.effects?.(this, effects);
     return { ok: true, changed: true, effects };
   }
 
@@ -208,25 +224,37 @@ export class ChatRoom {
     return op.incarnation === this.incarnation && this.ops.delete(op.opId);
   }
 
+  /** A message waits its turn. An `unsent` one waits for its user, so it holds the room but never makes it busy (#1921). */
+  private get waiting(): boolean {
+    return this.state.queue.some((m) => !m.unsent);
+  }
+
   /** Work is under way, or a message waits its turn (a queued one is never saved). */
   get busy(): boolean {
-    return this.ops.size > 0 || this.state.queue.length > 0;
+    return this.ops.size > 0 || this.waiting;
   }
 
   /** Whether letting the room go would lose something besides unsaved text. */
   get held(): boolean {
-    return this.busy || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
+    return this.busy || this.state.queue.length > 0 || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
   }
 
   /** A turn is running, or a message waits for one. */
   hasInFlightTurn(): boolean {
-    return this.state.queue.length > 0 || this.state.items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true));
+    return this.waiting || this.state.items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true));
+  }
+
+  /** Its Discord thread belongs to another owner now: the chat is read-only until Unlink (#1581). */
+  get ownerChanged(): boolean {
+    return this.binding?.delivery.state === "owner-changed";
   }
 
   /** The Discord thread this chat is linked to, as it stands now. */
   setBinding(binding: BoundView | undefined): void {
+    const frozen = this.ownerChanged;
     this.binding = binding;
     this.publish();
+    if (frozen && !this.ownerChanged) this.deps.unfrozen?.(this.chatId);
   }
 
   /** An agent session opened or ended in this chat. */
@@ -274,10 +302,14 @@ export class ChatRoom {
 
   get meta(): RoomMeta {
     const newest = newestConversationalId(this.state.items);
+    const { queue } = this.state;
+    const grantCardId = this.deps.grantOf?.(this.chatId);
     return {
       title: this.title, noteSlug: this.noteSlug, incognito: this.incognito, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
       ...(newest !== undefined ? { newestConversationalId: newest } : {}), ...(this.binding ? { binding: this.binding } : {}),
+      ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
+      ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}), ...(grantCardId !== undefined ? { grantCardId } : {}),
     };
   }
 
@@ -473,9 +505,16 @@ export class ChatRoomStore {
     return room.owner === undefined || room.owner === shell;
   }
 
-  /** What to call a chat window's computer. shortcut: no shell tells its name yet, so every remote one reads the same; until the attach carries one. */
+  /** What `mountId`'s shell runs on, when it said. */
+  deviceOf(mountId: string): DeviceKind | undefined {
+    return this.deps.deviceOf?.(this.shellOf(mountId));
+  }
+
+  /** What to call a chat window's device. */
   private device(shell: string): string {
-    return shell === LOCAL_SHELL ? hostname().replace(/\.local$/, "") : "another computer";
+    if (shell === LOCAL_SHELL) return hostname().replace(/\.local$/, "");
+    const kind = this.deps.deviceOf?.(shell);
+    return kind ? DEVICE_NAMES[kind] : "another device";
   }
 
   /** The chat's room, opened from its saved row if it isn't open. Undefined = no such chat; Home always has one. */
@@ -490,7 +529,7 @@ export class ChatRoomStore {
     const saved = row ? hydrateTranscript(row.itemsJson, randomUUID) : { ok: true as const, items: [] };
     const room = this.add(chatId, {
       title: row?.title ?? DEFAULT_PERSONA.name, ...(row ? { updatedAt: row.updatedAt } : {}), noteSlug: row?.noteSlug ?? null, stored: row !== undefined,
-      state: { items: saved.ok ? saved.items : [], queue: [] }, unreadable: !saved.ok, readOnly: !owned,
+      state: { items: !saved.ok ? [] : owned ? withUnfinishedTurn(saved.items) : saved.items, queue: [] }, unreadable: !saved.ok, readOnly: !owned,
     });
     this.deps.opened?.(room);
     return room;
@@ -508,12 +547,23 @@ export class ChatRoomStore {
 
   private add(chatId: string, init: RoomInit): ChatRoom {
     const room: ChatRoom = new ChatRoom(chatId, init, this.deps, {
-      closed: () => { if (this.rooms.get(chatId) === room) this.rooms.delete(chatId); },
-      gone: () => this.deps.listChanged?.({ kind: "delete", id: chatId }),
+      closed: () => {
+        if (this.rooms.get(chatId) === room) this.rooms.delete(chatId);
+        this.deps.closed?.(chatId, this.gone.has(chatId));
+      },
+      gone: () => {
+        this.deps.closed?.(chatId, true);
+        this.deps.listChanged?.({ kind: "delete", id: chatId });
+      },
       listed: () => this.listed(chatId),
     });
     this.rooms.set(chatId, room);
     return room;
+  }
+
+  /** What goes on in a chat now; nothing when its room isn't open. */
+  activityOf(chatId: string): RoomActivity {
+    return this.rooms.get(chatId)?.activity ?? { working: false, live: false, awaiting: false };
   }
 
   /** The chat's sidebar row changed. One with no saved row (yet) has none. */
@@ -526,7 +576,7 @@ export class ChatRoomStore {
       const newest = room && newestConversationalId(room.state.items);
       this.deps.listChanged({ kind: "upsert", row: {
         ...row, ...(chatId === HOME_THREAD_ID ? { home: true as const, title: this.deps.homeName?.() ?? row.title } : {}),
-        activity: room?.activity ?? { working: false, live: false, awaiting: false }, ...(newest !== undefined ? { newestConversationalId: newest } : {}),
+        activity: this.activityOf(chatId), ...(newest !== undefined ? { newestConversationalId: newest } : {}),
       } });
     } catch (err) {
       console.error("bean: chat row read failed", chatId, err);
@@ -550,6 +600,7 @@ export class ChatRoomStore {
   deleted(chatId: string): void {
     this.gone.add(chatId);
     this.rooms.get(chatId)?.close({ reason: "deleted" });
+    this.deps.closed?.(chatId, true); // a window may work in it with no room open
     this.deps.listChanged?.({ kind: "delete", id: chatId });
   }
 
@@ -613,6 +664,13 @@ export class ChatRoomStore {
     this.deps.listChanged?.({ kind: "delete", id: room.chatId });
   }
 
+  /** Whether the saved chat went on in Discord, read without opening its room. */
+  moved(chatId: string): boolean {
+    const row = getDesktopChat(this.deps.dbFile, chatId);
+    const was = row && hydrateTranscript(row.itemsJson, randomUUID);
+    return was?.ok === true && continuedTo(was.items) !== undefined;
+  }
+
   /** Whether the chat has its saved row (an off-the-record one needs none). */
   saved(room: ChatRoom): boolean {
     return room.ephemeral || room.stored;
@@ -645,6 +703,11 @@ export class ChatRoomStore {
   /** A chat window's chat is gone: it views nothing any more. */
   releaseMount(mountId: string): void {
     for (const room of [...this.rooms.values()]) this.unsubscribe(room.cursor, mountId);
+  }
+
+  /** Its page reloaded, and it comes back. An attached document is only in the room, so that one stays until the window goes. */
+  reloadMount(mountId: string): void {
+    for (const room of [...this.rooms.values()]) if (room.unsubscribe(mountId) && !room.document) this.evict(room.chatId);
   }
 
   /** The answer to async work: applied once, and only to the room (this very opening of it) that started it. No
@@ -703,7 +766,11 @@ export class ChatRoomStore {
     for (const room of [...this.rooms.values()]) {
       for (const mountId of room.viewerIds()) room.unsubscribe(mountId); // a reset now would only open it again
       if (room.ephemeral) this.forgetRoom(room);
-      else room.flush();
+      else {
+        const n = room.state.queue.length;
+        if (n > 0) room.apply({ type: "appendSystem", row: { id: randomUUID(), tone: "info", text: `${n === 1 ? "1 message wasn't" : `${n} messages weren't`} sent before Bean stopped.` } });
+        room.flush();
+      }
       room.close();
     }
   }

@@ -1,5 +1,5 @@
-import { fallbackTextOf, newestAt, type ChatItem } from "@bean/core";
-import type { RoomChange, RoomRows, WireRow } from "./contract.js";
+import { fallbackTextOf, newestAt, type ChatItem, type QueuedMessage } from "@bean/core";
+import type { RoomChange, RoomQueued, RoomRows, WireRow } from "./contract.js";
 
 // A chat room's transcript as clients get it (#1885): rows, the changes between two states, and pages. Pure.
 
@@ -15,16 +15,16 @@ const WIRE_FIELDS: { readonly [K in Kind]: readonly FieldOf<K>[] } = {
   user: ["text", "display", "pdf", "source", "at", "marker", "quote", "to", "live", "targets", "lives", "pending", "beanQueued"],
   reply: ["text", "display", "agent", "at", "agentImages", "session", "tail", "stepCount", "footer", "streaming", "target", "reactions", "cursor", "turnKey"],
   working: ["text", "agent"],
-  proposal: ["run", "state"],
-  delegate: ["proposal", "state", "taskId", "tail", "result", "error", "final", "completionUnconfirmed", "agentImages", "continued", "effort", "receipt"],
-  note: ["note", "state"],
-  skill: ["skill", "state"],
+  proposal: ["run", "state", "actedBy"],
+  delegate: ["proposal", "state", "taskId", "tail", "result", "error", "final", "completionUnconfirmed", "agentImages", "continued", "effort", "receipt", "actedBy"],
+  note: ["note", "state", "actedBy"],
+  skill: ["skill", "state", "actedBy"],
   offer: ["offer", "state"],
-  todo: ["todo", "state", "jobId", "result", "open"],
-  sprout: ["plan", "state", "result", "jobId", "failed", "open"],
-  send: ["card", "state"],
-  routine: ["card", "state"],
-  coordination: ["card", "state", "notice"],
+  todo: ["todo", "state", "jobId", "result", "open", "actedBy"],
+  sprout: ["plan", "state", "result", "jobId", "failed", "open", "actedBy"],
+  send: ["card", "state", "actedBy"],
+  routine: ["card", "state", "actedBy"],
+  coordination: ["card", "state", "notice", "actedBy"],
   plan: ["plan", "state", "planId", "ranAs", "note", "run", "error", "sprout"],
   status: ["text", "tone", "details", "open", "receipt", "exiting", "retry", "turnKey", "deliveryRetry", "link"],
   memory: ["saved", "state"],
@@ -69,7 +69,11 @@ export function rowChanges(prev: readonly ChatItem[], next: readonly ChatItem[])
   return ops;
 }
 
-const jsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
+/** The waiting messages as clients see them. They ride whole in every `meta`, so together they stay under ROOM_PAGE_BYTES. */
+export const wireQueue = (queue: readonly QueuedMessage[]): RoomQueued[] =>
+  queue.map(({ images, ...m }) => ({ ...m, ...(images?.length ? { imageCount: images.length } : {}) }));
+
+export const jsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
 
 /** How many rows a client counts: all but the hidden summaries. */
 export const countRows = (items: readonly ChatItem[]): number => items.filter((it) => it.kind !== "summary").length;

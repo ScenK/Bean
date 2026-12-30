@@ -153,8 +153,8 @@ test("cardDismiss: each kind, and what a card allowed or kept goes with it", asy
   const drop = (cardId: string): RoomIntent => ({ type: "cardDismiss", cardId });
   for (const id of ["n", "p", "d", "s", "c"]) await yes(room, drop(id));
   expect(["n", "p", "d", "s", "c"].map((id) => get(room, id)?.state)).toEqual(["dismissed", "cancelled", "dismissed", "dismissed", "dismissed"]);
-  expect(deps.revokeGrant).toHaveBeenCalledExactlyOnceWith(ME, M);
-  expect(deps.cancelChange).toHaveBeenCalledExactlyOnceWith("kept", "signal", M);
+  expect(deps.revokeGrant).toHaveBeenCalledExactlyOnceWith(A);
+  expect(deps.cancelChange).toHaveBeenCalledExactlyOnceWith("kept", "signal", A);
   for (const id of ["n", "pl", "u1", "nope"]) await no(room, drop(id));
   await yes(room, { type: "planCancel", cardId: "pl" });
   expect(get(room, "pl")?.state).toBe("cancelled");

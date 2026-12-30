@@ -1,8 +1,11 @@
 import { useState } from "preact/hooks";
+import { lostEdits, useCardDraft } from "./card-draft.js";
 import { blockedLine, cardHead, cardStatus, mayHaveGoneThrough } from "./CardBubble.js";
-import type { ProposedNote } from "@bean/core";
+import type { DeviceKind, ProposedNote } from "@bean/core";
 
 const STATUS = { saving: "Saving", saved: "Saved", unknown: "Outcome unknown", dismissed: "Dismissed", expired: "Expired" } as const;
+
+type NoteText = { title: string; body: string };
 
 /** Draft-note confirm card: like ProposalCard, everything is editable until confirmed.
  * note.slug present = an update in place (the chat's linked note, or one Bean read this turn —
@@ -12,8 +15,10 @@ export function NoteCard({
   note,
   state,
   linkedVersion,
-  images,
+  imageCount,
+  actedBy,
   blocked,
+  onEdit,
   onSave,
   onDismiss,
 }: {
@@ -21,18 +26,22 @@ export function NoteCard({
   state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired";
   /** Current version of the linked note, when updating in place. */
   linkedVersion?: number;
-  /** The chat's latest attached images (data URLs), saved into the note when checked. */
-  images?: string[];
-  /** Why Save is off: this core can't save notes (`saveNote` unsupported). */
+  /** The chat's latest attached images, which the core has: saved into the note when checked. */
+  imageCount?: number;
+  /** The device that confirmed it. */
+  actedBy?: DeviceKind;
+  /** Why Save is off: this core can't confirm cards (`roomCard` unsupported). */
   blocked?: string;
-  onSave: (edited: ProposedNote, asNew: boolean, images?: string[]) => void;
+  /** Keeps what was typed so far with the card. */
+  onEdit?: (edited: NoteText) => void;
+  onSave: (edited: NoteText, asNew: boolean, includeImages: boolean) => void;
   onDismiss: () => void;
 }) {
-  const [title, setTitle] = useState(note.title);
-  const [body, setBody] = useState(note.body);
   const [withImages, setWithImages] = useState(true);
   const done = state !== "pending"; // "saving" too: one tap per card
-  const carried = images?.length && withImages ? images : undefined;
+  const { value, set, flush, submit, lost } = useCardDraft<NoteText>({ title: note.title, body: note.body }, !done, onEdit);
+  const { title, body } = value;
+  const save = (asNew: boolean): void => { submit(value); onSave(value, asNew, !!imageCount && withImages); };
   const updating = note.slug !== undefined;
   const version = note.baseVersion ?? linkedVersion;
   const changed = [...(note.removed ?? []).map((l) => ["-", l] as const), ...(note.added ?? []).map((l) => ["+", l] as const)];
@@ -45,6 +54,7 @@ export function NoteCard({
         done ? cardStatus(STATUS[state], state === "saved" ? "done" : state === "saving" ? "running" : "idle") : null,
       )}
       {state === "unknown" ? mayHaveGoneThrough("Notes") : null}
+      {state === "dismissed" || state === "expired" ? null : lostEdits(lost && `${lost.title}\n\n${lost.body}`, actedBy)}
       {/* The overwrite target: its own wrapping line, never cut off in the header. */}
       {updating ? (
         <div class="bean-delegate-task" aria-label="Updates">
@@ -61,28 +71,30 @@ export function NoteCard({
         type="text"
         value={title}
         disabled={done}
-        onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
+        onInput={(e) => set({ title: (e.target as HTMLInputElement).value, body })}
+        onBlur={flush}
       />
       <textarea
         class="bean-card-prompt"
         value={body}
         disabled={done}
-        onInput={(e) => setBody((e.target as HTMLTextAreaElement).value)}
+        onInput={(e) => set({ title, body: (e.target as HTMLTextAreaElement).value })}
+        onBlur={flush}
       />
-      {images?.length ? (
+      {imageCount ? (
         <label class="bean-card-check">
           <input type="checkbox" checked={withImages} disabled={done} onChange={(e) => setWithImages((e.target as HTMLInputElement).checked)} />
-          {" "}{images.length} image(s) attached
+          {" "}{imageCount} image(s) attached
         </label>
       ) : null}
       {done ? null : blockedLine(blocked)}
       {done ? null : (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" disabled={blocked !== undefined} onClick={() => onSave({ ...note, title, body }, false, carried)}>
+          <button type="button" class="bean-btn" disabled={blocked !== undefined} onClick={() => save(false)}>
             {updating ? "Update note" : "Save note"}
           </button>
           {updating ? (
-            <button type="button" class="bean-btn bean-btn--ghost" disabled={blocked !== undefined} onClick={() => onSave({ ...note, title, body }, true, carried)}>
+            <button type="button" class="bean-btn bean-btn--ghost" disabled={blocked !== undefined} onClick={() => save(true)}>
               Save as new note
             </button>
           ) : null}

@@ -32,11 +32,9 @@ describe("createRemoteJobs (#1440)", () => {
     expect(jobs.list()[0]).toMatchObject({ id: "t1", kind: "delegate", name: "app", line: "Working…", detail: "", mountId: M });
     jobs.onPush(M, "delegate", { taskId: "t1", type: "failed", message: "ENOENT /home/me/secret/app", mountId: M });
     expect(jobs.list()[0]).toMatchObject({ state: "failed", line: "Failed — details in the chat" });
-    expect(JSON.stringify(sent)).not.toContain("secret");
     jobs.onPush(M, "live", live({ type: "started", projectPath: "/p" }));
     jobs.onPush(M, "live", live({ type: "ended", reason: "failed", error: "crashed in /home/me/secret" }));
     expect(jobs.list()[1]).toMatchObject({ state: "failed", line: "Failed — details in the chat" });
-    expect(JSON.stringify(sent)).not.toContain("secret");
   });
 
   it("drops malformed pushes: wrong chat, unknown agent or type, missing fields", () => {
@@ -48,7 +46,7 @@ describe("createRemoteJobs (#1440)", () => {
     jobs.onPush(M, "delegate", { taskId: 5, type: "started", projectPath: "/p", instruction: "x", mountId: M });
     jobs.onPush(M, "delegate", null);
     jobs.onPush(M, "live", live({ type: "ended", reason: "failed", error: { not: "a string" } }));
-    jobs.onPush(M, "sprout", { jobId: "j", name: "n", mountId: M });
+    jobs.onPush(M, "plan", { planId: "j", mountId: M });
     expect(jobs.list()).toEqual([]);
   });
 
@@ -71,7 +69,7 @@ describe("createRemoteJobs (#1440)", () => {
   it("a released chat's running work goes (the core sends no `ended` for it); its failures stay", () => {
     jobs.onPush(M, "live", live({ type: "started", projectPath: "/p" }));
     jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
-    jobs.chatTurn(M)("boom");
+    jobs.beanTurn(M, undefined, true);
     jobs.onPush("m2", "delegate", { taskId: "t2", type: "started", projectPath: "/p", instruction: "x", mountId: "m2" });
     jobs.releaseMount(M);
     expect(ids()).toEqual([`chat:error:${M}`, "t2"]);
@@ -110,16 +108,16 @@ describe("createRemoteJobs (#1440)", () => {
     for (const state of ["revoked", "busy", "mismatch"] as const) {
       jobs.onStatus(remote("attached")); // Take back / Check again
       jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
-      jobs.chatTurn(M)("boom");
+      jobs.beanTurn(M, undefined, true);
       expect(jobs.list().length).toBe(2);
-      const end = jobs.chatTurn(M);
+      jobs.beanTurn(M, { id: "t1" });
       jobs.onStatus(remote(state));
       expect(jobs.list()).toEqual([]);
-      end("Lost the connection to me@box."); // its call fails right after the drop
+      jobs.beanTurn(M, undefined, true); // told right after the drop
       expect(jobs.list()).toEqual([]);
     }
     jobs.onStatus(remote("attached"));
-    jobs.chatTurn(M)("boom");
+    jobs.beanTurn(M, undefined, true);
     expect(jobs.list().length).toBe(1);
   });
 
@@ -138,16 +136,93 @@ describe("createRemoteJobs (#1440)", () => {
     expect(ids()).toEqual([]);
   });
 
+  describe("chats no window here has (#1926)", () => {
+    const [C, C2, C3] = ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002", "a0000000-0000-4000-8000-000000000003"];
+    let held: Set<string>;
+    const row = (working: boolean, id = C) => ({ id, title: "secret title", updatedAt: "2026-01-01T00:00:00.000Z", agents: [], starred: false, groupName: null, activity: { working, live: false, awaiting: false } });
+    const tell = (working: boolean, id = C): void => jobs.onRoomList({ kind: "upsert", row: row(working, id) });
+    const start = (taskId = "t1"): void => jobs.onPush(M, "delegate", { taskId, type: "started", projectPath: "/p", instruction: "x", mountId: M });
+    beforeEach(() => {
+      held = new Set([C]);
+      jobs = createRemoteJobs({ send: (l) => sent.push(l), chatOf: (m) => (m === M ? C : undefined), holds: (c) => held.has(c) });
+    });
+    const close = (): void => { held.delete(C); jobs.releaseMount(M); };
+
+    it("window closed mid-run: one bubble for the chat, held awake, until the run finishes", () => {
+      start();
+      tell(true);
+      expect(ids()).toEqual(["t1"]); // the window's own bubble says it
+      close();
+      expect(sent.at(-1)).toEqual([expect.objectContaining({ id: `room:${C}`, state: "running", line: "Working…", detail: "", chatId: C })]);
+      expect(JSON.stringify(sent.at(-1))).not.toContain("secret");
+      expect(remoteWorking(sent.at(-1)!)).toBe(true);
+      tell(true);
+      expect(ids()).toEqual([`room:${C}`]);
+      tell(false);
+      expect(sent.at(-1)).toEqual([]);
+      expect(remoteWorking(sent.at(-1)!)).toBe(false);
+    });
+
+    it("work told after the window went shows too; a deleted chat's bubble goes; other changes and junk do nothing", () => {
+      close();
+      tell(true);
+      tell(true, C2);
+      expect(ids()).toEqual([`room:${C}`, `room:${C2}`]);
+      for (const junk of [null, { kind: "refresh" }, { kind: "upsert", row: { id: C } }]) jobs.onRoomList(junk);
+      expect(ids()).toEqual([`room:${C}`, `room:${C2}`]);
+      jobs.onRoomList({ kind: "delete", id: C });
+      expect(ids()).toEqual([`room:${C2}`]);
+    });
+
+    it("reopened, the chat's own delegate bubble takes over from the chat's", () => {
+      tell(true);
+      close();
+      held.add(C);
+      start("t2");
+      expect(ids()).toEqual(["t2"]);
+    });
+
+    it("a reattach seeds from the chat list: what ended meanwhile goes, what a sweep took comes back", () => {
+      start();
+      tell(true);
+      jobs.onStatus(remote("reconnecting"));
+      vi.advanceTimersByTime(REMOTE_STALE_MS);
+      expect(ids()).toEqual([]);
+      jobs.onStatus(remote("attached"));
+      jobs.seedRooms([row(true), row(false, C2), row(true, C3)]);
+      expect(ids()).toEqual([`room:${C}`, `room:${C3}`]);
+      jobs.seedRooms([{ id: C, title: "an older core says nothing" }]);
+      expect(ids()).toEqual([`room:${C}`, `room:${C3}`]);
+      jobs.seedRooms([row(false)]);
+      expect(ids()).toEqual([]);
+      start();
+      jobs.seedRooms([row(false)]);
+      expect(ids()).toEqual([]);
+    });
+
+    it("a reattach keeps the delegate of a chat the list doesn't name (off the record)", () => {
+      start();
+      jobs.seedRooms([row(false, C2)]);
+      expect(ids()).toEqual(["t1"]);
+    });
+
+    it("goes at once when another machine takes the core", () => {
+      tell(true, C2);
+      jobs.onStatus(remote("revoked"));
+      expect(sent.at(-1)).toEqual([]);
+    });
+  });
+
   it("a Bean turn: Thinking… while in flight, gone on success, a sticky per-chat error on failure", () => {
-    const end = jobs.chatTurn(M);
-    expect(jobs.list()[0]).toMatchObject({ kind: "chat", line: "Thinking…", mountId: M, state: "running" });
-    end();
+    jobs.beanTurn(M, { id: "t1" });
+    jobs.beanTurn(M, { id: "t1" }); // told again: a reconnect, or a Stop
+    expect(jobs.list()).toEqual([expect.objectContaining({ kind: "chat", line: "Thinking…", mountId: M, state: "running" })]);
+    jobs.beanTurn(M, undefined);
     expect(jobs.list()).toEqual([]);
-    jobs.chatTurn(M)("No API key");
-    jobs.chatTurn(M)("ENOENT /home/me/secret/app");
+    jobs.beanTurn(M, undefined, true);
+    jobs.beanTurn(M, undefined, true);
     expect(jobs.list()).toEqual([expect.objectContaining({ id: `chat:error:${M}`, state: "failed", count: 2, mountId: M,
       line: "Failed — details in the chat", detail: "" })]);
-    expect(JSON.stringify(sent)).not.toContain("secret");
     vi.advanceTimersByTime(60_000);
     expect(jobs.list().length).toBe(1);
     jobs.dismiss(`chat:error:${M}`);

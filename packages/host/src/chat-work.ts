@@ -5,7 +5,7 @@ export interface ChatTurnStart {
   runId: string;
   agent: CliName;
   projectPath: string;
-  /** The chat (mount) it runs in, or the saved chat a linked session runs on for while no window holds it. */
+  /** The saved chat it runs in (a delegate's, or a linked session's while no window holds it), or the mount. */
   at: { mountId: string } | { threadId: string };
 }
 export interface ChatTurnEnd { status: "ok" | "failed" | "stopped"; summary?: string }
@@ -43,7 +43,10 @@ export function createChatWork(deps: ChatWorkDeps) {
       const threadId = "threadId" in t.at ? t.at.threadId : deps.threadOf(t.at.mountId);
       if (threadId === HOME_THREAD_ID) { turns.delete(runId); return; }
       const leg = threadId === undefined ? undefined : openChatLeg(deps.dbFile, { threadId, agent: t.agent, runId }, () => t.startedAt);
-      if (!leg) return;
+      if (!leg) {
+        if (t.end) turns.delete(runId);
+        return;
+      }
       t.legId = leg.legId;
       setProject(leg.workId, t.projectPath);
       if (t.sessionId) setChatLegSession(deps.dbFile, t.legId, t.sessionId);
