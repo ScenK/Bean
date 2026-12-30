@@ -32,7 +32,7 @@ import {
 } from "./notification-permission-store.js";
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
 import { createChatClose, type ChatClose } from "./chat-close.js";
-import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
+import { createPush, hostPush, roomPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createDelegateNotices, createPlanNotices } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
@@ -121,11 +121,10 @@ app.whenReady().then(async () => {
   const projectDir = app.isPackaged ? join(process.resourcesPath, "builtin") : projectBeanDir();
 
   let quitting = false;
-  // A quit closes the chat window first, so each chat sends its close-time memory catch-up (live-agent
-  // turns have no other capture, #862). Remote core: a quit is a deliberate detach (the core stops this
+  // A quit closes the chat window first, then the core remembers what its chats said last (#1888). Remote core: a quit is a deliberate detach (the core stops this
   // shell's work), so it goes through the Keep/Stop review, like a core switch. Local core: a quit stops
   // the work as it always did (no card, `quitClosing`; teardown runs first, `onQuitTeardown`), and the
-  // exit waits for the catch-ups, which extract in this process — capped, so a hung renderer or model
+  // exit waits for those last episodes, which extract in this process — capped, so a hung renderer or model
   // call can't hold the quit.
   let remote: RemoteCore | undefined;
   let host: Host | undefined;
@@ -135,7 +134,10 @@ app.whenReady().then(async () => {
     // `remote`/`host` first: both are set only after componentWindows exists, so a boot that fails
     // before then still quits (no TDZ throw here).
     const chat = (remote || host) && !quitReviewed ? componentWindows.get("chat") : undefined;
-    if (chat && !chat.isDestroyed()) {
+    const chatOpen = chat !== undefined && !chat.isDestroyed();
+    // Chat window or not: a chat's last episode may still be waiting for it to go quiet.
+    const rememberOnQuit = remote || quitReviewed ? undefined : host?.rememberOnQuit;
+    if (chatOpen || rememberOnQuit) {
       e.preventDefault();
       if (remote) {
         let settled = false;
@@ -154,9 +156,9 @@ app.whenReady().then(async () => {
         return;
       }
       quitReviewed = quitClosing = true;
-      const closed = new Promise<void>((r) => closeChatThen("quit", r));
+      const closed = chatOpen ? new Promise<void>((r) => closeChatThen("quit", r)) : Promise.resolve(); // teardown runs before its `then`
       const deadline = new Promise<void>((r) => setTimeout(r, QUIT_MEMORY_WAIT_MS));
-      void Promise.race([closed.then(() => host?.handlers.memory.settled()), deadline]).then(() => app.quit());
+      void Promise.race([closed.then(() => rememberOnQuit?.()), deadline]).then(() => app.quit());
       return;
     }
     quitting = true;
@@ -613,9 +615,9 @@ app.whenReady().then(async () => {
       // did-navigate, not did-start-navigation: a link click starts one that will-navigate cancels.
       win.webContents.on("did-navigate", () => {
         close.navigated();
-        host?.liveTasks.stopClient(clientId);
-        host?.handlers.chat.releaseClient(clientId);
-        remoteIpc?.releaseClient(clientId);
+        // A chat only loses the old page's view (#1890): its work and cards wait for the new one.
+        host?.handlers.chat.reloadClient(clientId);
+        remoteIpc?.reloadClient(clientId);
       });
       win.on("closed", () => {
         host?.delegateTasks.cancelAll();
@@ -670,22 +672,30 @@ app.whenReady().then(async () => {
   // Open chat, #1792), which needs no live mount. The target is stored and
   // the push only says "claim it" — a window whose mount effect hasn't subscribed yet claims it on
   // mount instead, so the click is never lost in between (.memory/project-e2e-ipc-ready-race.md).
-  let pendingSynced: { surface: "discord" | "teams" | "desktop"; conversationId: string } | undefined;
-  ipcMain.on(IPC.openChatSynced, (_e, surface: unknown, conversationId: unknown) => {
-    if ((surface !== "discord" && surface !== "teams" && surface !== "desktop") || typeof conversationId !== "string") return;
+  // `mountId` = the chat that asked, shown as is when the window still holds it.
+  let pendingSynced: { surface: "discord" | "teams" | "desktop"; conversationId: string; mountId?: string } | undefined;
+  const openChatOn = (target: NonNullable<typeof pendingSynced>): void => {
     openComponent("chat");
     const chat = componentWindows.get("chat");
     if (!chat || chat.isDestroyed()) return; // no core: Add a core opened instead
-    pendingSynced = { surface, conversationId } as const;
+    pendingSynced = target;
     sendToWindow(chat, IPC.chatShowSynced, undefined);
+  };
+  ipcMain.on(IPC.openChatSynced, (_e, surface: unknown, conversationId: unknown) => {
+    if ((surface !== "discord" && surface !== "teams" && surface !== "desktop") || typeof conversationId !== "string") return;
+    openChatOn({ surface, conversationId });
   });
   ipcMain.handle(IPC.getPendingChatSynced, () => { const t = pendingSynced; pendingSynced = undefined; return t; });
-  // A live/delegate bubble's click: bring up the chat window on the chat that owns the task. A
-  // freshly opened window has no such mount (its tasks died with the old one), so it just opens.
-  ipcMain.on(IPC.openChatMount, (_e, mountId: unknown) => {
-    if (typeof mountId !== "string") return;
+  // A chat task's bubble or notification click: bring up the chat window on the chat that owns it. By its
+  // thread (#1887), so a window opened after the owner's closed lands on it too; a chat with no thread
+  // (unsaved, off the record) only exists in the window that holds its mount.
+  const showChatOf = (mountId: string, chatId?: string): void => {
+    if (chatId !== undefined) { openChatOn({ surface: "desktop", conversationId: chatId, mountId }); return; }
     openComponent("chat");
     push.send(mountId, IPC.showChatMount, mountId);
+  };
+  ipcMain.on(IPC.openChatMount, (_e, mountId: unknown, chatId: unknown) => {
+    if (typeof mountId === "string") showChatOf(mountId, typeof chatId === "string" ? chatId : undefined);
   });
   // Chat-target skill runs: stash the composed prompt (pull-on-mount, same race fix as
   // droppedUrlStore) and open/focus the chat window; an already-mounted chat also gets the push.
@@ -743,13 +753,14 @@ app.whenReady().then(async () => {
   // its mount's `plan` / `delegate` push (local or remote), fixed wording, only while the chat window
   // isn't focused; a click shows that chat.
   // shortcut: "focused" = the chat window, not the chat shown in it; ask the renderer if a hidden chat ever needs it.
+  const chatOf = (mountId: string): string | undefined => (host ? host.chatOf(mountId) : remoteIpc?.threadOf(mountId));
   const chatNoticeDeps = {
     focused: () => componentWindows.get("chat")?.isFocused() === true,
     show: (mountId: string, body: string) => {
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: personaTitle(), body });
       const release = (): void => { shownNotifications.delete(n); };
-      n.on("click", () => { release(); openComponent("chat"); push.send(mountId, IPC.showChatMount, mountId); });
+      n.on("click", () => { release(); showChatOf(mountId, chatOf(mountId)); });
       n.on("close", release);
       shownNotifications.add(n);
       if (shownNotifications.size > 20) shownNotifications.delete(shownNotifications.values().next().value!);
@@ -788,6 +799,7 @@ app.whenReady().then(async () => {
           if (kind === "delegate") delegateNotices(payload);
           hostPush(push)(mountId, kind, payload);
         },
+        chatRooms: roomPush(push),
         onJobs: (jobs) => {
           keepAwake.setJobs(jobs); // before the avatar check: the hold must track work even without a window
           // Mid-reload the old document is gone; the finished reload replays the current list.
@@ -865,6 +877,7 @@ app.whenReady().then(async () => {
       mkdirSync(userData, { recursive: true });
       // Mid-reload the old document is gone; the finished reload replays the current list.
       const jobs = remoteJobs = createRemoteJobs({
+        chatOf,
         send: (list) => {
           keepAwake.setWorking(remoteWorking(list)); // before the avatar check, as the local core's setJobs
           if (!avatarControls.reloading()) broadcastJobs(list);
@@ -894,7 +907,10 @@ app.whenReady().then(async () => {
             remoteTray?.onChatopsEvent(payload);
           }
           else if (kind === "synced") push.broadcast(IPC.syncedChatEvent, payload);
+          else if (kind === "threads") push.broadcast(IPC.roomListChanged, payload);
         },
+        // Core-owned chats' own messages (#1890), to this machine's chat window.
+        onRoom: (m) => remoteIpc?.onRoom(m, push),
         onStatus: (status) => {
           push.broadcast(IPC.coreStatusChanged, status);
           jobs.onStatus(status);
@@ -936,7 +952,7 @@ app.whenReady().then(async () => {
         onChatTurn: jobs.chatTurn,
         dismissTask: jobs.dismiss,
         onRelease: jobs.releaseMount,
-        onThreadSaved: () => homePoll.check(),
+        onChatSeen: () => { homePoll.check(); jobs.tagChats(); },
         // As the local save does (#1541): every window re-labels, and the Home bubble re-reads the name.
         onPersonaSaved: (name) => {
           push.broadcast(IPC.personaChanged, name);

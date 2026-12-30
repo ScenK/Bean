@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import {
-  appendMemories, applyGroupHold, applyOwnerSignalMutation, claimSchedulerLease, commitRunOutcome, dbFile, groupDesktopChats, recordDestination,
+  appendMemories, applyGroupHold, applyOwnerSignalMutation, claimSchedulerLease, commitRunOutcome, dbFile, groupDesktopChats, HOME_THREAD_ID, recordDestination,
   releaseSchedulerLease, saveDesktopChat, setAlias, upsertHeldSlot,
 } from "@bean/core";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -126,6 +126,8 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
   const db = dbFile(join(home.homeDir, ".bean"));
   saveDesktopChat(db, { id: "11111111-1111-4111-8111-111111111111", title: "Plan the week", itemsJson: JSON.stringify([{ kind: "reply", agent: "claude", text: "ok" }]) });
   saveDesktopChat(db, { id: "22222222-2222-4222-8222-222222222222", title: "Older chat", itemsJson: "[]" }, new Date(Date.now() - 3 * 86_400_000));
+  // The chat window opens on Home: a Bean reply there, so its mascot row is measured too.
+  saveDesktopChat(db, { id: HOME_THREAD_ID, title: "Home", itemsJson: JSON.stringify([{ kind: "reply", id: "h1", text: "Seeded reply" }]) });
   // #1514: a group-chat row (recipient marks) and a delegate whose completion is Unconfirmed.
   saveDesktopChat(db, { id: "55555555-5555-4555-8555-555555555555", title: "Group chat", itemsJson: JSON.stringify([
     { kind: "user", id: "u1", text: "compare these", targets: ["claude", "codex"] },
@@ -179,18 +181,8 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         avatar.evaluate((k) => (window as unknown as { bean: { openComponent: (kind: string) => void } }).bean.openComponent(k), kind),
       ]);
       await win.waitForLoadState("domcontentloaded");
-      // Seed the chat transcript with a Bean reply so its mascot row is measured too. The CLI
-      // agents' mascots have no producer until Agent mode (#477) — seed them there.
-      // The renderer subscribes in a mount effect, after domcontentloaded, and a push sent before
-      // that is dropped — so re-send until the row shows (a duplicate row is harmless here).
       if (kind === "chat") {
-        await expect(async () => {
-          await app.evaluate(({ BrowserWindow }) => {
-            BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!
-              .webContents.send("bean:interrupted-run-notice", [{ text: "Seeded reply", display: "Seeded reply" }]);
-          });
-          await win.locator(".bean-chat-row .bean-agent-avatar--bean").first().waitFor({ timeout: 1000 });
-        }).toPass({ timeout: 10_000 });
+        await expect(win.locator(".bean-chat-row .bean-agent-avatar--bean").first()).toBeVisible();
         await expect(win.locator(".bean-chat-sidebar-set > .bean-chat-sidebar-group")).toHaveCount(2);
         // Open the chat's terminal pane (#663) so its shell output is scanned in both themes too.
         await win.locator(".bean-input--composer").focus();

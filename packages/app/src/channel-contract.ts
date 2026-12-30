@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, pauseGuard, PLAN_CONTROLS, roomCursorGuard, roomDeletedGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -30,7 +30,7 @@ const image = shape({ data: str, mimeType: str });
 const chatRequest = shape({
   history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
   linkedNote: opt(obj), images: opt(arr(image)), documents: opt(list), turnId: opt(str), delta: opt(arr(keyedTurn)), effort: opt(str),
-  coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
+  coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str), ...chatRefFields,
 });
 const project = shape({ name: str, path: str, skills: opt(arr(str)) });
 const persona = shape({ name: str, tags: arr(str) });
@@ -46,18 +46,13 @@ const memory = shape({
   id: str, text: str, createdAt: str, projectPath: opt(str), subjectId: opt(str), category: opt(str),
   sourceId: opt(str), sourceTitle: opt(str),
 });
-const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
+const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields, ...offRecordFields });
 const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)), requestId: opt(str),
+  history: opt(arr(handoffItem)), requestId: opt(str), ...liveRefFields,
 });
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
-const threadSave = shape({
-  id: str, title: str, items: list, noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
-  bindingGeneration: opt(str), bindingCursor: opt(num),
-});
-const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const deskContinueLink = shape({
@@ -78,7 +73,6 @@ const delegateEvent = shape({ taskId: str, type: oneOf("started", "output", "don
 const liveEvent = shape({ sessionId: str, agent: str, mountId: str, seq: num, type: str });
 const planState = shape({ mountId: str, planId: str, generation: num, state: str, steps: arr(obj), cause: oneOf("user", "system") });
 const terminalEvent = shape({ mountId: str, tabId: str, type: oneOf("data", "busy", "exit") });
-const memoryUpdated = shape({ saved: arr(shape({ id: str, text: str, category: opt(nullable(str)) })), mountId: str });
 const taskJob = shape({ id: str, kind: str, name: str, state: oneOf("running", "done", "failed") });
 const chatopsEvent = shape({ bot, running: bool, enabled: bool });
 const syncedChatEvent = shape({ surface: str, conversationId: opt(str), saved: opt(bool) });
@@ -90,11 +84,11 @@ export const CHANNEL_CONTRACT = {
   delegateCancel: core(str),
   delegateRevoke: core(str),
   delegateEvent: core(delegateEvent),
-  chatSproutRun: core(str, str, str, opt(bool)),
-  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
+  chatSproutRun: core(str, str, str, opt(bool), opt(roomIdGuard)),
+  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
   sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
-  liveSend: core(str, str, str, opt(arr(handoffItem))),
+  liveSend: core(str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
   liveStop: core(str, str),
   liveInterrupt: core(str, str, num),
   liveBotSteer: core(str, str),
@@ -102,7 +96,7 @@ export const CHANNEL_CONTRACT = {
   liveBoundAttach: core(str),
   liveBoundSelect: core(str, str, str),
   liveEvent: core(liveEvent),
-  planStart: core(obj, str),
+  planStart: core(obj, str, opt(str)),
   planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
   planReassign: core(str, str, str, num, str),
   planGraduate: core(str, str, str),
@@ -126,8 +120,7 @@ export const CHANNEL_CONTRACT = {
   setModelMemory: core(str, str),
   chat: core(chatRequest, str),
   chatStop: core(str, str),
-  chatImageProgress: core(str),
-  chatStageImage: core(str, str, str),
+  chatStageImage: core(str, str, bool, str),
   listSkills: core(),
   listProjects: core(),
   saveProjects: core(arr(project)),
@@ -135,7 +128,7 @@ export const CHANNEL_CONTRACT = {
   pickTerminalApp: bound("pathOpen"),
   pickEditorApp: bound("pathOpen"),
   revealInFinder: bound("pathOpen", str),
-  saveSkill: core(str, str),
+  saveSkill: core(str, str, opt(cardRefGuard)),
   deleteSkill: core(str),
   getPersona: core(),
   savePersona: core(persona),
@@ -185,7 +178,7 @@ export const CHANNEL_CONTRACT = {
   interruptedRunNotice: shell,
   getPendingInterruptedRunNotices: shell,
   listNotes: core(opt(shape({ includeArchived: opt(bool) }))),
-  saveNote: core(noteDraft, opt(arr(image))),
+  saveNote: core(noteDraft, opt(arr(image)), opt(cardRefGuard)),
   archiveNote: core(str),
   restoreNote: core(str),
   purgeNote: core(str),
@@ -201,24 +194,25 @@ export const CHANNEL_CONTRACT = {
   updateMemoryCategory: core(str, nullable(str)),
   renameMemoryCategory: core(str, str),
   memoryOwnerIds: core(),
-  rememberOnClose: core(arr(turn), closeOpts),
-  memoryUpdated: core(memoryUpdated),
   chatAttach: core(str),
   chatRelease: core(str),
-  chatIncognito: core(bool, str),
-  chatThreadSave: core(threadSave, str),
   chatThreadGet: core(str, str),
-  chatMainSince: core(num, str),
-  chatBoundSince: core(num, str, str),
   chatUnbind: core(str, str),
   chatReconnect: core(str, str),
   chatAdopt: core(str, str),
   chatGatherContext: core(taskAnchor, str),
   chatReact: core(reaction, str),
-  chatMainChanged: core(str),
+  roomSubscribe: core(uuidGuard, roomSubscribeGuard),
+  roomLoadOlder: core(roomCursorGuard, roomIdGuard, roomLimitGuard),
+  roomUnsubscribe: core(roomKeyGuard, str),
+  roomIntent: core(roomIntentGuard),
+  homeMarkSeen: core(homeMarkSeenGuard),
+  roomChanged: core(roomPushGuard),
+  roomListChanged: core(roomListChangeGuard),
+  roomDeleted: core(roomDeletedGuard),
   chatThreadList: core(),
   chatThreadSearch: core(str),
-  chatThreadDelete: core(str),
+  chatThreadDelete: core(str, opt(shape({ force: opt(bool) }))),
   chatThreadStar: core(str, bool),
   chatThreadRename: core(str, str),
   chatThreadGroup: core(arr(str), nullable(str)),
@@ -275,11 +269,11 @@ export const CHANNEL_CONTRACT = {
   routinesRunNow: core(str, opt(bool)),
   routinesRetryLast: core(str, str, opt(bool)),
   routinesPause: core(str, pauseGuard),
-  routinesRunOnce: core(str, runOnceGuard),
+  routinesRunOnce: core(str, runOnceGuard, opt(cardRefGuard)),
   routineStop: core(str, opt(str)),
   routinesState: core(),
   routinesAttempts: core(str),
-  routinesCheckNow: core(str, opt(bool)),
+  routinesCheckNow: core(str, opt(bool), opt(cardRefGuard)),
   routinesPreviewWatch: core(watch),
   routinesEnableWatch: core(str, bool),
   routinesSinkRecipients: core(),

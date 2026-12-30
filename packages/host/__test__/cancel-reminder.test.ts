@@ -50,7 +50,7 @@ test("cancel_reminder (#1233) and pause_reminder (#1630) are never in the shared
   expect(routineTools(tools).map((t) => t.spec.name)).toEqual(["fetch_url"]);
 });
 
-test("a typed desktop turn cancels a pending reminder, names its text, and tracks the Bean line (#1233)", async () => {
+test("a typed desktop turn cancels a pending reminder and names its text (#1233)", async () => {
   await withReminders(async (file) => {
     const results: string[] = [];
     let calls = 0;
@@ -61,10 +61,8 @@ test("a typed desktop turn cancels a pending reminder, names its text, and track
       results.push(typeof tool?.content === "string" ? tool.content : "");
       return { content: "done", toolCalls: [] };
     }, file));
-    const tracked: string[] = [];
-    await handler({ history: [], message: "cancel the mom reminder", source: "typed" }, undefined, "m1", undefined, undefined, undefined, tracked);
+    await handler({ history: [], message: "cancel the mom reminder", source: "typed" }, undefined, "m1");
     expect(results).toEqual(["reminder cancelled: call mom"]);
-    expect(tracked).toEqual(["[reminder cancelled: call mom]"]);
     expect((await loadReminders(file)).map((r) => r.id)).toEqual(["b", "c"]);
   });
 });

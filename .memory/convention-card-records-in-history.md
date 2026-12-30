@@ -6,7 +6,7 @@ live session, signal, group pause) is in the model's history as one code-built a
 `@bean/core/card-record`). Without it a follow-up after a card ("tell me when it's done") re-proposed
 the same action, because a tool-only turn leaves no reply text.
 
-- **Desktop:** `chatTurns()` (agent-mode.ts) maps each card item to its line from the item's
+- **Desktop:** `chatTurns()` (core `chat-transcript-history.ts`) maps each card item to its line from the item's
   *current* state — not emitted with `memory: true`, and `handoffItems()` never carries them. A
   sprout/todo `done` splits by its settled outcome line (finished / needs attention / failed /
   interrupted / checked / didn't start / unknown) — keep `runEndState` in step with

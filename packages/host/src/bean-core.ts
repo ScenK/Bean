@@ -101,13 +101,15 @@ const builtinDir = process.env.BEAN_BUILTIN_DIR || projectBeanDir();
 
 const quit: (() => void)[] = [];
 let stopping = false;
+let rememberOnQuit: (() => Promise<void>) | undefined;
 const shutdown = (code: number): void => {
   if (stopping) return;
   stopping = true;
   for (const fn of quit) {
     try { fn(); } catch (err) { console.error("bean-core: shutdown step failed", err); }
   }
-  process.exit(code);
+  if (rememberOnQuit) void rememberOnQuit().finally(() => process.exit(code));
+  else process.exit(code);
 };
 process.on("SIGTERM", () => shutdown(0));
 process.on("SIGINT", () => shutdown(0));
@@ -132,6 +134,7 @@ const host = await createHost({
   // Exit non-zero: the service manager restarts it, and the new process stands by for the lease.
   headless: { onLeaseLost: () => shutdown(1) },
 });
+rememberOnQuit = host.rememberOnQuit;
 
 // The self-update (#837): one at a time; "updated" leaves the latch closed and the process exits
 // once the answer is out (or after a 5 s backstop, if the requester vanished).

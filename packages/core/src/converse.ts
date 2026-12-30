@@ -15,6 +15,7 @@ import { isLiveCli, type LiveCli } from "./live-session.js";
 import { chatRoutineProblem, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type Routine } from "./routine-store.js";
 import type { Destination, SendCard } from "./destinations.js";
 import { parseProposedGroupPause, parseProposedSignal, type CoordinationCard, type CoordinationProposal } from "./coordination-cards.js";
+import type { ChatQuote } from "./chat-transcript.js";
 import type { RoutineDraftCard } from "./chatops/routine-proposals.js";
 import type { CliModels } from "./cli-models.js";
 import { parseRunOnceRequest } from "./sprout-switch.js";
@@ -318,7 +319,11 @@ export interface ConverseResult {
   /** A bound desk chat's turn (#1576) whose `bindingGeneration` was stale or missing, or whose owner
    * changed: it ran on the shell's history and touched no log — set by the desktop handler. */
   unbound?: true;
+  /** A loopback turn's one-shot claim on its run (#1886), set by a host with core-owned rooms. A duplicate ran nothing. */
+  loopback?: LoopbackClaim;
 }
+/** The first turn to bring a run's outcome back gets it; any later one (a reload, a second window) is a duplicate. */
+export type LoopbackClaim = { claimed: true } | { claimed: false; duplicate: true };
 /** `source` is the latest message's provenance: the memory tools are offered only for "typed".
  * `incognito` (the chat's off-the-record chip) withholds them too — an incognito chat writes nothing. */
 /** `turnId` = the desktop renderer's id for this user turn, so close-time catch-up can skip
@@ -344,6 +349,19 @@ export interface ChatRequest {
   /** A desk chat bound to a Discord thread (#1576): the binding generation the shell holds. Only the
    * current one runs the turn on the thread's log; stale or missing = the shell's history, `unbound`. */
   bindingGeneration?: string;
+  // Desktop chats only (#1886): a room's own items replace `history`, `summary`, `delta` and `gap`.
+  /** The chat this message is for, minted by the client; its first accepted message creates it. */
+  chatId?: string;
+  /** With `chatId`, a new chat that was off the record before its first message: never saved, even with `incognito` off again (#1891). */
+  notSaved?: boolean;
+  /** The skill card this turn runs. */
+  cardId?: string;
+  /** A sprout outcome turn (`source: "loopback"`): the run it answers. */
+  jobId?: string;
+  /** The user row's short label, and the message it replies to. */
+  display?: string; quote?: ChatQuote;
+  /** A task chat's first message: Home gets a link to it. `title`, `brief` = the gathered ones; a late brief may come with a later message. */
+  spinOff?: { title?: string; brief?: string };
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");

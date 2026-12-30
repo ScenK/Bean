@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { roomBean } from "./room-bean.js";
 import { Markdown, renderMarkdown } from "../src/renderer/shared/Markdown.js";
 
 let root: HTMLDivElement;
@@ -89,15 +90,12 @@ describe("message Copy (#1847)", () => {
   const ID = "4f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
   const now = new Date().toISOString();
   const open = async (over: Record<string, unknown>, row: string): Promise<Element> => {
-    (window as unknown as { bean: unknown }).bean = new Proxy({
+    roomBean({
       getModel: async () => "m", listProjects: async () => [], listSkills: async () => [], availableClis: async () => ["claude"],
       availableModels: async () => [], chatThreadList: async () => [], syncedChatList: async () => [], homePending: async () => 0,
       listSeeds: async () => [], routinesList: async () => [], getConfig: async () => ({}),
-      chatMainSince: async () => ({ rows: [], cursor: 0, trimmed: false }),
       chatopsStatus: async () => ({ discord: { running: false, enabled: true }, teams: { running: false, enabled: true } }),
       ...over,
-    } as Record<string, unknown>, {
-      get: (t, k: string) => t[k] ?? (k.startsWith("on") ? () => {} : async () => undefined),
     });
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
@@ -113,7 +111,7 @@ describe("message Copy (#1847)", () => {
     ];
     const chat = await open({
       chatThreadList: async () => [{ id: ID, title: "Plan", updatedAt: now, agents: [] }],
-      chatThreadGet: async () => ({ id: ID, title: "Plan", items, noteSlug: null }),
+      savedChat: async () => ({ id: ID, title: "Plan", items, noteSlug: null }),
     }, "Plan");
     const copies = chat.querySelectorAll(".bean-reaction--copy");
     expect(copies).toHaveLength(2);

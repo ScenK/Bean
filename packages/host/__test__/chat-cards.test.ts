@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { noRooms } from "./no-rooms.js";
 
 // #1539: the chat's mount-owned cards, image staging and history sidebar — one guard path for a local
 // window and a remote shell.
@@ -17,7 +18,7 @@ function setup() {
   const routineDrafts = { save: vi.fn(async () => ({ ok: true as const, name: "x" })), release: vi.fn() };
   const coordination = { confirm: vi.fn(async () => ({ done: true as const })), cancel: vi.fn(() => true), release: vi.fn() };
   const threads = new Proxy({ list: vi.fn(async () => []) }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : vi.fn()) });
-  const given: Record<string, unknown> = { isChatClient: (c: number) => c === CHAT, sends, routineDrafts, coordination, threads };
+  const given: Record<string, unknown> = { rooms: noRooms(), isChatClient: (c: number) => c === CHAT, sends, routineDrafts, coordination, threads };
   const sessions = createChatSessions(new Proxy(given, { get: (t, k) => (k in t ? t[k as string] : stub()) }) as never);
   sessions.attach(CHAT, A);
   sessions.attach(CHAT, B);
@@ -67,6 +68,7 @@ describe("chat cards, staging and history (#1539)", () => {
   it("stages each chat's images in its own subdir, removed on release, a late write dropped, all of it at quit", async () => {
     const { sessions } = setup();
     await expect(sessions.stageImage(OTHER, A, PNG, "image/png")).rejects.toThrow(/chat window/);
+    await expect(sessions.stageImage(CHAT, A, PNG, "image/png", true)).rejects.toThrow(/off-the-record/); // before its first message
     const a = (await sessions.stageImage(CHAT, A, PNG, "image/png"))!;
     expect(basename(dirname(a))).toBe(A);
     const root = dirname(dirname(a));

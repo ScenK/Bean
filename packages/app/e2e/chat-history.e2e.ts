@@ -3,7 +3,7 @@ import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 import { installFakeCli, makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
-import { ConversationCatalog, ConversationStore, dbFile, formatCarriedBlock, recordDelegateSession, getDesktopChat, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, groupDesktopChats, listDesktopChats, saveDesktopChat, speakerLine, starDesktopChat } from "@bean/core";
+import { ConversationCatalog, ConversationStore, dbFile, loadMemories, formatCarriedBlock, recordDelegateSession, getDesktopChat, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, groupDesktopChats, listDesktopChats, saveDesktopChat, speakerLine, starDesktopChat } from "@bean/core";
 import { join } from "node:path";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -95,6 +95,9 @@ test("chat history: incognito removes the chat and blocks the close write", { ta
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("Second!");
     await closeChat(app, chat);
     expect(listDesktopChats(file)).toEqual([]);
+    await app.close(); // the quit's last look at unread chats has nothing of this one
+    expect(await loadMemories(file)).toEqual([]);
+    expect(stub.requests).toHaveLength(2);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
@@ -115,6 +118,10 @@ test("chat history: relaunch, pick the saved chat, transcript restored in the sa
     await expect(first.locator(".bean-bubble--bean")).toContainText("Hello there!");
     await closeChat(app, first);
     await app.close();
+    // A chat whose saved rows can't be read (#1891).
+    const file = dbFile(join(home.homeDir, ".bean"));
+    const torn = "0b7f3a52-6c1d-4e8f-9a2b-3c4d5e6f7a8b", bytes = '[{"kind":"user","id":"u1","te';
+    saveDesktopChat(file, { id: torn, title: "torn chat", itemsJson: bytes });
 
     app = await launchBean(env);
     const chat = await openChat(app);
@@ -130,6 +137,13 @@ test("chat history: relaunch, pick the saved chat, transcript restored in the sa
     await expect(chat.locator(".bean-input--composer")).toBeFocused();
     expect(before).toMatchObject({ ids: [expect.any(Number)], visible: true });
     expect(await chatState(app)).toEqual({ ...before, events: [] });
+    // The torn one says so, takes nothing, and is left as it was.
+    await chat.locator(".bean-chat-sidebar-row", { hasText: "torn chat" }).locator(".bean-chat-sidebar-open").click();
+    const shown = chat.locator(".bean-chat:not([hidden])");
+    await expect(shown.locator(".bean-chat-unreadable")).toHaveText("This chat couldn't be read");
+    await expect(shown.locator(".bean-input--composer")).not.toBeEditable();
+    await closeChat(app, chat);
+    expect(getDesktopChat(file, torn)!.itemsJson).toBe(bytes);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
@@ -762,7 +776,7 @@ test("continue in Discord: a plain continued chat reconnects; an agent one too (
 // relaunch restores them from the transcript without draining them again.
 test("chat history: Home drains pending sprout posts once and restores them after a relaunch", async () => {
   const home = await makeBeanHome({ autoMemory: false });
-  const stub = await startStubOpenAI(); // nothing queued: a model turn would fail the run
+  const stub = await startStubOpenAI(); // nothing queued: a chat turn would fail the run
   const env = { HOME: home.homeDir, OPENAI_BASE_URL: stub.url };
   const file = dbFile(join(home.homeDir, ".bean"));
   insertHomePost(file, { sprout: "digest", body: "3 PRs merged" });
@@ -786,7 +800,8 @@ test("chat history: Home drains pending sprout posts once and restores them afte
     await chat.locator(".bean-chat-sidebar-home .bean-chat-sidebar-open").click();
     await expect(chat.locator(".bean-post")).toHaveCount(2);
     await expect(chat.locator(".bean-post").first()).toContainText("3 PRs merged");
-    expect(stub.requests).toHaveLength(0);
+    // The boot that puts Home on the main log may sum up what it held; nothing was answered.
+    expect(stub.requests.filter((r) => !JSON.stringify(r).includes("Summarize this conversation excerpt"))).toHaveLength(0);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }

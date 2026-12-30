@@ -173,7 +173,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
     bubbles, (h) => window.bean.setAvatarStatusHeight(h), (id) => window.bean.dismissTask(id),
     () => void window.bean.openComponent("persona"),
     (target) => void window.bean.openComponent("dashboard", target),
-    (mountId) => window.bean.openChatMount(mountId),
+    (mountId, chatId) => window.bean.openChatMount(mountId, chatId),
     (routine, run) => void window.bean.routineStop(routine, run),
     () => window.bean.openChatHome(),
     (s) => window.bean.openChatSynced(s.surface, s.conversationId),
