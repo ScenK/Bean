@@ -669,6 +669,7 @@ describe("idle expiry (#1642)", () => {
 
   it.each(["checkpoint", "paused"] as const)("a %s plan goes on after 23h59m, and says when it would have ended", async (at) => {
     const t = await waiting(at);
+    expect(t.last()).toMatchObject({ state: at, ...(at === "checkpoint" ? { stepIndex: 1, stepId: "ship" } : { stepIndex: 0, stepId: "build" }) });
     expect(t.last().expiresAt).toBe(Date.now() + 24 * 60 * 60_000);
     await tick((24 * 60 - 1) * 60_000);
     expect(await t.plans.control(K, "plan-1", at === "checkpoint" ? "approve" : "resume", t.last().generation, "ship")).toEqual({ ok: true });

@@ -55,6 +55,8 @@ export interface PlanRunState {
   state: PlanState;
   /** The step running, waiting at its checkpoint, or paused at (0-based); null once ended. */
   stepIndex: number | null;
+  /** That step's id; absent once ended. */
+  stepId?: string;
   steps: PlanStepState[];
   /** While it waits for the user (a checkpoint, a pause): when it ends by itself (Unix ms). */
   expiresAt?: number;

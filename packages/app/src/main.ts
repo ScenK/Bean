@@ -22,7 +22,7 @@ import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTa
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
 import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
-import { createRemoteJobs, remoteWorking, type RemoteJobs } from "./remote-jobs.js";
+import { createRemoteJobs, type RemoteJobs } from "./remote-jobs.js";
 import { createRemoteTray, type RemoteBotRow, type RemoteTray } from "./remote-tray.js";
 import { coreSupportsOp, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { saveTheme, themeFile } from "./theme-store.js";
@@ -748,12 +748,13 @@ app.whenReady().then(async () => {
     },
   };
   // A chat plan's finish, unasked pause or expiry (#1456, #1948) or a chat delegate run's end (#1561): raised here from
-  // the plan's own moves, a remote chat's sidebar row, or the `delegate` push; fixed wording, only while the chat
-  // window isn't focused; a click shows that chat, open in a window or not.
-  // shortcut: "focused" = the chat window, not the chat shown in it; ask the renderer if a hidden chat ever needs it.
+  // the plan's own moves, a remote chat's sidebar row, or the `delegate` push; fixed wording, not while the chat
+  // is open in the focused chat window; a click shows that chat, open in a window or not.
+  // shortcut: "focused" = open in that window, not the chat it shows; ask the renderer if a hidden chat ever needs it.
   const chatOf = (mountId: string): string | undefined => (host ? host.chatOf(mountId) : remoteIpc?.threadOf(mountId));
   const chatNoticeDeps = {
-    focused: () => componentWindows.get("chat")?.isFocused() === true,
+    focused: ({ chatId }: NoticeChat) => componentWindows.get("chat")?.isFocused() === true
+      && (chatId === undefined || (host ? host.chatOpen(chatId) : remoteIpc?.holds(chatId) === true)),
     show: ({ chatId, mountId }: NoticeChat, body: string) => {
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: personaTitle(), body });
@@ -882,8 +883,8 @@ app.whenReady().then(async () => {
       const jobs = remoteJobs = createRemoteJobs({
         chatOf,
         holds: (chatId) => remoteIpc?.holds(chatId) === true,
-        send: (list) => {
-          keepAwake.setWorking(remoteWorking(list)); // before the avatar check, as the local core's setJobs
+        send: (list, working) => {
+          keepAwake.setWorking(working); // before the avatar check, as the local core's setJobs
           if (!avatarControls.reloading()) broadcastJobs(list);
         },
       });

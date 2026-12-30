@@ -1442,6 +1442,8 @@ export async function createHost(deps: HostDeps) {
     handlers,
     taskStatus,
     chatOf: (mountId: string): string | undefined => chatOf(mountId),
+    /** Whether a window has this chat open. */
+    chatOpen: (chatId: string): boolean => threads.holdersOf(chatId).length > 0 || roomCalls.mountsOf(chatId).length > 0,
     runtime,
     resolvedPath,
     cliModels,

@@ -187,6 +187,21 @@ describe("createRemoteJobs (#1440)", () => {
       expect(sent.at(-1)).toEqual([]);
     });
 
+    it("a plan's command in a chat a window here has shows no second bubble, but keeps this machine awake until it waits (#1948)", () => {
+      const awake: boolean[] = [];
+      jobs = createRemoteJobs({ send: (l, working) => { sent.push(l); awake.push(working); }, holds: () => true });
+      tell(true);
+      expect([sent.at(-1), awake.at(-1)]).toEqual([[], true]);
+      jobs.onRoomList({ kind: "upsert", row: { ...row(false), activity: { working: false, live: false, awaiting: true, plan: "checkpoint" } } });
+      expect([sent.at(-1), awake.at(-1)]).toEqual([[], false]);
+      tell(true);
+      tell(false);
+      expect(awake.at(-1)).toBe(false);
+      tell(true);
+      jobs.onStatus(remote("revoked"));
+      expect(awake.at(-1)).toBe(false);
+    });
+
     it("work told after the window went shows too; a deleted chat's bubble goes; other changes and junk do nothing", () => {
       close();
       tell(true);

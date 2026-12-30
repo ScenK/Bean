@@ -60,7 +60,8 @@ const roomState = (a: { working?: unknown; plan?: unknown }): RoomState | undefi
   a.working === true ? "working" : a.plan === "checkpoint" || a.plan === "paused" ? a.plan : undefined;
 
 export function createRemoteJobs(deps: {
-  send: (jobs: TaskJob[]) => void;
+  /** `working`: this shell keeps its machine awake for what runs there, shown by a bubble or not. */
+  send: (jobs: TaskJob[], working: boolean) => void;
   timers?: { set: typeof setTimeout; clear: typeof clearTimeout };
   /** The thread a chat (mount) writes, as far as this shell saw (remote-core.ts). */
   chatOf?: (mountId: string) => string | undefined;
@@ -81,19 +82,25 @@ export function createRemoteJobs(deps: {
       return { id: `room:${chatId}`, kind: "delegate", name: "Chat", line: ROOM_LINES[state], detail: "", startedAt, state: "running", chatId, ...(state === "working" ? {} : { waiting: true }) };
     })];
   };
-  const work = createTaskStatus(() => deps.send(list()), timers, deps.chatOf);
+  const send = (): void => {
+    const jobs = list();
+    // A plan's command or note in a chat a window here has is no bubble: only its row says it runs.
+    deps.send(jobs, remoteWorking(jobs) || [...rooms.values()].includes("working"));
+  };
+  const work = createTaskStatus(send, timers, deps.chatOf);
   let stale: ReturnType<typeof setTimeout> | undefined;
   /** Taken over, busy or mismatched: no failure is a bubble to chase — the core is another machine's now. */
   let gone = false;
 
   const clearWork = (): void => {
-    const shown = detached.size > 0;
+    const shown = detached.size > 0 || rooms.size > 0;
     rooms.clear();
     detached.clear();
     for (const j of work.list()) work.dismiss(j.id);
-    if (shown) deps.send(list());
+    if (shown) send();
   };
-  const over = (chatId: string): boolean => { rooms.delete(chatId); return detached.delete(chatId); };
+  /** Whether that ended anything. */
+  const over = (chatId: string): boolean => { const was = rooms.delete(chatId); return detached.delete(chatId) || was; };
   const detach = (chatId: string): boolean => !detached.has(chatId) && detached.set(chatId, Date.now()) !== undefined;
   /** A later event for a job this shell no longer shows (cleared by a sweep, then a Take back resumed
    * past its acked `started`): rebuilt with a generic label, so `output`/`turn` or a failure don't drop
@@ -109,12 +116,12 @@ export function createRemoteJobs(deps: {
       work.tagChats();
       const here = [...detached.keys()].filter((id) => rooms.get(id) !== "working" && deps.holds?.(id));
       for (const id of here) detached.delete(id);
-      if (here.length > 0) deps.send(list());
+      if (here.length > 0) send();
     },
     /** The polled Home count's bubble (undefined = no posts). */
     setHome(job: TaskJob | undefined): void {
       home = job;
-      deps.send(list());
+      send();
     },
     /** One per-chat push from the core; anything but a well-formed delegate/live event is ignored. */
     onPush(mountId: string, kind: string, payload: unknown): void {
@@ -148,7 +155,7 @@ export function createRemoteJobs(deps: {
       const chatId = deps.chatOf?.(mountId);
       const on = chatId !== undefined && rooms.has(chatId) && !deps.holds?.(chatId) && detach(chatId);
       for (const j of work.list()) if (j.mountId === mountId && j.state === "running") work.dismiss(j.id);
-      if (on) deps.send(list());
+      if (on) send();
     },
     /** A chat's sidebar row changed on the core (`roomListChanged`). */
     onRoomList(payload: unknown): void {
@@ -157,10 +164,10 @@ export function createRemoteJobs(deps: {
       if (e.kind === "refresh") return;
       const id = e.kind === "delete" ? e.id : e.row.id;
       const state = e.kind === "delete" ? undefined : roomState(e.row.activity);
-      if (!state) { if (over(id)) deps.send(list()); return; }
+      if (!state) { if (over(id)) send(); return; }
       const moved = rooms.get(id) !== state;
       rooms.set(id, state);
-      if ((!deps.holds?.(id) && detach(id)) || (moved && detached.has(id))) deps.send(list());
+      if ((!deps.holds?.(id) && detach(id)) || moved) send();
     },
     /** Every chat as the core lists it on attach. A core that doesn't say what runs changes nothing. */
     seedRooms(rows: unknown): void {
@@ -177,7 +184,7 @@ export function createRemoteJobs(deps: {
       // A delegate that ended while this shell was away too long to be told. An off-the-record chat isn't listed: not known.
       const idle = new Set(known.flatMap((r) => (on.get(r.id) === "working" ? [] : [r.id])));
       for (const j of work.list()) if (j.kind === "delegate" && j.state === "running" && j.chatId !== undefined && idle.has(j.chatId)) work.dismiss(j.id);
-      deps.send(list());
+      send();
     },
     /** The connection's state: a core this shell lost for good (taken over, busy, mismatch) clears every
      * work bubble at once; reconnecting clears them only if it's still down after the core's grace. */

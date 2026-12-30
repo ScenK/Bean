@@ -18,8 +18,8 @@ const row = (planNotice?: PlanNotice, id = CHAT) => ({
 
 const setup = () => {
   const shown: [NoticeChat, string][] = [];
-  const state = { focused: false };
-  return { shown, state, notices: createPlanNotices({ focused: () => state.focused, show: (chat, body) => shown.push([chat, body]) }) };
+  const state = { focused: false, open: [CHAT] };
+  return { shown, state, notices: createPlanNotices({ focused: (c) => state.focused && (c.chatId === undefined || state.open.includes(c.chatId)), show: (chat, body) => shown.push([chat, body]) }) };
 };
 
 describe("plan notifications", () => {
@@ -65,6 +65,14 @@ describe("plan notifications", () => {
     expect(shown).toEqual([
       [expect.objectContaining({ chatId: CHAT }), "Plan waiting for approval at step 3"], [expect.objectContaining({ chatId: CHAT }), "Plan expired at step 3 — continue it from its card."],
     ]);
+  });
+
+  it("a chat open in no window is told even while the chat window is focused on another one", () => {
+    const { shown, state, notices } = setup();
+    state.focused = true;
+    state.open = [];
+    notices.listChanged({ kind: "upsert", row: row(notice({ expiresAt: undefined })) });
+    expect(shown).toEqual([[expect.objectContaining({ chatId: CHAT }), "Plan waiting for approval at step 3"]]);
   });
 
   it("an attach tells what still waits, and what expired only when this app was there before", () => {

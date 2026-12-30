@@ -194,7 +194,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.settledCommand = undefined;
     deps.push(k, {
       planId: g.id, generation: g.generation, state: finishing ? "running" : g.state,
-      stepIndex: ended || index < 0 ? null : index,
+      ...(ended || index < 0 ? { stepIndex: null } : { stepIndex: index, stepId: g.plan.steps[index]!.id }),
       steps,
       ...(isPlanWaiting(g) ? { expiresAt: g.lastActivity + PLAN_IDLE_MS } : {}),
       ...(active ? { active } : {}),

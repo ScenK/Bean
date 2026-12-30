@@ -12,5 +12,7 @@ IOKit assertions die with the process).
 
 - **Never add a wake verb to `system_control` or any model tool** — it also runs in the Discord/Teams
   bots, so a remote user or prompt injection could pin the Mac (or its unlocked display) awake. Tray click / local file only.
+- On a remote core the same hold follows the job bubbles **or** a chat row's `activity.working` (`remote-jobs.ts`): a plan's
+  command or note in a chat open here has no bubble.
 - Every streamed delegate line re-sends the job list; the controller's no-op-on-same-state check is
   what keeps `start()` from leaking blocker ids. Don't "simplify" it away.

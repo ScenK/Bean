@@ -4,7 +4,7 @@ import { roomListChangeGuard, type DelegateEvent, type PlanStateEvent, type Room
 type Notice = { key: string; body: string };
 /** The chat a notice is about: by its id, or (one with none, or from an older core) by the window's mount in it. */
 export interface NoticeChat { chatId?: string; mountId?: string }
-type NoticeDeps = { focused: () => boolean; show: (chat: NoticeChat, body: string) => void };
+type NoticeDeps = { focused: (chat: NoticeChat) => boolean; show: (chat: NoticeChat, body: string) => void };
 
 /** "today 21:14" / "tomorrow 9:14": a plan waits at most a day. */
 function clock(at: number, now: Date): string {
@@ -41,14 +41,14 @@ export function delegateNotice(e: DelegateEvent): Notice | undefined {
   return undefined;
 }
 
-/** Dedupe by key across replays; `show` only when the chat window isn't in front of the user. `old` = no news, but not to be told later either. */
+/** Dedupe by key across replays; `show` only when the chat isn't in front of the user. `old` = no news, but not to be told later either. */
 function createNotices(deps: NoticeDeps) {
   const seen = new Set<string>();
   return (chat: NoticeChat, n: Notice | undefined, old = false): void => {
     if (!n || seen.has(n.key)) return;
     seen.add(n.key);
     // shortcut: unbounded per shell run (a few keys per plan/run); prune if they ever run by the thousand.
-    if (!old && !deps.focused()) deps.show(chat, n.body);
+    if (!old && !deps.focused(chat)) deps.show(chat, n.body);
   };
 }
 
