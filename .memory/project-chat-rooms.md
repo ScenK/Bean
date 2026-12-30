@@ -45,13 +45,24 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 
 - **Admission is one synchronous step**, card claim, dedupe entry and `AbortController` included. An `await` in `send` before `sent.set` would let a repeat run
   twice, so the linked note is read inside the turn (`beanTurn`'s `own`), from `room.noteSlug`.
-- **The queue is memory only.** Only a turn that went well sends the next one; a failure, Stop, 🕶 switch or closed update latch marks the rest `unsent`.
+- **The queue is memory only.** Only a turn that went well sends the next one; a failure, Stop or 🕶 switch marks the rest `unsent`; a closed update latch
+  only holds them (`resume`, #1922).
   Its messages ride whole in every `meta`, so `send` refuses what would take them over `ROOM_PAGE_BYTES` as JSON.
   `busy` and `hasInFlightTurn` skip `unsent` ones (else Try again, delete and Home's log wait forever); `held` counts them. Quitting leaves one count row.
 - **Bean's leg of a shared row is never `unsent`**: it is stranded, with Bean kept as a recipient, so Try again finds it and can't take the agents' row away.
 - **`turn.id` is the `clientMsgId`, `turn.rowId` the user row**; they differ only when Try again runs on a shared row.
 - **Only admissions are remembered, as a hash** (never bytes or a refusal). After the room closes, the row's own id refuses a repeat.
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
+
+**Run outcomes, told by the core (#1922)**: `apply`'s `delegateLoopback` / `sproutLoopback` effects, from a run's end or a reopened card
+(`opened`), reach one sink (`effects` in `room-adapters.ts`). Off until #1923 (`HOST_LOOPBACKS` in `host.ts`): the window still sends them, and both on = two turns.
+
+- **The sink runs inside `apply`**: it only takes note; the turn starts later.
+- **The turn's row is `outcome:<runId>`.** The claim set forgets after 1000, the row in the chat doesn't: both are checked.
+- **Outcomes go before typed messages**, and a failed turn doesn't stop them. A read-only chat or one moved to Discord keeps its outcomes owed until it
+  is viewed or linked back (`wake`). Owed is memory only: a restart loses it until #1927.
+- **With no window the turn runs as `HOST_CLIENT` on the key `roomScope(chatId)`**, `typed` false. Code that maps a mount to a chat must resolve scopes too (`scopedChat`).
+- **Only the user's Stop tells Bean**: a cancel from closing, release or quit carries `teardown: true` and gives no outcome turn.
 
 **What comes from outside a chat (#1887)** goes in through `room-ingest.ts`: sprout posts, check-ins, reminders and the owner's DMs into Home, a linked
 Discord thread's rows into its chat.

@@ -151,12 +151,13 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     deps.send(task?.mountId ? { ...sent, mountId: task.mountId } : sent);
   };
 
+  /** The chats these ran for are going: not a Stop (`teardown`). */
   const cancelWhere = (pick: (t: { mountId?: string }) => boolean): void => {
     for (const p of pending.values()) if (pick(p)) p.cancelled = true;
     for (const [taskId, t] of [...tasks]) {
       if (t.cancelling || !pick(t)) continue;
       t.cancelling = true;
-      t.cancel((given) => emit({ taskId, type: "cancelled", ...t.ending(given) }));
+      t.cancel((given) => emit({ taskId, type: "cancelled", teardown: true, ...t.ending(given) }));
     }
   };
 
@@ -182,7 +183,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     }
     // Stopped (chat released, window closed, quitting) while the checks ran: nothing was spawned.
     if (slot.cancelled) {
-      setImmediate(() => deps.send({ taskId, type: "cancelled", ...(req.mountId ? { mountId: req.mountId } : {}) }));
+      setImmediate(() => deps.send({ taskId, type: "cancelled", teardown: true, ...(req.mountId ? { mountId: req.mountId } : {}) }));
       return taskId;
     }
     if (!allowed) return fail("That project isn't configured in Bean.");

@@ -4,7 +4,7 @@ import {
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, runOnceResultText, sproutCheckText,
   userTargets, validQuote, withReassigned,
   type BindingEndView, type CardOutcome, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type CoordinationAnswer, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
-  type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type WatchCheckResult,
+  type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type TranscriptEffect, type WatchCheckResult,
 } from "@bean/core";
 import { threadTitle } from "@bean/core/chat-transcript";
 import { argsOk, uuidGuard } from "./contract.js";
@@ -15,7 +15,7 @@ import type { DelegateStartRequest } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
 import { createRoomTurns, type TurnRunner } from "./room-turns.js";
-import type { MountPushKind } from "./shell-ops.js";
+import { scopedChat, type MountPushKind } from "./shell-ops.js";
 import type { TodoDispatchAnswer } from "./chat-sessions.js";
 
 // What the host's executors do to a chat's core-owned room (#1886): each call and each event becomes `room.apply`, before
@@ -51,6 +51,8 @@ export interface RoomAdapterDeps {
   relink?: () => void;
   /** Runs the turns `roomSend` admits (#1921). Absent = it refuses. */
   runner?: TurnRunner;
+  /** The core sends a run's outcome turn itself (#1922). Off = the window does. */
+  hostLoopbacks?: boolean;
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -69,6 +71,8 @@ type Card<K extends ChatItem["kind"]> = Extract<ChatItem, { kind: K }>;
 
 /** The one-shot loopback claims kept, and the ends that beat their card here. */
 const CLAIMS_MAX = 1000;
+/** The id of the row a run's outcome turn gets: the same however often the run is told, so a saved one is never sent again. */
+const outcomeRow = (runId: string): string => `outcome:${runId}`;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const privacy = (r: OffRecord): OffRecord => ({ incognito: r.incognito === true, notSaved: r.notSaved === true });
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -118,15 +122,17 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     }
     const room = rooms.viewedBy(k);
     if (room) bind(k, room);
-    return room;
+    const scope = scopedChat(k);
+    return scope === undefined ? room : rooms.open(scope);
   };
-  /** Rooms no window works in any more go once nothing holds them. */
+  const chatOf = (k: string): string | undefined => chats.get(k) ?? rooms.viewedBy(k)?.chatId ?? scopedChat(k);
+  /** Rooms no window works in any more go once nothing holds them. One with an outcome to tell stays: its chat's task grant goes with it. */
   const sweep = (): void => {
     const used = new Set([...chats].flatMap(([k, id]) => {
       const room = rooms.peek(id);
       return room && !rooms.allows(room, k) ? [] : [id];
     }));
-    for (const id of rooms.activeIds()) if (!used.has(id)) rooms.evict(id);
+    for (const id of rooms.activeIds()) if (!used.has(id) && !turns.telling(id)) rooms.evict(id);
   };
   /** The room a message goes to, made for a chat's first one (off the record: in memory only). */
   const enter = (k: string, chatId: string | undefined, first: OffRecord & { title: string; spinOff?: ChatRequest["spinOff"]; noteSlug?: string }): ChatRoom | undefined => {
@@ -403,12 +409,12 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   /** A finished Bean turn, in the order its chat shows it: the reply, its cards, its receipts, then Stop. */
   const finishTurn = (room: ChatRoom, turn: { id: string; working: string; owners: string[]; doc?: string; attached: boolean; edit: boolean }, res: ConverseResult): void => {
     const failed = res.error !== undefined && !res.stopped;
-    const images = res.generatedImages?.filter((g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string");
+    const images = res.generatedImages?.map((g) => g.path);
     room.apply({
       type: "bean", step: "reply", id: newId(), working: turn.working, turn: turn.id, owners: turn.owners, ...(res.gapMarker ? { marker: res.gapMarker } : {}), ...(res.summary ? { summary: res.summary } : {}),
       ...(!failed && (res.reply.trim() || images?.length) ? { reply: {
         // The id its copy on the main log is keyed by (chat.ts), so the next delta doesn't log it twice.
-        kind: "reply", id: `${turn.id}:reply`, text: res.reply, ...(images?.length ? { images } : {}), at: at(), target: `desktop:${turn.id}:reply`,
+        kind: "reply", id: `${turn.id}:reply`, text: res.reply, ...(images?.length ? { agentImages: images } : {}), at: at(), target: `desktop:${turn.id}:reply`,
       } } : {}),
     });
     if (failed) room.apply({ type: "bean", step: "failRetry", id: newId(), working: turn.working, turn: turn.id, ...(turn.doc ? { doc: turn.doc } : {}),
@@ -485,7 +491,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   };
   const turns = createRoomTurns<Begun>({
     rooms, beanName: deps.beanName, newId, at, enter, begin, end, lost, ...(deps.runner ? { runner: deps.runner } : {}), send: (b) => b.send,
-    chatOf: (k) => chats.get(k) ?? rooms.viewedBy(k)?.chatId,
+    chatOf,
     mountIn: (room, k) => {
       const mine = [...chats].flatMap(([m, id]) => (id === room.chatId && rooms.allows(room, m) ? [m] : []));
       const m = mine.includes(k) ? k : mine[0] ?? room.viewerIds()[0];
@@ -499,10 +505,22 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     claimLoopback,
     /** Bean's turns as the core runs them (#1921). */
     turns,
+    /** What a change of a room asks for (`ChatRoomDeps.effects`): a run that ended there gets its outcome turn, once. */
+    effects: (room: ChatRoom, effects: readonly TranscriptEffect[]): void => {
+      if (!deps.hostLoopbacks) return;
+      for (const e of effects) {
+        if (e.type !== "delegateLoopback" && e.type !== "sproutLoopback") continue;
+        const runId = e.type === "delegateLoopback" ? e.taskId : e.jobId;
+        if (claimLoopback(room.chatId, runId).claimed) turns.owe(room.chatId, { id: outcomeRow(runId), send: e.send });
+      }
+    },
+    /** Whether Bean still has to hear in this chat how run `runId` ended. */
+    owes: (chatId: string, runId: string): boolean =>
+      deps.hostLoopbacks === true && (turns.owes(chatId, outcomeRow(runId)) || rooms.peek(chatId)?.refusal !== undefined),
     /** Whether the chat has a room now. */
     has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
     /** The chat `k` works in, or views. */
-    chatOf: (k: string): string | undefined => chats.get(k) ?? rooms.viewedBy(k)?.chatId,
+    chatOf,
     /** Whether `k` may reach what the chat holds: an off-the-record one is its own shell's only. */
     allows: (k: string, chatId: string): boolean => {
       const room = rooms.peek(chatId);
@@ -545,6 +563,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const answer = subscribe();
       syncPrivate(k, rooms.peek(chatId)!);
       if (deps.viewed) setImmediate(deps.viewed); // after the answer: a window can't place it before
+      turns.wake(chatId);
       return answer;
     },
     /** `k`'s page reloaded: it views its chat no more, and works on in it. False = nothing to come back to (no chat, or an
@@ -595,6 +614,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       if (!("linked" in res)) return;
       threads.logged(room.chatId, keyedTurns([...room.state.items], true)); // the thread got what it needs of these with the link
       deps.relink?.();
+      turns.wake(room.chatId); // it may have been read-only until now
     },
     /** `k`'s chat was unlinked: what its thread leaves it. */
     unlinked: (k: string, end: BindingEndView): void => {

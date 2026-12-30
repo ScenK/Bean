@@ -100,6 +100,10 @@ export interface HostDeps {
   chatRooms?: RoomShell;
 }
 
+/** Whether the core sends the outcome turns of delegates and sprouts (#1922). #1923 turns it on as it takes them from the window: both at
+ * once would tell Bean twice. */
+const HOST_LOOPBACKS = false;
+
 /** Where rooms' pushes go on this machine. */
 export interface RoomShell {
   /** A local window's room change, and any chat's sidebar row change; a remote shell gets both over its attachment. */
@@ -264,7 +268,7 @@ export async function createHost(deps: HostDeps) {
   });
   const roomShell = deps.chatRooms;
   const chatRooms: ChatRoomStore = new ChatRoomStore({
-    dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), saved: (room) => roomIngest?.changed(room), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), saved: (room) => roomIngest?.changed(room), effects: (room, effects) => roomAdapters?.effects(room, effects), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     push: (mountId, m) => {
       const sent = attachments.room(mountId, m);
       if (sent === undefined) roomShell?.push(mountId, m);
@@ -277,7 +281,7 @@ export async function createHost(deps: HostDeps) {
       attachments.event("threads", e);
     },
   });
-  unlockRooms = () => chatRooms.leaseWon();
+  unlockRooms = () => { chatRooms.leaseWon(); roomAdapters?.turns.resume(); };
   // The rooms' last saves need the lease, on every way out (the update relaunch stops it without the quit hooks).
   const schedulerLease = { ...lease, stop: () => { chatRooms.closeAll(); lease.stop(); } };
   deps.onQuit(() => schedulerLease.stop());
@@ -857,15 +861,6 @@ export async function createHost(deps: HostDeps) {
     rooms: chatRooms, dbFile: db, threads, beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     outcomes: (chatId) => threadDispatches(db, chatId).map((d) => (d.status === undefined ? { jobId: d.id } : { jobId: d.id, status: d.status, text: dispatchContext(d), ...sproutWork(d) })),
   });
-  homeBubble = createHomeBubble({
-    drain: roomIngest.home,
-    count: homePending,
-    nextExpiry: () => nextHomePostExpiry(db),
-    name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-    status: taskStatus,
-  });
-  homeBubble.refresh(); // boot: posts left pending bring the bubble back
-  deps.onQuit(() => homeBubble?.stop());
   const react = buildChatReact({
     dbFile: db, mainLog, remindersFile: remindersFile(dir),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
@@ -916,7 +911,18 @@ export async function createHost(deps: HostDeps) {
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
     runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
+    hostLoopbacks: HOST_LOOPBACKS,
   });
+  // After the adapters: this opens Home, and a run that ended while Bean was closed gets its outcome turn there.
+  homeBubble = createHomeBubble({
+    drain: roomIngest.home,
+    count: homePending,
+    nextExpiry: () => nextHomePostExpiry(db),
+    name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    status: taskStatus,
+  });
+  homeBubble.refresh(); // boot: posts left pending bring the bubble back
+  deps.onQuit(() => homeBubble?.stop());
   const sessions = createChatSessions({
     rooms: roomCalls,
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
@@ -1354,11 +1360,13 @@ export async function createHost(deps: HostDeps) {
     killChildren,
     coreUpdate: {
       close: () => { updating = true; },
-      open: () => { updating = false; },
+      open: () => { updating = false; roomCalls.turns.resume(); },
       busy: () => [
         ...busyWork(taskStatus.list(), liveRuns(dir), routineScheduler.runningNames()),
         ...(pendingStarts > 0 ? [{ kind: "request", name: `${pendingStarts} start request(s) in progress` }] : []),
         ...(plans && plans.workingCount() > 0 ? [{ kind: "plan", name: `${plans.workingCount()} chat plan(s) running` }] : []),
+        // One each, so a shell counts them; never a chat's title.
+        ...Array.from({ length: roomCalls.turns.waiting() }, () => ({ kind: "message", name: "waiting for Bean" })),
       ],
     } satisfies CoreLatch,
   };

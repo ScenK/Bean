@@ -12,10 +12,14 @@
    + sprouts holding a scheduler slot (`runningNames()`: taken synchronously in `fill()`, before
    the bubble) + starts admitted before the latch but still in their async checks (host `track()`: delegate /
    live starts, Run now, bot triggers, builder agents). A new start path must go through `track`,
-   or a latch closed in its gap reads idle.
+   or a latch closed in its gap reads idle. Plus one `message` item ("waiting for Bean", never the words or a
+   chat's title) per queued Bean message that isn't `unsent` and per run outcome Bean is still owed a turn for (#1922).
    Busy and not forced → reopen the latch, return the list. Any failure also reopens it.
 4. **Flip** `previous` ← `current` ← `versions/<new>` (temp link + rename), answer, then `shutdown(0)`;
    launchd `KeepAlive` / systemd `Restart=always` start the new version. The latch stays closed.
+
+A closed latch **holds** the rooms' queues (`room-turns.ts`): nothing goes `unsent`, and `open()` calls `resume()`, so a
+refused or failed update goes on with them. The queue is memory only: a forced update still loses it.
 
 No drain queue ("update when idle"): refuse or force is the whole policy; a forced update's quit
 hooks interrupt runs, which leave their usual outbox notice. Known gap: a bot's in-flight chat

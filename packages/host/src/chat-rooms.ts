@@ -63,6 +63,8 @@ export interface ChatRoomDeps {
   closed?: (chatId: string, gone: boolean) => void;
   /** A chat's saved row changed. */
   saved?: (room: ChatRoom) => void;
+  /** What a change asks the host to do, once: a run's outcome turn (#1922). Called inside the change, so only take note of it. */
+  effects?: (room: ChatRoom, effects: readonly TranscriptEffect[]) => void;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
@@ -180,6 +182,7 @@ export class ChatRoom {
       this.pushTimer ??= setTimeout(() => this.publish(), ROOM_PUSH_MS);
     } else if (itemsChanged) this.flush();
     else this.publish();
+    if (effects.length > 0) this.deps.effects?.(this, effects);
     return { ok: true, changed: true, effects };
   }
 

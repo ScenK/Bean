@@ -135,7 +135,10 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
       if (op.op !== "put" || !Array.isArray(op.row.agentImages) || loading.has(op.row.id)) continue;
       const { id } = op.row;
       loading.add(id);
-      void loadAgentImages(op.row.agentImages as string[], mountId, (img) => picture(id, [...(pictures.get(id) ?? []), img]));
+      void loadAgentImages(op.row.agentImages as string[], mountId, (img) => {
+        const had = pictures.get(id) ?? [];
+        if (!had.some((x) => typeof x !== "string" && x.path === img.path)) picture(id, [...had, img]); // Bean's own came with the answer
+      });
     }
   };
   const ask = async (chatId: string): Promise<RoomView> => {

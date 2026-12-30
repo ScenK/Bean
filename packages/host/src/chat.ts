@@ -12,7 +12,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
-import type { ClientId } from "./shell-ops.js";
+import { scopedChat, type ClientId } from "./shell-ops.js";
 import type { SyncedChatEvent } from "./bots.js";
 import type { ThreadDeleteReply } from "./contract.js";
 import { cancelReminderTool, setReminderTool } from "./action-tools.js";
@@ -718,8 +718,10 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     const e = endedOf(id, generation);
     return e && removeBinding(deps.dbFile, id, e.generation) ? e.end : undefined;
   };
+  /** The thread a chat (mount), or a turn with no window (`roomScope`), works in. */
+  const threadIn = (key: string): string | undefined => threads.get(key) ?? scopedChat(key);
   const logOf = (key: string): ChatLog => {
-    const id = threads.get(key);
+    const id = threadIn(key);
     if (id === undefined) return undefined;
     if (isHome(id)) return deps.mainLog?.() ? { kind: "home" } : undefined;
     return boundOf(id);
@@ -866,11 +868,11 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     /** The open chat (mount key) that holds this thread, if any. */
     holderOf: holder,
     /** The thread this chat writes, once pinned. */
-    pinnedOf: (key: string): string | undefined => threads.get(key),
+    pinnedOf: threadIn,
     /** The thread this chat writes or, once released, wrote. Never an off-the-record chat's. */
-    threadOf: (key: string): string | undefined => written.get(key),
+    threadOf: (key: string): string | undefined => written.get(key) ?? scopedChat(key),
     /** Whether this chat (mount key) is Home on the main log (#997). Home-only behavior keys on this. */
-    isMain: (key: string): boolean => threads.get(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
+    isMain: (key: string): boolean => threadIn(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
     /** Which log this chat (mount key) runs on (#1576). */
     logOf,
     /** Unlink (#1580): ends this chat's binding under `generation` and hands back what the thread leaves it.

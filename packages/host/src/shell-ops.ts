@@ -1,5 +1,13 @@
 /** A renderer client. Electron: its webContents id — only the app's adapter knows that. */
 export type ClientId = number;
+/** The core itself, running a turn in a chat no window has open (#1922). No window's id: those start at 1, remote shells' are negative. */
+export const HOST_CLIENT: ClientId = 0;
+
+const SCOPE = "room:";
+/** What such a turn has in place of a chat window's mount. Mount ids are UUIDs, so a client can't name one. */
+export const roomScope = (chatId: string): string => `${SCOPE}${chatId}`;
+/** The chat of a `roomScope`; undefined for a mount. */
+export const scopedChat = (k: string): string | undefined => (k.startsWith(SCOPE) ? k.slice(SCOPE.length) : undefined);
 
 /** The desktop shell's native operations — dialogs, Finder, the browser, window sizing. The host
  * never imports Electron; the app implements this (`app/src/shell-ops.ts`) and injects it. */

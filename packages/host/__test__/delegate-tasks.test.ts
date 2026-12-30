@@ -636,7 +636,7 @@ describe("createDelegateTasks — cancel during the async checks (#1442)", () =>
     await new Promise((r) => setImmediate(r));
     expect(h.run).not.toHaveBeenCalled();
     expect(h.tasks.hasMount("m")).toBe(false);
-    expect(h.sent).toEqual([{ taskId, type: "cancelled", mountId: "m" }]);
+    expect(h.sent).toEqual([{ taskId, type: "cancelled", teardown: true, mountId: "m" }]);
     expect(readdirSync(h.dir).filter((f) => f.startsWith("run"))).toEqual([]); // no recordRun
   });
 

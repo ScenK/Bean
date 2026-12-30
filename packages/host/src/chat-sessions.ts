@@ -20,7 +20,7 @@ import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import type { buildMemoryHandlers } from "./memory.js";
 import type { LiveRef, RoomAdapters, RoomRef } from "./room-adapters.js";
-import type { ClientId, HostPush } from "./shell-ops.js";
+import { HOST_CLIENT, scopedChat, type ClientId, type HostPush } from "./shell-ops.js";
 
 export interface ChatSessionsDeps {
   /** Whether a client is the chat window — the only client whose chats (mounts) may attach. */
@@ -451,11 +451,14 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (refused) throw new Error(refused);
       return deps.rooms.chat(k, req, (r) => beanTurn(client, k, r));
     },
-    /** A turn `roomSend` admitted (#1921). */
+    /** A turn `roomSend` admitted (#1921), or a run's outcome (#1922); `k` = a `roomScope` when no window has the chat. */
     runTurn: async (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null): Promise<ConverseResult> => {
-      const client = mounts.holder(k);
+      const viewerless = scopedChat(k) !== undefined;
+      const client = viewerless ? HOST_CLIENT : mounts.holder(k);
       if (client === undefined) throw new Error("unknown chat session");
-      return beanTurn(client, k, req, { ctl, noteSlug });
+      if (!viewerless) return beanTurn(client, k, req, { ctl, noteSlug });
+      deps.memory.open(k); // an unknown chat counts as off the record; one of those always has its window
+      try { return await beanTurn(client, k, req, { ctl, noteSlug }); } finally { deps.memory.release(k); }
     },
     /** A chat (mount) of `client` in chat `chatId`. */
     mountIn: (client: ClientId, chatId: string): string | undefined => {
@@ -642,6 +645,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const thread = d.conversation;
       if (thread === undefined || d.status === undefined) return true;
       deps.rooms.sproutEnded(thread, { jobId: d.id, status: d.status, text: dispatchContext(d), ...deps.sproutWork?.(d) });
+      if (deps.rooms.owes(thread, d.id)) return false; // Bean hasn't been told yet
       // Only a page that shows the chat now can send its loopback; one that opens it later asks for what is owed (host.ts).
       const k = deps.rooms.viewing(thread);
       if (k === undefined) return !deps.rooms.has(thread) && !deps.threads.exists(thread);

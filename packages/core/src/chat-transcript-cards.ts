@@ -36,7 +36,9 @@ export type DelegateUpdate =
   // `completionUnconfirmed` = claude answered but never exited and was stopped (DelegateUnconfirmedError):
   // no automatic follow-up may run on it.
   | { taskId: string; type: "failed"; message: string; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; completionUnconfirmed?: true; images?: string[] }
-  | { taskId: string; type: "cancelled"; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true };
+  | { taskId: string; type: "cancelled"; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true;
+    /** Its chat or window went, nobody pressed Stop: it gets no outcome turn (#1922). */
+    teardown?: true };
 
 /** A move of a chat's plan (the host's `PlanStateEvent` adds the chat). */
 export interface PlanUpdate extends PlanRunState {
@@ -300,7 +302,7 @@ function delegateLoopback(instruction: string, e: DelegateUpdate): QueuedSend | 
   const turn = (o: DelegateOutcome, display: string): QueuedSend => ({ text: delegateOutcomeTurn(instruction, o, DESKTOP_DELEGATE_FINAL_MAX), display, source: "loopback", settledTask: e.taskId });
   if (e.type === "done") return turn({ type: "done", result: e.result }, "📦 Delegate finished");
   if (e.type === "failed") return turn({ type: "failed", message: e.message, final: e.final, originalLength: e.originalLength }, "📦 Delegate failed");
-  if (e.type === "cancelled") return turn({ type: "cancelled", final: e.final, originalLength: e.originalLength }, "📦 Delegate stopped");
+  if (e.type === "cancelled" && !e.teardown) return turn({ type: "cancelled", final: e.final, originalLength: e.originalLength }, "📦 Delegate stopped");
   return undefined;
 }
 

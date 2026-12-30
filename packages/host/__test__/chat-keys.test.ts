@@ -12,6 +12,7 @@ import { createChatSessions, type ChatSessions } from "../src/chat-sessions.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "../src/delegate-tasks.js";
 import { createRoomAdapters } from "../src/room-adapters.js";
 import { buildRoomIntents } from "../src/room-intents.js";
+import { HOST_CLIENT, roomScope } from "../src/shell-ops.js";
 
 // #1920: a chat's grant, follow-ups, waiting cards and sprout threads go by its own id, over real rooms.
 const ME = 1;
@@ -29,6 +30,8 @@ let coordination: ReturnType<typeof createCoordinationCards>;
 let reply: ConverseResult;
 let offered: OfferedSession | undefined;
 let asked: ChatRequest | undefined;
+let askedBy: unknown[];
+let hostLoopbacks: boolean;
 let starts: { req: DelegateStartRequest; opts: DelegateStartOpts }[];
 let turn = 0;
 let thinking: Promise<void> | undefined; // holds Bean's answer back
@@ -43,6 +46,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   shells.clear();
   thinking = undefined;
+  hostLoopbacks = false;
   const dir = mkdtempSync(join(tmpdir(), "bean-chat-keys-"));
   const file = join(dir, "bean.db");
   ownsSchedulerLease(file, "me"); // makes the tables
@@ -53,7 +57,7 @@ beforeEach(() => {
   delegateTasks.start.mockImplementation(async (req: DelegateStartRequest, opts: DelegateStartOpts = {}) => { starts.push({ req, opts }); return `task-${starts.length}`; });
   coordination = createCoordinationCards({ dbFile: file, stateFile: join(dir, ".state.json"), routines: async () => [] });
   vi.spyOn(coordination, "release");
-  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, shellOf: (m) => shells.get(m) ?? "local", closed: (id, gone) => sessions.chatClosed(id, gone) });
+  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, shellOf: (m) => shells.get(m) ?? "local", effects: (r, e) => rooms.effects(r, e), closed: (id, gone) => sessions.chatClosed(id, gone) });
   const threads = buildChatThreadHandlers({
     dbFile: file, getDesktopChat, blocksDelete: store.blocksDelete.bind(store),
     deleteDesktopChat: (f, id) => { deleteDesktopChat(f, id); store.deleted(id); },
@@ -62,13 +66,13 @@ beforeEach(() => {
   const off = new Set<string>();
   const memory = { open: vi.fn(), release: (k: string) => off.delete(k), isIncognito: (k: string) => off.has(k), setIncognito: (k: string, on: boolean) => { if (on) off.add(k); else off.delete(k); } };
   rooms = createRoomAdapters({
-    rooms: store, threads, isIncognito: memory.isIncognito, setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => sessions.dropAllowed(id), beanName: () => "Bean",
+    rooms: store, threads, isIncognito: memory.isIncognito, setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => sessions.dropAllowed(id), beanName: () => "Bean", get hostLoopbacks() { return hostLoopbacks; },
     runner: { run: (...a) => sessions.runTurn(...a), refuse: () => undefined, cancelTask: vi.fn() },
   });
   sessions = createChatSessions({
     rooms, threads, sends, delegateTasks, coordination, routineDrafts: drafts, liveTasks: liveTasks as never, plans: plans as never, memory: memory as never,
     isChatClient: (c) => c === ME, push: vi.fn(), onRelease: (k) => store.releaseMount(k),
-    chat: (async (sent: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession) => { offered = active; asked = sent; const r = structuredClone(reply); await thinking; return r; }) as never,
+    chat: (async (sent: ChatRequest, c: number, k: string, _s: AbortSignal, active?: OfferedSession) => { offered = active; asked = sent; askedBy = [c, k]; const r = structuredClone(reply); await thinking; return r; }) as never,
     linkedNote: async (slug) => ({ slug, title: "Trip", version: 2, body: "pack" }),
     sproutRun: async () => ({ status: "started" as const, done: new Promise<never>(() => {}), jobId: "job-1" }),
   });
@@ -272,4 +276,18 @@ it("a turn the core runs gets the chat's linked note from the core, and a client
   expect(() => sessions.mountIn(99 as never, A)).toThrow(/chat window/);
   await say(M1);
   expect(asked!.linkedNote).toBeUndefined();
+});
+
+it("with no window, a run's outcome turn still has the chat's grant, and may follow the run up (#1922)", async () => {
+  hostLoopbacks = true;
+  const opts = await confirmed();
+  rooms.observe(M1, "delegate", { taskId: "task-1", type: "started", projectPath: "/p", instruction: "fix" });
+  sessions.release(ME, M1);
+  opts.onEnd?.({ taskId: "task-1", type: "failed", message: "one sub-task" });
+  reply = { reply: "again", proposedDelegate: FOLLOW };
+  rooms.observe(M1, "delegate", { taskId: "task-1", type: "failed", message: "one sub-task" });
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  expect(askedBy).toEqual([HOST_CLIENT, roomScope(A)]);
+  expect(asked).toMatchObject({ source: "loopback", settledTask: "task-1" });
+  expect(starts[1]).toMatchObject({ req: { chatId: A, offRecord: false }, opts: { resume: SESSION } });
 });
