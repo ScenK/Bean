@@ -100,6 +100,8 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
   A room that closes resets at its current rev, so `reset` is checked before "I have that rev".
 - **A refused first message leaves no chat**: the window drops its thread id (the draft parks behind + New task chat) and retries with the same id,
   since the host still has the mount in that chat.
+- **Only a request that makes the room names the chat** (`roomChat`). A bare `@agent` or a card this window offers doesn't, so such a chat still parks in
+  the draft slot; what is handed back after you left goes there too (`park`), or into the draft that already holds it.
 - Image bytes never come over the wire: a window shows the ones it sent (`picture`), another or a reloaded one shows a count.
 - **To try it in the real app before the cutover:** set `chatRooms: roomPush(push)` in `main.ts`'s `createHost` and `roomBacked: true` in the preload, then
   run the chat e2e specs. As of #1890 all of them pass but two, both listed below.

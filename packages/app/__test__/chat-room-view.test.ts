@@ -236,6 +236,93 @@ describe("a chat window on the core's rooms", () => {
     expect(composer().value).toBe("keep me");
   });
 
+  describe("a chat with no room yet, left for another", () => {
+    const start = async (): Promise<void> => {
+      bean.listProjects = vi.fn(async () => [{ name: "p", path: "/p" }]) as never;
+      bean.listSkills = vi.fn(async () => [{ name: "audit", description: "", body: "Audit it", target: "terminal" }]) as never;
+      bean.availableClis = vi.fn(async () => ["claude", "codex"]) as never;
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+    };
+    const leave = (): Promise<void> => click(row("other chat").querySelector(".bean-chat-sidebar-open"));
+    const back = (): Promise<void> => click(root.querySelector(".bean-chat-sidebar-new"));
+    const preview = (): string | null | undefined => root.querySelector(".bean-chat-sidebar-new-preview")?.textContent;
+    const type = async (text: string): Promise<void> => {
+      composer().value = text;
+      await act(async () => { composer().dispatchEvent(new Event("input", { bubbles: true })); });
+      await flush();
+    };
+    /** Starts that wait for `refuse`. */
+    const holdStarts = (): ((why: string) => Promise<void>) => {
+      const answers: ((r: { error: string }) => void)[] = [];
+      bean.liveStart = vi.fn(() => new Promise((r) => { answers.push(r); })) as never;
+      return async (why) => { for (const a of answers.splice(0)) await act(async () => { a({ error: why }); }); await flush(); };
+    };
+    const useScratch = async (): Promise<void> => { const b = [...shown().querySelectorAll("button")].find((x) => /scratch/i.test(x.textContent ?? "")); if (b) await click(b); };
+
+    for (const [name, text] of [["an agent", "@claude fix it"], ["several agents", "@claude @codex fix it"]] as const) {
+      it(`${name} refusing the first message after you left: it waits behind + New task chat`, async () => {
+        await start();
+        const refuse = holdStarts();
+        await send(text);
+        await useScratch();
+        if (!bean.liveStart!.mock.calls.length) await send(text);
+        expect(bean.liveStart).toHaveBeenCalled();
+        await leave();
+        await refuse("no room for it");
+        expect(preview()).toContain("fix it");
+        await back();
+        expect(composer().value).toContain("fix it");
+      });
+    }
+
+    it("a refused message joins the draft that already waits there", async () => {
+      await start();
+      let refuse = (_: Error): void => {};
+      bean.chat = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
+      await send("refused words");
+      await leave();
+      await back();
+      await type("another draft");
+      await leave();
+      await act(async () => { refuse(new Error("disk full")); });
+      await flush();
+      await back();
+      expect(composer().value).toContain("refused words");
+      expect(composer().value).toContain("another draft");
+    });
+
+    it("a bare @agent makes no chat: a draft typed after it still parks", async () => {
+      await start();
+      await send("@claude");
+      await type("half a thought");
+      await leave();
+      expect(preview()).toBe("half a thought");
+      await back();
+      expect(composer().value).toBe("half a thought");
+    });
+
+    it("a /skill's card waits there too, and is offered again when its run is refused", async () => {
+      await start();
+      await send("/audit now");
+      expect(shown().querySelector(".bean-delegate")).not.toBeNull();
+      await leave();
+      expect(preview()).toBe("A card waiting for your answer");
+      await back();
+      expect(shown().querySelector(".bean-delegate")).not.toBeNull();
+      let refuse = (_: Error): void => {};
+      bean.delegateStart = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
+      await click(shown().querySelector(".bean-delegate .bean-card-actions .bean-btn"));
+      expect(bean.delegateStart).toHaveBeenCalled();
+      await leave();
+      await act(async () => { refuse(new Error("disk full")); });
+      await flush();
+      await back();
+      expect(shown().textContent).toContain("disk full");
+      expect(shown().querySelector(".bean-delegate .bean-card-actions .bean-btn")).not.toBeNull();
+    });
+  });
+
   it("(a) a hint stays in this window: out of the room, its history and any save", async () => {
     await open();
     bean.roomIntent = vi.fn(async () => ({ accepted: false, reason: "This card was already answered." })) as never;

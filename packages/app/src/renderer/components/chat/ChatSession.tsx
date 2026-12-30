@@ -38,7 +38,7 @@ import {
 export * from "./chat-cards.js";
 export { closeTranscript, linkExcerpt } from "./agent-mode.js";
 export * from "./chat-session-util.js";
-import { THREAD_SAVE_MS, ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, threadSessionRow, leftDraft, noteImageWarnings, type LeaveFlow, type LiveState, type LivePool, type SharedRow, type TurnRef } from "./chat-session-util.js";
+import { THREAD_SAVE_MS, ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, threadSessionRow, leftDraft, previewOf, noteImageWarnings, type LeaveFlow, type LiveState, type LivePool, type SharedRow, type TurnRef } from "./chat-session-util.js";
 import type { ChatDraft, ChatPrompt, ChatSessionProps, ChatTasks, LinkedThread } from "./chat-session-types.js";
 export type * from "./chat-session-types.js";
 import { createRoomLink, forgetRoomMount, keepRoomMount, roomGone, stepTranscript, type RoomItems, type RoomLink, type RoomView } from "./room-view.js";
@@ -418,7 +418,7 @@ export function ChatSession({
   const [refill, setRefill] = useState<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
   // Merges multiple hand-backs in the same render tick before ChatPanel consumes `refill`.
   const pendingRefillRef = useRef<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
-  useEffect(() => { pendingRefillRef.current = undefined; }, [refill]);
+  useEffect(() => { pendingRefillRef.current = undefined; park(); }, [refill]); // the composer has it by now
   const livesRef = useRef<LivePool>({});
   const setLive = (agent: LiveCli, l: LiveState | undefined): void => {
     const { [agent]: _, ...rest } = livesRef.current;
@@ -880,7 +880,7 @@ export function ChatSession({
   const roomChat = (title: string): string => {
     const open = room.view()?.cursor.chatId;
     if (open !== undefined) return open;
-    startThread(title);
+    nameThread(spinTitleRef.current ?? threadTitle(title));
     return threadRef.current?.id ?? offRecordThreadRef.current;
   };
   /** A request that may create the chat's room: it is viewed from then on. The room is there once the core took the request, or never. */
@@ -942,7 +942,7 @@ export function ChatSession({
     dispatch({ type: "room", items: [] });
     setRoomMeta(roomMetaRef.current = undefined);
     rowRef.current = false;
-    if (threadRef.current && !homeRef.current) { offRecordThreadRef.current = threadRef.current.id; threadRef.current = undefined; onActive(undefined); }
+    if (threadRef.current && !homeRef.current) { offRecordThreadRef.current = threadRef.current.id; threadRef.current = undefined; onActive(undefined); park(); }
   };
   /** The linked note as the room has it: what this window links or unlinks goes there. */
   const tellNote = (): void => {
@@ -1016,10 +1016,7 @@ export function ChatSession({
         setLinkedNote(linked);
       }
       // An untitled chat gets a thread now, so it's in history (not marked typed: no close memory).
-      if (!threadRef.current && !unsavableRef.current) {
-        threadRef.current = { id: crypto.randomUUID(), title: threadTitle(p.label) };
-        onActive(threadRef.current.id);
-      }
+      if (!roomOn) nameThread(threadTitle(p.label));
       // An agent never sees linkedNote (that rides Bean turns), so the note goes in the ask, its
       // image refs staged into `[Image #N]` labels it can open (#950). Staging awaits, so an End or a
       // switch meanwhile is seen: the note follows the chat to whoever has it now.
@@ -1242,7 +1239,7 @@ export function ChatSession({
       // The room never took it: nothing there shows it.
       if (roomOn && !itemsRef.current.some((it) => it.id === turnId)) {
         addLocalStatus(ipcError(err), "error");
-        if (source === "typed" && !sharedRow) { refillComposer(message, quote, images); if (hiddenRef.current && !threadRef.current && draftSlot() === undefined) onDraftSlot(message.split("\n")[0]!.slice(0, 80)); }
+        if (source === "typed" && !sharedRow) refillComposer(message, quote, images);
       }
       setStatus("error");
     } finally {
@@ -1932,12 +1929,15 @@ export function ChatSession({
   // pass through this path.
   // `quote` rides with a plain send or a chat skill; commands that start no turn drop it.
   // The first send of a chat names its thread (and counts as typed since the load).
+  // With rooms on, only a request that makes the room names it (`roomChat`): until then the chat parks like any unsaved one.
   const startThread = (raw: string): void => {
     typedSinceLoadRef.current = true;
-    if (!threadRef.current && !unsavableRef.current) {
-      threadRef.current = { id: roomOn ? offRecordThreadRef.current : crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
-      onActive(threadRef.current.id);
-    }
+    if (!roomOn) nameThread(spinTitleRef.current ?? threadTitle(raw));
+  };
+  const nameThread = (title: string): void => {
+    if (threadRef.current || unsavableRef.current) return;
+    threadRef.current = { id: roomOn ? offRecordThreadRef.current : crypto.randomUUID(), title };
+    onActive(threadRef.current.id);
   };
   const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict | Promise<SendVerdict> => {
     if (readOnly()) return { kind: "held", reason: "blocked" }; // read-only: it lives in Discord now
@@ -2461,7 +2461,8 @@ export function ChatSession({
     } catch (err) {
       // Refused, or (remote core) the connection dropped before the core confirmed it: the card says so
       // instead of sitting on "Starting…".
-      patchLocal(id, { state: "failed", error: ipcError(err) });
+      if (mine && roomOn && !threadRef.current) { patchLocal(id, { state: "pending" }); addLocalStatus(ipcError(err), "error"); park(); } // no chat yet: offered again, wherever this one waits
+      else patchLocal(id, { state: "failed", error: ipcError(err) });
       dispatch({ type: "delegate", step: "startFailed", id, error: ipcError(err) });
     } finally {
       pendingDelegateStartsRef.current.delete(id);
@@ -2672,10 +2673,7 @@ export function ChatSession({
     const { routine, text } = item.todo;
     try {
       // The result's origin is this chat's thread: give an untitled chat one now, so it's in history.
-      if (!threadRef.current && !unsavableRef.current) {
-        threadRef.current = { id: crypto.randomUUID(), title: threadTitle(text) };
-        onActive(threadRef.current.id);
-      }
+      nameThread(threadTitle(text));
       const res = await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force && (item.jobId ?? true), ...(roomOn ? [id] : []));
       if (!("jobId" in res)) {
         reofferCard(id);
@@ -2731,10 +2729,7 @@ export function ChatSession({
       }
       else {
         // The run's origin is this chat's thread: give an untitled chat one now, so it's in history.
-        if (!threadRef.current && !unsavableRef.current) {
-          threadRef.current = { id: crypto.randomUUID(), title: threadTitle(plan.actionLine) };
-          onActive(threadRef.current.id);
-        }
+        nameThread(threadTitle(plan.actionLine));
         const res = await window.bean.chatSproutRun(plan.routine, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force, ...(roomOn ? [id] : []));
         const jobId = res.jobId;
         if (res.blocked) { hold(res.blocked); return; }
@@ -2902,7 +2897,7 @@ export function ChatSession({
   // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to. A card
   // still waiting for your answer is held too (#1402: eviction would expire it), but only once its
   // thread has a sidebar row: a new chat's switch saves first, and a failed save keeps it shown.
-  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
+  const hasWork = (): boolean => (!unsavableRef.current && threadRef.current !== undefined && hasDraft()) || (holdsSlot() && waiting())
     || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
     || hasPendingCard(localRef.current.map((l) => l.row))
     || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || heldLives().length > 0
@@ -3083,19 +3078,25 @@ export function ChatSession({
   const quoteRef = useRef<ChatQuote | undefined>(undefined);
   const hasDraft = (): boolean => (composerRef.current?.value.trim() ?? "") !== "" || stagedRef.current > 0
     || (pdfRef.current !== undefined && !pdfRef.current.sent) || quoteRef.current !== undefined;
-  // + New task chat's one-line preview of a parked draft.
-  const draftPreview = (): string => (composerRef.current?.value.trim().split("\n")[0] ?? "").slice(0, 80)
-    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? `📄 ${pdfRef.current.filename}` : "")
-    || (quoteRef.current ? `${quoteRef.current.from === "seed" ? "🌱" : "↩"} ${quoteRef.current.text.split("\n")[0]}`.slice(0, 80) : "");
+  const draftPreview = (): string => previewOf(composerRef.current?.value.trim() ?? "", stagedRef.current, unsentPdf(), quoteRef.current, waiting());
   const holdsSlot = (): boolean => draftSlot() === mountId && !unsavableRef.current;
+  const waiting = (): boolean => hasDraft() || hasPendingCard(localRef.current.map((l) => l.row)); // unsent, or a card only this window has (#1890)
+  const leftHere = (queued: readonly QueuedMessage[] = []): ChatDraft | undefined => leftDraft(withImagePaths(composerRef.current?.value.trim() ?? "", imageLabelsRef.current), draftImagesRef.current, quoteRef.current, unsentPdf(), queued, queuedPdfsRef.current);
+  /** Handed back after you left, to a chat with no sidebar row: it waits behind + New task chat, or joins the draft that is there. */
+  const park = (): void => {
+    if (!roomOn || !hiddenRef.current || threadRef.current || unsavableRef.current || holdsSlot() || !waiting()) return;
+    const other = sessions.get(draftSlot() ?? "");
+    if (!other) onDraftSlot(draftPreview());
+    else if (hasDraft()) { other.takeDraft(leftHere(), "A message from the chat you left wasn't sent, so it's back here."); composerRef.current!.value = ""; sweep(); }
+  };
 
   // No thread, no transcript, no draft, no restore in flight: a pushed prompt or a drop can start here.
-  const untouched = (): boolean => !threadRef.current && itemsRef.current.length === 0 && !pdfRef.current && !restoringRef.current && !hasDraft();
+  const untouched = (): boolean => !threadRef.current && itemsRef.current.length === 0 && !pdfRef.current && !restoringRef.current && !waiting();
 
   // Discarded on leaving: off the record, or an empty chat holding a shell (no thread, so no sidebar
   // row to come back to — kept hidden, it would be unreachable) unless a draft parks it in the slot.
   const discardsOnLeave = (): boolean =>
-    incognitoRef.current || (shellRef.current > 0 && !threadRef.current && itemsRef.current.length === 0 && !hasDraft() && !holdsSlot());
+    incognitoRef.current || (shellRef.current > 0 && !threadRef.current && itemsRef.current.length === 0 && !waiting() && !holdsSlot());
 
   // A sidebar row, Home, a synced chat, + New task chat ("new"; "draft" = back to the parked draft) or
   // a fresh task chat ("task": a drop or pushed prompt). A chat with work stays mounted, hidden; an
@@ -3106,9 +3107,9 @@ export function ChatSession({
     // mount still restoring Home counts as Home: the restore brings the posts.
     if (target === "home" && (homeRef.current || (restoreId === "home" && restoringRef.current))) { pullPosts(); return; }
     // New chat from an unsaved, unused one (draft or not): it already is the new chat.
-    if (target === "new" ? !threadRef.current && itemsRef.current.length === 0 && !restoringRef.current : target === threadRef.current?.id) return;
+    if (target === "new" ? !threadRef.current && itemsRef.current.length === 0 && !restoringRef.current && !(roomOn && localRef.current.length > 0 && !waiting()) : target === threadRef.current?.id) return;
     const overlay = isSyncedKey(target);
-    const drafted = hasDraft();
+    const drafted = waiting();
     // An unsaved chat's draft (or a parked one's live shell) goes behind + New task chat — unless the
     // slot already holds another chat's, which this leave would then discard (#1197).
     const parks = !threadRef.current && !unsavableRef.current && !incognitoRef.current && (drafted || (holdsSlot() && shellRef.current > 0));
@@ -3238,8 +3239,7 @@ export function ChatSession({
     },
     taskDropped: () => { spinsRef.current = Math.max(0, spinsRef.current - 1); },
     roomPush: room.push,
-    roomGone: () => leftDraft(withImagePaths(composerRef.current?.value.trim() ?? "", imageLabelsRef.current), draftImagesRef.current, quoteRef.current, unsentPdf(),
-      typedQueueRef.current.filter((m) => !m.coRecipients), queuedPdfsRef.current),
+    roomGone: () => leftHere(typedQueueRef.current.filter((m) => !m.coRecipients)),
     takeDraft,
   });
   useLayoutEffect(() => () => { goneRef.current = true; room.leave(); sessions.delete(mountId); }, []);

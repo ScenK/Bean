@@ -92,3 +92,11 @@ export function leftDraft(
   const pdf = unsent ?? queued.map((m) => pdfs.get(m.id)).find(Boolean);
   return text || images.length || quote || pdf ? { text, ...(images.length ? { images } : {}), ...(quote ? { quote } : {}), ...(pdf ? { pdf } : {}) } : undefined;
 }
+
+/** One line for what waits behind + New task chat; `waits` with nothing typed or attached = a card. */
+export const previewOf = (text: string, images: number, pdf: PinnedPdf | undefined, quote: ChatQuote | undefined, waits: boolean): string => (
+  text.split("\n")[0]
+  || (images > 0 ? "📎 image" : pdf ? `📄 ${pdf.filename}` : "")
+  || (quote ? `${quote.from === "seed" ? "🌱" : "↩"} ${quote.text.split("\n")[0]}` : "")
+  || (waits ? "A card waiting for your answer" : "")
+).slice(0, 80);
