@@ -324,6 +324,16 @@ describe("confirm cards", () => {
     ["todo", "sending", { kind: "todo", state: "queued", jobId: "j", result: "Queued" }, "dismissed"],
   ];
 
+  it("a claim takes the tap's edits and device along; offered again, it is nobody's (#1924)", () => {
+    const claim: TranscriptAction = { type: "card", step: "claim", id: "k", actedBy: "ios", edits: { kind: "note", title: "T2", body: "B2" } };
+    const held = run(stateOf(of("note")), claim);
+    expect(held.items).toMatchObject([{ state: "saving", actedBy: "ios", note: { title: "T2", body: "B2" } }]);
+    unchanged(held.state, { ...claim, actedBy: "mac" });
+    const back = run(held.state, { type: "card", step: "retry", id: "k" }).items[0];
+    expect(back).toMatchObject({ state: "pending", note: { title: "T2", body: "B2" } });
+    expect((back as { actedBy?: string }).actedBy).toBeUndefined();
+  });
+
   it.each(cases)("%s: one claim, then it settles or is offered again; Dismiss only while it waits", (kind, claimedState, outcome, dismissed) => {
     const card = of(kind);
     const step = (s: "claim" | "retry" | "dismiss"): TranscriptAction => ({ type: "card", step: s, id: "k" });

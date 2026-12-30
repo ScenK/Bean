@@ -4,6 +4,7 @@ import { queuedRow } from "@bean/core/chat-transcript";
 import type { RoomMeta, RoomQueued, RoomSend } from "@bean/host";
 import { MAX_IMAGES_PER_MESSAGE, type ChatItem, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
+import { DEVICES } from "./card-draft.js";
 import type { Refill } from "./chat-session-util.js";
 import type { RoomLink, RoomView } from "./room-view.js";
 
@@ -28,7 +29,6 @@ export type Pinned = PinnedPdf & { sent: boolean; id?: string };
 /** What a "Not sent" line offers. */
 export interface UnsentActions { edit: boolean }
 
-const DEVICES: Record<DeviceKind, string> = { mac: "Mac", windows: "Windows", ios: "iPhone", ipad: "iPad" };
 const imagesOf = (m: { images?: ImageAttachment[]; imageCount?: number }): number => m.images?.length ?? m.imageCount ?? 0;
 
 export function useBeanSends(on: {

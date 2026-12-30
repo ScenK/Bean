@@ -1,28 +1,22 @@
-import { expect, test, vi } from "vitest";
+// @vitest-environment jsdom
+import { expect, test } from "vitest";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
 import type { Skill } from "@bean/core";
-
-// The card's two useState calls are name and body; the test edits them through `edited`.
-const edited = vi.hoisted(() => ({ name: undefined as string | undefined, body: undefined as string | undefined, n: 0 }));
-vi.mock("preact/hooks", () => ({
-  useState: <T,>(initial: T) => [(edited.n++ % 2 === 0 ? edited.name : edited.body) ?? initial, () => {}] as const,
-}));
-
 import { SkillCard } from "../src/renderer/components/chat/SkillCard.js";
-
-function text(value: unknown): string {
-  if (Array.isArray(value)) return value.map(text).join(" ");
-  if (typeof value === "string") return value;
-  if (typeof value !== "object" || value === null) return "";
-  return text((value as { props?: { children?: unknown } }).props?.children);
-}
 
 const skills: Skill[] = [{ name: "web", description: "d", body: "b", enabled: true, browser: true }];
 
 function chips(name: string, body: string, edit: { name?: string; body?: string } = {}): string {
-  edited.n = 0;
-  edited.name = edit.name;
-  edited.body = edit.body;
-  return text(SkillCard({ skill: { name, body, updating: false }, skills, state: "pending", onSave: () => {}, onDismiss: () => {} }));
+  const root = document.createElement("div");
+  act(() => render(h(SkillCard, { skill: { name, body, updating: false }, skills, state: "pending", onSave: () => {}, onDismiss: () => {} }), root));
+  for (const [el, value] of [[root.querySelector("input")!, edit.name], [root.querySelector("textarea")!, edit.body]] as const) {
+    if (value === undefined) continue;
+    act(() => { el.value = value; el.dispatchEvent(new Event("input", { bubbles: true })); });
+  }
+  const text = root.textContent!;
+  render(null, root);
+  return text;
 }
 
 test("the browser chip follows the edited body's frontmatter against the existing skill", () => {

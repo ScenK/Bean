@@ -16,7 +16,7 @@ import { roomScope, type ClientId } from "./shell-ops.js";
 // long after they were meant. See .memory/project-chat-rooms.md.
 
 /** The admissions a room keeps, so a client that lost an answer can ask again. */
-const SENDS_KEPT = 256;
+export const SENDS_KEPT = 256;
 /** What one room's waiting messages may hold in memory, as JSON, a new one and the attached document included. */
 export const ROOM_RETAINED_BYTES = 80 * 1024 * 1024;
 
@@ -74,8 +74,10 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 const SENT = "That message was already sent.";
 const TOO_MUCH = "That is too much to send at once. Wait for the messages before it, or send less.";
 /** What a request says, the same for one meaning: key order and the ids that name the request don't count. */
-const saidBy = ({ chatId: _c, mountId: _m, clientMsgId: _i, ...said }: RoomSend): string => JSON.stringify(said, (_k, v: unknown) =>
+export const saidBy = ({ chatId: _c, mountId: _m, clientMsgId: _i, ...said }: { chatId: string; mountId: string; clientMsgId: string }): string => JSON.stringify(said, (_k, v: unknown) =>
   (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+
+export const hashOf = (said: string): string => createHash("sha256").update(said).digest("hex");
 
 export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
   const { rooms } = deps;
@@ -234,7 +236,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     // Every step below is synchronous, so a repeat finds either nothing or the whole admission.
     const key = `${client}:${id}`;
     const said = saidBy(req);
-    const hash = createHash("sha256").update(said).digest("hex");
+    const hash = hashOf(said);
     const bytes = Buffer.byteLength(said);
     const before = known?.sent.get(key);
     if (before) return before.hash === hash ? before.reply : { refused: "That message was already sent with other words." };

@@ -48,9 +48,10 @@ channel id). Not `chatops_conversations` — that one is the owner-only continua
   would bust the prompt cache), offered only when the surface passes `sendAvailable` (desktop:
   `ChatHandlerDeps.proposeSend`). The host (`buildSendHandlers` in `host/src/destinations.ts`) matches the
   spoken name and keeps the proposal (body + opaque option id → row, capped at 50); the renderer's
-  `SendCard` sends back only the card id + option id, so it can't edit the body or name an unoffered
+  `SendCard` sends back only the card id + option id (`roomCard`, #1924), so it can't edit the body or name an unoffered
   row. Send re-resolves the row (forgotten since → refused), is one-shot, and enqueues
   `{ transport, channel: conversationId, body }` — receipt "Queued → <label>". Restored cards expire.
+  A failed enqueue ends the desktop card as "unknown": the outbox file is written in place, so it may be there.
 - **Chatops send (#689): owner's real DM only.** `bot.ts` offers `propose_send` only when
   `isOwner && msg.direct` and the surface wired `send` (also on the chat-skill follow-up hop, same
   gate) — never a channel, group, meeting, human 1:1, Teams targeted `/` pick, or a member's DM,

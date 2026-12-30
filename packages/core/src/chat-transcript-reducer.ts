@@ -98,8 +98,8 @@ export type TranscriptAction =
   // Confirm cards. `propose` adds a turn's cards in order; `claim` holds one to a single tap (a queued todo may be
   // claimed again, to run past its hold); then `settle`, or `retry` offers it again (`card` = its new version).
   | { type: "card"; step: "propose"; cards: readonly ChatItem[] }
-  /** `actedBy` = the device of the tap. */
-  | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind }
+  /** `actedBy` = the device of the tap. `edits` go onto the card with it, so what runs is what the card shows. */
+  | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind; edits?: CardEdit }
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
   | { type: "card"; step: "retry"; id: string; changed?: { card: CoordinationCard; notice: string } }
   | { type: "card"; step: "dismiss"; id: string }
@@ -420,7 +420,7 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
   const waiting = it.state === "pending" || (it.kind === "todo" && it.state === "queued");
   switch (action.step) {
     case "claim":
-      return waiting ? put({ state: claimed(it), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
+      return waiting ? put({ ...(action.edits ? editCard(it, action.edits) : {}), state: claimed(it), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "dismiss":
       return it.state === "pending" ? put({ state: it.kind === "proposal" ? "cancelled" : "dismissed" }) : same;
     case "settle": {
@@ -434,7 +434,7 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     }
     case "retry":
       if (it.kind === "proposal" || it.kind === "offer" || it.state !== claimed(it)) return same;
-      return put({ state: it.kind === "todo" && it.jobId ? "queued" : "pending", ...(it.kind === "coordination" ? action.changed : {}) });
+      return put({ state: it.kind === "todo" && it.jobId ? "queued" : "pending", actedBy: undefined, ...(it.kind === "coordination" ? action.changed : {}) });
     default: {
       const unknown: never = action;
       throw new Error(`Unknown card step: ${JSON.stringify(unknown)}`);

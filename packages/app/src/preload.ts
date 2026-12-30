@@ -6,7 +6,7 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
@@ -258,6 +258,7 @@ contextBridge.exposeInMainWorld("bean", {
   roomStop: (req: RoomStop): Promise<RoomDone> => ipcRenderer.invoke(IPC.roomStop, req),
   roomQueue: (req: RoomQueue): Promise<RoomDone> => ipcRenderer.invoke(IPC.roomQueue, req),
   roomDocument: (req: RoomDocumentRequest): Promise<RoomDocumentReply> => ipcRenderer.invoke(IPC.roomDocument, req),
+  roomCard: (req: RoomCard): Promise<RoomCardReply> => ipcRenderer.invoke(IPC.roomCard, req),
   homeMarkSeen: (upToPostId: string): Promise<{ pending: number }> => ipcRenderer.invoke(IPC.homeMarkSeen, upToPostId),
   onRoomChanged: (cb: (m: RoomPush) => void) => ipcRenderer.on(IPC.roomChanged, (_e, m: RoomPush) => cb(m)),
   onRoomListChanged: (cb: (e: RoomListChange) => void) => ipcRenderer.on(IPC.roomListChanged, (_e, ev: RoomListChange) => cb(ev)),

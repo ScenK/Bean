@@ -68,9 +68,8 @@
 - **Persona, memories and notes are remote (#1541) — every non-push core channel is now (125 then; the count is held by
   `channel-contract.test.ts`):** the 22 ops route to the local IPC's handlers. `saveNoteImage` is the one op whose guard
   differs from its channel: bytes locally, canonical padded base64 over the wire (`decodeNoteImage`: linear alphabet scan,
-  round-trip, 1..10 MiB; the shell adapter encodes a ≤10 MiB `Uint8Array`). A note card's chat images are stored one
-  `saveNoteImage` at a time before the save (`uploadNoteImages`, ids cached per card so a retry never stores twice), so
-  `saveNote` carries refs, never ~53 MiB of base64. The `noteLink` feature: a shell that announces it gets `update_note`
+  round-trip, 1..10 MiB; the shell adapter encodes a ≤10 MiB `Uint8Array`). A note card's chat images
+  never cross the wire: `roomCard` only says to include them and the core has their bytes (#1924). The `noteLink` feature: a shell that announces it gets `update_note`
   turns; the link itself is the room's (#1891). `savePersona`'s `personaChanged` broadcast is the shell adapter's (`onPersonaSaved`), not the core's.
 - **The signals board is its own bounded read (#1668):** `boardList` pages one section (≤100 rows, ≤256 KiB, cursor ≤512 bytes);
   `routinesState` carries only a ≤1 KiB `standing` per sprout, since it's polled every 5 s with full history. `boardSet` answers
@@ -83,6 +82,8 @@
 - **Bean's turns (#1923):** `roomSend` answers on admission; the reply comes as room pushes. The desktop has no fallback to `chat`: a core whose handshake lacks
   `roomSend` gets one notice, "Update the core on <host>", and takes no message for Bean. A client can't name an outcome turn: `exact` guards refuse `source: "loopback"`,
   `settledTask`, `jobId` and `history`.
+- **Confirm cards (#1924):** `roomCard` takes no fallback either: a core without it shows the note, skill, send, sprout-draft and coordination cards with
+  their confirm off. Its guard is `exact`, and `actedBy` comes from the attachment, never the request.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

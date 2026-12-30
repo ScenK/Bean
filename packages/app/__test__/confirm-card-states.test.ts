@@ -109,7 +109,7 @@ describe("confirm card taps in the chat (#1540)", () => {
     bean.saveNote = vi.fn(() => new Promise((r) => { done = r; }));
     bean.sendToDestination = vi.fn(async () => ({ ok: true }));
     bean.routineDraftSave = vi.fn(async () => ({ ok: true }));
-    for (const call of ["saveNote", "sendToDestination", "routineDraftSave"]) chats.wire[call] = () => { throw LOST; };
+    chats.wire.roomCard = () => { throw LOST; };
     await mount();
     const save = button("Save note")!;
     await act(async () => { save.click(); save.click(); });
@@ -127,6 +127,59 @@ describe("confirm card taps in the chat (#1540)", () => {
     expect(shown().textContent).not.toContain("Couldn't");
   });
 
+  const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string): Promise<void> => {
+    await act(async () => { el.value = value; el.dispatchEvent(new Event("input", { bubbles: true })); });
+  };
+  const noteFields = () => { const c = shown().querySelector(".bean-card")!; return { title: c.querySelector("input")!, body: c.querySelector("textarea")! }; };
+  const reload = async (): Promise<void> => {
+    const { chatId: id } = chats.room();
+    bean.chatThreadList = vi.fn(async () => [{ id, title: "chat", updatedAt: new Date().toISOString(), agents: [], starred: false }]);
+    act(() => render(null, root));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    if (shown().querySelector(".bean-card")) return;
+    await act(async () => { (root.querySelector(".bean-chat-sidebar-row .bean-chat-sidebar-open") as HTMLElement).click(); });
+    await flush();
+  };
+
+  it("typed edits are kept with the card for a reload, and so is the images checkbox (#1924)", async () => {
+    bean.saveNote = vi.fn(async () => "t");
+    await mount();
+    const card = chats.items().find((it) => it.kind === "note")!;
+    chats.room().apply({ type: "card", step: "dismiss", id: card.id });
+    const png = "data:image/png;base64,aGk=";
+    chats.room().apply({ type: "card", step: "propose", cards: [{ kind: "note", id: "n2", state: "pending", note: { title: "Trip", body: "B" }, images: [png, png] }] });
+    await flush();
+    const mine = () => [...shown().querySelectorAll(".bean-card")].at(-1)!;
+    await type(mine().querySelector("textarea")!, "my own words");
+    await act(async () => { mine().querySelector("textarea")!.dispatchEvent(new FocusEvent("blur")); });
+    await flush();
+    expect(chats.items().at(-1)).toMatchObject({ note: { title: "Trip", body: "my own words" }, state: "pending" });
+    await reload();
+    expect(mine().querySelector("textarea")!.value).toBe("my own words");
+    expect(mine().textContent).toContain("2 image(s) attached");
+    await act(async () => { (mine().querySelector(".bean-btn") as HTMLButtonElement).click(); });
+    await flush();
+    expect(bean.saveNote.mock.calls).toEqual([[expect.objectContaining({ title: "Trip", body: "my own words" }), [{ mimeType: "image/png", data: "aGk=" }, { mimeType: "image/png", data: "aGk=" }]]]);
+  });
+
+  it("a tap another device beat says where; what was typed here can still be copied (#1924)", async () => {
+    await mount();
+    const { body } = noteFields();
+    await type(body, "typed here");
+    const note = chats.items().find((it) => it.kind === "note")!;
+    bean.roomCard = vi.fn(() => { chats.room().apply({ type: "card", step: "claim", id: note.id, actedBy: "ios" }); });
+    await act(async () => { button("Save note")!.click(); });
+    await flush();
+    expect(shown().textContent).toContain("Confirmed on iPhone");
+    expect(noteFields().body.value).toBe("B"); // what is being saved
+    expect(shown().textContent).toContain("Already started on iPhone · ");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await act(async () => { button("Copy my edits")!.click(); });
+    expect(writeText).toHaveBeenCalledWith("T\n\ntyped here");
+  });
+
   it("a refusal (nothing ran) puts the card back to pending with the error", async () => {
     bean.saveNote = vi.fn(async () => { throw new Error("disk full"); });
     await mount();
@@ -138,7 +191,7 @@ describe("confirm card taps in the chat (#1540)", () => {
 
   describe("signal and hold cards (#1673)", () => {
     const signal = { id: "c1", kind: "signal", action: "set", title: "Set deploy", change: "busy → idle", lines: ["Lets 1 sprout run: ship"] };
-    const reply = (extra: object, capabilities = ["ops"], ops = ["chatBoardConfirm", "chatGroupPauseConfirm"]): void => {
+    const reply = (extra: object, capabilities = ["ops"], ops = ["roomCard", "chatBoardConfirm"]): void => {
       bean.chat = vi.fn(async () => ({ reply: "Here:", model: "m", ...extra }));
       bean.handshake = vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities, ops }));
     };
@@ -161,17 +214,16 @@ describe("confirm card taps in the chat (#1540)", () => {
     it("an answer lost on its way back shows what the core did, never the card again; Cancel tells the core", async () => {
       reply({ coordinationCard: signal });
       bean.chatBoardConfirm = vi.fn(async () => ({ done: true }));
-      chats.wire.chatBoardConfirm = () => { throw LOST; };
+      chats.wire.roomCard = () => { throw LOST; };
       await mount();
       await tap("Set");
       expect(shown().querySelector(".bean-card [role=status]")?.textContent).toBe("Set");
       expect(button("Set")).toBeUndefined();
       reply({ coordinationCard: { ...signal, id: "g1", kind: "group", action: "pause", title: "Pause Work" } });
-      bean.chatGroupPauseConfirm = vi.fn(async () => ({ done: true }));
+      bean.cancelChange = vi.fn();
       await ask();
       await tap("Cancel");
-      expect(bean.chatGroupPauseConfirm).toHaveBeenCalledWith({ cancel: "g1" }, expect.any(String));
-      expect(bean.chatGroupPauseConfirm).toHaveBeenCalledTimes(1);
+      expect(bean.cancelChange.mock.calls).toEqual([["g1", "group"]]);
     });
 
     const plan = { routine: "ship", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: false, queuesNew: false };

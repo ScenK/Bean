@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, COORDINATION_CHANGED, cursorOf, describePlanError, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
+  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, describePlanError, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, runOnceResultText, sproutCheckText,
   userTargets, validQuote, withReassigned,
   type BindingEndView, type CardOutcome, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type CoordinationAnswer, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
@@ -14,6 +14,7 @@ import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat
 import type { DelegateStartRequest } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
+import { cardEnds, createRoomCards, type CardRunner } from "./room-cards.js";
 import { createRoomTurns, type TurnRunner } from "./room-turns.js";
 import { scopedChat, type MountPushKind } from "./shell-ops.js";
 import type { TodoDispatchAnswer } from "./chat-sessions.js";
@@ -51,6 +52,8 @@ export interface RoomAdapterDeps {
   relink?: () => void;
   /** Runs the turns `roomSend` admits (#1921). Absent = it refuses. */
   runner?: TurnRunner;
+  /** Does what `roomCard` confirms (#1924). Absent = it refuses. */
+  cards?: CardRunner;
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -196,6 +199,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const tap = async <T>(room: ChatRoom, claim: TranscriptAction, run: () => Promise<T>, end: (r: T) => TranscriptAction[], failed: (why: string) => TranscriptAction[]): Promise<T> => {
     const r = room.apply(claim);
     if (!r.ok || !r.changed) throw new Error("That card was already used.");
+    return work(room, run, end, failed);
+  };
+  const work = async <T>(room: ChatRoom, run: () => Promise<T>, end: (r: T) => TranscriptAction[], failed: (why: string) => TranscriptAction[]): Promise<T> => {
     const op = room.startOp();
     try {
       const res = await run();
@@ -213,6 +219,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const said = (text: string, tone: StatusRow["tone"]): TranscriptAction => ({ type: "appendSystem", row: { id: newId(), text, tone } });
   const settled = (id: string, outcome: CardOutcome): TranscriptAction => ({ type: "card", step: "settle", id, outcome });
   const offered = (id: string): TranscriptAction => ({ type: "card", step: "retry", id });
+  const ends = cardEnds(said);
   const claim = (id: string): TranscriptAction => ({ type: "card", step: "claim", id });
   /** Claims card `id` if it is a `kind` one nobody used yet. */
   const claimOf = (room: ChatRoom, kind: "proposal" | "offer", id: string): boolean => {
@@ -240,9 +247,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     const on = refRoom(shell, ref);
     if (!on) return run();
     if (!cardIn(on.room, kind, (it) => it.id === on.id)) throw new Error("That card is for something else.");
-    return tap(on.room, claim(on.id), run,
-      () => [settled(on.id, { kind, state: "saved" }), said(kind === "note" ? `✓ Saved to Notes — "${name}"` : `✓ Saved skill — "${name}"`, "done")],
-      (why) => [offered(on.id), said(why.includes("changed since Bean read it") ? "This note changed since Bean read it — ask again to redraft." : `Couldn't save the ${kind}: ${why}`, "error")]);
+    return tap(on.room, claim(on.id), run, () => (kind === "note" ? ends.noteSaved : ends.skillSaved)(on.id, name), (why) => (kind === "note" ? ends.noteFailed : ends.skillFailed)(on.id, why));
   };
 
   /** A run's end reaches its sprout or todo card, or waits for the answer that names its job. */
@@ -488,6 +493,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const lost = (_room: ChatRoom, { op, turn }: Begun, err: unknown): void => {
     rooms.settle(op, { type: "bean", step: "failRetry", id: newId(), working: turn.working, turn: turn.id, failure: { unreachable: `${deps.beanName()} couldn't answer: ${errorText(err)}` }, ...(turn.doc ? { doc: turn.doc } : {}) });
   };
+  const cards = createRoomCards({ rooms, refuse: () => deps.runner?.refuse(), chatOf, said, work, ...(deps.cards ? { runner: deps.cards } : {}) });
   const turns = createRoomTurns<Begun>({
     rooms, beanName: deps.beanName, newId, at, enter, begin, end, lost, ...(deps.runner ? { runner: deps.runner } : {}), send: (b) => b.send,
     chatOf,
@@ -504,6 +510,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     claimLoopback,
     /** Bean's turns as the core runs them (#1921). */
     turns,
+    cards,
     /** What a change of a room asks for (`ChatRoomDeps.effects`): a run that ended there gets its outcome turn, once. */
     effects: (room: ChatRoom, effects: readonly TranscriptEffect[]): void => {
       for (const e of effects) {
@@ -672,15 +679,13 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const room = roomOf(k);
       const id = room && cardIn(room, "send", (it) => it.card.id === proposalId)?.id;
       if (!room || !id) return run();
-      const failed = (why: string): TranscriptAction[] => [offered(id), said(`Couldn't send: ${why}`, "error")];
-      return tap(room, claim(id), run, (r) => (r.ok ? [settled(id, { kind: "send", state: "sent" }), said(`Queued → ${r.label}`, "done")] : failed(r.error)), failed);
+      return tap(room, claim(id), run, (r) => ends.sent(id, r), (why) => ends.sendFailed(id, why));
     },
-    async routineDraft<R extends { ok: true; name: string } | { ok: false; error: string }>(k: string, draftId: unknown, run: () => Promise<R>): Promise<R> {
+    async routineDraft<R extends { ok: true; name: string } | { ok: false; error: string; partial?: true }>(k: string, draftId: unknown, run: () => Promise<R>): Promise<R> {
       const room = roomOf(k);
       const id = room && cardIn(room, "routine", (it) => it.card.id === draftId)?.id;
       if (!room || !id) return run();
-      const failed = (why: string): TranscriptAction[] => [offered(id), said(`Couldn't save the sprout: ${why}`, "error")];
-      return tap(room, claim(id), run, (r) => (r.ok ? [settled(id, { kind: "routine", state: "saved" }), said(`Saved sprout "${r.name}" — it's on.`, "done")] : failed(r.error)), failed);
+      return tap(room, claim(id), run, (r) => ends.routineSaved(id, r), (why) => ends.routineFailed(id, why));
     },
     async coordination(k: string, answer: unknown, run: () => Promise<CoordinationAnswer>): Promise<CoordinationAnswer> {
       const cancel = typeof answer !== "string";
@@ -692,9 +697,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         room.apply({ type: "card", step: "dismiss", id });
         return run();
       }
-      const failed = (notice: string): TranscriptAction[] => [settled(id, { kind: "coordination", state: "failed", notice })];
-      return tap(room, claim(id), run, (r) => ("done" in r ? [settled(id, { kind: "coordination", state: "done" })]
-        : "changed" in r ? [{ type: "card", step: "retry", id, changed: { card: r.changed, notice: COORDINATION_CHANGED } }] : failed(r.problem)), failed);
+      return tap(room, claim(id), run, (r) => ends.coordinated(id, r), (why) => ends.coordinationFailed(id, why));
     },
 
     /** A sprout card's Run. */

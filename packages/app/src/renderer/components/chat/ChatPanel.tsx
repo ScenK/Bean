@@ -33,14 +33,14 @@ import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
-import type { BoundDelivery, RoomMeta } from "@bean/host";
+import type { BoundDelivery, RoomCard, RoomMeta } from "@bean/host";
 import type { UnsentActions } from "./bean-sends.js";
 import type { Refill } from "./chat-session-util.js";
 import { RoomNotices, UnknownRow } from "./RoomNotices.js";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
-import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
+import type { AvailableModel, CardEdit, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, RouteSuggestion, Skill } from "@bean/core";
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
@@ -185,22 +185,16 @@ export function ChatPanel({
   onStageImage,
   onConfirm,
   onCancel,
-  onNoteSave,
-  onNoteDismiss,
+  onCardConfirm,
+  onCardEdit,
+  onCardDismiss,
   onReact,
   reactBusy = NO_KEYS,
   reactFailed = NO_KEYS,
-  onSkillSave,
-  onSkillDismiss,
   onTodoDispatch,
   onTodoDismiss,
   onSproutTrigger,
-  onCoordination,
   onSproutDismiss,
-  onSendConfirm,
-  onSendDismiss,
-  onRoutineDraftSave,
-  onRoutineDraftDismiss,
   onOfferStart,
   onOfferDismiss,
   onDelegateConfirm,
@@ -340,24 +334,20 @@ export function ChatPanel({
   onStageImage: (img: ImageAttachment) => Promise<string>;
   onConfirm: (id: string, editedPrompt: string, run: RouteSuggestion) => void;
   onCancel: (id: string) => void;
-  onNoteSave: (id: string, edited: ProposedNote, asNew: boolean, images?: string[]) => void;
-  onNoteDismiss: (id: string) => void;
+  /** A note, skill, send, sprout-draft or coordination card's tap; the core does it (#1924). */
+  onCardConfirm: (id: string, options?: Pick<RoomCard, "edits" | "asNew" | "includeImages">) => void;
+  /** What was typed so far into a waiting card. */
+  onCardEdit: (id: string, edits: CardEdit) => void;
+  onCardDismiss: (id: string) => void;
   /** A reaction on a Bean reply or Home post (#1287); absent = no bars. `reactBusy`/`reactFailed`:
    * `<item id>:<emoji>` keys of actions in flight / that didn't take. */
   onReact?: (id: string, r: ReactionName) => void;
   reactBusy?: ReadonlySet<string>;
   reactFailed?: ReadonlySet<string>;
-  onSkillSave: (id: string, edited: ProposedSkill) => void;
-  onSkillDismiss: (id: string) => void;
   onTodoDispatch: (id: string, mode: "run" | "queue") => void;
   onTodoDismiss: (id: string) => void;
   onSproutTrigger: (id: string) => void;
-  onCoordination: (id: string, confirm: boolean) => void;
   onSproutDismiss: (id: string) => void;
-  onSendConfirm: (id: string, optionId: string) => void;
-  onSendDismiss: (id: string) => void;
-  onRoutineDraftSave: (id: string) => void;
-  onRoutineDraftDismiss: (id: string) => void;
   onOfferStart: (id: string) => void;
   onOfferDismiss: (id: string) => void;
   onDelegateConfirm: (id: string, editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }) => void;
@@ -1582,10 +1572,12 @@ export function ChatPanel({
                   note={it.note}
                   state={it.state}
                   linkedVersion={it.note.slug !== undefined && it.note.slug === linkedNote?.slug ? linkedNote.version : undefined}
-                  images={it.images}
-                  blocked={opBlocked("saveNote")}
-                  onSave={(edited, asNew, images) => onNoteSave(it.id, edited, asNew, images)}
-                  onDismiss={() => onNoteDismiss(it.id)}
+                  imageCount={it.images?.length ?? imageCount(it)}
+                  actedBy={it.actedBy}
+                  blocked={opBlocked("roomCard")}
+                  onEdit={(edited) => onCardEdit(it.id, { kind: "note", ...edited })}
+                  onSave={(edited, asNew, includeImages) => onCardConfirm(it.id, { edits: { kind: "note", ...edited }, ...(asNew ? { asNew } : {}), ...(includeImages ? { includeImages } : {}) })}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1597,9 +1589,11 @@ export function ChatPanel({
                   skill={it.skill}
                   skills={skills}
                   state={it.state}
-                  blocked={opBlocked("saveSkill")}
-                  onSave={(edited) => onSkillSave(it.id, edited)}
-                  onDismiss={() => onSkillDismiss(it.id)}
+                  actedBy={it.actedBy}
+                  blocked={opBlocked("roomCard")}
+                  onEdit={(edited) => onCardEdit(it.id, { kind: "skill", ...edited })}
+                  onSave={(edited) => onCardConfirm(it.id, { edits: { kind: "skill", ...edited } })}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1626,9 +1620,9 @@ export function ChatPanel({
                 <SendCard
                   card={it.card}
                   state={it.state}
-                  blocked={opBlocked("sendToDestination")}
-                  onSend={(optionId) => onSendConfirm(it.id, optionId)}
-                  onDismiss={() => onSendDismiss(it.id)}
+                  blocked={opBlocked("roomCard")}
+                  onSend={(optionId) => onCardConfirm(it.id, { edits: { kind: "send", pick: optionId } })}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1640,9 +1634,9 @@ export function ChatPanel({
                   card={it.card}
                   state={it.state}
                   {...(it.notice ? { notice: it.notice } : {})}
-                  blocked={opBlocked("chatBoardConfirm")}
-                  onConfirm={() => onCoordination(it.id, true)}
-                  onCancel={() => onCoordination(it.id, false)}
+                  blocked={opBlocked("roomCard")}
+                  onConfirm={() => onCardConfirm(it.id)}
+                  onCancel={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );
@@ -1653,9 +1647,9 @@ export function ChatPanel({
                 <RoutineDraftCard
                   card={it.card}
                   state={it.state}
-                  blocked={opBlocked("routineDraftSave")}
-                  onSave={() => onRoutineDraftSave(it.id)}
-                  onDismiss={() => onRoutineDraftDismiss(it.id)}
+                  blocked={opBlocked("roomCard")}
+                  onSave={() => onCardConfirm(it.id)}
+                  onDismiss={() => onCardDismiss(it.id)}
                 />
               </CardRow>
             );

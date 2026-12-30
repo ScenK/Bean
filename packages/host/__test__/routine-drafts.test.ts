@@ -85,7 +85,7 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup();
     s.enableWatch.mockRejectedValueOnce(new Error("feed down"));
     await s.propose(feed);
-    expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/switched off — couldn't check its feed: feed down/) });
+    expect(await s.confirm("d1")).toEqual({ ok: false, partial: true, error: expect.stringMatching(/switched off — couldn't check its feed: feed down/) });
     expect(s.store[0]?.enabled).toBe(false);
   });
 

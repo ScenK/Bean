@@ -54,6 +54,18 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **Only admissions are remembered, as a hash** (never bytes or a refusal). After the room closes, the row's own id refuses a repeat.
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
+**Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for note, skill, send, sprout-draft and coordination cards. A skill run is
+`roomSend.cardId`; offers, plans, delegates, sprouts and todos still have calls of their own. The old per-kind ops go in #1928 and share `cardEnds`.
+
+- **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
+  `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
+- **A card is offered again only when surely nothing happened.** A file written in place (a skill, the outbox) or a sprout saved switched off settles
+  `unknown`; a note is one transaction, so its failure is always a clean retry.
+- **`accepted` means claimed, not done**: the outcome is a room change, so a lost answer needs no handling in the window.
+- **A note's images are the room's own bytes**, taken only on `includeImages`; ids stored by a failed try are kept per card in memory, so a retry stores none twice.
+- **What is typed into a waiting note or skill card is kept with it** (`cardEdit`, `card-draft.tsx`), and the tap carries the text again. A card started
+  elsewhere shows the text that runs, with "Copy my edits" for what was typed here.
+
 **Run outcomes, told by the core (#1922)**: `apply`'s `delegateLoopback` / `sproutLoopback` effects, from a run's end or a reopened card
 (`opened`), reach one sink (`effects` in `room-adapters.ts`). No window sends one.
 

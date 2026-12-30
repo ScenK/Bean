@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomCursor, type RoomDocumentRequest, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
+  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -537,6 +537,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.roomSend, (e, req: RoomSend) => host.rooms.send(e.sender.id, req));
   ipcMain.handle(IPC.roomStop, (e, req: RoomStop) => host.rooms.stop(e.sender.id, req));
   ipcMain.handle(IPC.roomQueue, (e, req: RoomQueue) => host.rooms.queue(e.sender.id, req));
+  ipcMain.handle(IPC.roomCard, (e, req: RoomCard) => host.rooms.card(e.sender.id, req));
   ipcMain.handle(IPC.roomDocument, (e, req: RoomDocumentRequest) => host.rooms.document(e.sender.id, req));
   ipcMain.handle(IPC.homeMarkSeen, (e, upToPostId: unknown) => {
     if (!deps.isChatClient(e.sender.id)) throw new Error("Home is seen in the chat window.");

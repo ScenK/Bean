@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, saveDesktopChat, type ChatItem, type HomePost, type LiveCli } from "@bean/core";
 import type { BoundView } from "../../host/dist/chat.js";
-import { buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, LOCAL_SHELL, type ChatRoom } from "@bean/host";
+import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, LOCAL_SHELL, type ChatRoom } from "@bean/host";
 
 type Fn = (...args: any[]) => any; // the fakes below stand for every shape on window.bean
 
@@ -32,6 +32,11 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k),
     setIncognito: (k, on) => { if (on) { off.add(k); unsaved.add(k); } else off.delete(k); },
     threads: { bind: () => {}, offRecord: (k: string) => unsaved.has(k), logOf: () => bean.logOf?.(), holderOf: () => undefined, logged: () => {} } as never,
+    cards: {
+      note: (draft, images) => fake("saveNote", draft, images), notes: async () => (await fake("listNotes")) ?? [], skill: (name, body) => fake("saveSkill", name, body),
+      send: (id, pick) => fake("sendToDestination", id, pick), routine: (id) => fake("routineDraftSave", id),
+      coordination: (id, kind) => fake(kind === "signal" ? "chatBoardConfirm" : "chatGroupPauseConfirm", id),
+    },
     // Bean's turns are the core's: each asks the test's `chat`, or answers nothing. A Stop ends it at once, unless the test says `stopWaits` and answers itself.
     runner: {
       refuse: () => undefined, cancelTask: () => {},
@@ -41,6 +46,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       }),
     },
   });
+  const card = buildRoomCardHandler(adapters.cards, (_c, m) => m as string);
   const fake = (name: string, ...args: unknown[]): any => (bean[name] ?? (async () => undefined))(...args);
   const given = (args: unknown[]): unknown[] => { while (args.length && args.at(-1) === undefined) args.pop(); return args; };
   const publish = (): void => { for (const id of rooms.activeIds()) rooms.peek(id)?.publish(); };
@@ -64,10 +70,9 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     if (e.type === "ended") opened.delete(e.sessionId);
     adapters.observe(k, "live", e);
   };
-  const coordination = (name: string) => (answer: unknown, k: string) => adapters.coordination(k, answer, () => fake(name, answer, k));
   const handlers = buildRoomHandlers(rooms, { key: (_c, m) => m as string, holder: () => 1, view: adapters.view });
   const intent = buildRoomIntents({
-    rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: () => {},
+    rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: (id, kind) => { fake("cancelChange", id, kind); },
     react: (async (_chat: unknown, req: unknown) => (await fake("chatReact", req)) ?? { outcome: "logged" }) as never, mainLogOn: () => false,
     deleteMemories: (ids) => fake("deleteMemories", ids), restoreMemory: (row) => fake("appendMemories", [row]),
   });
@@ -97,12 +102,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     planGraduate: (id: string, name: string, k: string) => adapters.planGraduate(k, id, name, () => fake("planGraduate", id, name, k)),
     chatSproutRun: (name: string, chatId: string, k: string, force?: boolean, cardId?: string) => { last = k; return adapters.sproutRun(k, { chatId, cardId }, () => fake("chatSproutRun", ...given([name, chatId, k, force, cardId]))); },
     chatTodoDispatch: (...a: any[]) => adapters.todo(a[4], { chatId: a[3], cardId: a[6] }, a[2], () => fake("chatTodoDispatch", ...a)),
-    sendToDestination: (id: string, option: string, k: string) => adapters.send(k, id, () => fake("sendToDestination", id, option, k)),
-    routineDraftSave: (id: string, k: string) => adapters.routineDraft(k, id, () => fake("routineDraftSave", id, k)),
-    chatBoardConfirm: coordination("chatBoardConfirm"),
-    chatGroupPauseConfirm: coordination("chatGroupPauseConfirm"),
-    saveNote: (draft: any, images: unknown, ref: any) => adapters.note(LOCAL_SHELL, ref, draft.title, () => fake("saveNote", draft, images, ref)),
-    saveSkill: (name: string, body: string, ref: any) => adapters.skill(LOCAL_SHELL, ref, name, () => fake("saveSkill", name, body, ref)),
+    roomCard: async (req: any) => { await bean.roomCard?.(req); return card(1, req); },
     routinesRunOnce: (name: string, req: unknown, ref: any) => adapters.sproutOnce(LOCAL_SHELL, ref, () => fake("routinesRunOnce", name, req, ref)),
     routinesCheckNow: (name: string, force: unknown, ref: any) => adapters.sproutCheck(LOCAL_SHELL, ref, () => fake("routinesCheckNow", name, force, ref)),
     deskContinueLink: async (req: any, k: string) => { const r = await fake("deskContinueLink", req, k); if (r && !("failed" in r)) adapters.linked(k, r, req.title); return r; },

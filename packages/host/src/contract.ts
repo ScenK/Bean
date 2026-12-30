@@ -327,6 +327,14 @@ export interface RoomSend {
 }
 /** `refused` = why, for the user; `actedBy` = the device that used the card first. */
 export type RoomSendReply = (RoomCursor & { state: "running" | "queued" }) | { refused: string; actedBy?: DeviceKind };
+/** A confirm card's tap (#1924), for every card the core runs itself. `edits` = what the card's own fields said; `asNew` and
+ * `includeImages` are a note's. */
+export interface RoomCard {
+  chatId: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
+}
+/** `accepted` = the card is claimed; what came of it is a room change. A refusal names no cursor when the caller can't see
+ * the chat; `actedBy` = the device that used the card first. */
+export type RoomCardReply = (RoomCursor & { accepted: true }) | (Partial<RoomCursor> & { accepted: false; reason: string; actedBy?: DeviceKind });
 export type RoomStop = { chatId: string } & ({ turnId: string } | { taskId: string });
 export interface RoomQueue { chatId: string; id: string; do: "cancel" | "resend" }
 export interface RoomDocumentRequest { chatId: string; mountId: string; pin: PdfAttachment | null }
@@ -417,6 +425,9 @@ export const roomSendGuard: Guard = exact({
   images: opt(arr(shape({ data: str, mimeType: str }))), effort: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
   cardId: opt(roomIdGuard), retryRowId: opt(roomIdGuard), documentId: opt(roomIdGuard),
   create: opt(exact({ ...offRecordFields, noteSlug: opt(str), spinOff: opt(spinOffGuard) })),
+});
+export const roomCardGuard: Guard = exact({
+  chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
 });
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
 export const roomQueueGuard: Guard = exact({ chatId: uuidGuard, id: roomIdGuard, do: oneOf("cancel", "resend") });

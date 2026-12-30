@@ -46,6 +46,7 @@ import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { createMemoryEpisodes } from "./memory-episodes.js";
+import { buildRoomCardHandler } from "./room-cards.js";
 import { buildRoomIntents } from "./room-intents.js";
 import { buildTranslate } from "./translate.js";
 import { buildGatherContext } from "./task-context.js";
@@ -908,6 +909,12 @@ export async function createHost(deps: HostDeps) {
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), viewed: () => void routines.deliverDispatches(),
     runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
+    // Tracked, so a core update waits for one that started.
+    cards: {
+      note: (draft, images, stored) => track(notes.save(draft, images, stored)), notes: () => notes.list({ includeArchived: true }), skill: (name, body) => track(saveSkillFile(name, body)),
+      send: (id, pick, chatId, live) => track(sends.send(id, pick, chatId, live)), routine: (id, chatId, live) => track(routineDrafts.save(id, chatId, live)),
+      coordination: (id, kind, chatId) => track(coordination.confirm(id, kind, chatId)),
+    },
   });
   // After the adapters: this opens Home, and a run that ended while Bean was closed gets its outcome turn there.
   homeBubble = createHomeBubble({
@@ -1063,6 +1070,7 @@ export async function createHost(deps: HostDeps) {
     rooms: {
       ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view }),
       ...buildRoomTurnHandlers(chatRooms, roomCalls.turns, { key: sessions.key, mountIn: sessions.mountIn }),
+      card: buildRoomCardHandler(roomCalls.cards, sessions.key),
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
         cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react, mainLogOn: () => mainLog() !== undefined,
