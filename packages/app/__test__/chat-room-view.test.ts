@@ -39,6 +39,8 @@ describe("a room's changes", () => {
     expect(followRoom(v, push(5, []), item)).toBe("again");
     expect(followRoom(v, push(4, [], "22222222-2222-4222-8222-222222222222"), item)).toBe("again");
     expect(followRoom(v, { type: "room", reset: true, chatId: CHAT, incarnation: INC, rev: 9 }, item)).toBe("again");
+    // A room that closes resets at the rev everyone has.
+    expect(followRoom(v, { type: "room", reset: true, chatId: CHAT, incarnation: INC, rev: 3 }, item)).toBe("again");
   });
 
   it("an action never changes the room's rows: it goes out as an intent, or only a run's outcome turn stays", () => {
@@ -192,6 +194,46 @@ describe("a chat window on the core's rooms", () => {
     await send("keep me");
     expect(composer().value).toBe("keep me");
     expect(shown().textContent).toContain("disk full");
+    // There is no such chat: the draft waits behind + New task chat, and the next try is the same chat to the core.
+    const refused = (bean.chat!.mock.calls[0]![0] as { chatId: string }).chatId;
+    await click(row("other chat").querySelector(".bean-chat-sidebar-open"));
+    expect(shown().textContent).toContain("from the room");
+    expect(root.querySelector(".bean-chat-sidebar-new-preview")!.textContent).toBe("keep me");
+    await click(root.querySelector(".bean-chat-sidebar-new"));
+    expect(composer().value).toBe("keep me");
+    await send("keep me");
+    expect((bean.chat!.mock.calls[1]![0] as { chatId: string }).chatId).toBe(refused);
+  });
+
+  it("a first message the core took and then couldn't save: the discarded room leaves the window, the draft stays", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat = vi.fn(async (req: { chatId: string; message: string; turnId: string }) => {
+      rooms[req.chatId] = { items: [{ id: req.turnId, kind: "user", text: req.message }], meta: meta({ title: req.message }), rev: 1 };
+      listeners.onRoomChanged!({ type: "room", chatId: req.chatId, incarnation: INC, rev: 1, reset: true }); // asked again: views it now
+      await new Promise((r) => setTimeout(r, 5));
+      delete rooms[req.chatId];
+      listeners.onRoomChanged!({ type: "room", chatId: req.chatId, incarnation: INC, rev: 1, reset: true });
+      throw new Error("Couldn't save this chat: disk full");
+    }) as never;
+    await send("keep me");
+    expect(shown().querySelector(".bean-bubble--user")).toBeNull();
+    expect(composer().value).toBe("keep me");
+    await click(row("other chat").querySelector(".bean-chat-sidebar-open"));
+    expect(root.querySelector(".bean-chat-sidebar-new-preview")!.textContent).toBe("keep me");
+  });
+
+  it("a first message refused after switching away leaves its draft behind + New task chat", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    let refuse = (_: Error): void => {};
+    bean.chat = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
+    await send("keep me");
+    await click(row("other chat").querySelector(".bean-chat-sidebar-open"));
+    await act(async () => { refuse(new Error("disk full")); });
+    await flush();
+    await click(root.querySelector(".bean-chat-sidebar-new"));
+    expect(composer().value).toBe("keep me");
   });
 
   it("(a) a hint stays in this window: out of the room, its history and any save", async () => {
@@ -279,6 +321,17 @@ describe("a chat window on the core's rooms", () => {
     front.mockReturnValue(true);
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(bean.homeMarkSeen!.mock.calls).toEqual([["post-1"]]);
+    // Scrolled up, a new post isn't seen; scrolling back down to it is what counts, once the panel knows.
+    const el = shown().querySelector(".bean-chat-scroll")!;
+    let top = 0;
+    Object.defineProperties(el, { scrollHeight: { get: () => 1000 }, clientHeight: { get: () => 100 }, scrollTop: { get: () => top, set: () => {} } });
+    await act(async () => { el.dispatchEvent(new Event("scroll")); });
+    await change(HOME_THREAD_ID, [{ op: "put", row: { id: "p2-row", kind: "post", postId: "post-2", sprout: "digest", text: "more", at: new Date().toISOString() }, afterId: "p-row" }]);
+    expect(bean.homeMarkSeen).toHaveBeenCalledTimes(1);
+    top = 900;
+    await act(async () => { el.dispatchEvent(new Event("scroll")); });
+    await flush();
+    expect(bean.homeMarkSeen!.mock.calls.at(-1)).toEqual(["post-2"]);
   });
 
   it("(h) a row of a kind this Bean doesn't know shows its text and an update hint, with nothing to press", async () => {

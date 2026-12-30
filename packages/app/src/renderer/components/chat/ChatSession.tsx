@@ -147,7 +147,7 @@ export function ChatSession({
   const goneRef = useRef(false);
   const unsavableRef = useRef(false);
   // An off-the-record chat has no thread: its sprout runs name this one, known only to main's memory.
-  const offRecordThreadRef = useRef(crypto.randomUUID());
+  const offRecordThreadRef = useRef<string>(crypto.randomUUID());
   const savedRef = useRef<string | undefined>(undefined);
   // The last snapshot whose write landed (savedRef runs ahead of it while a write is in flight).
   const landedRef = useRef<string | undefined>(undefined);
@@ -886,8 +886,8 @@ export function ChatSession({
   /** A request that may create the chat's room: it is viewed from then on. The room is there once the core took the request, or never. */
   const viaRoom = <T,>(chatId: string | undefined, request: Promise<T>): Promise<T> => {
     if (chatId === undefined) return request;
-    const viewed = room.join(chatId).then(() => true, () => false);
-    return request.finally(async () => { if (!(await viewed)) await room.join(chatId).catch(() => undefined); });
+    const viewed = room.join(chatId).catch(() => undefined);
+    return request.finally(async () => { await viewed; await room.join(chatId).catch((err: unknown) => { if (roomGone(err)) onRoomLostRef.current(err); }); });
   };
   const roomCard = (cardId: string): RoomRef | undefined => { const chatId = room.view()?.cursor.chatId; return roomOn && chatId !== undefined ? { chatId, cardId } : undefined; };
   // A spun-off chat's gathered context, until the room has it.
@@ -938,11 +938,11 @@ export function ChatSession({
     if (goneRef.current || isConnectionLost(err)) return; // the next attach views it again
     if (/unknown chat session/.test(String(err))) { mountGone(); return; }
     if (!roomGone(err)) { addLocalStatus(`Couldn't refresh this chat: ${stripIpcPrefix(err)}`, "error"); return; }
-    // Its first message was refused, so there is no chat yet: the draft is back in the composer.
+    // Its first message was refused, so it is unsaved again: its draft parks like any other, and the next send reuses the id the core has for this mount.
     dispatch({ type: "room", items: [] });
-    roomMetaRef.current = undefined;
-    setRoomMeta(undefined);
+    setRoomMeta(roomMetaRef.current = undefined);
     rowRef.current = false;
+    if (threadRef.current && !homeRef.current) { offRecordThreadRef.current = threadRef.current.id; threadRef.current = undefined; onActive(undefined); }
   };
   /** The linked note as the room has it: what this window links or unlinks goes there. */
   const tellNote = (): void => {
@@ -1242,7 +1242,7 @@ export function ChatSession({
       // The room never took it: nothing there shows it.
       if (roomOn && !itemsRef.current.some((it) => it.id === turnId)) {
         addLocalStatus(ipcError(err), "error");
-        if (source === "typed" && !sharedRow) refillComposer(message, quote, images);
+        if (source === "typed" && !sharedRow) { refillComposer(message, quote, images); if (hiddenRef.current && !threadRef.current && draftSlot() === undefined) onDraftSlot(message.split("\n")[0]!.slice(0, 80)); }
       }
       setStatus("error");
     } finally {
@@ -1935,7 +1935,7 @@ export function ChatSession({
   const startThread = (raw: string): void => {
     typedSinceLoadRef.current = true;
     if (!threadRef.current && !unsavableRef.current) {
-      threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
+      threadRef.current = { id: roomOn ? offRecordThreadRef.current : crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
       onActive(threadRef.current.id);
     }
   };

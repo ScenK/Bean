@@ -21,17 +21,20 @@ export function useHomeSeen(on: boolean, items: readonly ChatItem[], nearBottom:
       told.current = upTo;
       window.bean.homeMarkSeen(upTo).catch(() => { if (told.current === upTo) told.current = undefined; }); // the next look tries again
     };
+    // After the panel: it follows new rows down, and its own scroll handler (which runs after this one) moves `nearBottom`.
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const soon = (): void => { clearTimeout(t); t = setTimeout(check, 0); };
     const active = (): void => { activeAt.current = Date.now(); check(); };
     const acts = ["keydown", "pointerdown", "wheel"] as const;
     for (const e of acts) document.addEventListener(e, active, { capture: true, passive: true });
-    document.addEventListener("scroll", check, true); // the panel's own scroll handler has moved `nearBottom` by then
+    document.addEventListener("scroll", soon, true);
     document.addEventListener("visibilitychange", check);
     window.addEventListener("focus", check);
-    const t = setTimeout(check, 0); // after the panel followed the new rows down
+    soon();
     return () => {
       clearTimeout(t);
       for (const e of acts) document.removeEventListener(e, active, true);
-      document.removeEventListener("scroll", check, true);
+      document.removeEventListener("scroll", soon, true);
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("focus", check);
     };

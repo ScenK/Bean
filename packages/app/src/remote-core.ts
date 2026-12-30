@@ -515,6 +515,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   };
   // mount id → the core-owned chat it views (#1890): room messages name only the chat. `incarnation` = once the core answered.
   const views = new Map<string, Partial<RoomKey> & { chatId: string }>();
+  /** Mounts whose chat is a saved room: they outlive their view, however often the page reloads before it views the chat again. */
+  const roomMounts = new Set<string>();
   /** Subscribes: noted before the call, since the chat's changes may beat its answer. */
   const subscribe = (args: unknown[]): Promise<unknown> => {
     const [chatId, opts] = args as [string, { mountId: string }];
@@ -525,6 +527,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       if (typeof r.incarnation === "string") view.incarnation = r.incarnation;
       if (isObj(r.meta)) { // an off-the-record chat is never one to click back to
         if (r.meta.notSaved === true) threads.delete(opts.mountId); else threads.set(opts.mountId, chatId);
+        if (r.meta.notSaved !== true && deps.mounts.has(opts.mountId)) roomMounts.add(opts.mountId); else roomMounts.delete(opts.mountId);
       }
       return r;
     }, (err: unknown) => {
@@ -535,6 +538,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   const forget = (mountId: string): void => {
     deps.mounts.delete(mountId);
     views.delete(mountId);
+    roomMounts.delete(mountId);
     deps.onRelease?.(mountId);
   };
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
@@ -625,7 +629,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       for (const [mountId, s] of deps.mounts) {
         if (s !== sender) continue;
         const view = views.get(mountId);
-        if (!view) { release(mountId); continue; }
+        if (!view) { if (!roomMounts.has(mountId)) release(mountId); continue; }
         views.delete(mountId);
         if (view.incarnation) deps.core.call("roomUnsubscribe", [{ chatId: view.chatId, incarnation: view.incarnation }, mountId]).catch(() => {});
       }
@@ -636,6 +640,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         if (view.chatId !== m.chatId) continue;
         if (m.type === "room") { push.send(mountId, IPC.roomChanged, m); continue; }
         views.delete(mountId);
+        roomMounts.delete(mountId);
         const { type: _t, ...gone } = m;
         push.send(mountId, IPC.roomDeleted, gone);
       }

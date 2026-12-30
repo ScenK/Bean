@@ -21,6 +21,8 @@ import type { CoordinationAnswer, GuardRefusal, DesktopChatHit, DesktopChatListi
 
 /** Optional trailing arguments, only as far as one is given: an older core refuses extra ones, and its wire has no undefined. */
 const given = (...args: unknown[]): unknown[] => args.slice(0, args.findLastIndex((a) => a !== undefined) + 1);
+/** `ref` after an optional argument: with one, the other goes as its `empty` value, since JSON makes a gap null, which the core refuses. */
+const withRef = (value: unknown, empty: unknown, ref: unknown): unknown[] => (ref === undefined ? given(value) : [value ?? empty, ref]);
 
 contextBridge.exposeInMainWorld("bean", {
   handshake: (): Promise<Handshake> => ipcRenderer.invoke(IPC.handshake),
@@ -32,13 +34,13 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.on(IPC.delegateEvent, (_e, ev: DelegateEvent) => cb(ev)),
   // `force` is sent only when set: an older core refuses the extra argument.
   chatSproutRun: (name: string, thread: string, mountId: string, force?: boolean, cardId?: string): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> =>
-    ipcRenderer.invoke(IPC.chatSproutRun, name, thread, mountId, ...given(force === true ? true : undefined, cardId)),
+    ipcRenderer.invoke(IPC.chatSproutRun, name, thread, mountId, ...withRef(force === true ? true : undefined, false, cardId)),
   chatTodoDispatch: (routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string, cardId?: string): Promise<TodoDispatchAnswer | { reason: string }> =>
-    ipcRenderer.invoke(IPC.chatTodoDispatch, routine, text, mode, thread, mountId, ...given(force || undefined, cardId)),
+    ipcRenderer.invoke(IPC.chatTodoDispatch, routine, text, mode, thread, mountId, ...withRef(force || undefined, false, cardId)),
   onSproutEvent: (cb: (e: SproutPush) => void) => ipcRenderer.on(IPC.sproutEvent, (_e, ev: SproutPush) => cb(ev)),
   liveStart: (req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult> => ipcRenderer.invoke(IPC.liveStart, req, mountId),
   // An absent delta is omitted, not sent as undefined: a remote core's JSON wire would make it null.
-  liveSend: (sessionId: string, text: string, mountId: string, delta?: HandoffItem[], ref?: LiveRef): Promise<LiveSendResult> => ipcRenderer.invoke(IPC.liveSend, sessionId, text, mountId, ...given(delta, ref)),
+  liveSend: (sessionId: string, text: string, mountId: string, delta?: HandoffItem[], ref?: LiveRef): Promise<LiveSendResult> => ipcRenderer.invoke(IPC.liveSend, sessionId, text, mountId, ...withRef(delta, [], ref)),
   liveStop: (sessionId: string, mountId: string): void => ipcRenderer.send(IPC.liveStop, sessionId, mountId),
   liveInterrupt: (sessionId: string, mountId: string, turns: number): Promise<boolean> => ipcRenderer.invoke(IPC.liveInterrupt, sessionId, mountId, turns),
   liveBotSteer: (text: string, mountId: string): Promise<{ ok: true } | { error: string }> => ipcRenderer.invoke(IPC.liveBotSteer, text, mountId),
@@ -178,7 +180,7 @@ contextBridge.exposeInMainWorld("bean", {
   chatCloseKept: (requestId: number): void => ipcRenderer.send(IPC.chatCloseKept, requestId),
   chatCloseStopping: (requestId: number): void => ipcRenderer.send(IPC.chatCloseStopping, requestId),
   listNotes: (opts?: { includeArchived?: boolean }): Promise<Note[]> => ipcRenderer.invoke(IPC.listNotes, opts),
-  saveNote: (draft: NoteDraft, images?: ImageAttachment[], ref?: RoomRef): Promise<string> => ipcRenderer.invoke(IPC.saveNote, draft, images, ...given(ref)),
+  saveNote: (draft: NoteDraft, images?: ImageAttachment[], ref?: RoomRef): Promise<string> => ipcRenderer.invoke(IPC.saveNote, draft, ...withRef(images, [], ref)),
   saveNoteImage: (bytes: Uint8Array): Promise<string> => ipcRenderer.invoke(IPC.saveNoteImage, bytes),
   noteImage: (id: string): Promise<string | undefined> => ipcRenderer.invoke(IPC.noteImage, id),
   archiveNote: (slug: string): Promise<void> => ipcRenderer.invoke(IPC.archiveNote, slug),
@@ -210,7 +212,7 @@ contextBridge.exposeInMainWorld("bean", {
   routinesPause: (name: string, opts: SproutPauseRequest): Promise<SproutPauseResult> => ipcRenderer.invoke(IPC.routinesPause, name, opts),
   routinesRunOnce: (name: string, request: SproutRunOnceRequest, ref?: RoomRef): Promise<SproutRunOnceResult> => ipcRenderer.invoke(IPC.routinesRunOnce, name, request, ...given(ref)),
   routineStop: (name: string, run?: string): Promise<void> => ipcRenderer.invoke(IPC.routineStop, name, ...(run === undefined ? [] : [run])),
-  routinesCheckNow: (name: string, force?: boolean, ref?: RoomRef): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name, ...given(force === true ? true : undefined, ref)),
+  routinesCheckNow: (name: string, force?: boolean, ref?: RoomRef): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name, ...withRef(force === true ? true : undefined, false, ref)),
   routinesPreviewWatch: (watch: RoutineWatch): Promise<WatchItem[]> => ipcRenderer.invoke(IPC.routinesPreviewWatch, watch),
   routinesEnableWatch: (name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }> => ipcRenderer.invoke(IPC.routinesEnableWatch, name, queueExisting),
   routinesSinkRecipients: (): Promise<SinkRecipients> => ipcRenderer.invoke(IPC.routinesSinkRecipients),

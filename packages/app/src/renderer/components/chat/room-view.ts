@@ -15,8 +15,9 @@ export type RoomItems = { type: "room"; items: ChatItem[] };
 /** The view after `m`; undefined = it holds that already; "again" = it can't follow, subscribe again. */
 export function followRoom(view: RoomView, m: RoomPush, item: (row: WireRow) => ChatItem): RoomView | "again" | undefined {
   const same = m.incarnation === view.cursor.incarnation;
-  if (same && m.rev <= view.cursor.rev) return undefined;
-  if (!same || "reset" in m || m.rev !== view.cursor.rev + 1) return "again";
+  if (!same || "reset" in m) return "again"; // first: a room that closes resets at the rev this window has
+  if (m.rev <= view.cursor.rev) return undefined;
+  if (m.rev !== view.cursor.rev + 1) return "again";
   const items = [...view.items];
   let { meta } = view;
   for (const op of m.ops) {

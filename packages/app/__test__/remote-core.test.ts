@@ -589,6 +589,10 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     remote.reloadClient(7);
     expect(call.mock.calls).toEqual([["roomUnsubscribe", [key, M1]], ["chatRelease", [M2]]]);
     expect([...mounts.keys()]).toEqual([M1]);
+    call.mockClear();
+    remote.reloadClient(7); // again, before the chat was opened: its work still runs on
+    expect(call.mock.calls).toEqual([]);
+    expect([...mounts.keys()]).toEqual([M1]);
     await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: M1 });
     remote.onRoom({ type: "roomDeleted", ...key, reason: "deleted", device: "Studio" }, { send });
     expect(send).toHaveBeenLastCalledWith(M1, IPC.roomDeleted, { ...key, reason: "deleted", device: "Studio" });

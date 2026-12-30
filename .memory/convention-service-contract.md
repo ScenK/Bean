@@ -14,7 +14,8 @@ adapter runs them before a handler (`registerIpc` → `guardIpc`: an invoke reje
 and before a push is delivered (`createPush`). Object payloads use `shape({...})` — each required
 field's type, optional ones in `opt(…)`, unlisted fields pass through — not a bare `obj` (a bare
 `obj` let `saveConfig({})` blank the API key). The handlers still validate ids, paths and enums. A wrong guard breaks the feature silently (dropped send), so match the
-preload's types exactly; optional trailing args are `opt(…)`.
+preload's types exactly; optional trailing args are `opt(…)`. An optional arg skipped
+before a given one goes as its empty value (`withRef` in the preload): over SSH, JSON makes `undefined` null, which `opt` refuses.
 
 Split a channel whose handler does both host and shell work rather than classifying it twice. The
 chat-mount checks (`chats.key`) are authorization, not shell work.
