@@ -639,8 +639,10 @@ describe("hydrateTranscript (#1884)", () => {
     expect(byId.get("todo-sending")).toMatchObject({ result: core.SPROUT_UNKNOWN });
     expect(byId.get("todo-running")).toMatchObject({ result: core.SPROUT_UNKNOWN });
     expect(byId.get("sprout-running")).toMatchObject({ result: core.SPROUT_UNKNOWN });
-    // A tap never answered may also have scheduled a one-time run (#1763).
-    expect(byId.get("sprout-sending")).toMatchObject({ result: "May have been scheduled, check Sprouts" });
+    expect(byId.get("sprout-sending")).toMatchObject({ result: core.SPROUT_UNKNOWN });
+    // A set-time tap never answered may have scheduled it (#1763).
+    const once = { ...(ITEMS.find((it) => it.id === "sprout-sending") as Extract<ChatItem, { kind: "sprout" }>) };
+    expect(hydrate([{ ...once, plan: { ...once.plan, once: { at: "2026-12-26T03:00:00.000Z", when: "Fri" } } }])).toMatchObject([{ state: "done", result: "May have been scheduled, check Sprouts" }]);
     // With a job id the host's record settles it later.
     expect(byId.get("sprout-run-ok")).toMatchObject({ state: "running", jobId: "job-ok" });
     expect(byId.get("todo-running-job")).toMatchObject({ state: "running", jobId: "job-todo" });
@@ -659,6 +661,29 @@ describe("hydrateTranscript (#1884)", () => {
     expect(byId.get("user-quote-gone")).toMatchObject({ quote: { id: "" } });
     expect(byId.get("reply-agent")).toMatchObject({ cursor: { anchor: "user-live", seen: ["user-fan"] } });
     expect(hydrate(normalizeForSave(items))).toEqual(items);
+  });
+
+  it("a start cut short may have run, so it is never offered again; a run cut short is only interrupted (#1925)", () => {
+    const cut = (state: string) => hydrate([{ kind: "delegate", id: "d", state, tail: [], proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } }]);
+    expect(cut("starting")[0]).toMatchObject({ state: "interrupted", completionUnconfirmed: true });
+    expect(core.runAgainCardId(cut("starting"))).toBeUndefined();
+    expect(cut("running")[0]).not.toHaveProperty("completionUnconfirmed");
+    expect(core.runAgainCardId(cut("running"))).toBe("d");
+  });
+
+  it("a last Bean turn nothing answered says so right after its message, once (#1925)", () => {
+    const row = (kind: string, id: string, more: object = {}) => ({ kind, id, text: id, ...more }) as unknown as ChatItem;
+    const ask = row("user", "u");
+    const ran = row("proposal", "p", { state: "confirmed", run: { skillName: "s", composedPrompt: "x", target: "chat" } });
+    const claude = row("reply", "c", { agent: "claude" });
+    const cut = (...items: ChatItem[]) => core.withUnfinishedTurn(items).map((it) => it.id);
+    expect(cut(ask)).toEqual(["u", "u:unfinished"]);
+    expect(cut(row("reply", "r"), ran)).toEqual(["r", "p", "p:unfinished"]);
+    expect(cut(ask, row("user", "u2", { to: "claude" }), claude)).toEqual(["u", "u:unfinished", "u2", "c"]);
+    expect(core.withUnfinishedTurn([ask])[1]).toEqual({ kind: "status", id: "u:unfinished", text: "Bean didn't finish this", tone: "error" });
+    const once = core.withUnfinishedTurn([ask]);
+    expect(core.withUnfinishedTurn(once)).toEqual(once);
+    for (const items of [[], [ask, row("reply", "r")], [ask, row("status", "s")], [ask, row("note", "n")], [row("user", "u2", { to: "claude" })], [row("proposal", "p", { state: "cancelled" })]]) expect(cut(...items)).toEqual(items.map((it) => it.id));
   });
 
   it("gives only a malformed or repeated id a fresh one, never one already taken", () => {

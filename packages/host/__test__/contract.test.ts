@@ -108,6 +108,13 @@ describe("additive v9 handshake fields (#1531)", () => {
     for (const handoffCheck of ["yes", 1, null]) expect(check({ handoffCheck })).toMatchObject({ ok: false, reason: "malformed" });
   });
 
+  it("liveEnd (#1925): round-trips, absent stays absent, anything else is malformed", () => {
+    const h = buildHandshake("1", "linux", [], { liveEnd: true });
+    expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: { ...base, liveEnd: true } });
+    expect(base).not.toHaveProperty("liveEnd");
+    expect(check({ liveEnd: "yes" })).toMatchObject({ ok: false, reason: "malformed" });
+  });
+
   it("workRows (#1786): round-trips, absent stays absent, anything else is malformed", () => {
     const h = buildHandshake("1", "linux", [], { workRows: true });
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: { ...base, workRows: true } });
@@ -148,18 +155,23 @@ describe("additive v9 handshake fields (#1531)", () => {
     const at = (contract: number, min = contract, max = contract) => checkHandshake({ ...base, contract, minContract: min, maxContract: max });
     expect(at(10)).toMatchObject({ ok: false, reason: "version", older: "core" });
     expect(at(12, 11, 12)).toMatchObject({ ok: true, handshake: { contract: 11, maxContract: 12 } });
-    for (const op of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito"]) {
+    for (const op of [
+      "chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito",
+      "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
+      "sendToDestination", "routineDraftSave", "chatBoardConfirm", "chatGroupPauseConfirm", // #1928, the last four never in a v9 core
+    ]) {
       expect(REMOTE_OPS).not.toHaveProperty(op);
       expect(coreSupportsOp({ ...base, ops: [op] }, op, new Set(SHELL_REMOTE_OPS))).toBe(false);
     }
   });
 
   it("a chat's first request says how private the chat already is (#1891)", () => {
-    for (const op of ["chat", "delegateStart", "liveStart"]) {
-      const req = op === "chat" ? { history: [], message: "hi" } : op === "liveStart" ? { agent: "claude", projectPath: "/p", ask: "go" } : { projectPath: "/p", prompt: "go", instruction: "go" };
-      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, incognito: true, notSaved: true }, "m1"]), op).toBe(true);
-      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, notSaved: "yes" }, "m1"]), op).toBe(false);
-    }
+    const live = { agent: "claude", projectPath: "/p", ask: "go" };
+    expect(argsOk(REMOTE_OPS.liveStart!.args, [{ ...live, incognito: true, notSaved: true }, "m1"])).toBe(true);
+    expect(argsOk(REMOTE_OPS.liveStart!.args, [{ ...live, notSaved: "yes" }, "m1"])).toBe(false);
+    const send = { chatId: "a0000000-0000-4000-8000-000000000001", mountId: "m1", clientMsgId: "a0000000-0000-4000-8000-000000000002", message: "hi", source: "typed" };
+    expect(argsOk(REMOTE_OPS.roomSend!.args, [{ ...send, create: { incognito: true, notSaved: true } }])).toBe(true);
+    expect(argsOk(REMOTE_OPS.roomSend!.args, [{ ...send, create: { notSaved: "yes" } }])).toBe(false);
   });
 });
 

@@ -4,7 +4,7 @@ import {
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type RoutineState, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard, type CoordinationCards, type SproutRunFacts,
-  HOME_THREAD_ID, DEFAULT_PERSONA, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatListing, type DesktopChatHit, type DispatchStatus, type SproutEnd, type SproutOutcome, type SproutWork,
+  HOME_THREAD_ID, DEFAULT_PERSONA, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatListing, type DesktopChatHit, type SproutOutcome, type SproutWork,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
   markTurnsLogged, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
   savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
@@ -573,12 +573,6 @@ export type UnbindReply = BindingEnd | { failed: string };
 export type ReconnectReply = { linked: BoundView; session?: { agent: LiveCli; sessionId: string } } | { failed: string };
 
 export type { SproutOutcome, SproutWork };
-/** A run's end as pushed to the mount that started it. */
-export type SproutEvent = SproutEnd & { mountId: string; status: DispatchStatus };
-/** A run's admission, pushed the same way before its end (no `status`): a remote shell whose start
- * reply a dropped link lost learns the run's job id from it (#922). The chat ignores it. */
-export interface SproutStarted { mountId: string; jobId: string; name: string }
-export type SproutPush = SproutEvent | SproutStarted;
 
 export interface ChatThreadHandlerDeps {
   getDesktopChat: (file: string, id: string) => DesktopChat | undefined;
@@ -972,7 +966,6 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
         return o.kind === "user" ? [{ role: "user", content: o.text }] : o.kind === "reply" ? [{ role: "assistant", content: savedReplyText(o.text, o.agentImages) }] : [];
       }));
     },
-    exists: (id: string): boolean => deps.getDesktopChat(deps.dbFile, id) !== undefined,
     /** The chat mount is gone: its thread is free to delete or reopen. */
     release: (key: string): void => {
       threads.delete(key);

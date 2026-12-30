@@ -1,23 +1,23 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
 import type {
-  ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
+  Skill, Project, Persona, LaunchRequest, CliName,
   Memory, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan, LiveCli } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { CoordinationAnswer, GuardRefusal, DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult, WatchCheckResult } from "@bean/core";
 
 /** Optional trailing arguments, only as far as one is given: an older core refuses extra ones, and its wire has no undefined. */
 const given = (...args: unknown[]): unknown[] => args.slice(0, args.findLastIndex((a) => a !== undefined) + 1);
@@ -27,21 +27,12 @@ const withRef = (value: unknown, empty: unknown, ref: unknown): unknown[] => (re
 contextBridge.exposeInMainWorld("bean", {
   handshake: (): Promise<Handshake> => ipcRenderer.invoke(IPC.handshake),
   launch: (req: LaunchRequest): void => ipcRenderer.send(IPC.launch, req),
-  delegateStart: (req: DelegateStartRequest, mountId: string): Promise<string> => ipcRenderer.invoke(IPC.delegateStart, req, mountId),
-  delegateCancel: (taskId: string): void => ipcRenderer.send(IPC.delegateCancel, taskId),
-  delegateRevoke: (mountId: string): void => ipcRenderer.send(IPC.delegateRevoke, mountId),
   onDelegateEvent: (cb: (e: DelegateEvent) => void) =>
     ipcRenderer.on(IPC.delegateEvent, (_e, ev: DelegateEvent) => cb(ev)),
-  // `force` is sent only when set: an older core refuses the extra argument.
-  chatSproutRun: (name: string, thread: string, mountId: string, force?: boolean, cardId?: string): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> =>
-    ipcRenderer.invoke(IPC.chatSproutRun, name, thread, mountId, ...withRef(force === true ? true : undefined, false, cardId)),
-  chatTodoDispatch: (routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string, cardId?: string): Promise<TodoDispatchAnswer | { reason: string }> =>
-    ipcRenderer.invoke(IPC.chatTodoDispatch, routine, text, mode, thread, mountId, ...withRef(force || undefined, false, cardId)),
-  onSproutEvent: (cb: (e: SproutPush) => void) => ipcRenderer.on(IPC.sproutEvent, (_e, ev: SproutPush) => cb(ev)),
   liveStart: (req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult> => ipcRenderer.invoke(IPC.liveStart, req, mountId),
   // An absent delta is omitted, not sent as undefined: a remote core's JSON wire would make it null.
   liveSend: (sessionId: string, text: string, mountId: string, delta?: HandoffItem[], ref?: LiveRef): Promise<LiveSendResult> => ipcRenderer.invoke(IPC.liveSend, sessionId, text, mountId, ...withRef(delta, [], ref)),
-  liveStop: (sessionId: string, mountId: string): void => ipcRenderer.send(IPC.liveStop, sessionId, mountId),
+  liveStop: (sessionId: string, mountId: string, end?: true): void => ipcRenderer.send(IPC.liveStop, sessionId, mountId, ...(end ? [end] : [])),
   liveInterrupt: (sessionId: string, mountId: string, turns: number): Promise<boolean> => ipcRenderer.invoke(IPC.liveInterrupt, sessionId, mountId, turns),
   liveBotSteer: (text: string, mountId: string): Promise<{ ok: true } | { error: string }> => ipcRenderer.invoke(IPC.liveBotSteer, text, mountId),
   liveResume: (sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult> => ipcRenderer.invoke(IPC.liveResume, sessionId, mountId, ...(delta ? [delta] : [])),
@@ -82,8 +73,6 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.invoke(IPC.setModelMemory, skillName, modelId),
   chatAttach: (mountId: string): void => ipcRenderer.send(IPC.chatAttach, mountId),
   chatRelease: (mountId: string): void => ipcRenderer.send(IPC.chatRelease, mountId),
-  chat: (req: ChatRequest, mountId: string): Promise<ConverseResult> => ipcRenderer.invoke(IPC.chat, req, mountId),
-  chatStop: (mountId: string, turnId: string): void => ipcRenderer.send(IPC.chatStop, mountId, turnId),
   chatStageImage: (data: string, mime: string, offRecord: boolean, mountId: string): Promise<string> => ipcRenderer.invoke(IPC.chatStageImage, data, mime, offRecord, mountId),
   getModel: (): Promise<string> => ipcRenderer.invoke(IPC.getModel),
   // File/folder drags (Finder) populate dataTransfer.files, not text/uri-list — this is the
@@ -307,11 +296,6 @@ contextBridge.exposeInMainWorld("bean", {
   channelProjectsList: (): Promise<ChannelScopeView[]> => ipcRenderer.invoke(IPC.channelProjectsList),
   channelProjectsSet: (surface: "discord" | "teams", scopeId: string, projectPaths: string[]): Promise<ChannelScopeView[]> =>
     ipcRenderer.invoke(IPC.channelProjectsSet, surface, scopeId, projectPaths),
-  sendToDestination: (proposalId: string, optionId: string, mountId: string): Promise<SendResult> =>
-    ipcRenderer.invoke(IPC.sendToDestination, proposalId, optionId, mountId),
-  routineDraftSave: (id: string, mountId: string): Promise<RoutineDraftResult> => ipcRenderer.invoke(IPC.routineDraftSave, id, mountId),
-  chatBoardConfirm: (answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer> => ipcRenderer.invoke(IPC.chatBoardConfirm, answer, mountId),
-  chatGroupPauseConfirm: (answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer> => ipcRenderer.invoke(IPC.chatGroupPauseConfirm, answer, mountId),
   chatopsStart: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStart, bot),
   chatopsStop: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStop, bot),
   onChatopsEvent: (cb: (e: ChatopsEvent) => void) =>
