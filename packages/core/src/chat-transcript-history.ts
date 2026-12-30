@@ -198,7 +198,7 @@ function dmDisplay(it: ChatItem, content: string): string | undefined {
   return content;
 }
 
-const CARD_LINE = /^\[card: (.+) — ([^\]]+)\]$/;
+const CARD_LINE = /^\[card: (.+) — ([^\]—]+)\]$/;
 const CARD_DONE = new Set(["finished", "saved", "sent", "archived", "checked", "started", "scheduled", "set", "cleared", "paused", "resumed"]);
 const CARD_NOT_DONE = new Set(["failed", "needs attention", "interrupted", "didn't start", "cancelled", "dismissed", "expired"]);
 
