@@ -5,7 +5,7 @@
 // an exit that launchd / systemd restarts.
 import {
   checkCorePreflight, checkForCoreUpdate, verifyUpdateSignature, UPDATE_PUBLIC_KEY_PEM,
-  type GithubReleaseInfo, type TrackedRun,
+  type ContractRange, type GithubReleaseInfo, type TrackedRun,
 } from "@bean/core";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -74,9 +74,9 @@ export type CoreUpdateResult =
 export interface CoreUpdateDeps {
   root: string;
   currentVersion: string;
-  /** Require the new core to speak this contract (a shell's update: it must reattach). Unset = any
+  /** Require the new core's contract range to overlap this one (a shell's update: it must reattach). Unset = any
    * (`bean-core update` on the box — the recovery when a shell can't attach). */
-  contract?: number;
+  contract?: ContractRange;
   latch: CoreLatch;
   fetch?: typeof fetch;
   /** Runs a command to completion, resolving its stdout (tar, the preflight). */

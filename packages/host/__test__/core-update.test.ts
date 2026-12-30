@@ -95,7 +95,7 @@ test.each([
   ["a contract mismatch on a shell's update", { preflight: "bean-core 0.2.0 contract 2" }, /contract v2/],
 ])("%s refuses before the latch and removes the unpacked copy", async (_name, opts, message) => {
   const { deps, latch, link } = setup(opts);
-  expect(await updateCore(true, { ...deps, contract: 1 })).toMatchObject({ status: "error", message: expect.stringMatching(message) });
+  expect(await updateCore(true, { ...deps, contract: { min: 1, max: 1 } })).toMatchObject({ status: "error", message: expect.stringMatching(message) });
   expect(latch.close).not.toHaveBeenCalled();
   expect(link("current")).toBe("versions/0.1.0");
   expect(existsSync(join(root, "versions", "0.2.0"))).toBe(false);

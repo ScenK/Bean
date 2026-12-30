@@ -1,4 +1,4 @@
-import { isLiveCli } from "@bean/core";
+import { contractText, isLiveCli, type ContractRange } from "@bean/core";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
 // machine can do, and the runtime guards every adapter runs a payload through before a handler sees it.
@@ -31,6 +31,10 @@ import { isLiveCli } from "@bean/core";
  * the handshake `ops`. A v9 shell would keep sending history for a bound chat, so its turns would miss the
  * thread. The bindings epic's only bump (#1573): later stories add ops or optional fields only. */
 export const CONTRACT_VERSION = 10;
+/** The oldest contract this build still speaks (#1883): below CONTRACT_VERSION only when it really
+ * serves both. Peers whose ranges overlap run on the newest version both know. */
+const MIN_CONTRACT_VERSION = 10;
+export const CONTRACT_RANGE: ContractRange = { min: MIN_CONTRACT_VERSION, max: CONTRACT_VERSION };
 
 /** What the host machine offers beyond core: Mac system controls, a Terminal.app handoff, chat pty
  * terminals, and opening/picking paths on its desktop. Host-bound channels each need one. */
@@ -59,7 +63,11 @@ export interface HandshakeExtra {
 }
 
 export interface Handshake extends HandshakeExtra {
+  /** The version in use: the negotiated one once attached, else the newest the core speaks. */
   contract: number;
+  /** The range the core speaks (#1883); absent = an older core that speaks only `contract`. */
+  minContract?: number;
+  maxContract?: number;
   /** The core build's version. */
   core: string;
   platform: string;
@@ -67,7 +75,7 @@ export interface Handshake extends HandshakeExtra {
 }
 
 export const buildHandshake = (core: string, platform: string, capabilities: Capability[], extra: HandshakeExtra = {}): Handshake => ({
-  contract: CONTRACT_VERSION, core, platform, capabilities,
+  contract: CONTRACT_VERSION, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, core, platform, capabilities,
   ...(extra.ops !== undefined ? { ops: [...extra.ops] } : {}),
   ...(extra.tz !== undefined ? { tz: extra.tz } : {}),
   ...(extra.desktopNotify !== undefined ? { desktopNotify: extra.desktopNotify } : {}),
@@ -87,21 +95,43 @@ const validTz = (tz: string): boolean => {
   try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; }
 };
 
+/** The range a handshake or an `attach` frame names (absent ends = `contract`), or undefined when malformed. */
+export function contractRange(v: { contract?: unknown; minContract?: unknown; maxContract?: unknown }): ContractRange | undefined {
+  const { contract, minContract: min = contract, maxContract: max = contract } = v;
+  if (!Number.isSafeInteger(contract) || !Number.isSafeInteger(min) || !Number.isSafeInteger(max)) return undefined;
+  const r = { min: min as number, max: max as number };
+  return r.min >= 1 && r.min <= (contract as number) && (contract as number) <= r.max ? r : undefined;
+}
+
+export type ContractAgreement =
+  | { ok: true; contract: number }
+  | { ok: false; older: "core" | "shell"; message: string };
+
+/** The newest version both peers speak, or a refusal that names the older one. */
+export function negotiateContract(core: ContractRange, shell: ContractRange): ContractAgreement {
+  const contract = Math.min(core.max, shell.max);
+  if (contract >= Math.max(core.min, shell.min)) return { ok: true, contract };
+  const older = core.max < shell.min ? "core" : "shell";
+  return {
+    ok: false, older,
+    message: `Contract version mismatch: the core speaks v${contractText(core)}, the shell speaks v${contractText(shell)}. `
+      + (older === "core" ? "The core is older: update it." : "The shell is older: update the Bean app on this computer."),
+  };
+}
+
 export type HandshakeCheck =
   | { ok: true; handshake: Handshake }
-  | { ok: false; reason: "version" | "malformed"; message: string };
+  | { ok: false; reason: "version"; older: "core" | "shell"; message: string }
+  | { ok: false; reason: "malformed"; message: string };
 
-/** A shell's check of the handshake a host sent: a contract version mismatch is reported as such,
+/** A shell's check of the handshake a host sent: contract ranges that don't overlap are reported as such,
  * apart from a malformed reply. A capability this shell doesn't know is dropped, not refused (#838):
  * adding one to a newer core mustn't break every older shell. */
-export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): HandshakeCheck {
-  if (!obj(v) || typeof v.contract !== "number") return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
-  if (v.contract !== expected) {
-    return {
-      ok: false, reason: "version",
-      message: `Contract version mismatch: the core speaks v${v.contract}, this shell speaks v${expected}. Update the older one.`,
-    };
-  }
+export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeCheck {
+  const core = obj(v) ? contractRange(v) : undefined;
+  if (!obj(v) || !core) return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
+  const agreed = negotiateContract(core, shell);
+  if (!agreed.ok) return { ...agreed, reason: "version" };
   const caps = v.capabilities;
   if (typeof v.core !== "string" || typeof v.platform !== "string" || !Array.isArray(caps)
     || !caps.every((c) => typeof c === "string")) {
@@ -127,7 +157,7 @@ export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): Handsha
         ...(v.handoffCheck !== undefined ? { handoffCheck: v.handoffCheck as boolean } : {}),
         ...(v.workRows !== undefined ? { workRows: v.workRows as boolean } : {}),
       }),
-      contract: v.contract,
+      contract: agreed.contract, minContract: core.min, maxContract: core.max,
     },
   };
 }

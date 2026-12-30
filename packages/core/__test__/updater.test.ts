@@ -161,10 +161,18 @@ test("checkForCoreUpdate refuses a release without the tarball or its signature,
   for (const tagName of ["v../../x", "..", "1.0/2"]) expect(checkForCoreUpdate("0.0.1", release({ tagName }))).toMatchObject({ status: "error" });
 });
 
-test("checkCorePreflight wants the promised version, and the same contract only when asked", () => {
-  expect(checkCorePreflight("bean-core 0.8.13 contract 1\n", { version: "0.8.13", contract: 1 })).toBeUndefined();
+test("checkCorePreflight wants the promised version, and an overlapping contract range only when asked", () => {
+  expect(checkCorePreflight("bean-core 0.8.13 contract 1\n", { version: "0.8.13", contract: { min: 1, max: 1 } })).toBeUndefined();
   expect(checkCorePreflight("bean-core 0.8.13 contract 2\n", { version: "0.8.13" })).toBeUndefined();
-  expect(checkCorePreflight("bean-core 0.8.13 contract 2", { version: "0.8.13", contract: 1 })).toMatch(/contract v2/);
+  expect(checkCorePreflight("bean-core 0.8.13 contract 2", { version: "0.8.13", contract: { min: 1, max: 1 } })).toMatch(/contract v2, this shell v1;/);
   expect(checkCorePreflight("bean-core 0.8.12 contract 1", { version: "0.8.13" })).toMatch(/0\.8\.12, not 0\.8\.13/);
   expect(checkCorePreflight("Error: boom", { version: "0.8.13" })).toMatch(/printed "Error: boom"/);
+  const preflight = (line: string, min: number, max: number) => checkCorePreflight(`bean-core 1.0.0 contract ${line}`, { version: "1.0.0", contract: { min, max } });
+  expect(preflight("10", 10, 10)).toBeUndefined();
+  expect(preflight("10", 10, 11)).toBeUndefined();
+  expect(preflight("11..12", 10, 11)).toBeUndefined();
+  expect(preflight("11..12", 12, 13)).toBeUndefined();
+  expect(preflight("11..12", 10, 10)).toMatch(/contract v11\.\.12, this shell v10;/);
+  expect(preflight("11..12", 13, 14)).toMatch(/this shell v13\.\.14/);
+  for (const bad of ["12..11", "0..10", "0", "10..", "..11", "10..11..12", "10.5"]) expect(preflight(bad, 10, 11)).toMatch(/--version printed/);
 });

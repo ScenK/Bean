@@ -635,7 +635,7 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("coreUpdateApply", false)).toMatchObject({ ok: true, value: { status: "busy", busy: ["delegate bean", "sprout nightly"] } });
     expect(onUpdated).not.toHaveBeenCalled();
     expect(await shell.call("coreUpdateApply", true)).toMatchObject({ ok: true, value: { status: "updated", version: "1.1.0", stopped: ["sprout nightly"] } });
-    expect(update.mock.calls).toEqual([[false, CONTRACT_VERSION], [true, CONTRACT_VERSION]]);
+    expect(update.mock.calls).toEqual([[false, { min: 10, max: 10 }], [true, { min: 10, max: 10 }]]);
     await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
     await shell.closed;
   });
@@ -760,6 +760,38 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("saveProjects", [kept, { name: "x", path: projectDir }])).toMatchObject({ ok: true });
     expect(saveProjects).toHaveBeenCalledTimes(1);
     rmSync(projectDir, { recursive: true, force: true });
+    shell.end();
+    await shell.closed;
+  });
+
+  it("negotiates an overlapping contract range, and refuses a disjoint or malformed one before any attach (#1883)", async () => {
+    const update = vi.fn(async (): Promise<CoreUpdateResult> => ({ status: "up-to-date", version: "1.0.0" }));
+    const { path, attachments } = await serve({
+      handshake: { ...buildHandshake("1.0.0", "linux", []), contract: 12, minContract: 11, maxContract: 12 }, update, updateStatus: vi.fn(),
+    });
+    const attach = vi.spyOn(attachments, "attach");
+    const refused = async (range: Record<string, unknown>) => {
+      const x = shellOverBridge(path);
+      x.send({ type: "attach", shellId: SHELL, ...range });
+      const e = await x.next((m) => m.type === "error");
+      await x.closed;
+      return e;
+    };
+    expect(await refused({ contract: 10 })).toMatchObject({
+      message: expect.stringMatching(/The shell is older: update the Bean app/), handshake: { contract: 12, minContract: 11, maxContract: 12 },
+    });
+    expect(await refused({ contract: 14, minContract: 13, maxContract: 14 })).toMatchObject({ message: expect.stringMatching(/The core is older/) });
+    for (const bad of [
+      {}, { contract: "11" }, { contract: 11, minContract: 12 }, { contract: 11, minContract: 0 }, { contract: 11, minContract: 10, maxContract: 12 },
+    ]) expect(await refused(bad)).toEqual({ type: "error", message: "malformed contract range" });
+    expect(attach).not.toHaveBeenCalled();
+
+    const shell = shellOverBridge(path);
+    shell.send({ type: "attach", shellId: SHELL, contract: 11, minContract: 10, maxContract: 11 });
+    expect(await shell.next((m) => m.type === "attached")).toMatchObject({ handshake: { contract: 11, minContract: 11, maxContract: 12 } });
+    // The shell's own range, not the core's, is what a new core must overlap.
+    expect(await shell.call("coreUpdateApply", false)).toMatchObject({ ok: true });
+    expect(update).toHaveBeenCalledWith(false, { min: 10, max: 11 });
     shell.end();
     await shell.closed;
   });

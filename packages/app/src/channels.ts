@@ -23,7 +23,7 @@ export const isNoCore = (err: unknown): boolean => err instanceof Error && err.m
  * it, so this safe attach didn't take it — `working` = it has work running, `activeAt` = when its user was
  * last active (ms), `staleTakeover` = a Take over named a machine that has since changed; no automatic
  * reconnect), `mismatch` (contract version differs; blocking). `message` is the last ssh error; `command` the one-time setup to run in a terminal
- * (on a mismatch: the core's own update). `cli` runs a `bean-core` subcommand on the core's machine
+ * (on a mismatch: the core's own update, unless this shell is the older side). `cli` runs a `bean-core` subcommand on the core's machine
  * from a terminal here (`ssh me@box`), for the About window's recovery hints (#838). */
 export type CoreStatus =
   | { kind: "local" }

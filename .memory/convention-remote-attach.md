@@ -9,7 +9,7 @@
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
   before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
   attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
-  `{type:"attach", shellId, contract, ifFree?, takeoverGeneration?}` — nothing runs before it. The
+  `{type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?}` — nothing runs before it. The
   two options are optional (still contract 6) and validated in `remote.ts` before `attach()`
   (`ifFree: true` + a generation, or `ifFree: false` without one, fail); a `busy` answer is sent as
   `{type:"busy", generation, working, idleS?}` and the socket closed. Heartbeats carry `idleS?`

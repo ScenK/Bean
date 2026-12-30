@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { attachStdio, buildHandshake, createAttachments, encodeFrame, frameReader, listenRemote, type HostHandlers } from "@bean/host";
+import { attachStdio, buildHandshake, checkHandshake, createAttachments, encodeFrame, frameReader, listenRemote, type HostHandlers } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
 import { IPC } from "../src/channels.js";
 import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, ORPHAN_START_MS, registerRemoteIpc, type SshChild } from "../src/remote-core.js";
@@ -227,7 +227,8 @@ describe("remote core over the attach bridge (#811)", () => {
     core.detach();
   });
 
-  it("a contract version mismatch is a blocking state, not a retry loop", async () => {
+  // One attach answered with `frame`: the status it leaves.
+  async function answered(frame: Record<string, unknown>) {
     const stdout = new PassThrough();
     let spawned = 0;
     const core = createRemoteCore({
@@ -239,13 +240,44 @@ describe("remote core over the attach bridge (#811)", () => {
       shellId: SHELL_A, setupCommand: "x", cli: "ssh me@box /usr/local/bin/bean-core", onPush: () => {}, onStatus: () => {}, retryMs: [1],
     });
     core.connect();
-    stdout.write(encodeFrame({ type: "error", handshake: { contract: 999, core: "9", platform: "linux", capabilities: [] }, message: "mismatch" })!);
+    stdout.write(encodeFrame(frame)!);
     await new Promise((r) => setTimeout(r, 20));
-    // The recovery (#838): the box's own update needs no attach.
-    expect(core.status()).toMatchObject({
-      state: "mismatch", message: expect.stringContaining("v999"), command: "ssh me@box /usr/local/bin/bean-core update --yes", cli: "ssh me@box /usr/local/bin/bean-core",
+    const status = core.status() as Extract<CoreStatus, { kind: "remote" }>;
+    core.detach();
+    return { status, spawned };
+  }
+  const peer = { core: "9", platform: "linux", capabilities: [] };
+
+  it("an older core is a blocking mismatch, not a retry loop, and offers its own update (#838)", async () => {
+    const { status, spawned } = await answered({ type: "error", handshake: { contract: 9, ...peer }, message: "mismatch" });
+    expect(status).toMatchObject({
+      state: "mismatch", message: expect.stringMatching(/v9.*The core is older/), command: "ssh me@box /usr/local/bin/bean-core update --yes", cli: "ssh me@box /usr/local/bin/bean-core",
     });
     expect(spawned).toBe(1);
+  });
+
+  it("a newer core says to update this shell, never the core (#1883)", async () => {
+    const v11 = { contract: 11, minContract: 11, maxContract: 11, ...peer };
+    const check = checkHandshake(v11) as { message: string };
+    const own = await answered({ type: "error", handshake: v11, message: check.message });
+    expect(own.status).toMatchObject({ state: "mismatch", message: check.message });
+    const custom = await answered({ type: "error", handshake: { contract: 11, ...peer }, message: "Too old for shared rooms." });
+    expect(custom.status.message).toBe(`Too old for shared rooms. ${check.message}`);
+    const attached = await answered({ type: "attached", generation: 1, handshake: v11 });
+    for (const { status, spawned } of [own, custom, attached]) {
+      expect(status.state).toBe("mismatch");
+      expect(status.message).toMatch(/update the Bean app on this computer/);
+      expect(status.command).toBeUndefined();
+      expect(spawned).toBe(1);
+    }
+  });
+
+  it("attaches to a core whose range overlaps, and to a legacy single-number one (#1883)", async () => {
+    for (const range of [{ contract: 10, minContract: 10, maxContract: 11 }, { contract: 10 }]) {
+      expect((await answered({ type: "attached", generation: 1, handshake: { ...range, ...peer } })).status.state).toBe("attached");
+    }
+    const inverted = await answered({ type: "attached", generation: 1, handshake: { contract: 10, minContract: 11, maxContract: 10, ...peer } });
+    expect(inverted.status).toMatchObject({ state: "mismatch", message: expect.stringMatching(/malformed/) });
   });
 });
 
@@ -799,7 +831,7 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     await tick();
     core.takeOver();
     await tick();
-    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7, features: ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] });
+    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: 10, minContract: 10, maxContract: 10, ifFree: false, takeoverGeneration: 7, features: ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] });
     kids[2]!.send({ type: "busy", generation: 8, working: true }); // the other machine changed meanwhile
     await tick();
     expect(core.status()).toMatchObject({ state: "busy", working: true, staleTakeover: true });

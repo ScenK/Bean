@@ -1,22 +1,51 @@
 import { describe, expect, it } from "vitest";
-import { argsOk, buildHandshake, checkHandshake, CONTRACT_VERSION, guard, WORK_TEXT_MAX, workActionGuard } from "../src/contract.js";
+import { argsOk, buildHandshake, checkHandshake, CONTRACT_VERSION, contractRange, guard, negotiateContract, WORK_TEXT_MAX, workActionGuard } from "../src/contract.js";
 import { coreSupportsOp, LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "../src/legacy-ops.js";
 import { REMOTE_OPS } from "../src/remote.js";
 
 describe("handshake (#807)", () => {
   it("round-trips a host's handshake", () => {
     const h = buildHandshake("1.2.3", "darwin", ["pty", "pathOpen"]);
-    expect(h).toEqual({ contract: CONTRACT_VERSION, core: "1.2.3", platform: "darwin", capabilities: ["pty", "pathOpen"] });
+    expect(h).toEqual({ contract: CONTRACT_VERSION, minContract: 10, maxContract: 10, core: "1.2.3", platform: "darwin", capabilities: ["pty", "pathOpen"] });
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
   });
 
   it("reports a contract version mismatch as such, apart from a malformed reply", () => {
-    const newer = { ...buildHandshake("9.0.0", "linux", []), contract: CONTRACT_VERSION + 1 };
+    const newer = { contract: 11, minContract: 11, maxContract: 12, core: "9.0.0", platform: "linux", capabilities: [] };
     expect(checkHandshake(newer)).toEqual({
-      ok: false, reason: "version", message: expect.stringMatching(new RegExp(`core speaks v${CONTRACT_VERSION + 1}, this shell speaks v${CONTRACT_VERSION}`)),
+      ok: false, reason: "version", older: "shell", message: expect.stringMatching(/core speaks v11\.\.12, the shell speaks v10\. .*update the Bean app/),
+    });
+    expect(checkHandshake({ contract: 9, core: "0.9.0", platform: "linux", capabilities: [] })).toEqual({
+      ok: false, reason: "version", older: "core", message: expect.stringMatching(/core speaks v9, .*The core is older/),
     });
     expect(checkHandshake(undefined)).toMatchObject({ ok: false, reason: "malformed" });
     expect(checkHandshake({ ...buildHandshake("1", "darwin", []), capabilities: [7] })).toMatchObject({ ok: false, reason: "malformed" });
+  });
+
+  it("reads a contract range: ordered integers around `contract`, absent ends = `contract` (#1883)", () => {
+    expect(contractRange({ contract: 10 })).toEqual({ min: 10, max: 10 });
+    expect(contractRange({ contract: 11, minContract: 10 })).toEqual({ min: 10, max: 11 });
+    expect(contractRange({ contract: 10, minContract: 10, maxContract: 11 })).toEqual({ min: 10, max: 11 });
+    for (const bad of [
+      {}, { contract: "10" }, { contract: 10.5 }, { contract: 0 }, { contract: 10, minContract: 0 }, { contract: 10, minContract: 11 },
+      { contract: 10, maxContract: 9 }, { contract: 11, minContract: 12, maxContract: 10 }, { contract: 10, minContract: null }, { contract: 10, maxContract: "11" },
+    ]) {
+      expect(contractRange(bad)).toBeUndefined();
+      expect(checkHandshake({ core: "1", platform: "linux", capabilities: [], ...bad })).toMatchObject({ ok: false, reason: "malformed" });
+    }
+  });
+
+  it("negotiates the newest version both speak, else names the older peer (#1883)", () => {
+    const r = (min: number, max = min) => ({ min, max });
+    expect(negotiateContract(r(11, 12), r(10, 11))).toEqual({ ok: true, contract: 11 });
+    expect(negotiateContract(r(10, 11), r(11, 12))).toEqual({ ok: true, contract: 11 });
+    expect(negotiateContract(r(10, 12), r(10, 12))).toEqual({ ok: true, contract: 12 });
+    expect(negotiateContract(r(10, 11), r(10))).toEqual({ ok: true, contract: 10 });
+    expect(negotiateContract(r(11), r(10))).toMatchObject({ ok: false, older: "shell" });
+    expect(negotiateContract(r(10), r(11, 12))).toMatchObject({ ok: false, older: "core" });
+    // A shell on 10..11 keeps the negotiated version, and the core's own range.
+    expect(checkHandshake({ contract: 12, minContract: 11, maxContract: 12, core: "1", platform: "linux", capabilities: [] }, r(10, 11)))
+      .toMatchObject({ ok: true, handshake: { contract: 11, minContract: 11, maxContract: 12 } });
   });
 
   it("drops a capability this shell doesn't know instead of refusing the core (#838)", () => {
@@ -46,7 +75,7 @@ describe("additive v9 handshake fields (#1531)", () => {
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
     expect(check({})).toEqual({ ok: true, handshake: base });
     // The contract checked against is the one kept, not this build's.
-    expect(checkHandshake({ ...base, contract: 7 }, 7)).toMatchObject({ ok: true, handshake: { contract: 7 } });
+    expect(checkHandshake({ ...base, contract: 7, minContract: 7, maxContract: 7 }, { min: 7, max: 7 })).toMatchObject({ ok: true, handshake: { contract: 7 } });
   });
 
   it("dedupes ops, keeps an explicit [] and refuses out-of-bounds lists", () => {
@@ -115,7 +144,7 @@ describe("additive v9 handshake fields (#1531)", () => {
 
   it("v10 (#1576): a v9 core is refused; chatBoundSince is advertised, never assumed of a legacy core", () => {
     expect(CONTRACT_VERSION).toBe(10);
-    expect(checkHandshake({ ...buildHandshake("1", "linux", []), contract: 9 })).toMatchObject({ ok: false, reason: "version" });
+    expect(checkHandshake({ ...buildHandshake("1", "linux", []), contract: 9, minContract: 9, maxContract: 9 })).toMatchObject({ ok: false, reason: "version" });
     expect(LEGACY_V9_OPS).not.toContain("chatBoundSince");
     expect(coreSupportsOp(buildHandshake("1", "linux", []), "chatBoundSince")).toBe(false);
     expect(coreSupportsOp(buildHandshake("1", "linux", [], { ops: ["chatBoundSince"] }), "chatBoundSince")).toBe(true);

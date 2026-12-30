@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
-  checkHandshake, CONTRACT_VERSION, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
+  checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
   type Handshake, type MountPushKind, type ShellFeature,
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
@@ -78,6 +78,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   type State = Extract<CoreStatus, { kind: "remote" }>["state"];
   let state: State = "connecting";
   let message: string | undefined;
+  /** A mismatch where this shell is the older side: updating the core wouldn't help. */
+  let shellOlder = false;
   let child: SshChild | undefined;
   let handshake: Handshake | undefined;
   let generation: number | undefined;
@@ -126,8 +128,9 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     ...(message ? { message } : {}),
     // The setup hint only while ssh has never attached: after that, a drop is the network, not the keys.
     ...(!everAttached && state === "reconnecting" ? { command: deps.setupCommand } : {}),
-    // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery.
-    ...(state === "mismatch" && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
+    // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery,
+    // unless this shell is the older side (#1883).
+    ...(state === "mismatch" && !shellOlder && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
     ...(deps.cli ? { cli: deps.cli } : {}),
     ...(deps.target ? { target: deps.target } : {}),
     ...(state === "busy" ? busyInfo : {}),
@@ -209,6 +212,10 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     failOrphans(`Lost the connection to ${deps.label} before the core confirmed the start.`);
     setState(next, msg);
   };
+  const mismatch = (msg: string, older?: "core" | "shell"): void => {
+    shellOlder = older === "shell";
+    stopFor("mismatch", msg);
+  };
   const retryLater = (why: string | undefined): void => {
     if (stopped) return;
     const steps = deps.retryMs ?? RETRY_MS;
@@ -228,8 +235,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     switch (m.type) {
       case "attached": {
         const check = checkHandshake(m.handshake);
-        if (!check.ok) return stopFor("mismatch", check.message);
-        if (typeof m.generation !== "number") return stopFor("mismatch", "The core sent a malformed attach reply.");
+        if (!check.ok) return mismatch(check.message, check.reason === "version" ? check.older : undefined);
+        if (typeof m.generation !== "number") return mismatch("The core sent a malformed attach reply.");
         handshake = check.handshake;
         generation = m.generation;
         everAttached = true;
@@ -304,7 +311,10 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         // A refused contract version comes with the core's handshake: blocking, no retry.
         if (m.handshake !== undefined) {
           const check = checkHandshake(m.handshake);
-          return stopFor("mismatch", check.ok ? why : check.message);
+          if (check.ok) return mismatch(why);
+          if (check.reason !== "version") return mismatch(check.message);
+          // A newer core's own words are kept; the advice is added when they aren't already ours.
+          return mismatch(check.older === "shell" && why !== check.message ? `${why} ${check.message}` : check.message, check.older);
         }
         message = why; // shown once the close lands
         return;
@@ -331,7 +341,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", () => lost(c, stderr));
-    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_VERSION, ...how, features: SHELL_ATTACH_FEATURES });
+    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ...how, features: SHELL_ATTACH_FEATURES });
   }
 
   return {

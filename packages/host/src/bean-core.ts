@@ -8,13 +8,13 @@
 // `bean-core update [--yes]` (#837) asks the running core to update itself (it does the busy check);
 // with no core listening it updates in-process and restarts the service.
 // `bean-core audit [...]` (#1146) prints the chatops run audit log, read-only (no TZ or config needed).
-import { beanDir, configFile, coreSocketFile, ensurePrivateBeanDir, liveRuns, loadRoutines, projectBeanDir, routinesDir } from "@bean/core";
+import { beanDir, configFile, contractText, coreSocketFile, ensurePrivateBeanDir, liveRuns, loadRoutines, projectBeanDir, routinesDir, type ContractRange } from "@bean/core";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname } from "node:path";
-import { buildHandshake, CONTRACT_VERSION } from "./contract.js";
+import { buildHandshake, CONTRACT_RANGE } from "./contract.js";
 import { busyWork, coreUpdateStatus, installRoot, updateCore, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
 import { auditCommand, botLogger, CHATOPS_BOTS, cliAuthPresent, jobLogger, ownerNotices, seedChatopsEnabled, tzProblem } from "./headless.js";
@@ -24,7 +24,7 @@ import { attachStdio, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.j
 const version = process.env.BEAN_CORE_VERSION ?? "dev";
 
 if (process.argv[2] === "--version") {
-  console.log(`bean-core ${version} contract ${CONTRACT_VERSION}`);
+  console.log(`bean-core ${version} contract ${contractText(CONTRACT_RANGE)}`);
   process.exit(0);
 }
 
@@ -136,8 +136,8 @@ const host = await createHost({
 // The self-update (#837): one at a time; "updated" leaves the latch closed and the process exits
 // once the answer is out (or after a 5 s backstop, if the requester vanished).
 let updateRunning = false;
-// A shell's update (#838) passes its contract: the new core must speak it, or the shell can't reattach.
-const update = async (force: boolean, contract?: number): Promise<CoreUpdateResult> => {
+// A shell's update (#838) passes its contract range: the new core's must overlap it, or the shell can't reattach.
+const update = async (force: boolean, contract?: ContractRange): Promise<CoreUpdateResult> => {
   if (updateRunning) return { status: "error", message: "An update is already running." };
   updateRunning = true;
   const r = await updateCore(force, { root: installRoot(), currentVersion: version, latch: host.coreUpdate, ...(contract !== undefined ? { contract } : {}) })

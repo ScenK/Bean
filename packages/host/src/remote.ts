@@ -1,4 +1,4 @@
-import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
+import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type ContractRange, type RoutineWatch } from "@bean/core";
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, nameList, negotiateContract, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -19,10 +19,13 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // piping stdio to that socket (`ssh <host> bean-core attach`, or `… docker exec -i <c> bean-core
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
-//   shell → core: {type:"attach", shellId, contract, ifFree?, takeoverGeneration?, features?} first, then
+//   shell → core: {type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?, features?} first, then
 //                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
 //                 the attachment's {type:"push"…} / {type:"revoked"}, and {type:"error", message} before a close
+//
+// `minContract..maxContract` (#1883): the versions the shell speaks, `contract` = the newest; absent = only
+// `contract`. `attached` names the negotiated one in `handshake.contract`; no overlap is refused.
 //
 // `features` (#1531, still v9): what the shell can do beyond the base contract (SHELL_FEATURES; unknown
 // names ignored), kept per connection. The handshake's `ops` lists what this core runs.
@@ -36,7 +39,7 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // `bean-core update` (#837) sends {type:"update", force} as its first frame instead — no attachment,
 // so it never displaces a shell — and gets one {type:"update", result} back before the close. An
 // attached shell updates through the coreUpdateStatus / coreUpdateApply ops (#838): no arguments
-// beyond `force` (no URL, path or key), the new core must speak this contract, and an "updated"
+// beyond `force` (no URL, path or key), the new core's contract range must overlap the shell's, and an "updated"
 // answer is flushed before the core exits.
 //
 // Only the operations in REMOTE_OPS run (default deny): every non-push `core` channel since #1541, never raw
@@ -495,16 +498,18 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   shiftReminder: op((h, _c, id, action, at) => h.reminders.shift(id, action, at), str, oneOf("skip", "resume"), str),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
-  coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, CONTRACT_VERSION)) },
+  coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, d.shellContract ?? CONTRACT_RANGE)) },
 };
 
 export interface RemoteDeps {
   handshake: Handshake;
   attachments: Pick<Attachments, "attach" | "run" | "heartbeat" | "resume" | "detach" | "hasFeature">;
   handlers: HostHandlers;
-  /** The core self-update (`bean-core update`, and a shell's coreUpdateApply with its `contract`);
+  /** The core self-update (`bean-core update`, and a shell's coreUpdateApply with the shell's `contract` range);
    * absent = refused like any unknown first frame. */
-  update?: (force: boolean, contract?: number) => Promise<CoreUpdateResult>;
+  update?: (force: boolean, contract?: ContractRange) => Promise<CoreUpdateResult>;
+  /** The attached shell's contract range: set per connection by `serveConnection`. */
+  shellContract?: ContractRange;
   /** A shell's coreUpdateStatus (#838). */
   updateStatus?: () => Promise<CoreUpdateStatus>;
   /** An "updated" result has been written out: exit now, so the service manager starts the new version. */
@@ -517,7 +522,7 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 
 /** One shell connection: the attach handshake first, then calls, heartbeats, resume and detach. */
 export function serveConnection(sock: Socket, deps: RemoteDeps): void {
-  let attached: { generation: number; clientId: ClientId } | undefined;
+  let attached: { generation: number; clientId: ClientId; deps: RemoteDeps } | undefined;
   let inFlight = 0;
   // Set on a refusal, detach or revocation: frames already read (same chunk) are ignored after it.
   let closed = false;
@@ -547,8 +552,11 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
   const hello = (msg: unknown): void => {
     if (isObj(msg) && msg.type === "update" && deps.update) return update(msg.force === true, deps.update);
     if (!isObj(msg) || msg.type !== "attach") return fail("The first frame must be the attach handshake.");
-    if (msg.contract !== CONTRACT_VERSION) {
-      send({ type: "error", handshake: deps.handshake, message: `Contract version mismatch: the core speaks v${CONTRACT_VERSION}.` });
+    const shellContract = contractRange(msg);
+    if (!shellContract || msg.contract !== shellContract.max) return fail("malformed contract range");
+    const agreed = negotiateContract(contractRange(deps.handshake) ?? CONTRACT_RANGE, shellContract);
+    if (!agreed.ok) {
+      send({ type: "error", handshake: deps.handshake, message: agreed.message });
       return close();
     }
     const { ifFree, takeoverGeneration } = msg;
@@ -577,8 +585,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
       send({ type: "busy", ...result.busy });
       return close();
     }
-    attached = { generation: result.generation, clientId: result.clientId };
-    send({ type: "attached", handshake: deps.handshake, ...attached });
+    const { generation, clientId } = result;
+    attached = { generation, clientId, deps: { ...deps, shellContract } };
+    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract }, generation, clientId });
   };
   const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>): void => {
     const id = msg.id;
@@ -593,7 +602,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
     if (!Array.isArray(args) || !argsOk(remote.args, args)) return reply({ ok: false, error: `Malformed arguments for ${name}.` });
     if (inFlight >= MAX_IN_FLIGHT) return reply({ ok: false, error: "Too many calls in flight." });
     inFlight++;
-    deps.attachments.run(a.generation, () => remote.run(deps, a.clientId, ...args))
+    deps.attachments.run(a.generation, () => remote.run(a.deps, a.clientId, ...args))
       .then((value) => {
         reply({ ok: true, value });
         // The answer is out: close and exit, so the service manager starts the new version.
