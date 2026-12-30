@@ -107,7 +107,7 @@ Bean has two chat adapters over one shared brain:
   binding re-read (`threads.bindingOf`) decides the answer whatever the ack — `linked` / `unlinked`
   (Retry link resends to that thread) / `unknown` (Check again only re-reads). The renderer acks every key
   the chat held, so its first bound save appends nothing; Off the record is disabled while linked.
-  **Excerpt** (#1189): both modes may carry `lastAsk` / `lastFinal` (the renderer's `lastExchange`:
+  **Excerpt** (#1189): both modes may carry `lastAsk` / `lastFinal` (a link's are read by the host, `linkExcerpt`:
   last ask + last finished reply of the agent, or Bean's in chat mode; ≤ `MAX_EXCERPT_FIELD` each).
   After the header and before any session starts, `deskExcerpt` quotes them (ask ≤ 400, both ≤ 1,800
   chars, trimmed separately) through the surface's `quiet` send (`allowedMentions: { parse: [] }`).
@@ -118,11 +118,10 @@ Bean has two chat adapters over one shared brain:
   refuses Home (pinned `HOME_THREAD_ID`) and off-the-record chats, re-checks the channel against
   `listDestinations`, and serializes per mount — one path for a local window and a remote shell. A
   remote shell gets `chatopsStatus`/`destinationsList` and the core's bot start/stop as an attachment
-  `event` frame; an older core refusing `chatopsStatus` shows "Update the core on <host>…". An older core (no `deskContinueLink`) still moves the chat: on
-  ok/partial the chat saves a `{ kind: "continued" }` pointer (kept by core `chat-transcript.ts`) and switches to
-  the thread's synced view; a chat holding one is read-only (Open thread, no composer, no Continue live,
-  pending cards expired); its agent sessions must be idle first. A pending request counts as the chat's work: it
-  stays mounted and a window close awaits the ack, so the pointer is never lost.
+  `event` frame; an older core refusing `chatopsStatus` shows "Update the core on <host>…". A core without `roomLive`
+  asks for the same update instead (#1944). A chat an older app moved holds a `{ kind: "continued" }` pointer and is read-only (Open thread, no composer,
+  no Continue live, pending cards expired). A pending request counts as the chat's work: it
+  stays mounted and a window close awaits the ack.
 - **Sprout triggers** (#637, `chatops/sprout-bridge.ts`): a host-spawned bot (desktop app or
   `bean-core`) has no scheduler — bots never schedule —, so its sprout-run card tap sends `routine-trigger
   {requestId, name, action, origin}` over the same IPC slot (still no message text bot → app). The host

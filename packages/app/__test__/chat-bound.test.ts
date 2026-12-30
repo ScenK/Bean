@@ -6,7 +6,7 @@ import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { normalizeForSave } from "../src/renderer/components/chat/chat-thread.js";
 import { reactionRequest } from "../src/renderer/components/chat/reactions.js";
 import { deliveryLabel } from "../src/renderer/components/chat/ChatPanel.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 // #1577: a desk chat bound to a Discord thread pulls the thread's rows into its transcript ("via
 // Discord"). Since #1891 the core pulls them into the chat's room; here is what the window makes of it.
@@ -47,6 +47,7 @@ describe("ChatWindow bound chat", () => {
 
   beforeEach(() => {
     bean = {
+      ...LOCAL_CORE as never as typeof bean,
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -165,6 +166,7 @@ describe("ChatWindow bound chat", () => {
     bean.availableClis = vi.fn(async () => ["claude", "codex"]);
     bean.liveBoundSelect = vi.fn(async () => ({ threadAgent: { sessionId: "s8", cli: "codex" } }));
     await open();
+    for (const [sessionId, agent] of [["s9", "claude"], ["s8", "codex"]]) chats.live(bean.chatAttach!.mock.calls.at(-1)![0], { sessionId, agent, type: "started", projectPath: "/proj", handedOver: 0, waiting: true });
     const chip = (name: string) => [...shownChat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes(name))!;
     await vi.waitFor(() => expect(chip("Codex").textContent).toContain("Not in #thread"));
     expect(chip("Claude").textContent).toContain("on this Mac");

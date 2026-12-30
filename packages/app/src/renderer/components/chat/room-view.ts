@@ -1,5 +1,5 @@
 import { reduceTranscript, type TranscriptAction } from "@bean/core/chat-transcript";
-import type { RoomCursor, RoomIntent, RoomMeta, RoomPush, WireRow } from "@bean/host";
+import type { RoomCursor, RoomIntent, RoomLiveDo, RoomLiveReply, RoomMeta, RoomPush, WireRow } from "@bean/host";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import type { ChatItem } from "../../shared/chat-types.js";
 import { loadAgentImages, type LoadedImage } from "./agent-images.js";
@@ -57,6 +57,7 @@ export function stepTranscript(items: ChatItem[], action: TranscriptAction | Roo
   return { items, took, ...(intent ? { intent } : {}) };
 }
 
+const NOT_OPEN = "This chat isn't open yet. Try again in a moment.";
 export const roomGone = (err: unknown): boolean => /That chat isn't here any more/.test(String(err));
 
 // A reloaded page takes back the mount its chat worked in: the host keeps it, and lets no other one in.
@@ -79,6 +80,8 @@ export interface RoomLink {
   push: (m: RoomPush) => void;
   /** Returns why it wasn't done, or undefined. */
   intent: (intent: RoomIntent) => Promise<string | undefined>;
+  /** A control on the chat's agent sessions. `id` = its request id. Returns why it wasn't done, or undefined. */
+  live: (what: RoomLiveDo, id?: string) => Promise<Extract<RoomLiveReply, { refused: string }> | undefined>;
   /** Pictures this window has for a row: the wire only counts them. */
   picture: (rowId: string, images: readonly (string | LoadedImage)[]) => void;
   leave: () => void;
@@ -163,11 +166,19 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
       else if (r) { show(r); load(m); }
     },
     intent: async (intent) => {
-      if (!view) return "This chat isn't open yet. Try again in a moment.";
+      if (!view) return NOT_OPEN;
       try {
         const r = await window.bean.roomIntent({ ...view.cursor, clientMsgId: crypto.randomUUID(), intent });
         return r.accepted ? undefined : r.reason ?? "That didn't work.";
       } catch (err) { return stripIpcPrefix(err); }
+    },
+    live: async (what, id = crypto.randomUUID()) => {
+      if (!view) return { refused: NOT_OPEN };
+      const { chatId, incarnation } = view.cursor;
+      try {
+        const r = await window.bean.roomLive({ chatId, incarnation, mountId, clientMsgId: id, ...what });
+        return "refused" in r ? r : undefined;
+      } catch (err) { return { refused: stripIpcPrefix(err) }; }
     },
     picture,
     leave: () => { left = true; },

@@ -43,7 +43,7 @@ const STEER_REFUSED: Partial<Record<DeskRefusal, string>> = {
 export function createBotHeld(deps: BotHeldDeps): {
   handOver: (chatId: string, cliId: string) => Promise<ReleaseRefusal | "unreachable" | undefined> | undefined;
   handOverThread: (t: BoundThread, cliId: string) => Promise<ReleaseRefusal | "unreachable" | undefined>;
-  steer: (chatId: string, text: unknown) => Promise<{ ok: true } | { error: string }>;
+  steer: (chatId: string, text: unknown, generation?: string) => Promise<{ ok: true } | { error: string }>;
 } {
   // One hand-over per thread at a time: concurrent asks (the desk's Continue live and a forwarded /continue)
   // share it, and then race only for the resume, which takes one session id once.
@@ -75,10 +75,11 @@ export function createBotHeld(deps: BotHeldDeps): {
       return handOverThread(t, cliId);
     },
     handOverThread,
-    /** A desk message (or `stop`) to the session the bot holds in this chat's thread. */
-    async steer(chatId, text) {
+    /** A desk message (or `stop`) to the session the bot holds in this chat's thread. `generation` = the link it was typed under. */
+    async steer(chatId, text, generation) {
       if (typeof text !== "string" || !text.trim()) return { error: "Nothing to send." };
       const t = deps.boundOf(chatId);
+      if (generation !== undefined && t?.generation !== generation) return { error: STEER_REFUSED["stale-generation"]! };
       if (!t || !deps.botHolds(t.conversationId)) return { error: STEER_REFUSED["no-session"]! };
       let r: DeskAckResult;
       try {

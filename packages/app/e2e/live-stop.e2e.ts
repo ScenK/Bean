@@ -12,15 +12,16 @@ const FAKE_CLAUDE = `#!/bin/sh
 pwd -P > "$HOME/claude-cwd.txt"
 log="$HOME/claude-stdin.txt"
 id=11111111-1111-4111-8111-111111111111
-n=0
+up=
 while IFS= read -r line; do
   printf '%s %s\\n' "$$" "$line" >> "$log"
   case "$line" in
     *'"subtype":"interrupt"'*)
       echo '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":5,"session_id":"'$id'"}' ;;
     *'"type":"user"'*)
-      n=$((n+1))
-      [ $n -eq 1 ] && echo '{"type":"system","subtype":"init","session_id":"'$id'"}'
+      n=$(grep -c '"type":"user"' "$log")
+      [ -z "$up" ] && echo '{"type":"system","subtype":"init","session_id":"'$id'"}'
+      up=1
       echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Working on turn '$n'"}]}}' ;;
   esac
 done
@@ -92,10 +93,19 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await expect(footers).toHaveCount(2);
     expect(await interrupts()).toBe(2);
 
+    // #1944: End, then a double tap on Continue live: one session, the same conversation on a new process.
+    await banner.getByRole("button", { name: "End" }).click();
+    const again = chat.getByRole("button", { name: "Continue live" });
+    await expect(again).toBeEnabled({ timeout: 15_000 });
+    await expect(banner).toHaveCount(0);
+    await again.evaluate((b: HTMLButtonElement) => { b.click(); b.click(); });
+    await expect(banner).toHaveCount(1);
+    await expect(again).toHaveCount(0);
+
     // Turn 3 — a single Esc with the history overlay open only closes the overlay.
     await composer.fill("third");
     await composer.press("Enter");
-    await expect(chat.getByText("Working on turn 3")).toBeVisible();
+    await expect(chat.getByText("Working on turn 3")).toBeVisible({ timeout: 15_000 }); // a new process
     await expect(stop).toBeVisible();
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.setSize(500, 600);
@@ -110,8 +120,8 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     expect(await interrupts()).toBe(2);
     await expect(footers).toHaveCount(2);
 
-    // Every line reached one claude process.
-    expect(new Set((await lines()).map((l) => l.split(" ")[0])).size).toBe(1);
+    // Every line reached one claude process, then the reopened one.
+    expect(new Set((await lines()).map((l) => l.split(" ")[0])).size).toBe(2);
 
     // A plan in another chat, at its third step (#1793).
     const planRuns = async (): Promise<string> => readFile(join(home.homeDir, "plan-runs.txt"), "utf8").catch(() => "");

@@ -9,7 +9,7 @@ import {
 } from "@bean/core";
 import type { BoundAckResult, BoundLiveState, BoundRenderEvent, ChatQuote, CliModels, CliName, HandoffItem, LiveCli, LiveReceipt, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, LiveUpdate, ResumableRun } from "@bean/core";
 import type { ChatTurnEnd, ChatTurnStart } from "./chat-work.js";
-import type { RoomMeta } from "./contract.js";
+import type { LiveRefusalCode, RoomMeta } from "./contract.js";
 import type { OpenSession } from "./room-adapters.js";
 import type { ClientId } from "./shell-ops.js";
 
@@ -63,7 +63,7 @@ export type LiveStartResult = { sessionId: string; handedOver: number } | { erro
 /** Continue live: the project comes from the recorded run, so the renderer learns it here. */
 /** `model` = the recorded run's model it resumed with (still offered); absent = the CLI's default.
  * `scratch`: it ran in Bean's scratch workspace — the renderer can't tell that path from a removed project. */
-export type LiveResumeResult = { sessionId: string; agent: LiveCli; projectPath: string; scratch?: true; model?: string; effort?: string } | { error: string };
+export type LiveResumeResult = { sessionId: string; agent: LiveCli; projectPath: string; scratch?: true; model?: string; effort?: string } | { error: string; code?: LiveRefusalCode };
 
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
 export const HANDOFF_CHARS = HANDOFF_CAPS.chars;
@@ -498,15 +498,15 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     return `${LIVE_SESSION_CAP} agent sessions are already open. End one first: ${names.join(", ")} + ${sessions.size - names.length} more.`;
   };
   // Why this chat can't open an `agent` session (in canonical project `pin`, when known) now, if it can't.
-  const refusal = (o: LiveOwner, agent: LiveCli, want?: string): string | undefined => {
+  const refusal = (o: LiveOwner, agent: LiveCli, want?: string): { error: string; code?: LiveRefusalCode } | undefined => {
     const held = deps.botHeld?.(o.chatId);
-    if (held) return `${LIVE_AGENT_NAMES[held]} is still running in the Discord bot — available here when it ends.`;
-    if (hasSession(o, agent)) return `This chat already has a ${LIVE_AGENT_NAMES[agent]} session — end it first.`;
+    if (held) return { error: `${LIVE_AGENT_NAMES[held]} is still running in the Discord bot — available here when it ends.` };
+    if (hasSession(o, agent)) return { error: `This chat already has a ${LIVE_AGENT_NAMES[agent]} session — end it first.` };
     const pin = open(o)[0]?.pin;
     if (want !== undefined && pin !== undefined && pin !== want) {
-      return "This chat's agents are working in another project — end them all to switch projects.";
+      return { error: "This chat's agents are working in another project — end them all to switch projects.", code: "project" };
     }
-    return sessions.size >= LIVE_SESSION_CAP ? capReached() : undefined;
+    return sessions.size >= LIVE_SESSION_CAP ? { error: capReached(), code: "cap" } : undefined;
   };
 
   const stopSession = (s: Session): void => {
@@ -716,7 +716,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const pin = canonicalPath(projectPath);
       if (plan?.pin !== undefined && pin !== plan.pin) return { error: "That project now resolves to another folder — the plan won't follow it." };
       const refused = refusal(owner, agent, pin);
-      if (refused) return { error: refused };
+      if (refused) return { error: refused.error };
       // Registered before any await, so a window close during startup finds it and cancels the spawn,
       // and a second start in this chat already sees its CLI slot and project pin taken.
       const sessionId = deps.newId();
@@ -759,7 +759,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       } catch {
         found = { refusal: "I have no record of that run." };
       }
-      if ("refusal" in found) return { error: found.refusal };
+      if ("refusal" in found) return { error: found.refusal, code: "gone" };
       const { cli, projectPath, model } = found.run;
       if (!isLiveCli(cli)) return { error: "That run can't continue live." };
       if (!deps.enabledClis().includes(cli)) return { error: `${LIVE_AGENT_NAMES[cli]} isn't installed or is turned off in Settings.` };
@@ -767,7 +767,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if ([...sessions.values()].some((x) => x.resumeId === id || x.cliId === id)) return { error: "That session is already live." };
       const pin = canonicalPath(projectPath);
       const refused = refusal(owner, cli, pin);
-      if (refused) return { error: refused };
+      if (refused) return refused;
       const sessionId = deps.newId();
       const kept = model && deps.modelOffered?.(cli, model) ? { model } : {};
       const s: Session = {

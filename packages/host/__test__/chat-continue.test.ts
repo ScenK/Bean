@@ -190,6 +190,7 @@ describe("desktop cardless continuation (#1113)", () => {
     }));
     expect(await t.sessions.liveBotSteer(CLIENT, A, "stop")).toEqual({ ok: true });
     expect(deskTurn).toHaveBeenCalledWith("th1", "stop", "g1");
+    expect(await t.sessions.liveBotSteer(CLIENT, A, "go on", "g0")).toEqual({ error: expect.any(String) }); // typed under an earlier link (#1944)
     deskTurn.mockResolvedValueOnce({ refused: "no-session" });
     expect(await t.sessions.liveBotSteer(CLIENT, A, "go on")).toEqual({ error: expect.stringMatching(/ended in Discord/) });
     holding = false;

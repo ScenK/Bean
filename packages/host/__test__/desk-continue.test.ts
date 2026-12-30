@@ -6,11 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ConversationCatalog, ConversationStore, deleteDesktopChat, findDelegateRun, getBinding, recordDelegateSession, insertBinding, MAX_SEED_CHARS, MAX_SEED_TURNS, getDesktopChat, groupDesktopChats, listDesktopChats, MAX_CONTINUE_TAIL, MAX_EXCERPT_FIELD,
   renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, starDesktopChat,
-  type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type Destination,
+  type ChatItem, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type Destination,
 } from "@bean/core";
 import { buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
 import { createChatSessions, HOME_CONTINUE_REFUSED } from "../src/chat-sessions.js";
-import { buildDeskContinueHandler, buildDeskLinkHandlers, linkSeed, unlinkReceipt } from "../src/desk-continue.js";
+import { buildDeskContinueHandler, buildDeskLinkHandlers, linkExcerpt, linkSeed, unlinkReceipt } from "../src/desk-continue.js";
 import { buildCarryTail } from "../src/live-tasks.js";
 import { REMOTE_OPS } from "../src/remote.js";
 import { noRooms } from "./no-rooms.js";
@@ -51,7 +51,7 @@ describe("desk-continue handler", () => {
 
   it("refuses off-the-record chats, threads, Teams rows, unknown channels, bad titles and empty chats before any send", async () => {
     const h = harness();
-    expect(await h.handler(A, true, { channelId: "c1", title: "t", history })).toEqual({ failed: "Off-the-record chats stay on this Mac." });
+    expect(await h.handler(A, true, { channelId: "c1", title: "t", history })).toEqual({ failed: "Off-the-record chats can't continue in Discord." });
     for (const channelId of ["t1", "x1", "nope"]) {
       expect(await h.handler(A, false, { channelId, title: "t", history })).toEqual({ failed: "Pick a Discord channel Bean knows." });
     }
@@ -203,7 +203,7 @@ describe("desk link (#1579)", () => {
   const ID = "33333333-3333-4333-8333-333333333333";
   const KEY = "m-link";
 
-  function linkSetup(send: (body: DeskContinueLinkBody, dbFile: string) => Promise<DeskContinueResult>, cliIdOf?: (k: string, cli: string) => string | undefined) {
+  function linkSetup(send: (body: DeskContinueLinkBody, dbFile: string) => Promise<DeskContinueResult>, cliIdOf?: (k: string, cli: string) => string | undefined, items: ChatItem[] = chat) {
     const dbFile = join(mkdtempSync(join(tmpdir(), "bean-link-")), "bean.db");
     const threads = buildChatThreadHandlers({
       blocksDelete: () => undefined,
@@ -217,6 +217,7 @@ describe("desk link (#1579)", () => {
       pinned: (k) => threads.pinnedOf(k),
       bound: (k) => threads.bindingOf(k),
       ...(cliIdOf ? { cliIdOf } : {}),
+      items: () => items,
     });
     return { dbFile, threads, link, sent };
   }
@@ -225,7 +226,13 @@ describe("desk link (#1579)", () => {
     new ConversationCatalog(dbFile, "discord").upsert({ conversationId: threadId, place: { kind: "thread", title: "Week plan" }, ownerId: "u1" });
     insertBinding(new DatabaseSync(dbFile), { desktopId, surface: "discord", conversationId: threadId, ownerId: "u1" });
   };
-  const req = { channelId: "c1", title: "Week plan", summary: "earlier", turns: [{ key: "a", role: "user", content: "plan my week" }, { key: "b", role: "assistant", content: "Sure" }] };
+  const req = { channelId: "c1", title: "Week plan" };
+  const chat: ChatItem[] = [
+    { kind: "user", id: "old", text: "older" },
+    { kind: "summary", id: "s", text: "earlier" },
+    { kind: "user", id: "a", text: "plan my week" },
+    { kind: "reply", id: "b", text: "Sure" },
+  ];
 
   it("desktopId comes from the pin; seed keys are desktop:-prefixed exactly once; linked = the re-read binding", async () => {
     const { threads, link, sent } = linkSetup(async (body, dbFile) => { commit(dbFile, body.desktopId, "th-1"); return { ok: true, threadId: "th-1" }; });
@@ -233,7 +240,7 @@ describe("desk link (#1579)", () => {
     threads.bind(KEY, ID);
     const r = await link.link(KEY, false, req);
     expect(r).toMatchObject({ linked: { conversationId: "th-1", title: "Week plan", cursor: 0, delivery: { state: "ok" } } });
-    expect(sent[0]).toMatchObject({ desktopId: ID, channelId: "c1", title: "Week plan", seed: { summary: "earlier" } });
+    expect(sent[0]).toMatchObject({ desktopId: ID, channelId: "c1", title: "Week plan", seed: { summary: "earlier" }, lastAsk: "plan my week", lastFinal: "Sure" });
     expect(sent[0]!.seed.turns.map((t) => t.key)).toEqual(["desktop:a", "desktop:b"]);
     // Bound now: refused, nothing sent; a bot `saved` ping for the thread reaches this chat.
     expect(await link.link(KEY, false, req)).toEqual({ failed: "This chat is already linked to a Discord thread." });
@@ -302,7 +309,7 @@ describe("desk link (#1579)", () => {
     const { threads, link, sent } = linkSetup(async () => ({ partial: true, threadId: "th-1" }));
     threads.bind(KEY, ID);
     expect(await link.link(KEY, false, req)).toEqual({ unlinked: { threadId: "th-1" } });
-    expect(await link.relink(KEY, true)).toEqual({ failed: "Off-the-record chats stay on this Mac." });
+    expect(await link.relink(KEY, true)).toEqual({ failed: "Off-the-record chats can't continue in Discord." });
     expect(await link.relink(KEY, false)).toEqual({ failed: "It isn't linked — continue in Discord again." });
     expect(sent).toHaveLength(1);
   });
@@ -310,7 +317,7 @@ describe("desk link (#1579)", () => {
   it("refuses off the record, unknown channels and bad titles before any send; a refusal passes through", async () => {
     const { threads, link, sent } = linkSetup(async () => ({ refused: "thread-failed" }));
     threads.bind(KEY, ID);
-    expect(await link.link(KEY, true, req)).toEqual({ failed: "Off-the-record chats stay on this Mac." });
+    expect(await link.link(KEY, true, req)).toEqual({ failed: "Off-the-record chats can't continue in Discord." });
     expect(await link.link(KEY, false, { ...req, channelId: "nope" })).toEqual({ failed: "Pick a Discord channel Bean knows." });
     expect(await link.link(KEY, false, { ...req, title: " " })).toMatchObject({ failed: expect.stringMatching(/title/) });
     expect(sent).toHaveLength(0);
@@ -326,7 +333,33 @@ describe("desk link (#1579)", () => {
     expect(big.turns.map((t) => t.key)).toEqual(["desktop:new"]);
   });
 
-  it("REMOTE_OPS: deskContinueLink takes keyed turns; deskContinueRelink only the mount", () => {
+  it("the thread opens with the target speaker's last ask and last finished reply, never a sibling's (#1189, #1452)", () => {
+    const items: ChatItem[] = [
+      { kind: "user", id: "1", text: "plan" },
+      { kind: "reply", id: "2", text: "Bean's plan" },
+      { kind: "user", id: "3", text: "fix it", to: "claude" },
+      { kind: "reply", id: "4", text: "fixed", agent: "claude" },
+      { kind: "user", id: "6", text: "review it", to: "codex" },
+      { kind: "reply", id: "7", text: "lgtm", agent: "codex" },
+      { kind: "reply", id: "5", text: "still typ", agent: "claude", streaming: true },
+    ];
+    expect(linkExcerpt(items, "claude")).toEqual({ lastAsk: "fix it", lastFinal: "fixed" });
+    expect(linkExcerpt(items, "codex")).toEqual({ lastAsk: "review it", lastFinal: "lgtm" });
+    expect(linkExcerpt(items)).toEqual({ lastAsk: "plan", lastFinal: "Bean's plan" });
+    expect(linkExcerpt([])).toEqual({});
+    // A plan's steps stay off the thread (#1587).
+    expect(linkExcerpt([{ kind: "plan", id: "p", state: "starting", plan: { steps: [] } } as unknown as ChatItem, ...items], "claude")).toEqual({});
+  });
+
+  it("the context comes from the chat's own transcript: what a window sends along is ignored (#1944)", async () => {
+    const { threads, link, sent } = linkSetup(async () => ({ partial: true, threadId: "th-1" }));
+    threads.bind(KEY, ID);
+    await link.link(KEY, false, { ...req, summary: "forged", lastAsk: "forged", turns: [{ key: "x", role: "user", content: "forged" }] });
+    expect(JSON.stringify(sent[0])).not.toContain("forged");
+    expect(sent[0]!.seed.turns.map((t) => t.content)).toEqual(["plan my week", "Sure"]);
+  });
+
+  it("REMOTE_OPS: deskContinueLink takes a channel, a title and the agent, and lets an older shell's turns pass; deskContinueRelink only the mount", () => {
     const ok = (name: string, ...args: unknown[]): boolean => {
       const op = REMOTE_OPS[name]!;
       return op.args.length === args.length && op.args.every((g, i) => g(args[i]));
@@ -334,7 +367,7 @@ describe("desk link (#1579)", () => {
     expect(ok("deskContinueLink", req, ID)).toBe(true);
     expect(ok("deskContinueLink", { ...req, threadAgent: "claude" }, ID)).toBe(true);
     expect(ok("deskContinueLink", { ...req, threadAgent: 5 }, ID)).toBe(false);
-    expect(ok("deskContinueLink", { ...req, turns: [{ key: "a", role: "system", content: "x" }] }, ID)).toBe(false);
+    expect(ok("deskContinueLink", { ...req, turns: [{ key: "a", role: "user", content: "x" }] }, ID)).toBe(true);
     expect(ok("deskContinueRelink", ID)).toBe(true);
   });
 });

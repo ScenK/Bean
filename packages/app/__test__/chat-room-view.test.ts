@@ -153,7 +153,7 @@ describe("a chat window on the core's rooms", () => {
         return { mode: "snapshot", chatId, incarnation: INC, rev: r.rev, meta: r.meta, items: r.items, totalCount: r.items.length, hasMoreBefore: false };
       }),
       roomIntent: vi.fn(async (r: { rev: number }) => ({ accepted: true, rev: r.rev })),
-      roomStageImage: vi.fn(async () => ({ ok: true })),
+      roomStageImage: vi.fn(async () => ({ ok: true })), roomLive: vi.fn(async () => ({ ok: true })),
       roomSend: vi.fn(async (r: Sent) => ran(r.chatId)), roomQueue: vi.fn(async () => ({ ok: true })), roomStop: vi.fn(async () => ({ ok: true })),
       homeMarkSeen: vi.fn(async () => ({ pending: 0 })),
       hideChat: vi.fn(), allowChatClose: vi.fn(), claimChatClose: vi.fn(async () => true),
@@ -697,9 +697,8 @@ describe("a chat window on the core's rooms", () => {
       await open();
       expect(pill()!.textContent).toMatch(/Claude Code.*api/);
       expect(pill()!.textContent).toMatch(/opus/i);
-      bean.liveInterrupt = vi.fn(async () => true) as never;
       await click(button("Stop", pill()!));
-      expect(bean.liveInterrupt).toHaveBeenCalledWith("s1", expect.any(String), 2);
+      expect(bean.roomLive!.mock.calls).toEqual([[{ chatId: CHAT, incarnation: INC, mountId: expect.any(String), clientMsgId: expect.any(String), do: "interrupt", sessionId: "s1", turns: 2 }]]);
       await set({ live: [{ ...claude, state: "stopping" }], project: pinned });
       expect(button("Stopping…", pill()!)?.disabled).toBe(true);
       await set({ live: [{ ...claude, state: "open", turns: 3 }], project: pinned });
@@ -727,7 +726,7 @@ describe("a chat window on the core's rooms", () => {
       bean.liveStart = vi.fn(async () => ({ error: "no" })) as never;
       await open();
       await click(button("End", pill()!));
-      expect(bean.liveStop!.mock.calls[0]![0]).toBe("s1");
+      expect(bean.roomLive!.mock.calls.at(-1)![0]).toMatchObject({ do: "end", sessionIds: ["s1"] });
       await set({ live: [{ ...claude, state: "stopping" }], project: pinned });
       expect(pill()).toBeNull();
       await send("@claude again");
@@ -800,17 +799,29 @@ describe("a chat window on the core's rooms", () => {
       expect(pill()!.textContent).toMatch(/Claude Code.*api/);
     });
 
-    it("Continue live of a run from another project is refused while a plan holds the chat's", async () => {
-      bean.listProjects!.mockResolvedValue([{ name: "api", path: "/srv/api" }, { name: "web", path: "/srv/web" }]);
+    it("Continue live names its row; the core's refusal shows, and the agent isn't here", async () => {
       rooms[CHAT]!.items = [{ id: "st", kind: "status", text: "Claude Code ended", tone: "info", receipt: { sessionId: "c1", agent: "claude", label: "claude" } }];
-      rooms[CHAT]!.meta = meta({ project: pinned });
-      bean.liveStop = vi.fn() as never;
-      bean.liveResume = vi.fn(async () => ({ sessionId: "s7", agent: "claude", projectPath: "/srv/web" })) as never;
+      bean.roomLive!.mockResolvedValueOnce({ refused: "Claude Code's last session ran in web, not in this chat's api.", code: "project" });
+      bean.liveResume = vi.fn() as never;
       await open();
       await click(button("Continue live", shown()));
-      expect(bean.liveStop).toHaveBeenCalledWith("s7", expect.any(String));
-      expect(said()).toContain("ran in web, not in this chat's api");
+      expect(bean.roomLive!.mock.calls).toEqual([[expect.objectContaining({ do: "resume", rowId: "st" })]]);
+      expect(said()).toContain("ran in web, not in this chat's api. @claude starts a fresh one.");
       expect(pill()).toBeNull();
+      // One already open here is no reason to start afresh.
+      bean.roomLive!.mockResolvedValueOnce({ refused: "Already open in this chat." });
+      await click(button("Continue live", shown()));
+      expect(said()).toMatch(/Already open in this chat\.(?! @claude)/);
+      expect(bean.liveResume).not.toHaveBeenCalled();
+    });
+
+    it("an End the core refused brings the session back, and says why", async () => {
+      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+      bean.roomLive!.mockResolvedValueOnce({ refused: "Lost the connection." });
+      await open();
+      await click(button("End", pill()!));
+      expect(said()).toContain("Lost the connection.");
+      expect(pill()!.textContent).toContain("Claude Code");
     });
 
     it("says who the Discord bot runs, and offers to go on with it once the bot let go", async () => {

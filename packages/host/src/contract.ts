@@ -362,6 +362,18 @@ export type RoomStageImage = { chatId: string; incarnation?: string; mountId: st
   | { do: "invalidate"; stickyPrivate?: true });
 /** `id` = what a send names the image by (`StagedRef`), `label` = its number in `[Image #N]`. `refused` = why, for the user. */
 export type RoomStageImageReply = { ok: true; id: string; label: number } | { ok: true } | { refused: string };
+/** A control on the chat's agent sessions (#1944). `end` names the sessions the window saw, so a late End never ends a newer one, and
+ * also ends the chat's delegate task grant (`[]` = only that). An id the core doesn't know is skipped: a start not answered yet goes by its
+ * `requestId`, which the shell knows it by while it is unsent. `turns` = the turns the window had seen: an interrupt of an earlier one is dropped.
+ * `resume` = Continue live on an ended session's row. `generation` = the Discord link's. */
+export type RoomLiveDo =
+  | { do: "end"; sessionIds: string[] } | { do: "interrupt"; sessionId: string; turns: number } | { do: "resume"; rowId: string }
+  | { do: "steerDiscord"; sessionId: string; generation: string } | { do: "botSteer"; text: string; generation: string };
+export type RoomLive = RoomKey & { mountId: string; clientMsgId: string } & RoomLiveDo;
+/** Why a session can't open: `cap` = too many are open, `project` = its project isn't the chat's or isn't configured, `gone` = it, or the chat, is no more. */
+export type LiveRefusalCode = "cap" | "project" | "gone";
+/** What changed is in the room (`RoomMeta.live`). */
+export type RoomLiveReply = RoomDone & { code?: LiveRefusalCode };
 /** A staged image a send's own words name. `agent` = the only one that may read it; absent = every one it goes to. */
 export interface StagedRef { id: string; label: number; agent?: LiveCli }
 export type RoomDocumentReply = { ok: true; document?: RoomDocument } | { refused: string };
@@ -474,6 +486,12 @@ const roomStageFields = { chatId: folderIdGuard, incarnation: opt(uuidGuard), mo
 export const roomStageImageGuard: Guard = either(
   exact({ do: oneOf("stage"), ...roomStageFields, image: exact({ data: str, mimeType: str }), minLabel: opt(imageLabelGuard), create: opt(roomCreateGuard) }),
   exact({ do: oneOf("invalidate"), ...roomStageFields, stickyPrivate: opt(oneOf(true)) }),
+);
+const roomLiveFields = { ...roomKey, mountId: str, clientMsgId: uuidGuard };
+export const roomLiveGuard: Guard = either(
+  exact({ do: oneOf("end"), ...roomLiveFields, sessionIds: arr(roomIdGuard) }), exact({ do: oneOf("interrupt"), ...roomLiveFields, sessionId: roomIdGuard, turns: nat }),
+  exact({ do: oneOf("resume"), ...roomLiveFields, rowId: roomIdGuard }), exact({ do: oneOf("steerDiscord"), ...roomLiveFields, sessionId: roomIdGuard, generation: str }),
+  exact({ do: oneOf("botSteer"), ...roomLiveFields, text: str, generation: str }),
 );
 /** `liveStop`'s last argument: the user pressed End, so the chat's delegate grant ends too (#1925). */
 export const liveEndGuard: Guard = opt(oneOf(true));

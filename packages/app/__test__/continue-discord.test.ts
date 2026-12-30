@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { expirePending, linkExcerpt } from "../src/renderer/components/chat/ChatSession.js";
+import { expirePending } from "../src/renderer/components/chat/ChatSession.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 // #697: Continue in Discord from the chat header — a close while the bot's ack is pending waits for
 // it, so the pointer is saved; cards still awaiting a tap expire once the chat moved.
@@ -32,6 +32,7 @@ describe("Continue in Discord", () => {
 
   beforeEach(() => {
     bean = {
+      ...LOCAL_CORE as never as typeof bean,
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -68,11 +69,7 @@ describe("Continue in Discord", () => {
     await click(go());
     expect(bean.deskContinue).not.toHaveBeenCalled();
     expect(bean.deskContinueLink).toHaveBeenCalledTimes(1);
-    const req = bean.deskContinueLink!.mock.calls[0]![0] as { channelId: string; title: string; turns: Array<{ key: string; role: string }> };
-    expect(req).toMatchObject({ channelId: "c1", title: "audit the repo" });
-    // Raw item keys: the host prefixes them once.
-    expect(req.turns.length).toBeGreaterThan(0);
-    expect(req.turns.every((t) => !t.key.startsWith("desktop:"))).toBe(true);
+    expect(bean.deskContinueLink!.mock.calls[0]![0]).toEqual({ channelId: "c1", title: "audit the repo" }); // what goes along is the core's to read (#1944)
 
     await act(async () => { answer({ linked: linkedView }); });
     await flush();
@@ -149,7 +146,7 @@ describe("Continue in Discord", () => {
   });
 
   // #1587: an agent chat links too — nothing waits for its agents, nothing stops, and the addressed CLI rides along.
-  it("with two agent sessions: links at once with the addressed agent and its own exchange; both sessions keep running", async () => {
+  it("with two agent sessions: links at once with the addressed agent; both sessions keep running", async () => {
     bean.availableClis = vi.fn(async () => ["claude", "codex"]);
     bean.chat = vi.fn(async () => ({ reply: "sure", model: "m" }));
     bean.liveStart = vi.fn().mockResolvedValueOnce({ sessionId: "s1", handedOver: 0 }).mockResolvedValueOnce({ sessionId: "s2", handedOver: 0 });
@@ -182,26 +179,14 @@ describe("Continue in Discord", () => {
     expect(root.querySelector(".bean-continue-card")!.textContent).toContain("Your Codex session keeps running on this Mac. The thread can steer it and shows its replies.");
     await click(go());
     expect(bean.deskContinue).not.toHaveBeenCalled();
-    expect(bean.deskContinueLink!.mock.calls[0]![0]).toMatchObject({ threadAgent: "codex", lastAsk: "review it", lastFinal: "lgtm" });
-    await act(async () => { answer({ linked: linkedView }); });
+    expect(bean.deskContinueLink!.mock.calls[0]![0]).toEqual({ channelId: "c1", title: "plan the fix", threadAgent: "codex" });
+    await act(async () => { chats.bind(chats.room().chatId, linkedView as never); answer({ linked: linkedView }); });
     await flush();
     expect(bean.liveStop).not.toHaveBeenCalled();
     expect(bean.liveBoundSelect!.mock.calls[0]![0]).toBe("s2"); // the addressed session is the one Discord steers
     expect(root.textContent).not.toContain("moved to Discord");
     expect(shownChat().querySelector("textarea.bean-input--composer")).not.toBeNull();
     expect(shownChat().querySelector(".bean-chat-linked-chip")!.textContent).toBe("⇄ #audit the repo");
-  });
-
-  // #1587: a plan's steps stay off the thread — a link while it runs posts no excerpt (its step replies included).
-  it("linkExcerpt: the addressed agent's last exchange, or none while a plan runs", () => {
-    const rows = [
-      { kind: "user", id: "u", text: "fix it", targets: ["claude"] },
-      { kind: "reply", id: "r", text: "fixed", agent: "claude" },
-    ] as unknown as ChatItem[];
-    expect(linkExcerpt(rows, "claude")).toMatchObject({ lastAsk: expect.stringContaining("fix it"), lastFinal: "fixed" });
-    const plan = { kind: "plan", id: "p", state: "starting", plan: { steps: [] } } as unknown as ChatItem;
-    expect(linkExcerpt([plan, ...rows], "claude")).toEqual({});
-    expect(linkExcerpt([plan, ...rows])).toEqual({});
   });
 
   it("expirePending leaves finished cards and receipts alone", () => {

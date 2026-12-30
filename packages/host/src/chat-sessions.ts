@@ -644,11 +644,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       return resumeLive(client, mountId, sessionId, delta);
     },
     /** #1589: a desk message (or `stop`) to the session the Discord bot holds in this chat's adopted thread. */
-    liveBotSteer: async (client: ClientId, mountId: unknown, text: unknown): Promise<{ ok: true } | { error: string }> => {
+    liveBotSteer: async (client: ClientId, mountId: unknown, text: unknown, generation?: string): Promise<{ ok: true } | { error: string }> => {
       const o = liveOwner(client, mountId);
       if (!o || !deps.botHeld) return { error: NOT_LIVE };
       steer(o.mountId);
-      return deps.botHeld.steer(o.chatId, text);
+      return deps.botHeld.steer(o.chatId, text, generation);
     },
     /** Continue in Discord (#697, #1330): one chat (client + attached mount), never Home; the chat's
      * incognito latch is read here, not sent — same guards for a local window and a remote shell. */

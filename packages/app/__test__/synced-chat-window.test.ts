@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 // #530: the owner's Discord/Teams conversations in the history sidebar — a read view plus desk
 // turns through the bot; never desktop history, incognito or memory.
@@ -37,6 +37,7 @@ describe("ChatWindow synced chats", () => {
 
   beforeEach(() => {
     bean = {
+      ...LOCAL_CORE as never as typeof bean,
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -436,7 +437,7 @@ describe("ChatWindow synced chats", () => {
       ta.value = "@claude also fix the lint";
       await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
       await flush();
-      expect(bean.liveBotSteer).toHaveBeenCalledWith("also fix the lint", mountId);
+      expect(bean.liveBotSteer).toHaveBeenCalledWith("also fix the lint", mountId, "g1");
       expect(JSON.stringify(bean.liveBotSteer!.mock.calls)).not.toContain("/Users/me");
       // A skill's body (or a note, or a quote) would be echoed in the thread: refused, never sent.
       ta.value = "@claude /review it";
@@ -448,7 +449,7 @@ describe("ChatWindow synced chats", () => {
       const button = (label: string): HTMLButtonElement => [...banner().querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement;
       await act(async () => { button("Stop").click(); });
       await flush();
-      expect(bean.liveBotSteer).toHaveBeenLastCalledWith("stop", mountId);
+      expect(bean.liveBotSteer).toHaveBeenLastCalledWith("stop", mountId, "g1");
       // Continue live here resumes the thread's session (the host moves it first); a refusal says why.
       await act(async () => { button("Continue live here").click(); });
       await flush();

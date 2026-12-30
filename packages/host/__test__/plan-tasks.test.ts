@@ -928,12 +928,12 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
         const deskLink = buildDeskLinkHandlers({
           listDestinations: () => [{ surface: "discord", kind: "channel", conversationId: "c1" }] as never,
           send: async () => { bound = via === "link"; return { partial: true, threadId: "t1" } as never; },
-          pinned: () => TASK, bound: () => (bound ? {} as never : undefined),
+          pinned: () => TASK, bound: () => (bound ? {} as never : undefined), items: () => [],
         });
         const { sessions } = sessionsWith({ plans: t.plans, deskLink });
         await t.plans.start(M, plan);
         if (state === "interrupted") await vi.advanceTimersByTimeAsync(PLAN_IDLE_MS);
-        const first = await sessions.deskContinueLink(CLIENT, M, { channelId: "c1", title: "Ship", turns: [] });
+        const first = await sessions.deskContinueLink(CLIENT, M, { channelId: "c1", title: "Ship" });
         if (via === "relink") {
           expect(first).toEqual({ unlinked: { threadId: "t1" } });
           expect(t.last().continuable).toBe(state === "interrupted" ? true : undefined); // not linked yet: still offered

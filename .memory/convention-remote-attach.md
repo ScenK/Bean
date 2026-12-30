@@ -32,7 +32,8 @@
   attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.
 - **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
   them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
-  calls under `MAX_IN_FLIGHT`. A `roomStop` whose `roomSend` is still queued drops that turn unsent and rejects it; never queue the
+  calls under `MAX_IN_FLIGHT`; the last slot is theirs alone, so slow calls never hold a Stop (#1944). A `roomLive` End also drops the unsent `liveStart` / Continue live
+  of the sessions it names, nothing else. A `roomStop` whose `roomSend` is still queued drops that turn unsent and rejects it; never queue the
   Stop behind it — the turn would run first.
 - **Long work answers on admission, big reads are bounded (#1534):** an op never awaits a run — `routinesRunNow` /
   `routinesRetryLast` return `{ started }` (host `admit()`: `track()` spans admission through the run's end so a core

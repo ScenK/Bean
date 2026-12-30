@@ -68,10 +68,13 @@ export const SHELL_DEVICE: { device?: { kind: DeviceKind } } = DEVICE ? { device
 /** What this shell announces on `attach` (#1531): grows as the features it names land. */
 export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"];
 
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 /** Stop/cancel controls: never stuck behind reads or uploads waiting for an in-flight slot (#1531). */
 const STOP_OPS = new Set(["roomStop", "routineStop", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
 export const isStopCall = (op: string, args: readonly unknown[]): boolean =>
-  STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"));
+  STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"))
+  || (op === "roomLive" && isObj(args[0]) && (args[0].do === "end" || args[0].do === "interrupt"));
 
 /** JSON turns a trailing `undefined` into `null`, which an `opt(...)` guard refuses: drop them (an explicit `null` stays). */
 export function trimTrailingUndefined(args: readonly unknown[]): unknown[] {
@@ -80,7 +83,6 @@ export function trimTrailingUndefined(args: readonly unknown[]): unknown[] {
   return args.slice(0, n);
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const lastLine = (s: string): string | undefined => s.trim().split("\n").filter(Boolean).pop()?.slice(0, 300);
 
 export function createRemoteCore(deps: RemoteCoreDeps) {
@@ -112,12 +114,18 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   type Settle = { resolve: (v: unknown) => void; reject: (e: Error) => void };
   const pending = new Map<number, Settle & { start?: Start }>();
   /** Calls past the core's MAX_IN_FLIGHT wait here (a window opening fires dozens at once); sent as answers
-   * free slots — stop/cancel controls first (`urgent`), each lane in order. */
+   * free slots — stop/cancel controls first (`urgent`), each lane in order. The last slot is only for those, so a Stop
+   * never waits for slow calls. */
   type Queued = { op: string; args: unknown[]; send: () => void; reject: (e: Error) => void };
   const urgent: Queued[] = [];
   const queued: Queued[] = [];
+  const roomIn = (lane: Queued[]): boolean => pending.size < (lane === urgent ? MAX_IN_FLIGHT : MAX_IN_FLIGHT - 1);
   const pump = (): void => {
-    while (pending.size < MAX_IN_FLIGHT && (urgent.length > 0 || queued.length > 0)) (urgent.shift() ?? queued.shift())!.send();
+    for (;;) {
+      const lane = urgent.length > 0 ? urgent : queued;
+      if (lane.length === 0 || !roomIn(lane)) return;
+      lane.shift()!.send();
+    }
   };
   // The renderer learns a live session's id only from its start's reply. A drop
   // can lose that reply after the core started it, so an in-flight start isn't failed: it waits
@@ -358,6 +366,16 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           return Promise.resolve({ ok: true });
         }
       }
+      // An End takes along the sessions' own starts that still wait for a slot: sent later, they would open again what was ended.
+      if (op === "roomLive" && stop.do === "end" && Array.isArray(stop.sessionIds)) {
+        const ended = new Set<unknown>(stop.sessionIds);
+        for (const q of [...queued]) {
+          const ask = isObj(q.args[0]) ? q.args[0] : {};
+          if (!ended.has(q.op === "liveStart" ? ask.requestId : q.op === "roomLive" && ask.do === "resume" ? ask.clientMsgId : undefined)) continue;
+          queued.splice(queued.indexOf(q), 1);
+          q.reject(new Error("Stopped before it was sent."));
+        }
+      }
       const start = startOf(op, args);
       return new Promise((resolve, reject) => {
         const send = (): void => {
@@ -370,7 +388,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         };
         const lane = isStopCall(op, args) ? urgent : queued;
         // Never ahead of an earlier call in its own lane, nor a normal call ahead of a waiting stop.
-        if (pending.size < MAX_IN_FLIGHT && urgent.length === 0 && lane.length === 0) send();
+        if (roomIn(lane) && urgent.length === 0 && lane.length === 0) send();
         else lane.push({ op, args, send, reject });
       });
     },
@@ -454,7 +472,7 @@ const CHAT_WINDOW_OPS = new Set([
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
   "planGraduate", "chatStageImage",
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
-  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage",
+  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat

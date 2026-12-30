@@ -285,15 +285,24 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `canStart(owner, cli)` gates the hand-off offer (any enabled live CLI still free in the chat). (The
   Continue in Discord hand-over and its `HANDOVER_FREEZE` are gone since #1587: agent chats link.) A fresh start's
   renderer binds only the `started` whose `requestId` is its own key (a remote replay of an older
-  same-agent start must not claim it); a Continue live binds only from its own `liveResume` reply
-  (sends queue until then) — its `started` has no requestId. A synchronous spawn failure (a NUL byte in a turn's argv) ends
+  same-agent start must not claim it); a Continue live binds only from its own reply
+  (`roomLive`'s, then the session the room lists; an auto-resume's `liveResume`; sends queue until then) — its `started` has no requestId. A synchronous spawn failure (a NUL byte in a turn's argv) ends
   the session through `onExit` (`turn-live-session` catches it — never a throw out of `send()` or a
   queued turn's `close`); the host answers that send/start with an error. Events carry `mountId` so a hidden chat still gets them; release `stopMount`s, window
   `closed` `stopOwner`s (by sender). The pending entry is registered **before** awaiting the project
   check, so a window close mid-startup (`stopOwner`) means the child is never spawned.
+- **`roomLive` (#1944, host `room-live.ts`)** is every control on a chat's sessions: End / End all, Stop, Continue live, Steer from Discord,
+  and a message to the bot's session. What changed comes back in `RoomMeta.live`, not in the answer.
+  - `end` names the sessions the window saw, never "all": a late End must not end a newer one. It ends the delegate grant too (`[]` = only that).
+    A session still starting also goes by its start's `requestId`, which a remote shell uses to drop the start unsent.
+  - `end` and `interrupt` run before the `room.refusal` check: never put a core-update or read-only check ahead of them.
+  - `resume` takes the row id; the host reads the CLI session from its own copy of the row and the project from the recorded run, and checks the project
+    *before* reopening. An agent already open or on its way in the chat gets "Already open in this chat.". A session that never opened
+    again is in the room's `rejectedReceipts` (memory only) and is refused from then on.
+  - The renderer falls back to `liveStop` / `liveInterrupt` only on a core without the op, or in a chat with no room yet. `@agent` auto-resume still uses `liveResume` until #1945.
 - **Stop / Esc Esc (#724)**: banner Stop (shown while the renderer's `live.busy`) and composer Esc
   Esc (800 ms; the first press isn't `preventDefault`ed, so an overlay's Escape still closes it) call
-  `liveInterrupt(sessionId, mountId, turns)` → `live-tasks.interrupt`, which drops the press when
+  `roomLive {do: "interrupt", sessionId, turns}` → `live-tasks.interrupt`, which drops the press when
   the host has emitted more `turn`s than the renderer's `turns` (that turn already ended — don't cut the
   queued one). The host forwards `onTurnStart` as a `turn-start` event so the renderer's busy (and Stop)
   returns for a queued turn before its first output; the host's own `busy` never drives the button
@@ -468,8 +477,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   keeps rows still `pending` and Home's unacked turns.
 - Continue in Discord with several sessions (#1587): the chat links in place — no session waits, moves or
   ends; only Bean's own turn blocks it. `threadAgent` = the addressed agent, and the excerpt (`linkExcerpt`) is
-  its `lastExchange` (Bean's when Bean is addressed) — none while a plan runs, whose steps stay off the thread.
-  An older core without `deskContinueLink` still gets the old move (all sessions idle, siblings end, read-only).
+  its last ask and finished reply (Bean's when Bean is addressed) — none while a plan runs, whose steps stay off the thread.
+  The host reads all of it from the chat's room (#1944); the window sends `{channelId, title, threadAgent?}` only, so Continue is off on a core without `roomLive`.
 - Hand-off offer (#478): desktop passes `liveSessionAvailable` per request **by sender + mount**
   (chat window, a live CLI enabled, `liveTasks.canStart(owner)`) plus `liveSessionHost: "desktop"`,
   which swaps in `proposeDesktopLiveSessionTool` (offer wording, no cli/model, project optional =
@@ -516,7 +525,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   detached; a stop (End, switch, close) logs nothing. The `turn`/`ended` events carry the same `key`; the renderer keeps it
   as the reply's / end row's `turnKey`, so `keyedTurns(…, bound)` never sends those finals and a pulled `live:` row it
   holds is dropped. A renderer turn keyed `live:` is stored under that raw key (appendDelta), so a re-send adds nothing.
-  Thread agent = the session `liveBoundSelect` (Steer from Discord, generation- and owner-checked) picked, else the
+  Thread agent = the session `roomLive {do: "steerDiscord"}` (→ `liveBoundSelect`: Steer from Discord, generation- and owner-checked) picked, else the
   chat's oldest open one — in memory, derived on read; `liveBoundAttach` answers `{ sessions, threadAgent }` and the
   renderer re-asks on every `started`/`ended` in a linked chat, after each accepted Continue live (its `started` beat the
   reply and was dropped) and after a link (steering the focused session). Discord

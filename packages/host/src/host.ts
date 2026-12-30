@@ -63,6 +63,7 @@ import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { buildRoomImageHandler } from "./room-images.js";
+import { buildRoomLiveHandler } from "./room-live.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
@@ -393,6 +394,11 @@ export async function createHost(deps: HostDeps) {
   let botLives: ReadonlySet<string> | undefined;
   const botHeldOf = (conversationId: string): LiveCli | undefined =>
     (botLives?.has(conversationId) ? new ConversationCatalog(db, "discord").get(conversationId)?.liveCli ?? "claude" : undefined);
+  /** A recorded run, whichever surface it ran on: the desktop's own first. */
+  const findRun = (sessionId: string): ReturnType<typeof findDelegateRun> => {
+    const d = findDelegateRun(db, sessionId, undefined, "desktop");
+    return "run" in d ? d : findDelegateRun(db, sessionId);
+  };
   const liveTasks = createLiveTasks({
     resolvedPath,
     dir,
@@ -400,10 +406,7 @@ export async function createHost(deps: HostDeps) {
     cliModels: () => cliModels,
     scratchPath: scratchDir(dir),
     findResumable: (sessionId) => findDelegateRun(db, sessionId, undefined, "desktop"),
-    findRun: (sessionId) => {
-      const d = findDelegateRun(db, sessionId, undefined, "desktop");
-      return "run" in d ? d : findDelegateRun(db, sessionId);
-    },
+    findRun,
     modelOffered: (cli, model) => cliOffersModel(cliModels, cli, model),
     projectAllowed,
     newId: () => randomUUID(),
@@ -978,6 +981,7 @@ export async function createHost(deps: HostDeps) {
       pinned: (k) => threads.pinnedOf(k),
       bound: (k) => threads.bindingOf(k),
       cliIdOf: (k, cli) => liveTasks.cliIdOf(sessions.chatOf(k), cli),
+      items: (k) => chatRooms.peek(sessions.chatOf(k))?.state.items ?? [],
     }),
     // Unlink with no session running (#1587): the chat's last session gets a Discord row and is the thread's
     // catalogued session, so the thread's Continue live takes it over (the desk's own receipt refuses it from then).
@@ -1110,6 +1114,11 @@ export async function createHost(deps: HostDeps) {
       ...buildRoomTurnHandlers(chatRooms, roomCalls.turns, { key: sessions.key, mountIn: sessions.mountIn }),
       card: buildRoomCardHandler(roomCalls.cards, sessions.key),
       stageImage: buildRoomImageHandler(roomCalls.images, sessions.key),
+      live: buildRoomLiveHandler({
+        rooms: chatRooms, adapters: roomCalls, sessions, projectAllowed, projectView,
+        isOpen: (chatId, agent) => liveTasks.sessionOf({ chatId, clientId: -1, mountId: "" }, agent) !== undefined,
+        projectOf: (id) => { const d = findRun(id); return "run" in d ? d.run.projectPath : undefined; },
+      }),
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
         cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react, mainLogOn: () => mainLog() !== undefined,

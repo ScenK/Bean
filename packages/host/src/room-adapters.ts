@@ -105,6 +105,13 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const starting: Live[] = [];
   const lives = new Map<string, Live>();
   const planKeys = new Map<string, string>();
+  /** The CLI sessions that wouldn't reopen, by room: an agent asked again starts fresh. */
+  const rejected = new WeakMap<ChatRoom, Set<string>>();
+  const rejectedReceipts = (room: ChatRoom): Set<string> => {
+    const known = rejected.get(room) ?? new Set<string>();
+    rejected.set(room, known);
+    return known;
+  };
   /** Task chats spun off Home whose first message isn't accepted yet: chat → its title. */
   const spun = new Map<string, string>();
 
@@ -415,6 +422,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     room.apply({ type: "live", step: "ended", event });
     const name = LIVE_AGENT_NAMES[e.agent];
     const neverOpened = l.reopened && !l.receipt && event.reason === "failed";
+    if (neverOpened && l.cli) rejectedReceipts(room).add(l.cli);
     if (neverOpened) { // nobody got these: one only it was asked goes back to the composer, a shared one offers Retry
       const sent = room.state.items.filter((it) => it.kind === "user" && l.rows.includes(it.id));
       const own = sent.filter((it) => it.kind === "user" && userTargets(it).every((a) => a === e.agent)).map((it) => it.id);
@@ -566,6 +574,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     turns,
     cards,
     images,
+    rejectedReceipts,
     /** What a change of a room asks for (`ChatRoomDeps.effects`): a run that ended there gets its outcome turn, once. */
     effects: (room: ChatRoom, effects: readonly TranscriptEffect[]): void => {
       for (const e of effects) {

@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import { HOME_THREAD_ID, type ChatTurn, type LiveCli } from "@bean/core";
 import {
   AGENT_FINAL_CHARS, TAIL_LINES, agentStates, alsoWorking, stopWho, applyLiveEvent, consumeLive, canContinueLive, chatHeader, chatTurns, liveModelKey, liveProjectKey, offerAgent, offerLaunch,
-  turnFooter, validModel, validProject, projectGate, projectPickerOptions, projectPathOf, type ProjectState, handoffItems, lastExchange, nextImageNumber, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
+  turnFooter, validModel, validProject, projectGate, projectPickerOptions, projectPathOf, type ProjectState, handoffItems, nextImageNumber, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
 } from "../src/renderer/components/chat/agent-mode.js";
 import { stagedRefs } from "../src/renderer/components/chat/staged-images.js";
 import { continueCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
@@ -151,7 +151,7 @@ describe("agent-mode helpers", () => {
     expect(tok("```\nx\n```\n@cl")).toBe("@cl");
   });
 
-  it("multi-agent helpers (#1453): Esc Esc's target, @ menu badges, the concurrent notice, Continue in Discord copy", () => {
+  it("multi-agent helpers (#1453): Esc Esc's target, @ menu badges, the concurrent notice", () => {
     const open = (...xs: Array<[LiveCli, boolean]>) => xs.map(([agent, busy]) => ({ agent, busy }));
     // The addressee's own turn first, else the one agent working, else Bean's turn; several elsewhere = none.
     expect(stopWho("claude", open(["claude", true], ["codex", true]), false)).toBe("claude");
@@ -176,10 +176,6 @@ describe("agent-mode helpers", () => {
     expect(alsoWorking("claude", open(["codex", true], ["agy", true]))).toBe("Codex and Antigravity are also working in this project.");
     expect(alsoWorking("bean", open(["codex", true]))).toBeUndefined();
     expect(alsoWorking("claude", open(["codex", false]))).toBeUndefined();
-    expect(continueCopy("claude", ["claude", "codex"], 5)).toBe("Your Claude Code session moves to the thread and ends here. Codex doesn't move — its session ends.");
-    expect(continueCopy(undefined, ["claude", "codex"], 1, true))
-      .toBe("Up to 1 recent message and a summary of the earlier chat go along as context. Claude Code and Codex don't move — their sessions end.");
-    expect(continueCopy("codex", ["codex"], 5)).toBe("Your Codex session moves to the thread and ends here.");
   });
 
   it("an offer starts Claude Code when enabled, else the first enabled live agent", () => {
@@ -499,22 +495,6 @@ describe("agent-mode image labels", () => {
   it("hand-off marks earlier Bean-mode image turns", () => {
     expect(handoffItems([{ kind: "user", id: "u", text: "what is this", images: ["data:image/png;base64,AA"] }]))
       .toEqual([{ role: "user", text: `what is this\n${IMAGE_NOT_HANDED}` }]);
-  });
-
-  it("lastExchange takes the target speaker's last ask and last finished reply, never a sibling's (#1189, #1452)", () => {
-    const items: ChatItem[] = [
-      { kind: "user", id: "1", text: "plan" },
-      { kind: "reply", id: "2", text: "Bean's plan" },
-      { kind: "user", id: "3", text: "fix it", to: "claude" },
-      { kind: "reply", id: "4", text: "fixed", agent: "claude" },
-      { kind: "user", id: "6", text: "review it", to: "codex" },
-      { kind: "reply", id: "7", text: "lgtm", agent: "codex" },
-      { kind: "reply", id: "5", text: "still typ", agent: "claude", streaming: true },
-    ];
-    expect(lastExchange(items, "claude")).toEqual({ lastAsk: "fix it", lastFinal: "fixed" });
-    expect(lastExchange(items, "codex")).toEqual({ lastAsk: "review it", lastFinal: "lgtm" });
-    expect(lastExchange(items)).toEqual({ lastAsk: "plan", lastFinal: "Bean's plan" });
-    expect(lastExchange([])).toEqual({});
   });
 
   it("projectGate (#1511): its six precedence steps, in order", () => {
@@ -1109,18 +1089,19 @@ describe("ChatWindow agent mode", () => {
     expect(btn().disabled).toBe(false);
   });
 
-  it("End on a core that has roomCard but not the End flag still stops the session (#1925)", async () => {
+  it("End on a core with neither roomLive nor the End flag still stops the session (#1925)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("@claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     try {
-      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); }); // its handshake has no liveEnd
+      await act(async () => { bean.handshake = (async () => ({ ...await LOCAL_CORE.handshake(), ops: ["roomSend"] })) as never; listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); }); // no liveEnd either
       await flush();
       await click("End");
       expect(bean.liveStop!.mock.calls).toEqual([["s1", expect.any(String)]]);
     } finally {
-      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+      bean.handshake = LOCAL_CORE.handshake as never;
+      await act(async () => { listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "local" }); });
     }
   });
 
@@ -2599,11 +2580,11 @@ describe("ChatWindow agent mode", () => {
     await act(async () => { finish({ sessionId: "s1", handedOver: 0 }); });
   });
 
-  it("#1451: a Continue live binds only from its own liveResume reply, never an older resume's `started`", async () => {
+  it("#1451: a Continue live binds only from its own reply, never an older resume's `started`", async () => {
     bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }]);
     let finish!: () => void;
     bean.liveResume = vi.fn(() => ({ sessionId: "s9", agent: "claude", projectPath: "/p" }));
-    chats.wire.liveResume = (answer) => new Promise((r) => { finish = () => r(answer); });
+    chats.wire.roomLive = (answer) => new Promise((r) => { finish = () => r(answer); });
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
@@ -2876,16 +2857,16 @@ describe("ChatWindow agent mode", () => {
     };
 
     it("Continue live answered in a removed project's dir is refused before anything runs; the host's scratch reopens", async () => {
-      bean.liveResume = vi.fn(() => ({ sessionId: "s9", agent: "claude", projectPath: "/gone" }));
+      bean.liveResume = vi.fn();
+      bean.ranIn = vi.fn(() => "/gone");
       await openThread([
         { kind: "status", id: "e", text: "Claude Code ended", tone: "info", receipt: { sessionId: "old", agent: "claude", label: "l" } },
       ]);
       await click("Continue live");
-      expect(bean.liveResume).toHaveBeenCalledWith("old", expect.any(String));
-      expect(bean.liveStop).toHaveBeenCalledWith("s9", expect.any(String));
+      expect(bean.liveResume).not.toHaveBeenCalled();
       expect(root.textContent).toContain("Claude Code's last session ran in /gone, which isn't a configured project. @claude starts a fresh one.");
       await send("@claude hi");
-      expect(bean.liveResume).toHaveBeenCalledTimes(1);
+      expect(bean.liveResume).not.toHaveBeenCalled();
       expect(bean.liveStart!.mock.calls.at(-1)![0]).toMatchObject({ agent: "claude", projectPath: "" });
     });
 

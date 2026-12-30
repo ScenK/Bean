@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomLiveGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -23,7 +23,6 @@ const bot = oneOf("discord", "teams");
 
 // Request payloads: required fields and their types (handlers still check ids, paths, sizes, enums).
 // A main-log turn (#997): the shell's stable key for it.
-const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: str });
 const image = shape({ data: str, mimeType: str });
 const project = shape({ name: str, path: str, skills: opt(arr(str)) });
 const persona = shape({ name: str, tags: arr(str) });
@@ -47,9 +46,7 @@ const liveStart = shape({
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
-const deskContinueLink = shape({
-  channelId: str, title: str, summary: opt(str), turns: opt(arr(keyedTurn)), lastAsk: opt(str), lastFinal: opt(str), threadAgent: opt(str),
-});
+const deskContinueLink = shape({ channelId: str, title: str, threadAgent: opt(str) });
 const deskContinue = shape({
   channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
 });
@@ -194,6 +191,7 @@ export const CHANNEL_CONTRACT = {
   roomQueue: core(roomQueueGuard),
   roomDocument: core(roomDocumentGuard),
   roomStageImage: core(roomStageImageGuard),
+  roomLive: core(roomLiveGuard),
   roomCard: core(roomCardGuard),
   homeMarkSeen: core(homeMarkSeenGuard),
   roomChanged: core(roomPushGuard),

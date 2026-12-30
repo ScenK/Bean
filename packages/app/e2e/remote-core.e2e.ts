@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimSchedulerLease, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, saveDesktopChat, type ConverseResult } from "@bean/core";
-import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
+import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { CLIP } from "./fixtures/bean-home.js";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -68,6 +68,16 @@ const adapters = createRoomAdapters({
   cards: { coordination: async () => ({ done: true }) } as never,
 });
 const card = buildRoomCardHandler(adapters.cards, (_c, k) => k as string);
+const control = buildRoomLiveHandler({
+  rooms, adapters, isOpen: () => false, projectOf: () => undefined, projectAllowed: async () => true, projectView: (path) => ({ path, name: path }),
+  sessions: {
+    key: (_c: unknown, k: unknown) => k as string,
+    liveStop: (_c: unknown, k: string, sessionId: string) => {
+      const s = sessions.get(sessionId);
+      if (s) setTimeout(() => sendTo(conn, observe("live", k, { sessionId, agent: s.agent, type: "ended", reason: "stopped" })), 0);
+    },
+  } as never,
+});
 const turns = buildRoomTurnHandlers(rooms, adapters.turns, { key: (_c, k) => k as string, mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0] });
 const handlers = buildRoomHandlers(rooms, { key: (_c, k) => k as string, holder: () => 1, view: adapters.view });
 const intent = buildRoomIntents({
@@ -208,7 +218,7 @@ shell.on("data", (d: Buffer) => {
     }
     if (m.op === "roomIntent") { answer(m.id, intent(1, m.args[0])); continue; }
     if (m.op === "roomCard") { answer(m.id, (async () => card(1, m.args[0]))()); continue; }
-    if (m.op === "liveStop") setTimeout(() => send(observe("live", m.args[1], { sessionId: m.args[0], agent: String(m.args[0]).replace("s-", ""), type: "ended", reason: "stopped" })), 0);
+    if (m.op === "roomLive") { answer(m.id, control(1, m.args[0])); continue; }
     // #1579: a plain chat links in place.
     if (m.op === "deskContinueLink") {
       const linked = link("th-1", "Week plan");
@@ -265,7 +275,6 @@ shell.on("data", (d: Buffer) => {
       : m.op === "skillProposalsList" ? { pending: [{ id: "p1", routine: "retro", skill: "remote-skill", baseHash: "h", body: "Do it twice.", rationale: "It kept stopping early.", evidence: [], createdAt: ago, current: "Do it.", stale: false }], applied: [] }
       : m.op === "skillProposalsApprove" || m.op === "destinationsName" ? { ok: true }
       : m.op === "destinationsList" && (core().discord || core().dests) ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
-      : m.op === "deskContinue" ? { ok: true, threadId: "th-1" }
       : m.op === "liveBoundAttach" ? { sessions: [] }
       : m.op === "chatThreadList" ? listDesktopChats(dbFile)
       : m.op === "roomLoadOlder" ? handlers.loadOlder(1, m.args[0], m.args[1], m.args[2])
@@ -380,6 +389,10 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     expect(asked.map((it) => it.kind === "user" && [...it.targets ?? []].sort())).toEqual([["claude", "codex"]]);
     await shownChat.getByRole("button", { name: "End all" }).click();
     await expect(shownChat.locator(".bean-agent-roster")).toHaveCount(0);
+    await expect(shownChat.getByRole("button", { name: "Continue live" })).toHaveCount(0); // neither had a CLI session to reopen
+    const controls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<Record<string, unknown>> });
+    expect(controls.filter((c) => c.op === "roomLive").map((c) => ({ ...c.args[0], sessionIds: [...c.args[0]!.sessionIds as string[]].sort() }))).toEqual([expect.objectContaining({ do: "end", sessionIds: ["s-claude", "s-codex"] })]);
+    expect(controls.some((c) => c.op === "liveStop")).toBe(false);
 
     // Another machine takes over: the banner stays (no reconnect of its own) until Take back.
     await composer.fill("takeover");
@@ -454,7 +467,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect.poll(async () => (await ops()).filter((c) => c.op === "syncedChatGet").length).toBeGreaterThan(1);
     const send = (await ops()).find((c) => c.op === "syncedChatSend");
     expect(send?.args.slice(0, 3)).toEqual(["discord", "th-1", "from the desk"]);
-    expect((await ops()).find((c) => c.op === "deskContinueLink")?.args[0]).toMatchObject({ channelId: "c1", turns: expect.any(Array) });
+    expect((await ops()).find((c) => c.op === "deskContinueLink")?.args[0]).toEqual({ channelId: "c1", title: expect.any(String) }); // the core reads the history (#1944)
     expect((await ops()).some((c) => c.op === "deskContinue")).toBe(false);
     // The core drops: the synced composer is read-only until it's back (#1379), like the chat's.
     const syncedComposer = synced.locator(".bean-input--composer");

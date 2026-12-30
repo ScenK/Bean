@@ -6,7 +6,7 @@ import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease
 import type { BoundView } from "../../host/dist/chat.js";
 import { CAPABILITIES } from "../../host/dist/contract.js";
 import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
-import { buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom, type RoomMeta } from "@bean/host";
+import { buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom, type RoomMeta } from "@bean/host";
 
 /** A local core with its handshake in: what the confirm cards need before they can run (#1540). */
 export const LOCAL_CORE = {
@@ -158,6 +158,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     planReassign: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planReassign", id, ...rest)),
     planGraduate: (id: string, name: string, k: string) => adapters.planGraduate(k, id, name, () => fake("planGraduate", id, name, k)),
     roomStageImage: async (req: any) => { await bean.roomStageImage?.(req); return stageImage(1, req); },
+    roomLive: async (req: any) => { await bean.roomLive?.(req); return control(1, req); },
     roomCard: async (req: any) => { await bean.roomCard?.(req); return card(1, req); },
     deskContinueLink: async (req: any, k: string) => { const r = await fake("deskContinueLink", req, k); if (r && !("failed" in r)) adapters.linked(k, r, req.title); return r; },
     deskContinueRelink: async (k: string) => { const r = await fake("deskContinueRelink", k); if (r) adapters.linked(k, r); return r; },
@@ -174,6 +175,25 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     roomUnsubscribe: async (key: any, k: string) => handlers.unsubscribe(1, key, k),
     roomIntent: async (req: any) => { await fake("roomIntent", req); return intent(1, req); },
   };
+  // The controls reach the test's fakes of the calls they came from.
+  const control = buildRoomLiveHandler({
+    rooms, adapters, projectAllowed: async (path) => path !== "/gone", projectOf: (id) => bean.ranIn?.(id),
+    projectView: (path) => ({ path, name: path.split("/").at(-1) || "Scratch" }),
+    isOpen: (id, agent) => [...lives.values()].some((l) => l.chatId === id && l.view.agent === agent),
+    sessions: {
+      key: (_c: unknown, m: unknown) => m as string,
+      liveStop: (_c: unknown, k: string, s: string, end?: true) => { fake("liveStop", s, k, ...(end ? [true] : [])); },
+      liveInterrupt: (_c: unknown, k: string, s: string, turns: number) => calls.liveInterrupt!(s, k, turns),
+      liveResume: (_c: unknown, k: string, s: string) => calls.liveResume!(s, k, undefined),
+      liveBoundSelect: (_c: unknown, k: string, s: string, gen: string) => {
+        const r = fake("liveBoundSelect", s, gen, k);
+        for (const [id, l] of lives) if (l.chatId === adapters.chatOf(k)) { if (id === s) l.view.steersDiscord = true; else delete l.view.steersDiscord; }
+        publish();
+        return r;
+      },
+      liveBotSteer: (_c: unknown, k: string, text: string, gen: string) => fake("liveBotSteer", text, k, gen),
+    } as never,
+  });
   const heard: Record<string, (e: any) => void> = {
     onLiveEvent: (e) => live(mountOf.get(e.sessionId) ?? e.mountId ?? last, e),
     onDelegateEvent: (e) => adapters.observe(mountOf.get(e.taskId) ?? e.mountId ?? last, "delegate", e),

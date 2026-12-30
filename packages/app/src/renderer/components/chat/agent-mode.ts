@@ -4,8 +4,7 @@ import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { newId, userLiveFor, userTargets, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import * as core from "@bean/core/chat-transcript";
-import { handoffItems, isLiveAgent, LIVE_AGENTS } from "@bean/core/chat-transcript";
-import { activePlan } from "./chat-cards.js";
+import { isLiveAgent, LIVE_AGENTS } from "@bean/core/chat-transcript";
 
 // Agent mode's pure pieces (the history mapper is core's chat-transcript-history.ts, shared with the host) —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
@@ -17,8 +16,6 @@ export { cardItemRecord, commitCursor, cursorOf, commitTurn, isLiveAgent, LIVE_A
 
 /** The opening handoff's item cap — for the placeholder's count. */
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
-/** Renderer copy of live-tasks' CARRY_ITEMS — Continue in Discord's count (an upper bound: the char cap may carry fewer). */
-export const CARRY_ITEMS = 60;
 
 type ChatStatus = "idle" | "working" | "done" | "error";
 /** Who the chat header shows (#794): Bean while Bean's own turn runs, else the open live session's
@@ -227,16 +224,6 @@ export const placeSummary = (items: ChatItem[], owners: readonly string[], summa
 
 export { postTurn } from "@bean/core/prompt";
 
-/** Continue in Discord's excerpt (#1189): the owner's last ask to `agent` and its last finished reply
- * (Bean's when no agent) — another agent's exchange never stands in for it (#1452). */
-export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } {
-  // Who an ask went to is read off the row: a multi-recipient row has no `to` on the wire.
-  const asked = items.findLast((it) => it.kind === "user" && userTargets(it).includes(agent ?? "bean"));
-  const ask = asked && handoffItems([asked])[0];
-  const final = handoffItems(items).findLast((h) => h.role === "reply" && h.agent === agent);
-  return { ...(ask ? { lastAsk: ask.text } : {}), ...(final ? { lastFinal: final.text } : {}) };
-}
-
 /** Renderer copy of live-tasks' LABEL_LIMIT (main-only module). */
 export const LABEL_LIMIT = 2000;
 
@@ -288,7 +275,3 @@ export const consumeLive = (items: ChatItem[], session: string, key: string, age
   core.consumeLive(items, session, key, agent, count, id, new Date().toISOString());
 export const applyLiveEvent = (items: ChatItem[], e: core.LiveUpdate, nextId = newId): ChatItem[] =>
   core.applyLiveEvent(items, e, nextId, new Date().toISOString());
-
-/** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
-export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>
-  activePlan(items) ? {} : lastExchange(items, agent);

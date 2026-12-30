@@ -302,7 +302,7 @@ describe("createLiveTasks", () => {
     const id = "11111111-1111-4111-8111-111111111111";
     const r = harness({ findResumable: () => ({ run: { cli: "codex", sessionId: id, projectPath: "/other" } }) as ResumableRun });
     await r.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a" });
-    expect(r.live.resume(A, id)).toEqual({ error: refusal });
+    expect(r.live.resume(A, id)).toEqual({ error: refusal, code: "project" });
     r.live.stop(A, "s1");
     const other = r.live.resume(A, id);
     expect(other).toMatchObject({ projectPath: "/other" });
@@ -327,7 +327,7 @@ describe("createLiveTasks", () => {
     // The cap is global: a chat's second CLI counts against it too.
     expect(await h.live.start(chat(0), { agent: "claude", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP });
     expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP });
-    expect(h.live.resume(chat(99), "sess-r")).toEqual({ error: CAP });
+    expect(h.live.resume(chat(99), "sess-r")).toEqual({ error: CAP, code: "cap" });
     expect(await tenth).toMatchObject({ sessionId: `s${LIVE_SESSION_CAP}` });
     // A stopping one still counts until its process exits.
     h.live.stop(chat(0), "s1");
@@ -460,7 +460,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const r = resumable();
     const findRun = (id: string) => findDelegateRun(r.file, id);
     const h = harness({ findResumable: r.find, findRun, boundRun: (k) => (k === A.chatId ? "chatops-1" : undefined) });
-    expect(h.live.resume(B, "chatops-1")).toEqual({ error: "I have no record of that run." });
+    expect(h.live.resume(B, "chatops-1")).toEqual({ error: "I have no record of that run.", code: "gone" });
     expect(h.live.resume(A, "chatops-1")).toMatchObject({ agent: "claude", projectPath: r.proj });
     expect(h.reqs[0]).toMatchObject({ resume: "chatops-1" });
   });
@@ -478,13 +478,13 @@ describe("createLiveTasks resume (Continue live)", () => {
   it("refuses forged, mismatched and chatops ids, a disabled CLI, and a missing lookup", () => {
     const r = resumable();
     const h = harness({ findResumable: r.find });
-    expect(h.live.resume(A, "forged")).toEqual({ error: "I have no record of that run." });
-    expect(h.live.resume(A, "--help")).toEqual({ error: expect.stringMatching(/session id/) });
-    expect(h.live.resume(A, "cx-not-uuid")).toEqual({ error: expect.stringMatching(/session id/) }); // codex needs a UUID
-    expect(h.live.resume(A, "chatops-1")).toEqual({ error: "I have no record of that run." });
+    expect(h.live.resume(A, "forged")).toEqual({ error: "I have no record of that run.", code: "gone" });
+    expect(h.live.resume(A, "--help")).toEqual({ error: expect.stringMatching(/session id/), code: "gone" });
+    expect(h.live.resume(A, "cx-not-uuid")).toEqual({ error: expect.stringMatching(/session id/), code: "gone" }); // codex needs a UUID
+    expect(h.live.resume(A, "chatops-1")).toEqual({ error: "I have no record of that run.", code: "gone" });
     expect(h.live.resume(A, 42)).toEqual({ error: "Invalid live session request." });
     expect(harness({ findResumable: r.find, clis: ["codex"] }).live.resume(A, "sess-1")).toEqual({ error: expect.stringMatching(/turned off/) });
-    expect(harness().live.resume(A, "sess-1")).toEqual({ error: "I have no record of that run." });
+    expect(harness().live.resume(A, "sess-1")).toEqual({ error: "I have no record of that run.", code: "gone" });
     expect(h.reqs).toEqual([]);
   });
 

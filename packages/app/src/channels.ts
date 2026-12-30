@@ -229,6 +229,7 @@ export const IPC = {
   roomQueue: "bean:room-queue",
   roomDocument: "bean:room-document",
   roomStageImage: "bean:room-stage-image",
+  roomLive: "bean:room-live",
   roomCard: "bean:room-card",
   homeMarkSeen: "bean:home-mark-seen",
   roomChanged: "bean:room-changed",

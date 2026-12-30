@@ -12,6 +12,7 @@ export { buildRoomIntents, INTENT_CACHE } from "./room-intents.js";
 export { createRoomAdapters, type LiveRef, type RoomRef } from "./room-adapters.js";
 export { buildRoomImageHandler, PRIVATE_IMAGE_REFUSED, STAGED_IMAGES_MAX } from "./room-images.js";
 export { buildRoomCardHandler } from "./room-cards.js";
+export { buildRoomLiveHandler } from "./room-live.js";
 export { buildRoomTurnHandlers, ROOM_RETAINED_BYTES } from "./room-turns.js";
 export * from "./chat-sessions.js";
 export type { ChannelScopeView } from "./channel-projects.js";
