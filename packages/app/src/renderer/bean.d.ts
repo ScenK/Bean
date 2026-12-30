@@ -129,7 +129,7 @@ declare global {
       onTaskStatus(cb: (jobs: TaskJob[]) => void): void;
       dismissTask(id: string): void;
       /** Focus the chat window and show the chat (mount) that owns a bubble's task. */
-      openChatMount(mountId: string): void;
+      openChatMount(mountId: string, chatId?: string): void;
       onShowChatMount(cb: (mountId: string) => void): void;
       /** Open the chat window on Home (the Home bubble's click). */
       openChatHome(): void;
@@ -146,7 +146,7 @@ declare global {
       /** A synced chat is pending for this window: claim it with getPendingChatSynced. */
       onChatShowSynced(cb: () => void): void;
       /** The synced chat this (just opened) chat window should start on; consumed by the call. */
-      getPendingChatSynced(): Promise<{ surface: "discord" | "teams" | "desktop"; conversationId: string } | undefined>;
+      getPendingChatSynced(): Promise<{ surface: "discord" | "teams" | "desktop"; conversationId: string; mountId?: string } | undefined>;
       runInChat(prompt: string, label: string, noteSlug?: string, here?: boolean): void;
       getPendingChatPrompt(): Promise<{ prompt: string; label: string; noteSlug?: string; here?: boolean } | undefined>;
       onChatPrompt(cb: (p: { prompt: string; label: string; noteSlug?: string; here?: boolean }) => void): void;

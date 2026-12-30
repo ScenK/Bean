@@ -40,5 +40,17 @@ renderer's `chatThreadSave` stays the single writer. Never run both on one chat.
 - **Loopbacks are claimed once per `chatId:taskId|jobId`** for the host's lifetime (last 1000), not per room: eviction or a reload must not free one.
 - **A run can beat its own start's answer:** early delegate events and sprout ends are kept until the card knows its id.
 - An off-the-record chat's room is `ephemeral`: never in `bean.db`.
+**What comes from outside a chat (#1887)** goes in through `room-ingest.ts`: sprout posts, check-ins, reminders and the owner's DMs into Home, a linked
+Discord thread's rows into its chat.
+
+- **`room.commit(actions, also)`** saves the rows and takes them from their source (`home_posts`, a cursor, the binding) in one transaction; on failure
+  the room goes back to what it was, and the next event brings them again. Never drain or move a cursor outside `also`.
+- **Home fills with nobody viewing it**, on every bubble refresh (a post's insert, boot, the 60 s poll) and on the bot's ping, mid-turn too. So "drained" no
+  longer means "seen": the badge counts `memory_meta.homeUnseenPosts` plus what is undrained, and `homeMarkSeen(upToPostId)` clears up to a known id.
+- **A linked chat pulls only while its room is open**, and catches up when it opens ("While you were away"). The pull re-checks the generation inside the
+  transaction; a changed owner reads nothing. A `/new` tombstone's context and the binding's removal are one commit.
+- **The main cutover waits only for a Home mid-turn**, so it can land under an open Home: it records the folded items' keys as compacted, or the next
+  delta would log them again.
+- **For #1890:** `homeMarkSeen` has no channel yet, and Unlink (`chatUnbind`) still hands the thread's context to the renderer, not the room.
 - **For #1891:** chats saved before the cutover have re-minted item ids, so Home's first room delta would log its old agent and card rows
   again. Count what is saved at the cutover as logged already.

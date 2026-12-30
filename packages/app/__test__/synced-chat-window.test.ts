@@ -374,6 +374,20 @@ describe("ChatWindow synced chats", () => {
       expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
     });
 
+    it("a task's click: a gone chat opens by its thread, one still here is shown as mounted (#1887)", async () => {
+      await mount();
+      const own = bean.chatAttach!.mock.calls.at(-1)![0] as string;
+      const loads = bean.chatThreadGet!.mock.calls.length;
+      bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK, mountId: own }));
+      await act(async () => { listeners.onChatShowSynced!(); });
+      await flush();
+      expect(bean.chatThreadGet!.mock.calls).toHaveLength(loads);
+      bean.getPendingChatSynced = vi.fn(async () => ({ surface: "desktop", conversationId: DESK, mountId: "gone" }));
+      await act(async () => { listeners.onChatShowSynced!(); });
+      await flush();
+      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+    });
+
     it("looking at a chat marks its agent's answer as seen, and its header closes the work (#1792)", async () => {
       const row = { id: "w1", title: "Fix CI", state: "waiting", ask: "read", entryId: "leg1", openChildren: [], createdAt: now, updatedAt: now, chat: { threadId: DESK, agent: "codex", startedAt: now } };
       let visible: DocumentVisibilityState = "hidden";

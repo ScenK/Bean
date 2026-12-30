@@ -565,6 +565,25 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     expect(released).toEqual(["m1", "m2"]);
   });
 
+  it("learns which thread a chat writes from its loads and saves, and forgets it only when it goes off the record (#1887)", async () => {
+    const call = vi.fn(async (op: string, args: unknown[]) => (op === "chatThreadGet" || op === "chatThreadSave" ? { id: (args[0] as { id?: string }).id ?? args[0] } : undefined));
+    const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const seen: unknown[] = [];
+    const remote = registerRemoteIpc(
+      { handle: (c, f) => { handles.set(c, f); }, on: () => {} },
+      { core: { call, handshake: () => undefined }, mounts: new Map(), isChatClient: () => true, onThreadSaved: () => seen.push(remote.threadOf("m1")) },
+    );
+    const e = { sender: { id: 7 } };
+    for (const m of ["m1", "m2"]) await handles.get(IPC.chatAttach)!(e, m);
+    await handles.get(IPC.chatThreadSave)!(e, { id: "t1", title: "x", items: [] }, "m1");
+    expect(seen).toEqual(["t1"]); // known by the time the save is told
+    await handles.get(IPC.chatThreadGet)!(e, "t2", "m2");
+    expect(remote.threadOf("m2")).toBe("t2");
+    await handles.get(IPC.chatIncognito)!(e, true, "m1");
+    remote.releaseClient(7);
+    expect([remote.threadOf("m1"), remote.threadOf("m2")]).toEqual([undefined, "t2"]);
+  });
+
   it("dismissTask stays in the shell: no call to the core", () => {
     const call = vi.fn(async () => undefined);
     const { ons, dismissed } = setup(call);

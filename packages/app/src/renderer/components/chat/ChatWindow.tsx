@@ -16,6 +16,7 @@ import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
+import { HOME_THREAD_ID } from "./chat-thread.js";
 import { FindBar } from "./FindBar.js";
 import { focusComposer } from "./focus-composer.js";
 
@@ -332,18 +333,8 @@ export function ChatWindow() {
     window.bean.getPendingChatHome().then((h) => { if (h) openThreadRef.current("home"); }, () => {});
     window.bean.onChatShowHome(() => openThreadRef.current("home"));
     window.bean.onChatFocusComposer(focusComposer);
-    // A bot live session's bubble: show that Discord/Teams conversation.
-    // Mount and push both claim the one stored target, so it opens exactly once whichever runs first.
-    const claimSynced = (): void => {
-      window.bean.getPendingChatSynced().then((t) => {
-        if (t?.surface === "desktop") openThreadRef.current(t.conversationId);
-        else if (t) openSyncedRef.current(t.conversationId, t.surface, true);
-      }, () => {});
-    };
-    claimSynced();
-    window.bean.onChatShowSynced(claimSynced);
     // An avatar bubble's click: show the chat that owns that task, the way a sidebar pick would.
-    window.bean.onShowChatMount((mountId) => {
+    const showMount = (mountId: string): void => {
       // An idle owner may be evicted by now (a finished task's bubble outlives it): its thread reopens.
       // A mounted owner with no thread yet (a fresh runPrompt or off-the-record chat) is switched to by
       // its mount, through the same leave checks.
@@ -352,7 +343,22 @@ export function ChatWindow() {
       else if (mountId === draftSlotRef.current?.mountId) openThreadRef.current("new"); // its parked draft
       else if (mountId === shownRef.current) { setOverlayOpen(false); setSyncedShown(undefined); } // not saved yet, but on screen
       else if (sessions.has(mountId)) openThreadRef.current(mountTarget(mountId));
-    });
+    };
+    // A bot live session's bubble: show that Discord/Teams conversation.
+    // Mount and push both claim the one stored target, so it opens exactly once whichever runs first.
+    const claimSynced = (): void => {
+      window.bean.getPendingChatSynced().then((t) => {
+        if (t?.surface === "desktop") {
+          // A task's own chat (#1887): as mounted while this window holds it, else its saved thread.
+          if (t.mountId !== undefined && sessions.has(t.mountId)) showMount(t.mountId);
+          else openThreadRef.current(t.conversationId === HOME_THREAD_ID ? "home" : t.conversationId);
+        }
+        else if (t) openSyncedRef.current(t.conversationId, t.surface, true);
+      }, () => {});
+    };
+    claimSynced();
+    window.bean.onChatShowSynced(claimSynced);
+    window.bean.onShowChatMount(showMount);
   }, []);
 
   // ChatPanel's prefill effect fires on a change to `droppedUrl` — flipping it back to

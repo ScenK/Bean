@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
-import { HOME_THREAD_ID, SPROUT_UNKNOWN } from "./chat-transcript.js";
+import { HOME_THREAD_ID, SPROUT_UNKNOWN, type ChatItem } from "./chat-transcript.js";
 import { postTurn } from "./prompt.js";
 import { cardRecord, runEndState, type CardRecordKind, type CardRecordState } from "./card-record.js";
 import { savedReplyText } from "./agent-image-links.js";
@@ -9,7 +9,8 @@ import type { ChatopsSurface } from "./chatops/catalog.js";
 import { archiveTurns, insertTurn } from "./chatops/conversation.js";
 import { RUN_ONCE_UNKNOWN } from "./sprout-trigger.js";
 import { HISTORY_BYTE_BUDGET, SUMMARY_MAX_CHARS, SUMMARY_TURN_CHARS, formatSummaryBlock, summarize } from "./chatops/compact.js";
-import { MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY } from "./main-conversation.js";
+import { desktopTurnKey, MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY } from "./main-conversation.js";
+import { keyedTurns } from "./chat-transcript-history.js";
 
 // The cutover (#999): the desktop Home and the owner's Discord and Teams DMs fold, interleaved by
 // time, into one summary — the main log's first turn — and the marker that switches every surface
@@ -97,6 +98,14 @@ function homeTurns(itemsJson: string): { summary?: string; turns: Array<{ at?: n
   return { ...(summary ? { summary } : {}), turns };
 }
 
+/** The keys Home's folded items would go on the log by. A Home still open after the cutover (#1887) sends them with its
+ * next delta; the summary holds them already. */
+function foldedKeys(itemsJson: string): string[] {
+  try {
+    return keyedTurns(JSON.parse(itemsJson) as ChatItem[]).map((t) => desktopTurnKey(t.key));
+  } catch { return []; } // an unreadable Home folded nothing either
+}
+
 /** Every source's turns in one timeline: undated desktop items first in saved order, then by time
  * (ties keep source order — Home, then each DM). */
 function interleave(sources: Sources): { summary?: string; turns: ChatTurn[] } {
@@ -135,8 +144,8 @@ export type CutoverResult = "done" | "already" | "changed";
  * in one BEGIN IMMEDIATE re-reads them and — only if nothing changed meanwhile — archives each owner
  * DM's own history (listed read-only on the desktop), writes the summary as the main log's first
  * turn and the marker (its value, the cutover time, is the status entry the desktop renders once).
- * `changed` = a source moved during the summary, or `inUse` (the host: a Home is open — it runs on the
- * shell's history until reopened, so its later turns would miss the log): nothing written, the next
+ * `changed` = a source moved during the summary, or `inUse` (the host: a shell-owned Home is open — it runs on
+ * the shell's history until reopened, so its later turns would miss the log — or a core-owned one is mid-turn): nothing written, the next
  * boot retries. A failed
  * summary call throws, leaving everything as before. The log is empty before the marker: nothing
  * writes it while it is dark. `owners` = each surface's configured owner (loadChatopsOwners). */
@@ -166,6 +175,8 @@ export async function runMainCutover(
         if (archive) dated.run(at, archive);
       }
       if (summary) insertTurn(db, MAIN_CONVERSATION_ID, { role: "user", content: formatSummaryBlock(summary) });
+      const folded = db.prepare("INSERT OR IGNORE INTO chatops_compacted_keys (conversation_id, turn_key) VALUES (?, ?)");
+      for (const key of sources.home ? foldedKeys(sources.home.itemsJson) : []) folded.run(MAIN_CONVERSATION_ID, key);
       db.prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?)").run(MAIN_CUTOVER_KEY, at);
     }
     db.exec(result === "done" ? "COMMIT" : "ROLLBACK");

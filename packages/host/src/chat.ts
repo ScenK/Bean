@@ -746,8 +746,9 @@ export function buildChatMounts() {
 export function routeSynced(
   e: SyncedChatEvent,
   threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "holderOf" | "isMain" | "mountsBoundTo">,
-  out: { sidebar: (e: SyncedChatEvent) => void; ping: (mountKey: string) => void },
+  out: { sidebar: (e: SyncedChatEvent) => void; ping: (mountKey: string) => void; /** Core-owned rooms pull for themselves (#1887). */ saved?: (conversationId: string) => void },
 ): void {
+  if (e.conversationId && (e.conversationId === MAIN_CONVERSATION_ID || (e.saved && e.surface === "discord"))) out.saved?.(e.conversationId);
   if (e.conversationId !== MAIN_CONVERSATION_ID) {
     out.sidebar(e);
     if (e.saved && e.surface === "discord" && e.conversationId) for (const k of threads.mountsBoundTo(e.conversationId)) out.ping(k);
@@ -764,6 +765,8 @@ export function routeSynced(
 export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   const threads = new Map<string, string>(); // mount key → thread id; dropped at release
   const unsavable = new Set<string>();
+  // As `threads`, kept after the release (one UUID per chat mount per run, as buildChatMounts): what a late click opens (#1887).
+  const written = new Map<string, string>();
   // Per chat: the Home posts handed to it with Home — the only ids its saves may drain.
   const handed = new Map<string, { thread: string; ids: Set<string> }>();
   const now = (): Date => deps.now?.() ?? new Date();
@@ -800,22 +803,26 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   /** Pins a chat to a thread and indexes its binding. */
   const pin = (key: string, id: string): void => {
     threads.set(key, id);
+    written.set(key, id);
     const b = isHome(id) || !deps.discordOwner ? undefined : getBinding(deps.dbFile, id);
     if (b && !b.ended) boundMounts.set(key, b.conversationId);
     else boundMounts.delete(key);
   };
-  /** This chat's ended binding (a tombstone, of `generation` when given), materialized and removed —
-   * so it's handed out once (removeBinding is generation-checked: a racing claim gets undefined). Only
-   * under the owner it was bound for, as every bound read: after an owner change nothing is read and the
-   * tombstone stays (the desk goes on unbound, without the thread's context). */
-  const claimEnded = (id: string, generation?: string): BindingEnd | undefined => {
+  /** This chat's ended binding (a tombstone, of `generation` when given), materialized. Only under the owner it was bound
+   * for, as every bound read: after an owner change nothing is read and the tombstone stays (the desk goes on
+   * unbound, without the thread's context). */
+  const endedOf = (id: string, generation?: string): { generation: string; end: BindingEnd } | undefined => {
     if (!deps.discordOwner) return undefined; // bindings aren't wired: no chat is bound
     const b = getBinding(deps.dbFile, id);
     if (!b?.ended || (generation !== undefined && b.generation !== generation)) return undefined;
     const { row, ok } = ownership(b);
     if (!ok) return undefined;
-    const summary = materializeBinding(deps.dbFile, b);
-    return removeBinding(deps.dbFile, id, b.generation) ? { summary, reason: b.ended, title: row?.title ?? "" } : undefined;
+    return { generation: b.generation, end: { summary: materializeBinding(deps.dbFile, b), reason: b.ended, title: row?.title ?? "" } };
+  };
+  /** endedOf, removed — so it's handed out once (removeBinding is generation-checked: a racing claim gets undefined). */
+  const claimEnded = (id: string, generation?: string): BindingEnd | undefined => {
+    const e = endedOf(id, generation);
+    return e && removeBinding(deps.dbFile, id, e.generation) ? e.end : undefined;
   };
   const logOf = (key: string): ChatLog => {
     const id = threads.get(key);
@@ -1003,6 +1010,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const pinned = threads.get(key);
       if (pinned !== undefined && isHome(pinned)) return;
       unsavable.add(key);
+      written.delete(key);
       const id = threads.get(key);
       if (id !== undefined) deps.deleteDesktopChat(deps.dbFile, id, true);
     },
@@ -1010,6 +1018,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     holderOf: holder,
     /** The thread this chat writes, once pinned. */
     pinnedOf: (key: string): string | undefined => threads.get(key),
+    /** The thread this chat writes or, once released, wrote. Never an off-the-record chat's. */
+    threadOf: (key: string): string | undefined => written.get(key),
     /** Whether this chat (mount key) is Home on the main log (#997). Home-only behavior keys on this. */
     isMain: (key: string): boolean => threads.get(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
     /** Which log this chat (mount key) runs on (#1576). */
@@ -1082,6 +1092,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (!b || b.ownerChanged || b.binding.generation !== generation) return;
       boundStore().append(b.binding.conversationId, { role: "assistant", content }, { surface: "desktop", turnKey: key });
     },
+    /** A saved chat's link by its id, whoever has it open (#1887, room-ingest.ts). */
+    boundOf, boundView, endedOf,
     /** Every open bound chat (#1581): a Discord bot start/stop changes their delivery. */
     boundMounts: (): string[] => [...boundMounts.keys()],
     bindingOf: (key: string): BoundView | undefined => {
