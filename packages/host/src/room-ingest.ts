@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   addUnseenHomePosts, bindingFor, drainHomePosts, getBinding, HOME_THREAD_ID, homeMainCursor, listPendingHomePosts, mainCutover, mainSince,
-  removeBinding, setCursor, setHomeMainCursor, type TranscriptAction,
+  normalizeForSave, reduceTranscript, removeBinding, setCursor, setHomeMainCursor, unseenHomePosts, type TranscriptAction, type TranscriptState,
 } from "@bean/core";
 import { cutoverLine, type buildChatThreadHandlers } from "./chat.js";
 import type { ChatRoom, ChatRoomStore } from "./chat-rooms.js";
@@ -18,6 +18,9 @@ export interface RoomIngestDeps {
   beanName: () => string;
   now?: () => Date;
 }
+
+/** The posts a save of `state` holds: it drops the oldest rows of a transcript that got too big. */
+const savedPosts = (state: TranscriptState): Set<string> => new Set(normalizeForSave(state.items).flatMap((it) => (it.kind === "post" ? [it.postId] : [])));
 
 export function createRoomIngest({ rooms, dbFile, threads, beanName, now = () => new Date() }: RoomIngestDeps) {
   /** Where each linked room's pull stands: `dedupe` = the generation its rows carry (plus a token once the log restarted). */
@@ -71,12 +74,25 @@ export function createRoomIngest({ rooms, dbFile, threads, beanName, now = () =>
       const from = homeMainCursor(dbFile);
       const pull = mainLog ? mainSince(dbFile, from) : undefined;
       if (posts.length === 0 && (!pull || pull.cursor === from)) return;
-      const actions: TranscriptAction[] = [
-        ...(posts.length > 0 ? [{ type: "homePosts" as const, id: randomUUID(), posts }] : []),
+      const room = rooms.open(HOME_THREAD_ID)!;
+      const before = savedPosts(room.state);
+      const unseen = unseenHomePosts(dbFile).filter((id) => before.has(id));
+      const adding = (n: number): TranscriptAction[] => [
+        ...(n > 0 ? [{ type: "homePosts" as const, id: randomUUID(), posts: posts.slice(0, n) }] : []),
         ...(pull ? [{ type: "mainPull" as const, id: randomUUID(), pull: { ...pull, ...(pull.cutoverAt ? { cutover: cutoverLine(beanName()) } : {}) } }] : []),
       ];
-      rooms.open(HOME_THREAD_ID)!.commit(actions, () => {
-        addUnseenHomePosts(dbFile, drainHomePosts(dbFile, posts.map((p) => p.id), now(), { mainLog }));
+      // Only as many posts, oldest first, as the save holds without dropping one nobody has seen. The rest stay
+      // pending (and on the badge) until those are seen.
+      let n = posts.length;
+      let actions = adding(n);
+      let kept = savedPosts(actions.reduce((s, a) => reduceTranscript(s, a).state, room.state));
+      for (let lost: number; n > 0 && (lost = [...unseen, ...posts.slice(0, n).map((p) => p.id)].filter((id) => !kept.has(id)).length) > 0;) {
+        n = Math.max(0, n - lost);
+        actions = adding(n);
+        kept = savedPosts(actions.reduce((s, a) => reduceTranscript(s, a).state, room.state));
+      }
+      if (n > 0 || (pull && pull.cursor !== from)) room.commit(actions, () => {
+        addUnseenHomePosts(dbFile, drainHomePosts(dbFile, posts.slice(0, n).map((p) => p.id), now(), { mainLog }), kept);
         if (pull) setHomeMainCursor(dbFile, pull.cursor);
       });
       rooms.evict(HOME_THREAD_ID); // stays while anyone views it

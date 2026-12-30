@@ -47,6 +47,8 @@ Discord thread's rows into its chat.
   the room goes back to what it was, and the next event brings them again. Never drain or move a cursor outside `also`.
 - **Home fills with nobody viewing it**, on every bubble refresh (a post's insert, boot, the 60 s poll) and on the bot's ping, mid-turn too. So "drained" no
   longer means "seen": the badge counts `memory_meta.homeUnseenPosts` plus what is undrained, and `homeMarkSeen(upToPostId)` clears up to a known id.
+- **A save drops the oldest rows of a too-big transcript**, so Home takes only the posts that fit without dropping an unseen one; the rest stay
+  pending until those are seen. Never drain a post by what was fetched, only by what `normalizeForSave` keeps.
 - **A linked chat pulls only while its room is open**, and catches up when it opens ("While you were away"). The pull re-checks the generation inside the
   transaction; a changed owner reads nothing. A `/new` tombstone's context and the binding's removal are one commit.
 - **The main cutover waits only for a Home mid-turn**, so it can land under an open Home: it records the folded items' keys as compacted, or the next
