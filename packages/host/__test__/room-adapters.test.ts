@@ -132,6 +132,34 @@ describe("a Bean turn", () => {
     expect(room().activity).toEqual(IDLE);
   });
 
+  test("a turn that ends without words says so once, also when the chat opens again; it isn't Bean's words, nor to try again (#1939)", async () => {
+    await chat("remind me", "t1", says(" \n", { summary: { text: "they said hi", covers: 0 } }));
+    const line = { kind: "status", tone: "info", text: "Bean finished without writing a reply." };
+    const lines = () => items().filter((it) => it.kind === "status");
+    expect(lines()).toEqual([{ ...line, id: expect.any(String) }]);
+    rooms.closeAll();
+    rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", listChanged });
+    adapters = make();
+    expect(lines()).toMatchObject([line]);
+    const answer = vi.fn(says("yes"));
+    await chat("and?", "t2", answer);
+    expect(JSON.stringify(answer.mock.calls[0]![0 as never])).not.toContain("without writing");
+  });
+
+  test.each<[string, Partial<ConverseResult>]>([
+    ["a card", { proposedNote: { title: "N", body: "b" } as never }],
+    ["a notice", { delegateNotice: "Not the same task." }],
+    ["a receipt", { remembered: [{ text: "likes tea" } as never] }],
+    ["an image", { generatedImages: [{ path: "/tmp/a.png" }] }],
+    ["a continued run", { continuedDelegate: { taskId: "job", proposal: { cli: "claude", projectPath: "/p", instruction: "go" } as never } }],
+    ["a failure", { error: "401" }],
+    ["a Stop", { stopped: true }],
+  ])("a wordless turn that left %s gets no extra line (#1939)", async (_what, more) => {
+    await chat("hi", "t1", says("", more));
+    expect(items()).toHaveLength(2);
+    expect(JSON.stringify(items())).not.toContain("without writing");
+  });
+
   test("a chat that can't be saved never was", async () => {
     new DatabaseSync(file).exec("CREATE TRIGGER no BEFORE INSERT ON desktop_chats BEGIN SELECT RAISE(ABORT, 'disk full'); END");
     const answer = vi.fn(says("x"));
