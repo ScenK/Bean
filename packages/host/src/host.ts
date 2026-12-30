@@ -1032,16 +1032,18 @@ export async function createHost(deps: HostDeps) {
   };
   const notes = buildNotesHandlers({ loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote, loadNoteHistory, saveNoteImage, loadNoteImage, dbFile: db });
   const saveSkillFile = buildSaveSkillHandler(paths);
+  /** The shell a card's tap came from: another one's off-the-record card is refused (#1889). */
+  const tapShell = (client: ClientId | undefined): string | undefined => (client === undefined ? undefined : attachments.installOf(client));
   /** `ref` = the chat card a Check now or Schedule is on (#1886). */
   const withRoomCards = (r: ReturnType<typeof buildRoutineHandlers>) => ({
     ...r,
-    checkNow: (name: string, force?: unknown, ref?: RoomRef) => {
+    checkNow: (name: string, force?: unknown, ref?: RoomRef, client?: ClientId) => {
       const run = () => r.checkNow(name, force);
-      return roomAdapters ? roomAdapters.sproutCheck(ref, run) : run();
+      return roomAdapters ? roomAdapters.sproutCheck(tapShell(client), ref, run) : run();
     },
-    runOnce: (name: unknown, request: unknown, origin: RunOnceOrigin, ref?: RoomRef) => {
+    runOnce: (name: unknown, request: unknown, origin: RunOnceOrigin, ref?: RoomRef, client?: ClientId) => {
       const run = () => r.runOnce(name, request, origin);
-      return roomAdapters ? roomAdapters.sproutOnce(ref, run) : run();
+      return roomAdapters ? roomAdapters.sproutOnce(tapShell(client), ref, run) : run();
     },
   });
   const handlers = {
@@ -1049,7 +1051,7 @@ export async function createHost(deps: HostDeps) {
     threads,
     /** Core-owned chat rooms, as clients read them; absent until the cutover (#1891). */
     rooms: chatRooms && {
-      ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder }),
+      ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, viewing: (k) => roomAdapters?.viewing(k) }),
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeGrant,
         cancelChange: (id, kind, k) => { coordination.cancel(id, kind, k); }, react, mainLogOn: () => mainLog() !== undefined,
@@ -1058,9 +1060,9 @@ export async function createHost(deps: HostDeps) {
     },
     memory,
     /** `ref` = the chat card a save confirms (#1886). */
-    notes: { ...notes, save: (draft: NoteDraft, images?: unknown, ref?: RoomRef): Promise<string> => {
+    notes: { ...notes, save: (draft: NoteDraft, images?: unknown, ref?: RoomRef, client?: ClientId): Promise<string> => {
       const run = (): Promise<string> => notes.save(draft, images);
-      return roomAdapters ? roomAdapters.note(ref, draft.title, run) : run();
+      return roomAdapters ? roomAdapters.note(tapShell(client), ref, draft.title, run) : run();
     } },
     // A rename re-labels the avatar's bubble now, not at its next recount (#1001).
     persona: {
@@ -1071,8 +1073,8 @@ export async function createHost(deps: HostDeps) {
       },
     },
     listSkills: buildListSkillsHandler({ ...paths, loadRoutines: () => loadRoutines(routinesPath, true) }),
-    saveSkill: (name: string, body: string, ref?: RoomRef): Promise<void> =>
-      (roomAdapters ? roomAdapters.skill(ref, name, () => saveSkillFile(name, body)) : saveSkillFile(name, body)),
+    saveSkill: (name: string, body: string, ref?: RoomRef, client?: ClientId): Promise<void> =>
+      (roomAdapters ? roomAdapters.skill(tapShell(client), ref, name, () => saveSkillFile(name, body)) : saveSkillFile(name, body)),
     deleteSkill: buildDeleteSkillHandler(paths),
     // Strict: a broken projects.json reaches the chat's project gate as an error, not as "none".
     listProjects: buildListProjectsHandler({ ...paths, loadProjects: loadProjectsStrict }),

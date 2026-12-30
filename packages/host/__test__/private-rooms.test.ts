@@ -156,6 +156,48 @@ test("(c, d) going off the record drops a waiting save and the row, tells other 
   expect(room.state.items).toHaveLength(4);
 });
 
+test("a shell that lost a chat to another's private mode can't use its cards by the ids it still knows", async () => {
+  saved();
+  const remote = shell();
+  view();
+  view(A, remote.client, R);
+  const room = host.chatRooms!.peek(A)!;
+  room.apply({ type: "card", step: "propose", cards: [
+    { kind: "note", id: "n", note: { title: "Plan", body: "b" }, state: "pending" }, { kind: "skill", id: "k", skill: { name: "tidy", body: "b", updating: false } as never, state: "pending" },
+    { kind: "todo", id: "d", todo: { routine: "r", text: "x" } as never, state: "pending" }, { kind: "sprout", id: "s", plan: {} as never, state: "pending" },
+  ] });
+  expect(await intent(on)).toMatchObject({ accepted: true });
+  const h = host.handlers;
+  const { client } = remote;
+  const run = (op: string, ...args: unknown[]) => Promise.resolve().then(() => REMOTE_OPS[op]!.run({ handlers: h } as never, client, ...args));
+  const card = (cardId: string) => ({ chatId: A, cardId });
+  for (const tap of [
+    () => run("saveNote", { title: "Plan", body: "b" }, undefined, card("n")), () => run("saveSkill", "tidy", "b", card("k")),
+    () => run("routinesCheckNow", "r", undefined, card("s")), () => run("routinesRunOnce", "r", { at: "2030-01-01T00:00:00Z" }, card("s")),
+    () => h.chat.sproutRun(client, R, "r", A, undefined, "s"), () => h.chat.todoDispatch(client, R, "r", "x", "queue", A, undefined, "d"),
+    () => h.notes.save({ title: "Plan", body: "b" }, undefined, card("n")), // a caller that isn't known
+  ]) await expect(tap()).rejects.toThrow(/isn't here any more|different chat thread/);
+  expect(room.state.items.slice(1).map((it) => (it as { state?: string }).state)).toEqual(["pending", "pending", "pending", "pending"]);
+  expect(await h.notes.list()).toEqual([]);
+  await h.notes.save({ title: "Plan", body: "b" }, undefined, card("n"), LOCAL);
+  expect(room.state.items[1]).toMatchObject({ state: "saved" });
+});
+
+test("another window of the same computer is off the record as soon as it views a private chat", async () => {
+  await say("psst", { incognito: true });
+  view();
+  host.handlers.chat.attach(LOCAL, M2);
+  expect(host.handlers.chat.isIncognito(M2)).toBe(false);
+  view(A, LOCAL, M2);
+  expect(host.handlers.chat.isIncognito(M2)).toBe(true);
+  await expect(host.handlers.chat.stageImage(LOCAL, M2, PNG, "image/png")).rejects.toThrow(COPY);
+  await intent({ type: "setIncognito", on: false });
+  host.handlers.chat.attach(LOCAL, M3);
+  view(A, LOCAL, M3);
+  expect([M2, M3].map((m) => host.handlers.chat.isIncognito(m))).toEqual([false, false]);
+  expect(host.handlers.threads.offRecord(M3)).toBe(true);
+});
+
 test("a row that can't be deleted: the chat stays off the record and says so; asking again finishes it", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   saved();

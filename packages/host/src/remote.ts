@@ -392,7 +392,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Notes (#1541): slugs, versions (`expectedVersion`) and image limits are the handlers'. A shell sends a note's
   // images one saveNoteImage at a time and refs in the body, so a multi-image save never nears the frame cap.
   listNotes: op((h, _c, opts) => h.notes.list(opts), opt(shape({ includeArchived: opt(bool) }))),
-  saveNote: op((h, _c, draft, images, ref) => h.notes.save(draft, images, ref), noteDraft, opt(arr(image)), opt(cardRefGuard)),
+  saveNote: op((h, c, draft, images, ref) => h.notes.save(draft, images, ref, c), noteDraft, opt(arr(image)), opt(cardRefGuard)),
   archiveNote: op((h, _c, slug) => h.notes.archive(slug), str),
   restoreNote: op((h, _c, slug) => h.notes.restore(slug), str),
   purgeNote: op((h, _c, slug) => h.notes.purge(slug), str),
@@ -412,7 +412,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   listSkills: op((h) => h.listSkills()),
   // Skills and retro proposals (#1537): the name check, built-in protection (delete touches only the user layer),
   // serialized writes and the proposals' stale-hash checks are the handlers', same as the local IPC.
-  saveSkill: op((h, _c, name, body, ref) => h.saveSkill(name, body, ref), str, str, opt(cardRefGuard)),
+  saveSkill: op((h, c, name, body, ref) => h.saveSkill(name, body, ref, c), str, str, opt(cardRefGuard)),
   deleteSkill: op((h, _c, name) => h.deleteSkill(name), str),
   skillProposalsList: op((h) => h.skillProposals.list()),
   skillProposalsApprove: op((h, _c, id) => h.skillProposals.approve(id), str),
@@ -436,7 +436,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // A dated pause (#1565): a state change in the sprout's lane, refused on a standby host.
   routinesPause: op((h, _c, name, opts) => h.routines.pause(name, opts), str, pauseGuard),
   // A one-time run (#1760): set or cancelled in the sprout's lane; its result goes to Home.
-  routinesRunOnce: op((h, _c, name, request, ref) => h.routines.runOnce(name, request, { surface: "desktop" }, ref), str, runOnceGuard, opt(cardRefGuard)),
+  routinesRunOnce: op((h, c, name, request, ref) => h.routines.runOnce(name, request, { surface: "desktop" }, ref, c), str, runOnceGuard, opt(cardRefGuard)),
   // Signals, handoffs and refused writes in bounded pages, the owner's edit, a held run's Drop (#1668).
   boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
   boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
@@ -456,7 +456,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     return h.routines.save(routine);
   }, routineGuard),
   routinesDelete: op((h, _c, name) => h.routines.remove(name), str),
-  routinesCheckNow: op((h, _c, name, force, ref) => h.routines.checkNow(name, force, ref), str, opt(bool), opt(cardRefGuard)),
+  routinesCheckNow: op((h, c, name, force, ref) => h.routines.checkNow(name, force, ref, c), str, opt(bool), opt(cardRefGuard)),
   routinesPreviewWatch: op((h, _c, watch: RoutineWatch) => {
     const error = describeWatchError(watch);
     if (error) throw new Error(error);

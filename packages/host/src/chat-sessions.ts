@@ -595,7 +595,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         deps.push(k, "sprout", started);
         return { jobId: t.jobId };
       };
-      return deps.rooms ? deps.rooms.sproutRun(cardOf(thread, cardId), run) : run();
+      return deps.rooms ? deps.rooms.sproutRun(k, cardOf(thread, cardId), run) : run();
     },
     /** A todo card's Run now / Queue (#923). Its result reaches the chat holding `thread` as a
      * `sprout` push, like a sprout card's. */
@@ -615,7 +615,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         sproutThreads.set(thread, k);
         return todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true || typeof force === "string" ? [force] as const : [] as const));
       };
-      return deps.rooms ? deps.rooms.todo(cardOf(thread, cardId), mode, run) : run();
+      return deps.rooms ? deps.rooms.todo(k, cardOf(thread, cardId), mode, run) : run();
     },
     /** A desktop dispatch's hand-off: pushed to the chat that holds its thread. False = no open chat
      * has it yet (it's delivered when that thread is restored); a thread that no chat holds and

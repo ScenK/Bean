@@ -163,24 +163,24 @@ describe("cards", () => {
     await turn({ proposedNote: { title: "Plan", body: "- a" }, proposedSkill: { name: "tidy", body: "x" } });
     expect(room().activity).toEqual(ASKS);
     const ref = { chatId: A, cardId: card("note").id };
-    await expect(adapters.note(ref, "Plan", async () => { throw new Error("disk"); })).rejects.toThrow("disk");
+    await expect(adapters.note("local", ref, "Plan", async () => { throw new Error("disk"); })).rejects.toThrow("disk");
     expect(card("note").state).toBe("pending");
     const { rev } = room();
     const slug = deferred<string>();
-    const first = adapters.note(ref, "Plan", () => slug.promise);
+    const first = adapters.note("local", ref, "Plan", () => slug.promise);
     expect(card("note").state).toBe("saving");
     const second = vi.fn(async () => "s");
-    await expect(adapters.note(ref, "Plan", second)).rejects.toThrow(/already used/);
+    await expect(adapters.note("local", ref, "Plan", second)).rejects.toThrow(/already used/);
     expect(second).not.toHaveBeenCalled();
     slug.resolve("plan");
     expect(await first).toBe("plan");
     expect(card("note").state).toBe("saved");
     expect(items().at(-1)).toMatchObject({ kind: "status", tone: "done", text: '✓ Saved to Notes — "Plan"' });
     expect(room().rev).toBeGreaterThan(rev);
-    await adapters.skill({ chatId: A, cardId: card("skill").id }, "tidy", async () => undefined);
+    await adapters.skill("local", { chatId: A, cardId: card("skill").id }, "tidy", async () => undefined);
     expect(card("skill").state).toBe("saved");
     expect(room().activity).toEqual(IDLE);
-    await expect(adapters.note({ chatId: A, cardId: "gone" }, "Plan", second)).rejects.toThrow(/isn't in this chat/);
+    await expect(adapters.note("local", { chatId: A, cardId: "gone" }, "Plan", second)).rejects.toThrow(/isn't in this chat/);
   });
 
   test("a skill run's card is claimed by the turn it starts", async () => {
@@ -339,7 +339,7 @@ describe("sprout and todo cards", () => {
   test("admitted by job id, ended by it; the end reaches a chat nobody has open", async () => {
     await turn({ sproutRun: plan });
     const ref = { chatId: A, cardId: card("sprout").id };
-    await adapters.sproutRun(ref, async () => ({ jobId: "j1" }));
+    await adapters.sproutRun(M, ref, async () => ({ jobId: "j1" }));
     expect(card("sprout")).toMatchObject({ state: "running", jobId: "j1" });
     expect(room().activity).toEqual(BUSY);
     adapters.release(M);
@@ -351,32 +351,32 @@ describe("sprout and todo cards", () => {
 
   test("an end that beats the start's answer isn't lost", async () => {
     await turn({ sproutRun: plan });
-    await adapters.sproutRun({ chatId: A, cardId: card("sprout").id }, async () => { adapters.sproutEnded(A, end("j1")); return { jobId: "j1" }; });
+    await adapters.sproutRun(M, { chatId: A, cardId: card("sprout").id }, async () => { adapters.sproutEnded(A, end("j1")); return { jobId: "j1" }; });
     expect(card("sprout").state).toBe("done");
   });
 
   test("held is offered again; refused is over", async () => {
     await turn({ sproutRun: plan });
     const ref = { chatId: A, cardId: card("sprout").id };
-    await adapters.sproutRun(ref, async () => ({ reason: "held", blocked: { on: "ready", text: "held", canForce: true } }));
+    await adapters.sproutRun(M, ref, async () => ({ reason: "held", blocked: { on: "ready", text: "held", canForce: true } }));
     expect(card("sprout").state).toBe("pending");
-    await adapters.sproutRun(ref, async () => ({ reason: "Paused" }));
+    await adapters.sproutRun(M, ref, async () => ({ reason: "Paused" }));
     expect(card("sprout")).toMatchObject({ state: "done", result: "Paused" });
   });
 
   test("Check now and Schedule settle without a run", async () => {
     await turn({ sproutRun: plan });
-    await adapters.sproutCheck({ chatId: A, cardId: card("sprout").id }, async () => ({ newItems: 0 }) as never);
+    await adapters.sproutCheck("local", { chatId: A, cardId: card("sprout").id }, async () => ({ newItems: 0 }) as never);
     expect(card("sprout").state).toBe("done");
     await turn({ sproutRun: { name: "daily", mode: "once", at: NOW } as never }, "t2");
     const once = items().findLast((it) => it.kind === "sprout")!;
-    await adapters.sproutOnce({ chatId: A, cardId: once.id }, async () => ({ status: "scheduled", at: NOW }) as never);
+    await adapters.sproutOnce("local", { chatId: A, cardId: once.id }, async () => ({ status: "scheduled", at: NOW }) as never);
     expect(items().find((it) => it.id === once.id)).toMatchObject({ state: "scheduled" });
   });
 
   test("a todo queues, then its run's end settles it", async () => {
     await turn({ proposedTodo: { routine: "drain", text: "fix" } as never });
-    await adapters.todo({ chatId: A, cardId: card("todo").id }, "queue", async () => ({ jobId: "j2", outcome: "queued", ahead: 2 }) as never);
+    await adapters.todo(M, { chatId: A, cardId: card("todo").id }, "queue", async () => ({ jobId: "j2", outcome: "queued", ahead: 2 }) as never);
     expect(card("todo")).toMatchObject({ state: "queued", jobId: "j2", result: "Queued · 2 ahead — I'll report here when it runs." });
     adapters.sproutEnded(A, end("j2"));
     expect(card("todo").state).toBe("done");

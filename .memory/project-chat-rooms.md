@@ -72,7 +72,10 @@ most, `host.rememberOnQuit`), and at boot. The mount-keyed path in `memory.ts` s
 **Off the record (#1889).** `room.owner` = the shell a private chat belongs to (`LOCAL_SHELL`, or the attachment's shell id); set once, never unset,
 so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is in memory only, and `rooms.allows(room, mount)` hides it from every other shell.
 
-- **Any new way into a room by chat id must check `allows`.** `refRoom` (note, skill and sprout-check card refs) can't: those calls name no client.
+- **Any new way into a room by chat id must check `allows`**, or `allowsShell` for a call that names no mount (note, skill, Check now, Schedule: the
+  IPC and remote layers pass their client). A shell that lost the chat still knows its card ids.
+- **Whatever makes a mount part of a private room must sync its own 🕶** (`syncPrivate`: subscribe, bind, a card's tap): staging, runs and Continue read the
+  mount's state, not the room's.
 - **Converting a saved chat has one order** (`ChatRoomStore.goPrivate`): owner latch, the mounts' own latches and `episodes.forget`, row delete, `roomDeleted`,
   answer. A failed delete keeps the latch, sets `saveError` and cuts other shells off; asking again retries. After a crash before that retry the row is an ordinary chat again.
 - **A private room goes with its last viewer**, whatever it still holds; a dropped remote shell's mounts stay attached for `DISCONNECT_GRACE_MS`, which is

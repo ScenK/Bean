@@ -452,7 +452,12 @@ export class ChatRoomStore {
 
   /** Whether `mountId` may see the room: an off-the-record one is its own shell's only. */
   allows(room: ChatRoom, mountId: string): boolean {
-    return room.owner === undefined || room.owner === this.shellOf(mountId);
+    return this.allowsShell(room, this.shellOf(mountId));
+  }
+
+  /** The same for a call that names no mount; no `shell` = not known, so never an off-the-record room. */
+  allowsShell(room: ChatRoom, shell: string | undefined): boolean {
+    return room.owner === undefined || room.owner === shell;
   }
 
   /** What to call a chat window's computer. shortcut: no shell tells its name yet, so every remote one reads the same; until the attach carries one. */
@@ -681,6 +686,8 @@ export interface RoomHandlerDeps {
   key: (client: ClientId, mountId: unknown) => string;
   /** The client a chat is attached to now. */
   holder: (mountId: string) => ClientId | undefined;
+  /** `mountId` views a room from now on, before the client hears so. */
+  viewing?: (mountId: string) => void;
 }
 
 /** What a client may ask of rooms (#1885): read them, never change one. Registered as channels and remote ops from #1890. */
@@ -689,7 +696,10 @@ export function buildRoomHandlers(rooms: ChatRoomStore, deps: RoomHandlerDeps) {
   return {
     subscribe: (client: ClientId, chatId: string, opts: RoomSubscribe): RoomSubscribed => {
       check(argsOk([uuidGuard, roomSubscribeGuard], [chatId, opts]));
-      return rooms.subscribe(chatId, { ...opts, mountId: deps.key(client, opts.mountId) });
+      const mountId = deps.key(client, opts.mountId);
+      const answer = rooms.subscribe(chatId, { ...opts, mountId });
+      deps.viewing?.(mountId);
+      return answer;
     },
     /** Only for a client that views the room; to any other it is as good as gone. */
     loadOlder: (client: ClientId, cursor: RoomCursor, beforeItemId: string, limit: number): RoomPage => {

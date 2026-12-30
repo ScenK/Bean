@@ -82,14 +82,17 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const cardIn = <K extends ChatItem["kind"]>(room: ChatRoom, kind: K, pred: (it: Card<K>) => boolean): Card<K> | undefined =>
     room.state.items.find((it): it is Card<K> => it.kind === kind && pred(it as Card<K>));
 
+  /** An off-the-record room's mount is off the record too: what it runs, stages or sends goes by its own 🕶. */
+  const syncPrivate = (k: string, room: ChatRoom): void => {
+    if (!room.ephemeral || (deps.isIncognito(k) === room.incognito && threads.offRecord(k))) return;
+    deps.setIncognito(k, true);
+    if (!room.incognito) deps.setIncognito(k, false); // off again, but still never saved
+  };
   const bind = (k: string, room: ChatRoom): void => {
     const was = chats.get(k);
     if (was !== undefined && was !== room.chatId) throw new Error("This window's chat is a different one.");
     if (!room.ephemeral) threads.bind(k, room.chatId);
-    else if (deps.isIncognito(k) !== room.incognito || !threads.offRecord(k)) {
-      deps.setIncognito(k, true);
-      if (!room.incognito) deps.setIncognito(k, false); // off again, but still never saved
-    }
+    else syncPrivate(k, room);
     chats.set(k, room.chatId);
   };
   /** The room `k` works in, or views. */
@@ -187,14 +190,24 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     const r = room.apply(claim(id));
     return r.ok && r.changed;
   };
-  const refRoom = (ref: RoomRef | undefined): { room: ChatRoom; id: string } | undefined => {
-    if (ref?.chatId === undefined || ref.cardId === undefined) return undefined;
+  /** The card a tap from `shell` is on. */
+  const refRoom = (shell: string | undefined, ref: RoomRef | undefined): { room: ChatRoom; id: string } | undefined => {
+    if (ref?.chatId === undefined) return undefined;
+    const known = rooms.peek(ref.chatId);
+    if (known && !rooms.allowsShell(known, shell)) throw new Error(ROOM_GONE); // it may know the card's id from before
+    if (ref.cardId === undefined) return undefined;
     const room = rooms.open(ref.chatId);
     if (!room?.state.items.some((it) => it.id === ref.cardId)) throw new Error("That card isn't in this chat any more.");
     return { room, id: ref.cardId };
   };
-  const save = async <T>(ref: RoomRef | undefined, kind: "note" | "skill", name: string, run: () => Promise<T>): Promise<T> => {
-    const on = refRoom(ref);
+  /** The same for a tap in `k`'s chat. */
+  const mountRef = (k: string, ref: RoomRef): ReturnType<typeof refRoom> => {
+    const on = refRoom(rooms.shellOf(k), ref);
+    if (on) syncPrivate(k, on.room);
+    return on;
+  };
+  const save = async <T>(shell: string | undefined, ref: RoomRef | undefined, kind: "note" | "skill", name: string, run: () => Promise<T>): Promise<T> => {
+    const on = refRoom(shell, ref);
     if (!on) return run();
     if (!cardIn(on.room, kind, (it) => it.id === on.id)) throw new Error("That card is for something else.");
     return tap(on.room, claim(on.id), run,
@@ -416,6 +429,11 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         deps.forget?.(room.chatId);
       });
     },
+    /** `k` views a room now. */
+    viewing: (k: string): void => {
+      const room = rooms.viewedBy(k);
+      if (room) syncPrivate(k, room);
+    },
     /** A chat window's chat is gone. What still runs keeps its own way to the room. */
     release: (k: string): void => {
       chats.delete(k);
@@ -500,8 +518,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
     },
 
-    note: <T>(ref: RoomRef | undefined, title: string, run: () => Promise<T>): Promise<T> => save(ref, "note", title, run),
-    skill: <T>(ref: RoomRef | undefined, name: string, run: () => Promise<T>): Promise<T> => save(ref, "skill", name, run),
+    // These four name no chat window, so the host says which `shell` asks (`allowsShell`).
+    note: <T>(shell: string | undefined, ref: RoomRef | undefined, title: string, run: () => Promise<T>): Promise<T> => save(shell, ref, "note", title, run),
+    skill: <T>(shell: string | undefined, ref: RoomRef | undefined, name: string, run: () => Promise<T>): Promise<T> => save(shell, ref, "skill", name, run),
     // A send, sprout-draft or coordination card is found by the id its host handler made for it.
     async send<R extends { ok: true; label: string } | { ok: false; error: string }>(k: string, proposalId: unknown, run: () => Promise<R>): Promise<R> {
       const room = roomOf(k);
@@ -533,8 +552,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     },
 
     /** A sprout card's Run. */
-    async sproutRun<R extends { jobId?: string; reason?: string; blocked?: { text: string; canForce: boolean } }>(ref: RoomRef, run: () => Promise<R>): Promise<R> {
-      const on = refRoom(ref);
+    async sproutRun<R extends { jobId?: string; reason?: string; blocked?: { text: string; canForce: boolean } }>(k: string, ref: RoomRef, run: () => Promise<R>): Promise<R> {
+      const on = mountRef(k, ref);
       if (!on) return run();
       const { room, id } = on;
       return tap(room, { type: "sprout", step: "claim", id }, async () => {
@@ -549,8 +568,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       (why) => [{ type: "sprout", step: "settle", id, state: "done", result: why, failed: true }]);
     },
     /** A check card's Check now. */
-    async sproutCheck(ref: RoomRef | undefined, run: () => Promise<WatchCheckResult>): Promise<WatchCheckResult> {
-      const on = refRoom(ref);
+    async sproutCheck(shell: string | undefined, ref: RoomRef | undefined, run: () => Promise<WatchCheckResult>): Promise<WatchCheckResult> {
+      const on = refRoom(shell, ref);
       const card = on && cardIn(on.room, "sprout", (it) => it.id === on.id);
       if (!on || !card) return run();
       const done = (result: string, failed: boolean): TranscriptAction[] => [{ type: "sprout", step: "settle", id: on.id, state: "done", result, ...(failed ? { failed: true } : {}) }];
@@ -559,8 +578,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         (why) => done(why, true));
     },
     /** A set-time card's Schedule. */
-    async sproutOnce(ref: RoomRef | undefined, run: () => Promise<SproutRunOnceResult>): Promise<SproutRunOnceResult> {
-      const on = refRoom(ref);
+    async sproutOnce(shell: string | undefined, ref: RoomRef | undefined, run: () => Promise<SproutRunOnceResult>): Promise<SproutRunOnceResult> {
+      const on = refRoom(shell, ref);
       const card = on && cardIn(on.room, "sprout", (it) => it.id === on.id);
       if (!on || !card) return run();
       return tap(on.room, { type: "sprout", step: "claim", id: on.id }, run,
@@ -568,8 +587,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         (why) => [{ type: "sprout", step: "settle", id: on.id, state: "done", result: `Not scheduled: ${why}`, failed: true }]);
     },
     /** A todo card's Run now / Queue. */
-    async todo<R extends TodoDispatchAnswer | { reason: string }>(ref: RoomRef, mode: unknown, run: () => Promise<R>): Promise<R> {
-      const on = refRoom(ref);
+    async todo<R extends TodoDispatchAnswer | { reason: string }>(k: string, ref: RoomRef, mode: unknown, run: () => Promise<R>): Promise<R> {
+      const on = mountRef(k, ref);
       const card = on && cardIn(on.room, "todo", (it) => it.id === on.id);
       if (!on || !card) return run();
       const { room, id } = on;

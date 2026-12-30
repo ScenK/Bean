@@ -114,6 +114,8 @@ export function createAttachments(deps: AttachmentsDeps) {
   let nextClientId = -1;
 
   const shellOf = (clientId: ClientId): Shell | undefined => [...shells.values()].find((s) => s.clientId === clientId);
+  /** The install a client is: LOCAL_SHELL for this computer's own windows. */
+  const installOf = (clientId: ClientId): string => [...shells].find(([, s]) => s.clientId === clientId)?.[0] ?? LOCAL_SHELL;
   const live = (gen: unknown): Shell => {
     if (current?.conn === undefined || current.conn.generation !== gen) throw new StaleAttachmentError();
     return current;
@@ -234,8 +236,9 @@ export function createAttachments(deps: AttachmentsDeps) {
     /** The install a chat (mount) belongs to: LOCAL_SHELL for this computer's own windows; "" = no client has it. */
     shellOf: (mountId: string): string => {
       const clientId = deps.holder(mountId);
-      return clientId === undefined ? "" : [...shells].find(([, s]) => s.clientId === clientId)?.[0] ?? LOCAL_SHELL;
+      return clientId === undefined ? "" : installOf(clientId);
     },
+    installOf,
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
      * goes to `local` unchanged. */
     push: (local: HostPush): HostPush => (mountId, kind, payload) => {

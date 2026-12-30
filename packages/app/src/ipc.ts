@@ -418,7 +418,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.pickEditorApp, (e) => deps.shell.pickApp(e.sender.id));
   ipcMain.on(IPC.revealInFinder, (_e, path: string) => deps.shell.reveal(path));
 
-  ipcMain.handle(IPC.saveSkill, (_e, name: string, body: string, ref?: RoomRef) => host.saveSkill(name, body, ref));
+  ipcMain.handle(IPC.saveSkill, (e, name: string, body: string, ref?: RoomRef) => host.saveSkill(name, body, ref, e.sender.id));
   ipcMain.handle(IPC.deleteSkill, (_e, name: string) => host.deleteSkill(name));
 
   const launchHandler = buildLaunchHandler(deps);
@@ -565,7 +565,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
 
   const notes = host.notes;
   ipcMain.handle(IPC.listNotes, (_e, opts?: unknown) => notes.list(opts));
-  ipcMain.handle(IPC.saveNote, (_e, draft: NoteDraft, images?: unknown, ref?: RoomRef) => notes.save(draft, images, ref));
+  ipcMain.handle(IPC.saveNote, (e, draft: NoteDraft, images?: unknown, ref?: RoomRef) => notes.save(draft, images, ref, e.sender.id));
   ipcMain.handle(IPC.saveNoteImage, (_e, bytes: unknown) => notes.saveImage(bytes));
   ipcMain.handle(IPC.noteImage, (_e, id: unknown) => notes.image(id));
   ipcMain.handle(IPC.archiveNote, (_e, slug: unknown) => notes.archive(slug));
@@ -636,10 +636,10 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   });
   ipcMain.handle(IPC.groupHold, (_e, change: GroupHoldMutation) => host.board.hold(change));
   ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
-  ipcMain.handle(IPC.routinesRunOnce, (_e, name: unknown, request: unknown, ref?: RoomRef) => routines.runOnce(name, request, { surface: "desktop" }, ref));
+  ipcMain.handle(IPC.routinesRunOnce, (e, name: unknown, request: unknown, ref?: RoomRef) => routines.runOnce(name, request, { surface: "desktop" }, ref, e.sender.id));
   ipcMain.handle(IPC.routineStop, (_e, name: unknown, run: unknown) => routines.stop(name, run));
   ipcMain.handle(IPC.routinesAttempts, (_e, runId: string) => routines.attempts(runId));
-  ipcMain.handle(IPC.routinesCheckNow, (_e, name: string, force?: boolean, ref?: RoomRef) => routines.checkNow(name, force, ref));
+  ipcMain.handle(IPC.routinesCheckNow, (e, name: string, force?: boolean, ref?: RoomRef) => routines.checkNow(name, force, ref, e.sender.id));
   ipcMain.handle(IPC.routinesPreviewWatch, (_e, w: RoutineWatch) => routines.previewWatch(w));
   ipcMain.handle(IPC.routinesEnableWatch, (_e, name: string, queueExisting: boolean) => routines.enableWatch(name, queueExisting));
   ipcMain.handle(IPC.routinesSinkRecipients, () => routines.sinkRecipients());
