@@ -358,8 +358,8 @@ export interface ChatRequest {
   jobId?: string;
   /** The user row's short label, and the message it replies to. */
   display?: string; quote?: ChatQuote;
-  /** A task chat's first message: Home gets a link to it. `title` = the gathered one. */
-  spinOff?: { title?: string };
+  /** A task chat's first message: Home gets a link to it. `title`, `brief` = the gathered ones; a late brief may come with a later message. */
+  spinOff?: { title?: string; brief?: string };
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");

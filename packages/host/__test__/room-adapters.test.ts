@@ -402,6 +402,22 @@ describe("live agents", () => {
     expect(room().activity.live).toBe(true);
   });
 
+  test("a reopened session that never opens gives back what only it was asked, and offers Retry on a shared message", async () => {
+    await start("codex").res; // u1, shared below
+    adapters.liveResume(M, "cli-old", undefined, () => ({ sessionId: "s-re", agent: "claude", projectPath: "/p", scratch: false }) as never);
+    const ok = () => ({ ok: true }) as never;
+    adapters.liveSend(M, "s-re", "look", undefined, { chatId: A, userRowId: "u1", row: { text: "look" } } as never, ok);
+    adapters.liveSend(M, "s-re", "just you", undefined, { chatId: A, userRowId: "u2", row: { text: "just you" } } as never, ok);
+    expect(items().some((it) => it.id === "u2")).toBe(true);
+    event("s-re", "claude", { type: "ended", reason: "failed", error: "Couldn't reopen that session." });
+    expect(items().some((it) => it.id === "u2")).toBe(false);
+    expect(items().find((it) => it.id === "u1")).not.toHaveProperty("targets", expect.arrayContaining(["claude"]));
+    expect(items().filter((it) => it.kind === "status").slice(-2)).toMatchObject([
+      { text: expect.stringMatching(/^Claude Code didn't get this: Couldn't reopen/), deliveryRetry: { rowId: "u1", agent: "claude" } },
+      { text: "Couldn't reopen that session. Send it again to start a fresh Claude Code session." },
+    ]);
+  });
+
   test("a turn streams, lands and moves the agent's cursor; the end closes the session", async () => {
     await turn();
     const { run, res } = start("claude", {}, { handedOver: 2 });
@@ -473,10 +489,56 @@ describe("a plan", () => {
     expect(room().activity).toEqual(IDLE);
   });
 
+  test("an interrupted plan's rest, offered by the window alone, joins the chat once it starts; a malformed one never does", async () => {
+    await turn();
+    const cardId = "again-1";
+    await adapters.planStart(M, async () => ({ error: "bad plan" }), { plan: { steps: "x" }, cardId });
+    expect(items().some((it) => it.kind === "plan")).toBe(false);
+    const plan = { projectPath: "/p", steps: [{ id: "s1", kind: "delegate", cli: "claude", instruction: "go" }] };
+    await adapters.planStart(M, async () => ({ planId: "pl2" }), { plan, cardId });
+    expect(card("plan")).toMatchObject({ id: cardId, planId: "pl2", plan });
+  });
+
   test("a start that's refused offers it again", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [] } } as never });
     await adapters.planStart(M, async () => ({ error: "busy" }));
     expect(room().activity).toEqual(ASKS);
+  });
+});
+
+describe("a window's chat (#1890)", () => {
+  test("a spun-off chat opens with the gathered context, told to Bean once", async () => {
+    const run = vi.fn(says("ok"));
+    const spinOff = { title: "Fix login", brief: "They want SSO." };
+    await adapters.chat(M, req("hi", "t1", { spinOff }), run);
+    expect(items()[0]).toMatchObject({ kind: "summary", text: expect.stringContaining("They want SSO.") });
+    expect((run.mock.calls[0]![0 as never] as ChatRequest).summary).toContain("They want SSO.");
+    await adapters.chat(M, req("more", "t2", { spinOff }), says("ok"));
+    expect(items().filter((it) => it.kind === "summary")).toHaveLength(1);
+  });
+
+  test("a reload takes only the view: the turn goes on, and the same mount views it again", async () => {
+    const answer = deferred<ConverseResult>();
+    const done = adapters.chat(M, req("hi", "t1"), () => answer.promise);
+    rooms.subscribe(A, { mountId: M });
+    expect(adapters.leaveView(M)).toBe(true);
+    expect(room().viewerIds()).toEqual([]);
+    answer.resolve({ reply: "hello" });
+    await done;
+    expect(rooms.subscribe(A, { mountId: M })).toMatchObject({ items: [{ id: "t1" }, { id: "t1:reply", text: "hello" }] });
+    expect(adapters.leaveView("c0000000-0000-4000-8000-000000000009")).toBe(false); // no chat to come back to
+  });
+
+  test("a link's rows: refused thread, then linked, then unlinked with what the thread leaves", async () => {
+    await turn();
+    adapters.linked(M, { unlinked: true } as never, "ops");
+    expect(items().at(-1)).toMatchObject({ kind: "status", link: { action: "retry" } });
+    adapters.linked(M, { linked: { title: "ops", conversationId: "c1" } } as never);
+    expect(items().filter((it) => it.kind === "status" && it.link)).toMatchObject([{ text: "Linked to Discord · #ops", link: { action: "open", conversationId: "c1" } }]);
+    adapters.unlinked(M, { summary: "They shipped it.", reason: "unlinked", title: "ops" });
+    expect(items().find((it) => it.kind === "summary")).toMatchObject({ text: "They shipped it." });
+    adapters.adopted(A, { agent: "claude", sessionId: "s-123456" }, "ops");
+    expect(items().at(-1)).toMatchObject({ kind: "status", text: "Claude Code session from #ops", receipt: { sessionId: "s-123456" } });
   });
 });
 

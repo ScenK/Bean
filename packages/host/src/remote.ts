@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomIdGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -256,6 +256,11 @@ interface RemoteOp {
   args: readonly Guard[];
   run: (d: RemoteDeps, client: ClientId, ...args: any[]) => unknown;
 }
+/** The rooms' handlers, on a core that owns its chats (from #1891). */
+export const roomsOf = (h: Pick<HostHandlers, "rooms">): NonNullable<HostHandlers["rooms"]> => {
+  if (!h.rooms) throw new Error("This Bean doesn't share its chats between windows yet.");
+  return h.rooms;
+};
 const op = (run: Run, ...args: Guard[]): RemoteOp => ({ args, run: (d, c, ...a) => run(d.handlers, c, ...a) });
 /** A core without the self-update (the desktop's own, or a test) refuses these like an unknown op. */
 const updates = (d: RemoteDeps): { update: NonNullable<RemoteDeps["update"]>; updateStatus: NonNullable<RemoteDeps["updateStatus"]> } => {
@@ -318,7 +323,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveBoundSelect: op((h, c, sessionId, generation, mountId) => h.chat.liveBoundSelect(c, mountId, sessionId, generation), str, str, str),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
   // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home.
-  planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
+  planStart: op((h, c, plan, mountId, cardId) => h.chat.planStart(c, mountId, plan, cardId), obj, str, opt(str)),
   planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
     str, oneOf(...PLAN_CONTROLS), num, str, str),
   // Another agent for the step whose agent failed (#1849): the host checks the agent and the step.
@@ -403,6 +408,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   noteImage: op((h, _c, id) => h.notes.image(id), str),
   // A count only (#961): the remote shell's Home bubble and dot.
   homePending: op((h) => h.homePending()),
+  roomSubscribe: op((h, c, chatId, opts) => roomsOf(h).subscribe(c, chatId, opts), uuidGuard, roomSubscribeGuard),
+  roomLoadOlder: op((h, c, cursor, beforeItemId, limit) => roomsOf(h).loadOlder(c, cursor, beforeItemId, limit), roomCursorGuard, roomIdGuard, roomLimitGuard),
+  roomUnsubscribe: op((h, c, key, mountId) => roomsOf(h).unsubscribe(c, key, mountId), roomKeyGuard, str),
+  roomIntent: op((h, c, req) => roomsOf(h).intent(c, req), roomIntentGuard),
+  homeMarkSeen: op((h, _c, upToPostId) => h.homeMarkSeen(upToPostId), homeMarkSeenGuard),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
   translate: op((h, _c, text) => h.translate(text), str),
   // Never the key itself: `apiKeySet` says whether one is saved.

@@ -2,10 +2,11 @@ import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
   checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
-  type Handshake, type MountPushKind, type ShellFeature,
+  type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomPush, type ShellFeature,
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
+import type { Push } from "./push.js";
 
 // The shell side of a remote attach (#811): one `ssh <host> bean-core attach` child carries every window's
 // calls and the core's pushes as length-prefixed JSON frames (@bean/host remote.ts). The core is the
@@ -32,6 +33,9 @@ export interface SshChild {
   kill(): unknown;
 }
 
+/** What the core says about one core-owned chat. */
+export type RoomMessage = RoomPush | ({ type: "roomDeleted" } & RoomDeleted);
+
 export interface RemoteCoreDeps {
   /** `user@host` (+ container) for the badge and messages. */
   label: string;
@@ -49,6 +53,8 @@ export interface RemoteCoreDeps {
   onPush: (mountId: string, kind: MountPushKind, payload: unknown) => void;
   /** A core-wide event (#1330: a bot started/stopped) — not per chat, never replayed. */
   onEvent?: (kind: string, payload: unknown) => void;
+  /** A core-owned chat changed, or is gone (#1890): never replayed, the chat subscribes again on attach. */
+  onRoom?: (m: RoomMessage) => void;
   onStatus: (status: CoreStatus) => void;
   /** This machine's OS idle time (s), sent with each heartbeat for the core's safe attach. */
   idleSeconds?: () => number | undefined;
@@ -292,6 +298,10 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       case "event":
         if (typeof m.kind === "string") deps.onEvent?.(m.kind, m.payload);
         return;
+      case "room":
+      case "roomDeleted":
+        if (typeof m.chatId === "string") deps.onRoom?.(m as unknown as RoomMessage); // the push's contract check drops a malformed one
+        return;
       case "revoked":
         return stopFor("revoked");
       case "busy": {
@@ -465,6 +475,7 @@ const CHAT_WINDOW_OPS = new Set([
   // #1539: the history sidebar (no mount) and the mount-owned cards and staging.
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
   "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "chatBoardConfirm", "chatGroupPauseConfirm",
+  "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat
@@ -502,6 +513,30 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     if (typeof mountId !== "string" || !isObj(result) || typeof result.id !== "string") return;
     if (key === "chatThreadSave" || key === "chatThreadGet" || key === "chatAdopt") threads.set(mountId, result.id);
   };
+  // mount id → the core-owned chat it views (#1890): room messages name only the chat. `incarnation` = once the core answered.
+  const views = new Map<string, Partial<RoomKey> & { chatId: string }>();
+  /** Subscribes: noted before the call, since the chat's changes may beat its answer. */
+  const subscribe = (args: unknown[]): Promise<unknown> => {
+    const [chatId, opts] = args as [string, { mountId: string }];
+    const view: Partial<RoomKey> & { chatId: string } = { chatId };
+    views.set(opts.mountId, view);
+    return deps.core.call("roomSubscribe", args).then((r) => {
+      if (!isObj(r)) return r;
+      if (typeof r.incarnation === "string") view.incarnation = r.incarnation;
+      if (isObj(r.meta)) { // an off-the-record chat is never one to click back to
+        if (r.meta.notSaved === true) threads.delete(opts.mountId); else threads.set(opts.mountId, chatId);
+      }
+      return r;
+    }, (err: unknown) => {
+      if (views.get(opts.mountId) === view) views.delete(opts.mountId);
+      throw err;
+    });
+  };
+  const forget = (mountId: string): void => {
+    deps.mounts.delete(mountId);
+    views.delete(mountId);
+    deps.onRelease?.(mountId);
+  };
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
     if (CHAT_WINDOW_OPS.has(key) && !deps.isChatClient(sender)) return Promise.reject(new Error(`${key} is only for the chat window.`));
     // The live handshake (#1531): not attached = the call's own offline/busy/revoked error wins (and a
@@ -522,9 +557,10 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     // Recorded before the call: a chat opened while reconnecting is attached again once the core is back.
     if (key === "chatAttach" && typeof mountId === "string") deps.mounts.set(mountId, sender);
     if (key === "chatRelease" && typeof mountId === "string" && deps.mounts.get(mountId) === sender) {
-      deps.mounts.delete(mountId);
-      deps.onRelease?.(mountId);
+      forget(mountId);
     }
+    if (key === "roomSubscribe") return subscribe(args);
+    if (key === "roomUnsubscribe" && typeof args[1] === "string") views.delete(args[1]);
     if (key === "chatIncognito" && args[0] === true && typeof args[1] === "string") threads.delete(args[1]);
     // saveNoteImage (#1541): the channel's bytes can't ride JSON, so they go as canonical base64 (the core decodes and re-checks).
     if (key === "saveNoteImage") {
@@ -537,7 +573,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       const name = isObj(args[0]) && typeof args[0].name === "string" ? args[0].name.trim() : "";
       return done.then((v) => { deps.onPersonaSaved?.(name || "Bean"); return v; });
     }
-    const after = key === "saveConfig" ? deps.onConfigSaved : key === "chatThreadSave" ? deps.onThreadSaved : undefined;
+    const after = key === "saveConfig" ? deps.onConfigSaved : key === "chatThreadSave" || key === "homeMarkSeen" ? deps.onThreadSaved : undefined;
     return after ? done.then((v) => { after(); return v; }) : done;
   };
   for (const [key, c] of Object.entries(CHANNEL_CONTRACT)) {
@@ -562,6 +598,10 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       ipc.on(channel, () => { console.warn(`bean: ${key} isn't available on remote cores yet — dropped.`); });
     }
   }
+  const release = (mountId: string): void => {
+    forget(mountId);
+    deps.core.call("chatRelease", [mountId]).catch(() => {});
+  };
   return {
     /** The thread a chat (mount) writes, or wrote, once a load or save told this shell. */
     threadOf: (mountId: string): string | undefined => threads.get(mountId),
@@ -576,9 +616,28 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     releaseClient: (sender: number): void => {
       for (const [mountId, s] of deps.mounts) {
         if (s !== sender) continue;
-        deps.mounts.delete(mountId);
-        deps.onRelease?.(mountId);
-        deps.core.call("chatRelease", [mountId]).catch(() => {});
+        release(mountId);
+      }
+    },
+    /** Its page reloaded (#1890): a chat it views in a room only loses the view, and the core keeps its work and cards for the
+     * new page, which asks for the same mount. Any other chat is released. */
+    reloadClient: (sender: number): void => {
+      for (const [mountId, s] of deps.mounts) {
+        if (s !== sender) continue;
+        const view = views.get(mountId);
+        if (!view) { release(mountId); continue; }
+        views.delete(mountId);
+        if (view.incarnation) deps.core.call("roomUnsubscribe", [{ chatId: view.chatId, incarnation: view.incarnation }, mountId]).catch(() => {});
+      }
+    },
+    /** A room message goes to the chat that views it. */
+    onRoom: (m: RoomMessage, push: Pick<Push, "send">): void => {
+      for (const [mountId, view] of [...views]) {
+        if (view.chatId !== m.chatId) continue;
+        if (m.type === "room") { push.send(mountId, IPC.roomChanged, m); continue; }
+        views.delete(mountId);
+        const { type: _t, ...gone } = m;
+        push.send(mountId, IPC.roomDeleted, gone);
       }
     },
   };

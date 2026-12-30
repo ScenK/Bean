@@ -292,6 +292,8 @@ export type RoomIntent =
   | { type: "react"; target: string; reaction: ReactionName; removed?: boolean }
   | { type: "cardDismiss"; cardId: string } | { type: "cardEdit"; cardId: string; edits: CardEdit }
   | { type: "retryDismiss"; rowId: string } | { type: "delegateRetry"; cardId: string; newCardId: string } | { type: "planCancel"; cardId: string }
+  /** Saves what a failed save left unsaved (or, off the record, deletes the saved copy). */
+  | { type: "retrySave" }
   | { type: "memoryUndo"; rowId: string } | { type: "forgotUndo"; rowId: string }
   | { type: "continuedPointer"; surface: "discord"; conversationId: string; title: string; partial: boolean };
 export type RoomIntentRequest = RoomCursor & { clientMsgId: string; intent: RoomIntent };
@@ -312,7 +314,7 @@ export const roomIdGuard: Guard = (v) => typeof v === "string" && v.length > 0 &
 const { exact, nullable } = guard;
 // Which chat, card or row a call is about, for a host with core-owned rooms (#1886). One set for the IPC contract and REMOTE_OPS.
 const quoteGuard: Guard = shape({ id: str, from: str, text: str, excerpt: opt(str) });
-const spinOffGuard: Guard = shape({ title: opt(str) });
+const spinOffGuard: Guard = shape({ title: opt(str), brief: opt(str) });
 export const cardRefFields = { chatId: opt(uuidGuard), cardId: opt(roomIdGuard) };
 export const cardRefGuard: Guard = exact(cardRefFields);
 export const chatRefFields = { ...cardRefFields, jobId: opt(str), display: opt(str), quote: opt(quoteGuard), spinOff: opt(spinOffGuard) };
@@ -363,7 +365,7 @@ export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGu
   exact({ type: oneOf("setNote"), noteSlug: nullable(str) }), exact({ type: oneOf("setIncognito"), on: bool }),
   exact({ type: oneOf("react"), target: roomIdGuard, reaction: (v) => validReactions([v]) !== undefined, removed: opt(bool) }),
   exact({ type: oneOf("cardDismiss", "planCancel"), cardId: roomIdGuard }), exact({ type: oneOf("cardEdit"), cardId: roomIdGuard, edits: cardEditGuard }),
-  exact({ type: oneOf("retryDismiss", "memoryUndo", "forgotUndo"), rowId: roomIdGuard }),
+  exact({ type: oneOf("retrySave") }), exact({ type: oneOf("retryDismiss", "memoryUndo", "forgotUndo"), rowId: roomIdGuard }),
   exact({ type: oneOf("delegateRetry"), cardId: roomIdGuard, newCardId: roomIdGuard }),
   exact({ type: oneOf("continuedPointer"), surface: oneOf("discord"), conversationId: roomIdGuard, title: str, partial: bool }),
 ) });

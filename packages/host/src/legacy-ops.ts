@@ -73,6 +73,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "workList", "workGet", "workAct", "workFile",
   // Another agent for a failed plan step (#1849).
   "planReassign",
+  // Core-owned chat rooms (#1890).
+  "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

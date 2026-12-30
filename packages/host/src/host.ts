@@ -93,12 +93,15 @@ export interface HostDeps {
   headless?: { onLeaseLost: () => void };
   /** Internal (#1884): opens the core-owned chat rooms. No shell sets it until the cutover (#1891): the renderer is the
    * one writer of saved chats until then. */
-  chatRooms?: {
-    /** A local window's room change, and any chat's sidebar row change; a remote shell gets both over its attachment. */
-    push: (mountId: string, m: Parameters<NonNullable<ChatRoomDeps["push"]>>[1]) => void;
-    listChanged: NonNullable<ChatRoomDeps["listChanged"]>;
-    roomDeleted: NonNullable<ChatRoomDeps["roomDeleted"]>;
-  };
+  chatRooms?: RoomShell;
+}
+
+/** Where rooms' pushes go on this machine. */
+export interface RoomShell {
+  /** A local window's room change, and any chat's sidebar row change; a remote shell gets both over its attachment. */
+  push: (mountId: string, m: Parameters<NonNullable<ChatRoomDeps["push"]>>[1]) => void;
+  listChanged: NonNullable<ChatRoomDeps["listChanged"]>;
+  roomDeleted: NonNullable<ChatRoomDeps["roomDeleted"]>;
 }
 
 export const DREAM_FIRST_CHECK_MS = 10 * 60_000;
@@ -908,7 +911,7 @@ export async function createHost(deps: HostDeps) {
   // Before anything can start in a chat (#1886).
   roomAdapters = chatRooms && createRoomAdapters({
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => episodes?.forget(id),
+    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => episodes?.forget(id), relink: () => roomIngest?.relink(),
   });
   const sessions = createChatSessions({
     ...(roomAdapters ? { rooms: roomAdapters } : {}),
@@ -948,6 +951,7 @@ export async function createHost(deps: HostDeps) {
       },
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
+    onReload: (k) => deps.onChatRelease?.(k),
     onRelease: (k) => { chatWork.release(k); chatRooms?.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
     track,
@@ -1207,7 +1211,7 @@ export async function createHost(deps: HostDeps) {
     dismissTask: taskStatus.dismiss,
     /** Today's pending Home posts (#961): a remote shell's bubble and dot poll this. */
     homePending,
-    /** Home was shown up to this post, on some device (#1887). No channel or remote op until #1890. */
+    /** Home was shown up to this post, on some device (#1887). */
     homeMarkSeen: (upToPostId: unknown): { pending: number } => {
       if (typeof upToPostId !== "string") throw new Error("post id must be a string");
       markHomeSeen(db, upToPostId);

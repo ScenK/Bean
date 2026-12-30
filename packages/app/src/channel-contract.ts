@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, groupHoldGuard, guard as g, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomIdGuard, routineGuard, runOnceGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomCursorGuard, roomDeletedGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -102,7 +102,7 @@ export const CHANNEL_CONTRACT = {
   liveBoundAttach: core(str),
   liveBoundSelect: core(str, str, str),
   liveEvent: core(liveEvent),
-  planStart: core(obj, str),
+  planStart: core(obj, str, opt(str)),
   planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
   planReassign: core(str, str, str, num, str),
   planGraduate: core(str, str, str),
@@ -216,6 +216,14 @@ export const CHANNEL_CONTRACT = {
   chatGatherContext: core(taskAnchor, str),
   chatReact: core(reaction, str),
   chatMainChanged: core(str),
+  roomSubscribe: core(uuidGuard, roomSubscribeGuard),
+  roomLoadOlder: core(roomCursorGuard, roomIdGuard, roomLimitGuard),
+  roomUnsubscribe: core(roomKeyGuard, str),
+  roomIntent: core(roomIntentGuard),
+  homeMarkSeen: core(homeMarkSeenGuard),
+  roomChanged: core(roomPushGuard),
+  roomListChanged: core(roomListChangeGuard),
+  roomDeleted: core(roomDeletedGuard),
   chatThreadList: core(),
   chatThreadSearch: core(str),
   chatThreadDelete: core(str, opt(shape({ force: opt(bool) }))),

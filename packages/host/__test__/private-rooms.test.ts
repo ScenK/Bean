@@ -285,3 +285,19 @@ test("a sidebar delete: refused while work runs, asks when a window has the chat
   await expect(say("late")).rejects.toThrow(/isn't here any more/);
   expect(() => history.delete(HOME_THREAD_ID)).toThrow(/Home/);
 });
+
+test("a reloaded window keeps its room's mount, to view again; any other chat, or an off-the-record one, is released (#1890)", async () => {
+  await say("walrus");
+  view();
+  host.handlers.chat.attach(LOCAL, M2);
+  host.handlers.chat.reloadClient(LOCAL);
+  expect([host.handlers.chat.holder(M), host.handlers.chat.holder(M2)]).toEqual([LOCAL, undefined]);
+  expect(view()).toMatchObject({ mode: "snapshot" });
+  await say("psst", { chatId: B, incognito: true }, LOCAL, (host.handlers.chat.attach(LOCAL, M3), M3));
+  view(B, LOCAL, M3);
+  host.handlers.chat.reloadClient(LOCAL);
+  expect(host.handlers.chat.holder(M3)).toBeUndefined();
+  const M4 = "a0000000-0000-4000-8000-000000000005"; // a released id is never attached again
+  host.handlers.chat.attach(LOCAL, M4);
+  expect(() => view(B, LOCAL, M4)).toThrow(/isn't here any more/);
+});

@@ -46,6 +46,8 @@ export interface ChatSessionsDeps {
   onChatTurn?: (mountId: string) => (error?: string) => void;
   /** Shell-owned per-chat state (the desktop's terminals) to drop with the chat. */
   onRelease?: (mountId: string) => void;
+  /** Its page reloaded, and the chat stays (#1890): what lived in the page goes (the desktop's terminals). */
+  onReload?: (mountId: string) => void;
   /** Why a new chat turn, delegate or live session can't start now (a core update, #837), or undefined. */
   refuseStart?: () => string | undefined;
   /** #1589: an adopted thread's session the Discord bot holds — desk steering and the hand-over before a resume. */
@@ -409,6 +411,14 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     release,
     /** A chat window is gone: release every chat it still had attached. */
     releaseClient: (client: ClientId): void => { for (const id of mounts.ofClient(client)) release(client, id); },
+    /** The chat window's page reloaded. A core-owned chat only loses its view: its turn, runs, sessions and waiting cards
+     * stay with the mount, which the new page asks for again (room-view.ts). Any other chat is released. */
+    reloadClient: (client: ClientId): void => {
+      for (const id of mounts.ofClient(client)) {
+        if (deps.rooms?.leaveView(id)) deps.onReload?.(id);
+        else release(client, id);
+      }
+    },
     /** The client a chat is attached to now (never a released one). */
     holder: mounts.holder,
     ofClient: mounts.ofClient,
@@ -557,13 +567,23 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!("failed" in r) && was && desktopId && was.generation === generation && was.delivery.state !== "owner-changed") {
         deps.onUnlinked?.(k, { desktopId, generation: was.generation, conversationId: was.conversationId });
       }
+      if (!("failed" in r)) deps.rooms?.unlinked(k, r);
       deps.liveTasks.sweepBound?.(); // a detached session of the link no window took back stops (#1582)
       return r;
     },
     /** Reconnect here (#1581): bind this chat to the thread an older plain Continue moved it to. */
-    reconnect: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.reconnect(key(client, mountId), conversationId),
+    reconnect: (client: ClientId, mountId: unknown, conversationId: unknown) => {
+      const k = key(client, mountId);
+      const r = deps.threads.reconnect(k, conversationId);
+      if (!("failed" in r)) deps.rooms?.linked(k, r);
+      return r;
+    },
     /** Open here (#1588): an owner's Discord live thread as a desk chat on this fresh mount. */
-    adopt: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.adopt(key(client, mountId), conversationId),
+    adopt: (client: ClientId, mountId: unknown, conversationId: unknown) => {
+      const t = deps.threads.adopt(key(client, mountId), conversationId);
+      if (!("missing" in t) && t.adopted?.session) deps.rooms?.adopted(t.id, t.adopted.session, t.title);
+      return t;
+    },
     // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
     // result back) from them, however long the chat was closed.
     threadGet: (client: ClientId, mountId: unknown, id: unknown) => {
@@ -735,6 +755,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       // A room that was off the record once has no saved row to link.
       const r = await deps.deskLink.link(k, deps.memory.isIncognito(k) || (deps.rooms !== undefined && deps.threads.offRecord(k)), req);
       if ("linked" in r) deps.plans?.linked(k);
+      if (!("failed" in r)) deps.rooms?.linked(k, r, (req as { title?: string }).title);
       return r;
     },
     /** Retry link / Check again (#1579): never a second thread. */
@@ -743,16 +764,17 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
       const r = await deps.deskLink.relink(k, deps.memory.isIncognito(k));
       if ("linked" in r) deps.plans?.linked(k);
+      deps.rooms?.linked(k, r);
       return r;
     },
     /** A confirmed PlanCard (#1455): the host validates the plan again and holds its grant; never Home. */
-    planStart: (client: ClientId, mountId: unknown, plan: unknown): Promise<{ planId: string } | { error: string }> => {
+    planStart: (client: ClientId, mountId: unknown, plan: unknown, cardId?: string): Promise<{ planId: string } | { error: string }> => {
       const k = key(client, mountId);
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = deps.refuseStart?.();
       if (refused) return Promise.resolve({ error: refused });
       const { plans } = deps;
-      return deps.rooms ? deps.rooms.planStart(k, () => plans.start(k, plan)) : plans.start(k, plan);
+      return deps.rooms ? deps.rooms.planStart(k, () => plans.start(k, plan), { plan, ...(cardId !== undefined ? { cardId } : {}) }) : plans.start(k, plan);
     },
     /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note / Continue an expired one on this chat's plan. */
     planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {

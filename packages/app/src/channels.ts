@@ -240,6 +240,16 @@ export const IPC = {
   chatGatherContext: "bean:chat-gather-context",
   chatReact: "bean:chat-react",
   chatMainChanged: "bean:chat-main-changed",
+  // chat window → main: a core-owned chat room (#1890), read and changed by its views; main pushes its changes, its sidebar
+  // row's, and that it is gone. Answered only by a core that owns its chats (from #1891).
+  roomSubscribe: "bean:room-subscribe",
+  roomLoadOlder: "bean:room-load-older",
+  roomUnsubscribe: "bean:room-unsubscribe",
+  roomIntent: "bean:room-intent",
+  homeMarkSeen: "bean:home-mark-seen",
+  roomChanged: "bean:room-changed",
+  roomListChanged: "bean:room-list-changed",
+  roomDeleted: "bean:room-deleted",
   // chat window's history sidebar → main: list/delete/star/rename/group saved threads.
   chatThreadList: "bean:chat-thread-list",
   chatThreadSearch: "bean:chat-thread-search",

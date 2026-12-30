@@ -33,7 +33,8 @@ import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
-import type { BoundDelivery } from "@bean/host";
+import type { BoundDelivery, RoomMeta } from "@bean/host";
+import { RoomNotices, UnknownRow } from "./RoomNotices.js";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
@@ -133,11 +134,18 @@ export function deliveryLabel(d: BoundDelivery): string {
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const clock = (at: string): string => CLOCK.format(new Date(at));
 
+/** How many pictures a core-owned chat's row has: their bytes stay with the window that sent them. */
+const imageCount = (it: ChatItem): number => (it as { imageCount?: number }).imageCount ?? 0;
+
 export function ChatPanel({
   hidden,
   homePosts = false,
   onHomePosts,
   mountId,
+  room,
+  onRetrySave,
+  nearBottomRef,
+  draftImagesRef,
   inputRef,
   stagedRef,
   quoteRef,
@@ -365,6 +373,13 @@ export function ChatPanel({
   onUnlink?: () => void;
   // Off the record: nothing from this chat is remembered at close.
   incognito: boolean;
+  /** A core-owned chat (#1890): what its room says of it. */
+  room?: RoomMeta;
+  onRetrySave?: () => void;
+  /** Kept true while the transcript's end is in view. */
+  nearBottomRef?: { current: boolean };
+  /** The composer's staged images, for a draft that has to move to another chat. */
+  draftImagesRef?: { current: ImageAttachment[] };
   onToggleIncognito: () => void;
   /** Closes the chat's work (#1792); absent = none is open, or an agent is on it. */
   onWorkDone?: () => void;
@@ -500,7 +515,9 @@ export function ChatPanel({
   const imageReadsInFlight = readsInFlight + (heldDrop ? 1 : 0);
   // A send still preparing (#1513): another can't start, and its draft stays until it is sent.
   const [preparing, setPreparing] = useState(false);
+  const locked = room?.unreadable === true || room?.readOnly === true;
   if (stagedRef) stagedRef.current = pendingImages.length + imageReadsInFlight;
+  if (draftImagesRef) draftImagesRef.current = pendingImages.map((i) => i.attachment);
   // Clicked transcript image, shown full-size in the overlay. Generated images carry a `path`
   // (so they also offer "Show in Finder"); pasted/dropped ones only exist as a data URL.
   const [preview, setPreview] = useState<{ dataUrl: string; path?: string } | null>(null);
@@ -764,7 +781,8 @@ export function ChatPanel({
   };
   // "Near bottom" tracked in a ref (the scroll handler runs constantly); the jump-down
   // button is state because it renders.
-  const atBottomRef = useRef(true);
+  const ownBottomRef = useRef(true);
+  const atBottomRef = nearBottomRef ?? ownBottomRef;
   const [showJump, setShowJump] = useState(false);
   const translations = useTranslations();
 
@@ -1199,11 +1217,12 @@ export function ChatPanel({
           disabled={linked !== undefined}
           title={linked ? "Linked to Discord — unlink first."
             : home ? `Your chat with ${beanName} stays on the record — this opens a separate, off-the-record chat.`
+            : room?.notSaved && !incognito ? "This chat was off the record, so it stays out of history."
             : incognito ? "This chat won't be remembered or kept in history" : "Off the record — also removes this chat from history."}
           onClick={onToggleIncognito}
         >
           <span class="bean-switch" aria-hidden="true" />
-          Off the record
+          {room?.notSaved && !incognito ? "Not saved" : "Off the record"}
         </button>
         {linked ? (
           <span class="bean-chat-linked">
@@ -1286,6 +1305,7 @@ export function ChatPanel({
                 {!multi && (hasPending(it) || it.beanQueued) ? <span class="bean-sr-only"> (not read yet)</span> : null}
                 {reactions(it)}
                 {it.pdf ? <span class="bean-chat-file">📄 {it.pdf.name} · {formatSize(it.pdf.size)}</span> : null}
+                {!it.images?.length && imageCount(it) ? <span class="bean-chat-file">🖼 {imageCount(it)} image{imageCount(it) === 1 ? "" : "s"}</span> : null}
                 {it.images?.map((src) => (
                   <button type="button" class="bean-chat-thumb" title="Preview" onClick={() => setPreview({ dataUrl: src })}>
                     <img src={src} alt="attached image" />
@@ -1682,6 +1702,7 @@ export function ChatPanel({
             );
           }
           if (it.kind === "summary") return null; // model history only (#975); ChatSession filters it out
+          if (it.kind !== "proposal") return <UnknownRow key={(it as ChatItem).id} row={it} />; // a newer core's (#1890)
           return (
             <CardRow key={it.id}>
               <ProposalCard
@@ -1716,6 +1737,7 @@ export function ChatPanel({
           {onUnlinkThread ? <button type="button" class="bean-status-action" disabled={offline} onClick={onUnlinkThread}>Unlink</button> : null}
         </div>
       ) : null}
+      {room ? <RoomNotices meta={room} offline={offline} onRetrySave={() => onRetrySave?.()} /> : null}
       {/* continued: read-only; the transcript's "Continued in Discord" row carries the link */}
       {continued || linked?.delivery?.state === "owner-changed" ? null : (
       <div class="bean-chat-input">
@@ -1941,10 +1963,10 @@ export function ChatPanel({
             ref={inputRef}
             class="bean-input bean-input--composer"
             rows={1}
-            readOnly={offline || preparing}
+            readOnly={offline || preparing || locked}
             aria-controls={picker ? `${pickerId}-list` : undefined}
             aria-activedescendant={picker && pickerAt >= 0 ? `${pickerId}-${pickerAt}` : undefined}
-            placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : (!agentMode ? `Message ${beanName} · type / for skills` : live
+            placeholder={locked ? "This chat is read-only" : offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : (!agentMode ? `Message ${beanName} · type / for skills` : live
               ? `Message ${agentName}…`
               : `Message ${agentName}… (${beanName} will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`)
               + (liveAgents.length ? " · @ for agents" : "")}
@@ -2070,7 +2092,7 @@ export function ChatPanel({
               disabled={busy || !items.some((it) => it.kind === "reply")}
               onClick={onSaveToNotes}
             >Save to notes</button>
-            <button type="button" class="bean-send" aria-label="Send" disabled={(busy && !canQueue && !liveOnly(route)) || offline || imageReadsInFlight > 0 || preparing} onClick={submit}>
+            <button type="button" class="bean-send" aria-label="Send" disabled={(busy && !canQueue && !liveOnly(route)) || offline || locked || imageReadsInFlight > 0 || preparing} onClick={submit}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
             </button>
           </div>

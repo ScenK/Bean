@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomRef, type ShellOps,
+  buildConfigHandlers, roomsOf, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type LiveRef, type RoomCursor, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -438,7 +438,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.liveBoundAttach, (e, mountId: unknown) => chats.liveBoundAttach(e.sender.id, mountId));
   ipcMain.handle(IPC.liveBoundSelect, (e, sessionId: unknown, generation: unknown, mountId: unknown) => chats.liveBoundSelect(e.sender.id, mountId, sessionId, generation));
   // Interactive plans (#1455): the host validates the plan, holds its grant and runs it.
-  ipcMain.handle(IPC.planStart, (e, plan: unknown, mountId: unknown) => chats.planStart(e.sender.id, mountId, plan));
+  ipcMain.handle(IPC.planStart, (e, plan: unknown, mountId: unknown, cardId?: string) => chats.planStart(e.sender.id, mountId, plan, cardId));
   ipcMain.handle(IPC.planControl, (e, planId: unknown, action: unknown, generation: unknown, stepId: unknown, mountId: unknown) =>
     chats.planControl(e.sender.id, mountId, planId, action, generation, stepId));
   ipcMain.handle(IPC.planReassign, (e, planId: unknown, stepId: unknown, cli: unknown, generation: unknown, mountId: unknown) =>
@@ -534,6 +534,15 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.chatAdopt, (e, conversationId: unknown, mountId: unknown) => chats.adopt(e.sender.id, mountId, conversationId));
   ipcMain.handle(IPC.chatGatherContext, (e, anchor: unknown, mountId: unknown) => chats.gatherContext(e.sender.id, mountId, anchor));
   ipcMain.handle(IPC.chatReact, (e, req: unknown, mountId: unknown) => chats.react(e.sender.id, mountId, req));
+  // Core-owned chat rooms (#1890): the host checks the chat window and the mount.
+  ipcMain.handle(IPC.roomSubscribe, (e, chatId: string, opts: RoomSubscribe) => roomsOf(host).subscribe(e.sender.id, chatId, opts));
+  ipcMain.handle(IPC.roomLoadOlder, (e, cursor: RoomCursor, beforeItemId: string, limit: number) => roomsOf(host).loadOlder(e.sender.id, cursor, beforeItemId, limit));
+  ipcMain.handle(IPC.roomUnsubscribe, (e, key: RoomKey, mountId: string) => roomsOf(host).unsubscribe(e.sender.id, key, mountId));
+  ipcMain.handle(IPC.roomIntent, (e, req: RoomIntentRequest) => roomsOf(host).intent(e.sender.id, req));
+  ipcMain.handle(IPC.homeMarkSeen, (e, upToPostId: unknown) => {
+    if (!deps.isChatClient(e.sender.id)) throw new Error("Home is seen in the chat window.");
+    return host.homeMarkSeen(upToPostId);
+  });
   // The history sidebar: the host refuses any client but the chat window (same path as over SSH, #1539).
   ipcMain.handle(IPC.chatThreadList, (e) => chats.history(e.sender.id).list());
   ipcMain.handle(IPC.chatThreadSearch, (e, query: unknown) => chats.history(e.sender.id).search(query));

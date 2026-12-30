@@ -565,6 +565,35 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     expect(released).toEqual(["m1", "m2"]);
   });
 
+  it("a reload keeps a mount that views a room and only leaves the room; a room's messages reach the chat that views it (#1890)", async () => {
+    const CHAT = "9f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
+    const INC = "11111111-1111-4111-8111-111111111111";
+    const [M1, M2] = [MOUNT, "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6b"];
+    const meta = { title: "x", noteSlug: null, incognito: false, notSaved: false };
+    const call = vi.fn(async (op: string) => (op === "roomSubscribe" ? { mode: "snapshot", chatId: CHAT, incarnation: INC, rev: 1, meta, items: [], totalCount: 0, hasMoreBefore: false } : undefined));
+    const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const mounts = new Map<string, number>();
+    const remote = registerRemoteIpc(
+      { handle: (c, f) => { handles.set(c, f); }, on: () => {} },
+      { core: { call: call as never, handshake: () => undefined }, mounts, isChatClient: () => true },
+    );
+    const e = { sender: { id: 7 } };
+    for (const m of [M1, M2]) await handles.get(IPC.chatAttach)!(e, m);
+    await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: M1 });
+    const send = vi.fn(() => true);
+    const key = { chatId: CHAT, incarnation: INC };
+    remote.onRoom({ type: "room", ...key, rev: 2, ops: [] }, { send });
+    remote.onRoom({ type: "room", ...key, chatId: M2, rev: 2, ops: [] }, { send });
+    expect(send.mock.calls).toEqual([[M1, IPC.roomChanged, { type: "room", ...key, rev: 2, ops: [] }]]);
+    call.mockClear();
+    remote.reloadClient(7);
+    expect(call.mock.calls).toEqual([["roomUnsubscribe", [key, M1]], ["chatRelease", [M2]]]);
+    expect([...mounts.keys()]).toEqual([M1]);
+    await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: M1 });
+    remote.onRoom({ type: "roomDeleted", ...key, reason: "deleted", device: "Studio" }, { send });
+    expect(send).toHaveBeenLastCalledWith(M1, IPC.roomDeleted, { ...key, reason: "deleted", device: "Studio" });
+  });
+
   it("learns which thread a chat writes from its loads and saves, and forgets it only when it goes off the record (#1887)", async () => {
     const call = vi.fn(async (op: string, args: unknown[]) => (op === "chatThreadGet" || op === "chatThreadSave" ? { id: (args[0] as { id?: string }).id ?? args[0] } : undefined));
     const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();

@@ -1,4 +1,4 @@
-import { CAPABILITIES, type ClientId, type HostPush, type MountPushKind } from "@bean/host";
+import { CAPABILITIES, type ClientId, type HostPush, type MountPushKind, type RoomShell } from "@bean/host";
 import { IPC } from "./channels.js";
 import { contractRefusal } from "./channel-contract.js";
 
@@ -19,6 +19,9 @@ export const PUSH_ROUTES = {
   [IPC.chatImageProgress]: "mount",
   [IPC.chatMainChanged]: "mount",
   [IPC.memoryUpdated]: "mount",
+  [IPC.roomChanged]: "mount",
+  [IPC.roomDeleted]: "mount",
+  [IPC.roomListChanged]: "broadcast",
   [IPC.showChatMount]: "mount",
   [IPC.themeChanged]: "broadcast",
   [IPC.taskStatus]: "broadcast",
@@ -62,6 +65,13 @@ export const HOST_PUSH_CHANNELS: Record<MountPushKind, MountPush> = {
   main: IPC.chatMainChanged, plan: IPC.planState,
 };
 export const hostPush = (push: Push): HostPush => (mountId, kind, payload) => push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
+
+/** What core-owned chat rooms tell this machine's own windows (#1890): `createHost` gets it at the cutover (#1891). */
+export const roomPush = (push: Push): RoomShell => ({
+  push: (mountId, m) => push.send(mountId, IPC.roomChanged, m),
+  roomDeleted: (mountId, e) => push.send(mountId, IPC.roomDeleted, e),
+  listChanged: (e) => push.broadcast(IPC.roomListChanged, e),
+});
 
 interface Client { isDestroyed: () => boolean; send: (channel: string, payload: unknown) => void }
 

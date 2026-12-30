@@ -616,9 +616,10 @@ app.whenReady().then(async () => {
       // did-navigate, not did-start-navigation: a link click starts one that will-navigate cancels.
       win.webContents.on("did-navigate", () => {
         close.navigated();
-        host?.liveTasks.stopClient(clientId);
-        host?.handlers.chat.releaseClient(clientId);
-        remoteIpc?.releaseClient(clientId);
+        // A core-owned chat (#1890) only loses the old page's view: its work and cards wait for the new one.
+        if (!host?.handlers.rooms) host?.liveTasks.stopClient(clientId);
+        host?.handlers.chat.reloadClient(clientId);
+        remoteIpc?.reloadClient(clientId);
       });
       win.on("closed", () => {
         host?.delegateTasks.cancelAll();
@@ -907,7 +908,10 @@ app.whenReady().then(async () => {
             remoteTray?.onChatopsEvent(payload);
           }
           else if (kind === "synced") push.broadcast(IPC.syncedChatEvent, payload);
+          else if (kind === "threads") push.broadcast(IPC.roomListChanged, payload);
         },
+        // Core-owned chats' own messages (#1890), to this machine's chat window.
+        onRoom: (m) => remoteIpc?.onRoom(m, push),
         onStatus: (status) => {
           push.broadcast(IPC.coreStatusChanged, status);
           jobs.onStatus(status);

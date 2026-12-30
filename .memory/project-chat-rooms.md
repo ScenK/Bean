@@ -17,7 +17,7 @@ renderer's `chatThreadSave` stays the single writer. Never run both on one chat.
 - `apply` is synchronous and host-internal: never give it an IPC channel or a remote op.
 
 **Clients read a room (#1885)** through `buildRoomHandlers` (`subscribe` / `loadOlder` / `unsubscribe`); wire types and guards are in
-`contract.ts`, rows / diffs / pages in `room-wire.ts`. No IPC channel or remote op until #1890.
+`contract.ts`, rows / diffs / pages in `room-wire.ts`. The channels and remote ops are #1890's.
 
 - **A rev is what clients were told**, not one `apply`: `publish()` diffs the rows and meta against the last told state, so streamed output
   shares one rev per `ROOM_PUSH_MS`. Any new room state a client can see must end in `publish()` (or `flush()`).
@@ -53,7 +53,6 @@ Discord thread's rows into its chat.
   transaction; a changed owner reads nothing. A `/new` tombstone's context and the binding's removal are one commit.
 - **The main cutover waits only for a Home mid-turn**, so it can land under an open Home: it records the folded items' keys as compacted, or the next
   delta would log them again.
-- **For #1890:** `homeMarkSeen` has no channel yet, and Unlink (`chatUnbind`) still hands the thread's context to the renderer, not the room.
 - **For #1891:** chats saved before the cutover have re-minted item ids, so Home's first room delta would log its old agent and card rows
   again. Count what is saved at the cutover as logged already.
 
@@ -84,7 +83,24 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 - **`roomIntent`** (`room-intents.ts`) is the only door for user changes no executor covers. Refusals are `accepted: false` with a sentence for the user; only a
   malformed request throws. Answers are kept per room, client and `clientMsgId` (256).
 - **`chatThreadDelete`** asks `blocksDelete` when rooms are on; without them it still throws for an open chat.
-- **For #1890:** register `rooms.intent`, `roomDeleted` (attachment message + `HostDeps.chatRooms.roomDeleted`) and the delete dialog. A reload that unsubscribes
-  a private chat discards it. Shells tell no name yet, so `openOn` says "another computer".
+- A reload that unsubscribes a private chat discards it. Shells tell no name yet, so `openOn` says "another computer".
 - **For #1891:** `chatIncognito` is what makes a chat private before its first message when that goes to an agent (`chat` has its own flag): give
   `liveStart` and `delegateStart` one before retiring it.
+
+**The desktop chat on a room (#1890)** runs only while `window.bean.roomBacked` is set; no preload sets it, tests do. `room-view.ts` holds the view,
+`ChatSession.tsx` branches on `roomOn`.
+
+- **The renderer never changes `items` itself:** `stepTranscript` moves only its own queue, turns a user's action into a `roomIntent`, and keeps a run's
+  outcome turn (`delegateLoopback` / `sproutLoopback`), which it still sends until #1872. Everything else is the host's.
+- **What only this window shows** (`addLocalStatus`, a `/skill` card, a continued plan) lives in `local-rows.ts`, in both modes: never in `items`, a save or
+  Bean's history. A local card becomes the chat's when its start names it (`cardId`).
+- **A reload keeps the mount** (`chat.reloadClient`): the page's room views go, turns, runs and cards stay, and the page asks for the same mount again
+  (`mountOfRoom`, session storage). A mount without a room is released, as before ([safety-chat-reload-release](safety-chat-reload-release.md)).
+- **A `room` push can overtake the subscribe answer**, so early ones are kept and applied after it; a gap or `reset` subscribes again.
+- Image bytes never come over the wire: a window shows the ones it sent (`picture`), another or a reloaded one shows a count.
+- **To try it in the real app before the cutover:** set `chatRooms: roomPush(push)` in `main.ts`'s `createHost` and `roomBacked: true` in the preload, then
+  run the chat e2e specs. As of #1890 all of them pass but two, both listed below.
+- **For #1891:** a room never runs the reducer's `trim`, so a Home left open grows past the live bound (the "full Home" spec); the save is bounded. The
+  main cutover folds Home's posts with a model call at boot, which "Home drains pending sprout posts" counts as unexpected. The sidebar's dots come from
+  pushes only (`room-list.ts`): put `newestConversationalId` in the listing if one missed while the window is closed matters.
+- **For #1872:** a run that ends between a reload and the next view, or while its chat isn't open, gets no outcome turn from the renderer.
