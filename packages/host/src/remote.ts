@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -290,7 +290,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),
   liveStart: op((h, c, req, mountId) => h.chat.liveStart(c, mountId, req), liveStart, str),
   liveSend: op((h, c, sessionId, text, mountId, delta, ref) => h.chat.liveSend(c, mountId, sessionId, text, delta, ref), str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
-  liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
+  liveStop: op((h, c, sessionId, mountId, end) => h.chat.liveStop(c, mountId, sessionId, end), str, str, liveEndGuard),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveBotSteer: op((h, c, text, mountId) => h.chat.liveBotSteer(c, mountId, text), str, str),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),

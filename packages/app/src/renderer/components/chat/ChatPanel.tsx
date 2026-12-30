@@ -1697,6 +1697,7 @@ export function ChatPanel({
               <DelegateCard
                 key={it.id}
                 item={it}
+                blocked={opBlocked("roomCard")}
                 cliOptions={clis}
                 delegateCli={delegateCli}
                 modelOptions={runModels}

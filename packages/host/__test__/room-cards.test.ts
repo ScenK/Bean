@@ -27,7 +27,7 @@ let latch: string | undefined;
 let offRecord: boolean;
 let owned: boolean;
 let answer: Partial<ConverseResult>;
-const runner = { note: vi.fn(), notes: vi.fn(), skill: vi.fn(), send: vi.fn(), routine: vi.fn(), coordination: vi.fn() };
+const runner = { note: vi.fn(), notes: vi.fn(), skill: vi.fn(), send: vi.fn(), routine: vi.fn(), coordination: vi.fn(), terminalSkill: vi.fn(), delegateRefusal: vi.fn(), delegate: vi.fn() };
 const storeImage = vi.fn();
 
 beforeEach(() => {
@@ -43,6 +43,9 @@ beforeEach(() => {
   runner.send.mockReset().mockResolvedValue({ ok: true, label: "#dev" });
   runner.routine.mockReset().mockResolvedValue({ ok: true, name: "daily" });
   runner.coordination.mockReset().mockResolvedValue({ done: true });
+  runner.terminalSkill.mockReset().mockImplementation(async (name) => (name === "tidy" ? { name: "tidy", body: "Tidy it." } : undefined));
+  runner.delegateRefusal.mockReset().mockResolvedValue(undefined);
+  runner.delegate.mockReset().mockResolvedValue("task-1");
   rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => (owned ? "me" : "other"), shellOf: (m) => (m === M2 ? "phone" : "local"), deviceOf: (s): DeviceKind => (s === "phone" ? "ios" : "mac") });
   adapters = createRoomAdapters({
     rooms, isIncognito: () => offRecord, setIncognito: (_k, on) => { offRecord = on; }, beanName: () => "Bean", cards: runner,
@@ -59,7 +62,9 @@ const card = <K extends ChatItem["kind"]>(kind: K) => room().state.items.find((i
 const last = () => (room().state.items.at(-1) as { text?: string }).text;
 const saved = (): ChatItem[] => JSON.parse(getDesktopChat(file, A)!.itemsJson) as ChatItem[];
 const req = (kind: ChatItem["kind"], more: Partial<RoomCard> = {}): RoomCard => ({ chatId: A, mountId: M, clientMsgId: uuid(), cardId: card(kind).id, do: "confirm", ...more });
-const tap = (r: RoomCard, client = 1): RoomCardReply => buildRoomCardHandler(adapters.cards, (_c, m) => m as string)(client, r);
+const tap = (r: RoomCard, client = 1): RoomCardReply => buildRoomCardHandler(adapters.cards, (_c, m) => m as string)(client, r) as RoomCardReply;
+/** A delegate card's: its start is checked first. */
+const start = async (r: RoomCard, client = 1): Promise<RoomCardReply> => tap(r, client);
 /** A chat whose one answer brought `res`'s cards. */
 const chat = async (res: Partial<ConverseResult>, create: object = {}, images?: number): Promise<void> => {
   answer = res;
@@ -235,4 +240,100 @@ test("an update keeps the version Bean read; a note that is gone unlinks the cha
   tap(req("note", { asNew: true }));
   await flush();
   expect((await loadNotes(file)).map((n) => n.body)).toEqual(["b"]);
+});
+
+const DELEGATE = { proposedDelegate: { projectPath: "/p", instruction: "fix it", composedPrompt: "fix the bug", cli: "claude", model: "opus" } } as Partial<ConverseResult>;
+const EDITS = { kind: "delegate" as const, prompt: "fix both bugs", projectPath: "/q", cli: "codex" as const };
+
+test("a delegate card is checked, claimed with its edits, saved, and only then started; its chat hears the run", async () => {
+  await chat(DELEGATE);
+  let atRun: ChatItem | undefined;
+  runner.delegate.mockImplementation(async () => { atRun = saved().find((it) => it.kind === "delegate"); return "task-1"; });
+  const r = req("delegate", { edits: EDITS });
+  const first = await start(r);
+  expect(first).toMatchObject({ accepted: true });
+  await flush();
+  expect(runner.delegateRefusal).toHaveBeenCalledWith(expect.objectContaining({ projectPath: "/q", cli: "codex" }));
+  expect(runner.delegate.mock.calls).toEqual([[M, { chatId: A, cardId: card("delegate").id, projectPath: "/q", prompt: "fix both bugs", instruction: "fix it", cli: "codex" }]]);
+  // What a restart would find: it may have run, so it is never offered again.
+  expect(atRun).toMatchObject({ state: "interrupted", completionUnconfirmed: true, actedBy: "mac", proposal: { composedPrompt: "fix both bugs" } });
+  expect(card("delegate")).toMatchObject({ taskId: "task-1", actedBy: "mac" });
+  expect(await start(r)).toEqual(first);
+  adapters.observe(M, "delegate", { taskId: "task-1", type: "started", cli: "codex" } as never);
+  expect(card("delegate").state).toBe("running");
+  expect(card("delegate")).not.toHaveProperty("completionUnconfirmed");
+  expect(runner.delegate).toHaveBeenCalledTimes(1);
+});
+
+test("without edits it runs what the card offers; two devices at once start one run, and the other hears who has it", async () => {
+  await chat(DELEGATE);
+  const [a, b] = await Promise.all([start(req("delegate", { mountId: M2 }), 2), start(req("delegate", { edits: EDITS }))]);
+  expect(a).toMatchObject({ accepted: true });
+  expect(b).toMatchObject({ chatId: A, accepted: false, reason: "That card was already used.", actedBy: "ios" });
+  await flush();
+  expect(runner.delegate.mock.calls).toEqual([[M2, expect.objectContaining({ prompt: "fix the bug", projectPath: "/p", cli: "claude", model: "opus" })]]);
+});
+
+test("a delegate that can't start leaves its card as it was: turned off, updating by then, unsaved, or options it doesn't take", async () => {
+  await chat(DELEGATE);
+  runner.delegateRefusal.mockResolvedValueOnce("claude is turned off in Settings — nothing was run.");
+  expect(await start(req("delegate"))).toMatchObject({ accepted: false, reason: expect.stringContaining("turned off") });
+  runner.delegateRefusal.mockImplementationOnce(async () => { latch = "Bean is updating."; });
+  expect(await start(req("delegate"))).toMatchObject({ accepted: false, reason: "Bean is updating." });
+  latch = undefined;
+  expect(await start(req("delegate", { asNew: true }))).toMatchObject({ accepted: false });
+  sql().exec("CREATE TRIGGER full BEFORE UPDATE ON desktop_chats BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  expect(await start(req("delegate"))).toMatchObject({ accepted: false, reason: expect.stringContaining("nothing ran") });
+  expect(card("delegate").state).toBe("pending");
+  expect(card("delegate").actedBy).toBeUndefined();
+  await flush();
+  expect(runner.delegate).not.toHaveBeenCalled();
+});
+
+test("a start that fails after the claim says so on the card", async () => {
+  await chat(DELEGATE);
+  runner.delegate.mockRejectedValueOnce(new Error("no such chat"));
+  await start(req("delegate"));
+  await flush();
+  expect(card("delegate")).toMatchObject({ state: "failed", error: "no such chat" });
+});
+
+const slash = (more: Partial<RoomCard> = {}): RoomCard => ({ chatId: A, mountId: M, clientMsgId: uuid(), cardId: "s1", do: "confirm", local: { skillName: "tidy", rest: "the shed" }, create: {}, ...more });
+
+test("a /skill card in a new chat makes the chat with its claim, from the core's own copy of the skill", async () => {
+  expect(await start(slash())).toMatchObject({ accepted: true, chatId: A });
+  await flush();
+  expect(room().state.items.map((it) => it.kind)).toEqual(["reply", "delegate"]);
+  expect(getDesktopChat(file, A)!.title).toBe("tidy — the shed");
+  const [, sent] = runner.delegate.mock.calls[0]!;
+  expect(sent).toMatchObject({ projectPath: "", instruction: "tidy — the shed", skillName: "tidy", prompt: expect.stringContaining("Tidy it.") });
+  expect(card("delegate")).toMatchObject({ id: "s1", taskId: "task-1" });
+  expect(await start(slash({ mountId: M2 }), 2)).toMatchObject({ accepted: false, actedBy: "mac" }); // and it is the chat's card now
+});
+
+test("a refused /skill in a new chat makes no chat, and the answer has no cursor", async () => {
+  const none = (reason: string) => ({ accepted: false, reason: expect.stringContaining(reason) });
+  runner.delegateRefusal.mockResolvedValueOnce("That project isn't configured in Bean.");
+  expect(await start(slash())).toEqual(none("isn't configured"));
+  expect(await start(slash({ local: { skillName: "gone", rest: "" } }))).toEqual(none('no skill "gone"'));
+  latch = "Bean is updating.";
+  expect(await start(slash())).toEqual(none("updating"));
+  latch = undefined;
+  expect(await start({ ...slash(), create: undefined })).toEqual(none("isn't here"));
+  expect(rooms.peek(A)).toBeUndefined();
+  sql().exec("CREATE TRIGGER full BEFORE INSERT ON desktop_chats BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  expect(await start(slash())).toEqual(none("nothing ran"));
+  expect(rooms.peek(A)).toBeUndefined();
+  expect(getDesktopChat(file, A)).toBeUndefined();
+  await flush();
+  expect(runner.delegate).not.toHaveBeenCalled();
+});
+
+test("a private chat's /skill runs unsaved, and only a delegate card takes one", async () => {
+  expect(await start(slash({ create: { incognito: true } }))).toMatchObject({ accepted: true });
+  await flush();
+  expect(card("delegate").taskId).toBe("task-1");
+  expect(getDesktopChat(file, A)).toBeUndefined();
+  room().apply({ type: "card", step: "propose", cards: [{ kind: "skill", id: "k", skill: SKILL.proposedSkill, state: "pending" }] });
+  expect(await start(slash({ cardId: "k" }))).toMatchObject({ accepted: false, reason: expect.stringContaining("this card takes") });
 });

@@ -82,7 +82,7 @@
 - **Bean's turns (#1923):** `roomSend` answers on admission; the reply comes as room pushes. The desktop has no fallback to `chat`: a core whose handshake lacks
   `roomSend` gets one notice, "Update the core on <host>", and takes no message for Bean. A client can't name an outcome turn: `exact` guards refuse `source: "loopback"`,
   `settledTask`, `jobId` and `history`.
-- **Confirm cards (#1924):** `roomCard` takes no fallback either: a core without it shows the note, skill, send, sprout-draft and coordination cards with
+- **Confirm cards (#1924):** `roomCard` takes no fallback either: a core without it shows the note, skill, send, sprout-draft, coordination and delegate cards with
   their confirm off. Its guard is `exact`, and `actedBy` comes from the attachment, never the request.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.

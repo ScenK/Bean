@@ -30,7 +30,8 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     cancelMount: vi.fn(),
     busy: (id: string) => busy.has(id),
   };
-  const liveTasks = { stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
+  const regranted = vi.fn();
+  const liveTasks = { stop: vi.fn(), stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
   const threads = buildChatThreadHandlers({
     blocksDelete: () => undefined,
     dbFile: "x", getDesktopChat: () => undefined, deleteDesktopChat: () => {},
@@ -38,7 +39,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     renameDesktopChatGroup: () => [], listDesktopChats: () => [],
   });
   const sessions = createChatSessions({
-    rooms: noRooms(),
+    rooms: noRooms({ regranted }),
     isChatClient: (c) => c === CLIENT,
     chat: (async (_req: ChatRequest, _c: number, _k: string, _s: AbortSignal, active?: OfferedSession, note?: string) => {
       offeredTo.push(active);
@@ -63,7 +64,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     return opts;
   };
   return {
-    sessions, threads, starts, offeredTo, notes, busy, held, delegateTasks, liveTasks,
+    regranted, sessions, threads, starts, offeredTo, notes, busy, held, delegateTasks, liveTasks,
     answer: (r: ConverseResult) => { reply = r; },
     /** Holds the next model turns until the returned release. */
     hold: (): (() => void) => { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = undefined; open(); }; },
@@ -217,6 +218,39 @@ describe("desktop cardless continuation (#1113)", () => {
     const res = await t.sessions.chat(CLIENT, A, typed());
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(res.proposedDelegate?.continue).toBeUndefined(); // never offered → never honored
+  });
+
+  it("the granted card is named only once its session is known, and until 30 idle minutes, with word each time (#1925)", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      await t.sessions.delegateStart(CLIENT, A, { ...CARD, cardId: "card-1" });
+      expect(t.regranted).not.toHaveBeenCalled();
+      t.starts[0]!.opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" });
+      expect(t.regranted).toHaveBeenCalledOnce();
+      const chat = t.regranted.mock.calls[0]![0] as string;
+      expect(t.sessions.grantCardOf(chat)).toBe("card-1");
+      t.answer({ reply: "on it", proposedDelegate: FOLLOW });
+      await t.sessions.chat(CLIENT, A, typed()); // a follow-up keeps the line on the card you confirmed
+      expect(t.sessions.grantCardOf(chat)).toBe("card-1");
+      t.regranted.mockClear();
+      t.tick(GRANT_IDLE_MS + 1);
+      vi.advanceTimersByTime(GRANT_IDLE_MS + 1);
+      expect(t.regranted).toHaveBeenCalledExactlyOnceWith(chat);
+      expect(t.sessions.grantCardOf(chat)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("End ends the chat's grant, also before the session had an id; a window cleaning up a session it doesn't want leaves it (#1925)", async () => {
+    const t = setup();
+    for (const [sessionId, end, left] of [["live-1", undefined, "c"], ["live-1", false, "c"], ["live-1", true, undefined], ["", true, undefined]] as const) {
+      await t.confirm(A, { ...CARD, cardId: "c" });
+      t.sessions.liveStop(CLIENT, A, sessionId, end);
+      expect(t.sessions.grantCardOf(t.regranted.mock.calls.at(-1)![0] as string)).toBe(left);
+      expect(t.liveTasks.stop).toHaveBeenLastCalledWith(expect.objectContaining({ mountId: A }), sessionId);
+    }
   });
 
   it("a loopback turn is never offered the session, and its `continue` is never honored", async () => {

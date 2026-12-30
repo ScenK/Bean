@@ -153,7 +153,7 @@ test("(c, d) going off the record drops a waiting save and the row, tells other 
   expect(host.handlers.chat.isIncognito(M)).toBe(false);
   await say("still here");
   expect(getDesktopChat(db, A)).toBeUndefined();
-  expect(room.state.items).toHaveLength(4);
+  expect(room.state.items).toHaveLength(5); // the saved chat's own two (its turn was never answered), the agent's, and this turn's
 });
 
 test("a shell that lost a chat to another's private mode can't use its cards by the ids it still knows", async () => {
@@ -177,10 +177,10 @@ test("a shell that lost a chat to another's private mode can't use its cards by 
     () => h.chat.sproutRun(client, R, "r", A, undefined, "s"), () => h.chat.todoDispatch(client, R, "r", "x", "queue", A, undefined, "d"),
     () => h.notes.save({ title: "Plan", body: "b" }, undefined, card("n")), // a caller that isn't known
   ]) await expect(tap()).rejects.toThrow(/isn't here any more|different chat thread/);
-  expect(room.state.items.slice(1).map((it) => (it as { state?: string }).state)).toEqual(["pending", "pending", "pending", "pending"]);
+  expect(room.state.items.slice(2).map((it) => (it as { state?: string }).state)).toEqual(["pending", "pending", "pending", "pending"]);
   expect(await h.notes.list()).toEqual([]);
   await h.notes.save({ title: "Plan", body: "b" }, undefined, card("n"), LOCAL);
-  expect(room.state.items[1]).toMatchObject({ state: "saved" });
+  expect(room.state.items[2]).toMatchObject({ state: "saved" });
 });
 
 test("another window of the same computer is off the record as soon as it views a private chat", async () => {

@@ -63,6 +63,23 @@ describe("resolveDelegateSelection", () => {
 });
 
 describe("createDelegateTasks", () => {
+  it("says beforehand why a start would be refused, and starts nothing (#1925)", async () => {
+    const sent: DelegateEvent[] = [];
+    const run = vi.fn();
+    const tasks = createDelegateTasks({
+      projectAllowed: async (p) => { if (p === "/broken") throw new Error("bad registry"); return p === "/p" || p === "/scratch"; },
+      resolveCli: (_m, cli) => (cli === "agy" ? undefined : { cli: "claude" }),
+      send: (e) => { sent.push(e); }, newId: () => "t", dir: tmp(), scratchPath: "/scratch", run,
+    });
+    expect(await tasks.refusal({ projectPath: "/p" })).toBeUndefined();
+    expect(await tasks.refusal({ projectPath: "" })).toBeUndefined();
+    for (const projectPath of ["/other", "/broken"]) expect(await tasks.refusal({ projectPath })).toBe("That project isn't configured in Bean.");
+    expect(await tasks.refusal({ projectPath: "/p", cli: "codex" })).toBe("codex is turned off in Settings — nothing was run.");
+    expect(await tasks.refusal({ projectPath: "/p", cli: "agy" })).toContain("No enabled delegate CLI");
+    expect(run).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
   it("runs a no-project (\"\") request in the scratch workspace, a real path", async () => {
     const reqs: DelegateRequest[] = [];
     const sent: DelegateEvent[] = [];

@@ -9,6 +9,7 @@ import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { HOME_THREAD_ID } from "../src/renderer/components/chat/chat-thread.js";
 import { homeSeen, HOME_ACTIVE_MS } from "../src/renderer/components/chat/home-seen.js";
 import { followRoom, stepTranscript, type RoomView } from "../src/renderer/components/chat/room-view.js";
+import { LOCAL_CORE } from "./room-bean.js";
 import { patchThreads } from "../src/renderer/components/chat/room-list.js";
 import { leadOf, localRow, withLocalRows } from "../src/renderer/components/chat/local-rows.js";
 
@@ -133,6 +134,7 @@ describe("a chat window on the core's rooms", () => {
   beforeEach(() => {
     rooms = { [CHAT]: { items: [reply("r1", "from the room")], meta: meta(), rev: 1 } };
     bean = {
+      ...LOCAL_CORE,
       getModel: vi.fn(async () => "m"), listProjects: vi.fn(async () => []), listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => ["claude"]), availableModels: vi.fn(async () => []),
       chatThreadList: vi.fn(async () => [listing(CHAT, "other chat")]),
@@ -326,6 +328,37 @@ describe("a chat window on the core's rooms", () => {
     expect(composer().value).toBe("");
   });
 
+  it("a delegate card another device started first says which, and the edits made here can be copied (#1925)", async () => {
+    const card = { kind: "delegate", id: "d1", state: "pending", tail: [], proposal: { projectPath: "", instruction: "fix it", composedPrompt: "fix the bug" } } as unknown as WireRow;
+    rooms[CHAT]!.items.push(card);
+    await open();
+    await click(button("Edit prompt", shown()));
+    const prompt = shown().querySelector<HTMLTextAreaElement>(".bean-delegate textarea")!;
+    prompt.value = "fix both";
+    await act(async () => { prompt.dispatchEvent(new Event("input", { bubbles: true })); });
+    bean.roomCard = vi.fn(async () => ({ accepted: false, reason: "That card was already used.", actedBy: "ios" })) as never;
+    await click(button("Delegate", shown()));
+    expect(bean.roomCard!.mock.calls[0]![0]).toMatchObject({ chatId: CHAT, cardId: "d1", edits: { kind: "delegate", prompt: "fix both", projectPath: "" } });
+    expect(bean.roomCard!.mock.calls[0]![0]).not.toHaveProperty("local");
+    expect(said()).toContain("Confirmed on iPhone");
+    await change(CHAT, [{ op: "put", row: { ...card, state: "running", taskId: "t1", actedBy: "ios" } as unknown as WireRow }]);
+    expect(said()).toContain("Already started on iPhone · Copy my edits");
+    // Its Cancel is the room's too.
+    await click(button("Cancel", shown()));
+    expect(bean.roomStop).toHaveBeenCalledWith({ chatId: CHAT, taskId: "t1" });
+  });
+
+  it("the task grant's line follows the room, on its card only (#1925)", async () => {
+    const line = "Follow-ups of this task continue this session automatically";
+    for (const id of ["d1", "d2"]) rooms[CHAT]!.items.push({ kind: "delegate", id, state: "done", tail: [], result: "ok", taskId: id, proposal: { projectPath: "", instruction: "fix", composedPrompt: "fix" } } as unknown as WireRow);
+    await open();
+    expect(said()).not.toContain(line);
+    await change(CHAT, [{ op: "meta", meta: meta({ grantCardId: "d2" }) }]);
+    expect([...shown().querySelectorAll(".bean-delegate")].map((el) => el.textContent!.includes(line))).toEqual([false, true]);
+    await change(CHAT, [{ op: "meta", meta: meta() }]);
+    expect(said()).not.toContain(line);
+  });
+
   it("an attached document stays through a reload without its path, and a restarted core says it is gone", async () => {
     rooms[CHAT]!.meta = meta({ document: { id: "d1", name: "plan.pdf", size: 10 } });
     await open();
@@ -454,7 +487,7 @@ describe("a chat window on the core's rooms", () => {
       expect(composer().value).toBe("half a thought");
     });
 
-    it("a /skill's card waits there too, and is offered again when its run is refused", async () => {
+    it("a /skill's card waits there too, and is offered again, with its edits, when its run is refused", async () => {
       await start();
       await send("/audit now");
       expect(shown().querySelector(".bean-delegate")).not.toBeNull();
@@ -462,16 +495,23 @@ describe("a chat window on the core's rooms", () => {
       expect(preview()).toBe("A card waiting for your answer");
       await back();
       expect(shown().querySelector(".bean-delegate")).not.toBeNull();
-      let refuse = (_: Error): void => {};
-      bean.delegateStart = vi.fn(() => new Promise((_, no) => { refuse = no; })) as never;
+      let refuse = (_: object): void => {};
+      bean.roomCard = vi.fn(() => new Promise((r) => { refuse = r; })) as never;
+      await click(button("Edit prompt", shown()));
+      const prompt = (): HTMLTextAreaElement => shown().querySelector(".bean-delegate textarea")!;
+      prompt().value = "audit twice";
+      await act(async () => { prompt().dispatchEvent(new Event("input", { bubbles: true })); });
       await click(shown().querySelector(".bean-delegate .bean-card-actions .bean-btn"));
-      expect(bean.delegateStart).toHaveBeenCalled();
+      expect(bean.roomCard!.mock.calls).toEqual([[expect.objectContaining({
+        chatId: expect.any(String), do: "confirm", local: { skillName: "audit", rest: "now" }, create: {}, edits: expect.objectContaining({ kind: "delegate", prompt: "audit twice" }),
+      })]]);
       await leave();
-      await act(async () => { refuse(new Error("disk full")); });
+      await act(async () => { refuse({ accepted: false, reason: "claude is turned off in Settings — nothing was run." }); });
       await flush();
       await back();
-      expect(shown().textContent).toContain("disk full");
+      expect(shown().textContent).toContain("claude is turned off in Settings");
       expect(shown().querySelector(".bean-delegate .bean-card-actions .bean-btn")).not.toBeNull();
+      expect(prompt().value).toBe("audit twice");
     });
   });
 

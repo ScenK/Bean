@@ -493,7 +493,13 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const lost = (_room: ChatRoom, { op, turn }: Begun, err: unknown): void => {
     rooms.settle(op, { type: "bean", step: "failRetry", id: newId(), working: turn.working, turn: turn.id, failure: { unreachable: `${deps.beanName()} couldn't answer: ${errorText(err)}` }, ...(turn.doc ? { doc: turn.doc } : {}) });
   };
-  const cards = createRoomCards({ rooms, refuse: () => deps.runner?.refuse(), chatOf, said, work, ...(deps.cards ? { runner: deps.cards } : {}) });
+  /** What a delegate card's start does to it. */
+  const startCard = (room: ChatRoom, id: string, prompt: string, run: () => Promise<string>): Promise<string> => work(room, run, (taskId) => {
+    const buffered = takeDelegate(taskId);
+    if (!buffered.some(delegateOver)) owners.set(taskId, room.chatId);
+    return [{ type: "delegate", step: "attachTaskId", id, taskId, instruction: prompt, buffered }];
+  }, (error) => [{ type: "delegate", step: "startFailed", id, error }]);
+  const cards = createRoomCards({ enter, accepted, startCard, lead: () => ({ kind: "reply", id: newId(), text: CARD_LEAD, at: at() }), rooms, refuse: () => deps.runner?.refuse(), chatOf, said, work, ...(deps.cards ? { runner: deps.cards } : {}) });
   const turns = createRoomTurns<Begun>({
     rooms, beanName: deps.beanName, newId, at, enter, begin, end, lost, ...(deps.runner ? { runner: deps.runner } : {}), send: (b) => b.send,
     chatOf,
@@ -522,6 +528,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     /** Whether Bean still has to hear in this chat how run `runId` ended. */
     owes: (chatId: string, runId: string): boolean =>
       turns.owes(chatId, outcomeRow(runId)) || rooms.peek(chatId)?.refusal !== undefined,
+    /** The chat's task grant changed: its clients hear which card has it now. */
+    regranted: (chatId: string): void => rooms.peek(chatId)?.publish(),
     /** Whether the chat has a room now. */
     has: (chatId: string): boolean => rooms.peek(chatId) !== undefined,
     /** The chat `k` works in, or views. */
@@ -770,11 +778,9 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
       const { projectPath, model, effort, cli } = req;
       const choice = { projectPath, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cli ? { cli } : {}) };
-      return tap(room, { type: "delegate", step: "starting", id, prompt: req.prompt, choice }, run, (taskId) => {
-        const buffered = takeDelegate(taskId);
-        if (!buffered.some(delegateOver)) owners.set(taskId, room.chatId);
-        return [{ type: "delegate", step: "attachTaskId", id, taskId, instruction: req.prompt, buffered }];
-      }, (error) => [{ type: "delegate", step: "startFailed", id, error }]);
+      const r = room.apply({ type: "delegate", step: "starting", id, prompt: req.prompt, choice });
+      if (!r.ok || !r.changed) throw new Error("That card was already used.");
+      return startCard(room, id, req.prompt, run);
     },
 
     /** A fresh agent session: the chat so far is handed over from the room. */

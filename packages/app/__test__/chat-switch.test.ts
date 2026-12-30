@@ -4,7 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { getDesktopChat } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 // #516: the history sidebar switches chats inside the one window — evict (release),
 // then mount the pick with a new mount id. #517: a chat with work in flight stays mounted, hidden.
@@ -40,6 +40,7 @@ describe("ChatWindow switches chats in place", () => {
   beforeEach(() => {
     calls.length = 0;
     bean = {
+      ...LOCAL_CORE,
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),

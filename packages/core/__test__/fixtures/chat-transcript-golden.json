@@ -334,7 +334,8 @@
       "state": "interrupted",
       "agentImages": [
         "/tmp/c.png"
-      ]
+      ],
+      "completionUnconfirmed": true
     },
     {
       "kind": "delegate",
@@ -2575,6 +2576,7 @@
         "agent": "claude"
       },
       "state": "interrupted",
+      "completionUnconfirmed": true,
       "agentImages": [
         "/tmp/c.png"
       ]

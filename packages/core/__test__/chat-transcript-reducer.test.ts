@@ -410,6 +410,7 @@ describe("delegate runs", () => {
     const r = run(stateOf(card("pending")), start);
     expect(r.items).toEqual([card("starting", { effort: "high", proposal: { ...proposal, projectPath: "/q", composedPrompt: "edited", cli: "codex" } })]);
     unchanged(r.state, start);
+    expect(run(stateOf(card("pending")), { ...start, actedBy: "ios" }).items[0]).toMatchObject({ state: "starting", actedBy: "ios" });
     const fail: TranscriptAction = { type: "delegate", step: "startFailed", id: "d", error: "no CLI" };
     const failed = run(r.state, fail);
     expect(failed.items).toMatchObject([{ state: "failed", error: "no CLI" }]);

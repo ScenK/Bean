@@ -272,7 +272,7 @@ export interface RoomMeta {
   queue?: RoomQueued[];
   /** The document Bean reads with each message. */
   document?: RoomDocument;
-  /** The delegate card whose task Bean may continue without asking (#1925). */
+  /** The delegate card whose task Bean may continue without asking (#1925); it goes when that ends or sat idle too long. */
   grantCardId?: string;
 }
 export interface RoomQueued {
@@ -328,12 +328,14 @@ export interface RoomSend {
 /** `refused` = why, for the user; `actedBy` = the device that used the card first. */
 export type RoomSendReply = (RoomCursor & { state: "running" | "queued" }) | { refused: string; actedBy?: DeviceKind };
 /** A confirm card's tap (#1924), for every card the core runs itself. `edits` = what the card's own fields said; `asNew` and
- * `includeImages` are a note's. */
+ * `includeImages` are a note's. `local` = a `/skill` card only the window has yet (#1925): the core makes it, from its own copy of
+ * the skill. Only that one may start a chat, with `create`. */
 export interface RoomCard {
   chatId: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
+  local?: { skillName: string; rest: string }; create?: RoomSend["create"];
 }
 /** `accepted` = the card is claimed; what came of it is a room change. A refusal names no cursor when the caller can't see
- * the chat; `actedBy` = the device that used the card first. */
+ * the chat, or none was made; `actedBy` = the device that used the card first. */
 export type RoomCardReply = (RoomCursor & { accepted: true }) | (Partial<RoomCursor> & { accepted: false; reason: string; actedBy?: DeviceKind });
 export type RoomStop = { chatId: string } & ({ turnId: string } | { taskId: string });
 export interface RoomQueue { chatId: string; id: string; do: "cancel" | "resend" }
@@ -419,19 +421,23 @@ export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGu
   exact({ type: oneOf("continuedPointer"), surface: oneOf("discord"), conversationId: roomIdGuard, title: str, partial: bool }),
 ) });
 export const roomIntentReplyGuard: Guard = shape({ ...roomCursor, accepted: bool, reason: opt(str) });
+const roomCreateGuard: Guard = exact({ ...offRecordFields, noteSlug: opt(str), spinOff: opt(spinOffGuard) });
 /** `exact`: a client can't name a history, a settled task or an outcome turn. */
 export const roomSendGuard: Guard = exact({
   chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, message: str, source: oneOf("typed", "skill"), display: opt(str), quote: opt(quoteGuard),
   images: opt(arr(shape({ data: str, mimeType: str }))), effort: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
   cardId: opt(roomIdGuard), retryRowId: opt(roomIdGuard), documentId: opt(roomIdGuard),
-  create: opt(exact({ ...offRecordFields, noteSlug: opt(str), spinOff: opt(spinOffGuard) })),
+  create: opt(roomCreateGuard),
 });
 export const roomCardGuard: Guard = exact({
   chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
+  local: opt(exact({ skillName: str, rest: str })), create: opt(roomCreateGuard),
 });
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
 export const roomQueueGuard: Guard = exact({ chatId: uuidGuard, id: roomIdGuard, do: oneOf("cancel", "resend") });
 export const roomDocumentGuard: Guard = exact({ chatId: uuidGuard, mountId: str, pin: nullable(exact({ data: str, filename: str })) });
+/** `liveStop`'s last argument: the user pressed End, so the chat's delegate grant ends too (#1925). */
+export const liveEndGuard: Guard = opt(oneOf(true));
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */
 export const homeMarkSeenGuard: Guard = roomIdGuard;
 export const homeSeenGuard: Guard = shape({ pending: nat });

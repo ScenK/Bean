@@ -108,7 +108,7 @@ export type TranscriptAction =
   // Delegate runs. `propose` adds a card (`lead` = the line above it when no Bean turn said one); `starting` = Start
   // was pressed, with what the run commits to; then `attachTaskId` (`buffered` = its events that beat the id here) or `startFailed`.
   | { type: "delegate"; step: "propose"; id: string; proposal: ProposedDelegate; lead?: ReplyItem }
-  | { type: "delegate"; step: "starting"; id: string; prompt: string; choice: { projectPath: string; model?: string; effort?: string; cli?: CliName } }
+  | { type: "delegate"; step: "starting"; id: string; prompt: string; choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }; actedBy?: DeviceKind }
   | { type: "delegate"; step: "attachTaskId"; id: string; taskId: string; instruction: string; buffered: readonly DelegateUpdate[] }
   | { type: "delegate"; step: "startFailed"; id: string; error: string }
   /** A run's push, for the card holding its task. `id` = the row it may add: a continuation's card, or what a refused resume leaves. */
@@ -464,7 +464,8 @@ function delegateStep(state: TranscriptState, action: Extract<TranscriptAction, 
       return has(action.id) ? same : to(addDelegateProposal(action.lead ? [...items, action.lead] : items, action.proposal, action.id));
     case "starting":
       if (card(action.id)?.state !== "pending") return same;
-      return to(markDelegateStarting(commitDelegateStart(items, action.id, action.prompt, action.choice), action.id));
+      return to(markDelegateStarting(commitDelegateStart(items, action.id, action.prompt, action.choice), action.id)
+        .map((it) => (action.actedBy && it.id === action.id ? { ...it, actedBy: action.actedBy } as ChatItem : it)));
     case "attachTaskId": {
       const it = card(action.id);
       if (!it || it.taskId !== undefined) return same;

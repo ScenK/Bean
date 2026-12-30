@@ -431,7 +431,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread, force, cardId));
   ipcMain.handle(IPC.liveStart, (e, req: unknown, mountId: unknown) => chats.liveStart(e.sender.id, mountId, req));
   ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown, ref?: LiveRef) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta, ref));
-  ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown) => chats.liveStop(e.sender.id, mountId, sessionId));
+  ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown, end: unknown) => chats.liveStop(e.sender.id, mountId, sessionId, end));
   ipcMain.handle(IPC.liveInterrupt, (e, sessionId: unknown, mountId: unknown, turns: unknown) => chats.liveInterrupt(e.sender.id, mountId, sessionId, turns));
   ipcMain.handle(IPC.liveBotSteer, (e, text: unknown, mountId: unknown) => chats.liveBotSteer(e.sender.id, mountId, text));
   ipcMain.handle(IPC.liveResume, (e, sessionId: unknown, mountId: unknown, delta: unknown) => chats.liveResume(e.sender.id, mountId, sessionId, delta));

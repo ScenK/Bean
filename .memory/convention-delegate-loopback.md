@@ -40,9 +40,8 @@ Key contracts:
   `mountId` (stamped by `delegate-tasks` from the task, set by the host's `chat-sessions.ts`) and the shell routes it there,
   so the loopback runs in that chat at once. Closing the window with tasks in any chat shows one
   Keep working / Stop & close card counting them; main calls `cancelAll()` on chat-window `closed`
-  as the hard backstop, and a chat's release `cancelMount`s its own. The renderer only buffers a
-  chat's delegate events until `delegateStart()` returns the task id, then replays them; a
-  delegate never runs on without its human context.
+  as the hard backstop, and a chat's release `cancelMount`s its own. The room keeps a
+  run's events until its card knows the task id (#1925); a delegate never runs on without its human context.
 - **Cancel waits for process close:** `DelegateHandle.cancel(onCancelled)` sends SIGTERM to the
   process group, escalates to SIGKILL if it does not close quickly, and only then lets the app
   registry emit `cancelled` and drop the task. Stray post-cancel callbacks are ignored.

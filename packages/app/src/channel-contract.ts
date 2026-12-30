@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, offRecordFields, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -89,7 +89,7 @@ export const CHANNEL_CONTRACT = {
   sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
   liveSend: core(str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
-  liveStop: core(str, str),
+  liveStop: core(str, str, liveEndGuard),
   liveInterrupt: core(str, str, num),
   liveBotSteer: core(str, str),
   liveResume: core(str, str, opt(arr(handoffItem))),

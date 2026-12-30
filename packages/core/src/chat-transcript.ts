@@ -177,7 +177,7 @@ export type ChatItem =
       state: "pending" | "starting" | "running" | "done" | "failed" | "cancelled" | "dismissed" | "expired" | "interrupted";
       taskId?: string; tail: string[]; result?: string; error?: string;
       // A failed/cancelled run's recovered final reply (#1506) — `result` stays done-only. `completionUnconfirmed`:
-      // claude replied but never exited (#1505), so the work may be done — no Run again.
+      // claude replied but never exited (#1505), or Bean restarted as it was starting (#1925), so the work may be done — no Run again.
       final?: string; completionUnconfirmed?: true;
       // As a reply's (#1408): paths of images the agent generated (done/failed), `images` as each loads.
       agentImages?: string[]; images?: Array<{ path: string; dataUrl: string }>;
@@ -422,6 +422,8 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const state = it.state === "pending" ? "expired" : it.state === "starting" || it.state === "running" ? "interrupted" : it.state;
       return {
         ...rest, ...validAgentImages(agentImages), state, tail: [],
+        // Nobody knows whether it was spawned: it may have run, so it is never offered again (#1925).
+        ...(it.state === "starting" ? { completionUnconfirmed: true as const } : {}),
         ...(it.result !== undefined ? { result: cap(it.result) } : {}),
         ...(it.error !== undefined ? { error: cap(it.error) } : {}),
         ...(it.final !== undefined ? { final: cap(it.final) } : {}),
@@ -633,6 +635,16 @@ export function restoreItems(saved: unknown, nextId: NextId): ChatItem[] {
 }
 
 export type HydratedTranscript = { ok: true; items: ChatItem[] } | { ok: false; reason: "corrupt" };
+
+/** A saved chat whose last Bean turn has nothing that says how it went: Bean stopped in the middle of it (#1925). Only for the
+ * process that owns the chats: to any other the turn may still run. Said right after its message,
+ * or the skill card that was to send one. Rows that come by themselves (an agent's reply, a post, a pulled message) don't answer it. */
+export function withUnfinishedTurn(items: ChatItem[]): ChatItem[] {
+  const at = items.findLastIndex((it) => (it.kind === "user" && userTargets(it).includes("bean")) || (it.kind === "proposal" && it.state === "confirmed"));
+  const aside = (it: ChatItem): boolean => it.kind === "user" || (it.kind === "reply" && isLiveAgent(it.agent)) || it.kind === "post" || it.kind === "dm" || it.kind === "summary" || it.kind === "task-link";
+  if (at < 0 || !items.slice(at + 1).every(aside)) return items;
+  return items.toSpliced(at + 1, 0, { kind: "status", id: `${items[at]!.id}:unfinished`, text: "Bean didn't finish this", tone: "error" });
+}
 
 /** A saved transcript as a core-owned room opens it (#1884). Recovers each kind like restoreItems, but keeps valid ids
  * (only a malformed or repeated one gets `nextFallbackId`) and a user turn's `source`, so scroll anchors, quotes and

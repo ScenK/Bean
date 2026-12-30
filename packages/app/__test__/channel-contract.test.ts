@@ -72,6 +72,13 @@ describe("service contract (#807)", () => {
     }
   });
 
+  it("End's flag on liveStop is guarded the same on both sides (#1925)", () => {
+    for (const [args, ok] of [[["s", "m"], true], [["", "m", true], true], [["s", "m", false], false]] as const) {
+      expect(contractRefusal(IPC.liveStop, [...args], []) === undefined).toBe(ok);
+      expect(argsOk(REMOTE_OPS.liveStop!.args, [...args])).toBe(ok);
+    }
+  });
+
   it("core-owned rooms (#1890): ops and pushes are guarded the same on both sides", () => {
     const key = { chatId: "a0000000-0000-4000-8000-000000000001", incarnation: "a0000000-0000-4000-8000-000000000002" };
     const cursor = { ...key, rev: 3 };
@@ -88,6 +95,7 @@ describe("service contract (#807)", () => {
       ["roomStop", [{ chatId: key.chatId, turnId: "t" }], true], ["roomStop", [{ chatId: key.chatId, taskId: "t" }], true], ["roomStop", [{ chatId: key.chatId }], false],
       ["roomQueue", [{ chatId: key.chatId, id: "q", do: "resend" }], true], ["roomQueue", [{ chatId: key.chatId, id: "q", do: "run" }], false],
       ["roomDocument", [{ chatId: key.chatId, mountId: "m", pin: null }], true], ["roomDocument", [{ chatId: key.chatId, mountId: "m", pin: { data: "", filename: "a.pdf" } }], true], ["roomDocument", [{ chatId: key.chatId, mountId: "m" }], false],
+      ["roomCard", [{ ...card, local: { skillName: "audit", rest: "" }, create: {} }], true], ["roomCard", [{ ...card, local: { skillName: "audit" } }], false], ["roomCard", [{ ...card, create: { title: "x" } }], false],
       ["roomCard", [card], true], ["roomCard", [{ ...card, edits: { kind: "send", pick: "o" } }], true], ["roomCard", [{ ...card, edits: { kind: "send" } }], false], ["roomCard", [{ ...card, do: "claim" }], false], ["roomCard", [{ ...card, actedBy: "mac" }], false],
       ["homeMarkSeen", ["p1"], true], ["homeMarkSeen", [1], false],
     ] as const) {

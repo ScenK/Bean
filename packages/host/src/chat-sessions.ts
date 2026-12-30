@@ -1,6 +1,6 @@
 import {
-  createGrant, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
-  matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
+  createGrant, GRANT_IDLE_MS, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
+  isGrantExpired, matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
   type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationAnswer, type CoordinationCard, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { rmSync } from "node:fs";
@@ -156,7 +156,21 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   // reported its CLI session lets that chat's follow-ups resume it without a card. Memory only;
   // dropped with the chat or as it goes off the record, revoked by its Dismiss/End.
   const now = deps.now ?? Date.now;
-  const grants = new Map<string, { grant: DelegateGrant; instruction: string }>();
+  // `card` = the confirmed card, which clients see in the room's meta (`grantCardId`) while the grant holds.
+  interface Granted { grant: DelegateGrant; instruction: string; card?: string }
+  const grants = new Map<string, Granted>();
+  const idle = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The one way a chat's grant changes: its room says so, and again once it sat idle too long. */
+  const setGrant = (c: string, g: Granted | undefined): void => {
+    if (g) grants.set(c, g);
+    else grants.delete(c);
+    clearTimeout(idle.get(c));
+    idle.delete(c);
+    if (g && !g.grant.revoked) {
+      idle.set(c, setTimeout(() => { idle.delete(c); deps.rooms.regranted(c); }, Math.max(0, g.grant.lastActivity + GRANT_IDLE_MS - now())).unref());
+    }
+    deps.rooms.regranted(c);
+  };
   // Automatic follow-ups (#1132): each chat's count of the user's own turns (a chain's epoch — any
   // turn since a run started ends its chain), and the runs Bean's outcome turn may follow up, by
   // task id, each taken once by the loopback naming it. Memory only, dropped with the chat.
@@ -177,11 +191,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     const g = grants.get(c);
     if (!g || g.grant.revoked || g.grant.sessionId !== sessionId) return false;
     if (e.type === "failed" && e.resumeRefused) {
-      grants.set(c, { ...g, grant: revokeGrant(g.grant) });
+      setGrant(c, { ...g, grant: revokeGrant(g.grant) });
       return false;
     }
     const grant = renew ? refreshGrant(g.grant, now()) : g.grant;
-    grants.set(c, { ...g, grant });
+    setGrant(c, { ...g, grant });
     if (e.type !== "cancelled" && !(e.type === "failed" && e.completionUnconfirmed) && startEpoch === epoch(c)) {
       settled.set(e.taskId, { chat: c, generation: grant.generation, epoch: startEpoch, ...(e.type === "failed" ? { failure: e.message } : {}) });
     }
@@ -189,11 +203,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   const revoke = (c: string): void => {
     const g = grants.get(c);
-    if (g) grants.set(c, { ...g, grant: revokeGrant(g.grant) });
+    if (g) setGrant(c, { ...g, grant: revokeGrant(g.grant) });
   };
   /** What this chat's cards allow or wait for. */
   const dropAllowed = (c: string): void => {
-    grants.delete(c);
+    if (grants.has(c)) setGrant(c, undefined);
     dropSettled(c);
     deps.sends?.release(c);
     deps.routineDrafts?.release(c);
@@ -219,7 +233,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       ...(plain.cli ? { cli: plain.cli } : {}), ...(plain.model ? { model: plain.model } : {}),
       ...(plain.skillName ? { skillName: plain.skillName } : {}), generation: offered.generation,
     };
-    const m = follow ? matchFollowUp(grants.get(c)?.grant, req, follow.failure, now()) : matchGrant(grants.get(c)?.grant, req, now());
+    const held = grants.get(c);
+    const m = follow ? matchFollowUp(held?.grant, req, follow.failure, now()) : matchGrant(held?.grant, req, now());
     if (!m.ok) return follow && !OTHER_TASK.has(m.reason) ? needsYou(m.reason) : fallback(GRANT_MISMATCH_TEXT[m.reason]);
     // A user turn landed while Bean answered the outcome: the chain is over.
     if (follow && follow.epoch !== epoch(c)) return needsYou("stale");
@@ -234,7 +249,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     }
     // A follow-up spends its budget and leaves the idle clock alone; the user's own turn renews it.
     const next = follow ? reserveFollowUp(g, follow.failure) : refreshGrant(g, now());
-    grants.set(c, { grant: next, instruction: plain.instruction });
+    setGrant(c, { ...held, grant: next, instruction: plain.instruction });
     const proposal = {
       ...plain, projectPath: g.projectPath, cli: g.cli,
       ...(g.model ? { model: g.model } : {}), ...(g.skillName ? { skillName: g.skillName } : {}),
@@ -373,7 +388,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
           ...(s.model ? { model: s.model } : {}), ...(req.skillName ? { skillName: req.skillName } : {}),
           browser: s.browser, sessionId: s.sessionId,
         }, now(), grants.get(c)?.grant);
-        grants.set(c, { grant, instruction });
+        setGrant(c, { grant, instruction, ...(req.cardId !== undefined ? { card: req.cardId } : {}) });
       },
       onEnd: (e) => session !== undefined && touch(c, session, e, startEpoch),
     });
@@ -657,6 +672,16 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       steer(k);
       return deps.rooms.delegate(k, req, () => startDelegate(k, req));
     },
+    /** A delegate card `roomCard` claimed (#1925). */
+    runDelegate: (k: string, req: DelegateStartRequest): Promise<string> => {
+      steer(k);
+      return startDelegate(k, req);
+    },
+    /** The card whose task grant chat `c` has, while it holds. */
+    grantCardOf: (c: string): string | undefined => {
+      const g = grants.get(c);
+      return g && !g.grant.revoked && !isGrantExpired(g.grant, now()) ? g.card : undefined;
+    },
     /** Dismiss on a delegate card, or End of the chat's agent session: its task grant ends. */
     revokeGrant: (client: ClientId, mountId: unknown): void => {
       const k = tryKey(client, mountId);
@@ -684,10 +709,14 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const run = (d: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(o, sessionId, text, d);
       return deps.rooms.liveSend(o.mountId, sessionId, text, delta, ref, run);
     },
-    liveStop: (client: ClientId, mountId: unknown, sessionId: unknown): void => {
+    /** `end` = the user pressed End, maybe before the session had an id: the chat's delegate task is over too. Without it a window
+     * only cleans up a session it has no use for, and a grant made since stays. */
+    liveStop: (client: ClientId, mountId: unknown, sessionId: unknown, end?: unknown): void => {
       const o = liveOwner(client, mountId);
       steer(o?.mountId);
-      if (o) deps.liveTasks.stop(o, sessionId);
+      if (!o) return;
+      if (end === true) revoke(chatOf(o.mountId));
+      deps.liveTasks.stop(o, sessionId);
     },
     liveInterrupt: (client: ClientId, mountId: unknown, sessionId: unknown, turns: unknown) => {
       const o = liveOwner(client, mountId);

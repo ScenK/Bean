@@ -176,6 +176,21 @@ test("the grant line shows only while the card's grant is live (#1113)", () => {
   expect(text(DelegateCard({ item, onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn() }))).not.toContain(line);
 });
 
+test("a start Bean's restart cut short reads as unconfirmed, a run it cut short as interrupted (#1925)", () => {
+  const card = (more: object) => {
+    hookState.n = 0;
+    return text(DelegateCard({
+      item: { kind: "delegate", id: "g", state: "interrupted", tail: [], proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" }, ...more },
+      onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(),
+    }));
+  };
+  const cut = "Unconfirmed: Bean restarted as this was starting. It may have run, so check the project first.";
+  expect(card({ completionUnconfirmed: true })).toContain(cut);
+  expect(card({ completionUnconfirmed: true })).not.toContain("Interrupted");
+  expect(card({})).toContain("Interrupted");
+  expect(card({})).not.toContain(cut);
+});
+
 test("a started card shows its state as a status line, colored by state class", () => {
   const labels: Array<[DelegateState, string]> = [["done", "Finished"], ["failed", "Failed"], ["cancelled", "Cancelled"], ["running", "Working 0:00"]];
   for (const [state, label] of labels) {

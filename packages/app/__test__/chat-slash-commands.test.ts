@@ -7,7 +7,7 @@ import {
   isLocalPath, legacyAgentSlash, resolveSlash, skillPrefill, slashEntries, slashInsert, slashMenu, slashPick, slashToken, slugify, terminalDestination, type SlashCatalogs, type SlashDelegate,
 } from "../src/renderer/components/chat/slash-commands.js";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 const skill = (name: string, extra: Partial<Skill> = {}): Skill => ({ name, description: `${name} desc`, body: `# ${name}\nDo it.`, target: "chat", ...extra });
 
@@ -204,6 +204,7 @@ describe("ChatWindow slash commands", () => {
 
   beforeEach(() => {
     bean = {
+      ...LOCAL_CORE,
       getModel: vi.fn(async () => "m"),
       getTheme: vi.fn(async () => "light"),
       listProjects: vi.fn(async () => []),

@@ -79,6 +79,7 @@ export interface DelegateTasksDeps {
   run?: (req: DelegateRequest, cbs: DelegateCallbacks, spawnFn?: DelegateSpawnFn, timeoutMs?: number) => DelegateHandle;
 }
 
+const NOT_CONFIGURED = "That project isn't configured in Bean.";
 const isTerminal = (e: DelegateEvent): boolean => e.type === "done" || e.type === "failed" || e.type === "cancelled";
 
 // Finder-launched Electron gets launchd's minimal PATH; pass the login shell's resolved PATH
@@ -161,11 +162,19 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     }
   };
 
+  const projectOf = (req: Pick<DelegateStartRequest, "projectPath">): string => req.projectPath || deps.scratchPath || "";
+  /** The CLI and model a request runs on, or why it can't. */
+  const choose = (req: Pick<DelegateStartRequest, "cli" | "model" | "effort">): CliModelSelection | string => {
+    const choice = deps.resolveCli(req.model, req.cli, req.effort);
+    if (!choice) return "No enabled delegate CLI found — enable one in Settings.";
+    return req.cli && choice.cli !== req.cli ? `${req.cli} is turned off in Settings${req.model ? ` or doesn't offer ${req.model}` : ""} — nothing was run.` : choice;
+  };
+
   // One start: checks, spawn, register. `start` wraps it with the resume reservation.
   const launch = async (asked: DelegateStartRequest, opts: DelegateStartOpts): Promise<string> => {
     const taskId = deps.newId();
     // "" = no project (a `/` terminal skill with none configured): run in Bean's scratch workspace.
-    const req = { ...asked, projectPath: asked.projectPath || deps.scratchPath || "" };
+    const req = { ...asked, projectPath: projectOf(asked) };
     const fail = (message: string): string => {
       setImmediate(() => deps.send({ taskId, type: "failed", message, ...(req.mountId ? { mountId: req.mountId } : {}) }));
       return taskId;
@@ -186,12 +195,9 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       setImmediate(() => deps.send({ taskId, type: "cancelled", teardown: true, ...(req.mountId ? { mountId: req.mountId } : {}) }));
       return taskId;
     }
-    if (!allowed) return fail("That project isn't configured in Bean.");
-    const choice = deps.resolveCli(req.model, req.cli, req.effort);
-    if (!choice) return fail("No enabled delegate CLI found — enable one in Settings.");
-    if (req.cli && choice.cli !== req.cli) {
-      return fail(`${req.cli} is turned off in Settings${req.model ? ` or doesn't offer ${req.model}` : ""} — nothing was run.`);
-    }
+    if (!allowed) return fail(NOT_CONFIGURED);
+    const choice = choose(req);
+    if (typeof choice === "string") return fail(choice);
     recordRun(deps.dir, taskId, req.projectPath, process.pid);
     // What the run reports before run() returns (an immediate refusal): told once the task is registered, right after `started`.
     let early: DelegateEvent[] | undefined = [];
@@ -273,6 +279,13 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
   };
 
   return {
+    /** Why a start would be refused now, before anything shows it; `start` checks again. */
+    async refusal(req: Pick<DelegateStartRequest, "projectPath" | "cli" | "model" | "effort">): Promise<string | undefined> {
+      if (!(await deps.projectAllowed(projectOf(req)).catch(() => false))) return NOT_CONFIGURED;
+      const choice = choose(req);
+      return typeof choice === "string" ? choice : undefined;
+    },
+
     async start(asked: DelegateStartRequest, opts: DelegateStartOpts = {}): Promise<string> {
       const { resume } = opts;
       const m = asked.mountId;

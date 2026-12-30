@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, saveDesktopChat, type ChatItem, type HomePost, type LiveCli } from "@bean/core";
 import type { BoundView } from "../../host/dist/chat.js";
+import { CAPABILITIES } from "../../host/dist/contract.js";
+import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, LOCAL_SHELL, type ChatRoom } from "@bean/host";
+
+/** A local core with its handshake in: what the confirm cards need before they can run (#1540). */
+export const LOCAL_CORE = {
+  coreStatus: async () => ({ kind: "local" }),
+  handshake: async () => ({ contract: 11, core: "1.0.0", platform: "darwin", capabilities: [...CAPABILITIES, "ops"], ops: SHELL_REMOTE_OPS }),
+};
 
 type Fn = (...args: any[]) => any; // the fakes below stand for every shape on window.bean
 
@@ -36,10 +44,12 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       note: (draft, images) => fake("saveNote", draft, images), notes: async () => (await fake("listNotes")) ?? [], skill: (name, body) => fake("saveSkill", name, body),
       send: (id, pick) => fake("sendToDestination", id, pick), routine: (id) => fake("routineDraftSave", id),
       coordination: (id, kind) => fake(kind === "signal" ? "chatBoardConfirm" : "chatGroupPauseConfirm", id),
+      terminalSkill: async (name) => ((await fake("listSkills")) ?? []).find((s: { name: string; target?: string }) => s.name === name && s.target !== "chat"),
+      delegateRefusal: async (req) => fake("delegateRefusal", req), delegate: (k, req) => own(fake("delegateStart", req, k), k),
     },
     // Bean's turns are the core's: each asks the test's `chat`, or answers nothing. A Stop ends it at once, unless the test says `stopWaits` and answers itself.
     runner: {
-      refuse: () => undefined, cancelTask: () => {},
+      refuse: () => undefined, cancelTask: (id) => { fake("delegateCancel", id); },
       run: (k, req, ctl) => new Promise((resolve, reject) => {
         if (!bean.stopWaits) ctl.signal.addEventListener("abort", () => resolve({ reply: "", stopped: true, actionsRan: false }));
         Promise.resolve(fake("chat", req, k)).then((r) => resolve(r ?? { reply: "" }), reject);

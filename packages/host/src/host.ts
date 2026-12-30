@@ -237,6 +237,7 @@ export async function createHost(deps: HostDeps) {
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
   let chatClosed: ((chatId: string, gone: boolean) => void) | undefined; // set once `sessions` exists
+  let grantOf: ((chatId: string) => string | undefined) | undefined; // this too
   let unlockRooms: (() => void) | undefined; // set once `chatRooms` exists; a lease won before that finds none open
   const lease = holdSchedulerLease({
     file: db, label: !deps.headless ? DESKTOP_LEASE_LABEL : deps.headless.installed ? INSTALLED_CORE_LEASE_LABEL : "bean-core",
@@ -273,7 +274,7 @@ export async function createHost(deps: HostDeps) {
     },
     roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell?.roomDeleted(mountId, e); },
     shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); chatClosed?.(id, gone); },
-    unfrozen: (id) => roomAdapters?.turns.wake(id),
+    unfrozen: (id) => roomAdapters?.turns.wake(id), grantOf: (id) => grantOf?.(id),
     listChanged: (e) => {
       roomShell?.listChanged(e);
       attachments.event("threads", e);
@@ -914,6 +915,8 @@ export async function createHost(deps: HostDeps) {
       note: (draft, images, stored) => track(notes.save(draft, images, stored)), notes: () => notes.list({ includeArchived: true }), skill: (name, body) => track(saveSkillFile(name, body)),
       send: (id, pick, chatId, live) => track(sends.send(id, pick, chatId, live)), routine: (id, chatId, live) => track(routineDrafts.save(id, chatId, live)),
       coordination: (id, kind, chatId) => track(coordination.confirm(id, kind, chatId)),
+      terminalSkill: async (name) => (await loadSkills()).find((s) => s.name === name && s.target !== "chat" && s.enabled !== false && !s.hidden),
+      delegateRefusal: delegateTasks.refusal, delegate: (k, req) => sessions.runDelegate(k, req),
     },
   });
   // After the adapters: this opens Home, and a run that ended while Bean was closed gets its outcome turn there.
@@ -1017,6 +1020,7 @@ export async function createHost(deps: HostDeps) {
   });
 
   chatClosed = sessions.chatClosed;
+  grantOf = sessions.grantCardOf;
   deps.onQuit(sessions.dropAllStaged);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
