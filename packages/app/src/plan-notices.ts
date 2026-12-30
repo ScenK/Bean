@@ -1,21 +1,36 @@
-import type { DelegateEvent, PlanStateEvent } from "@bean/host";
+import { planNoticeOf, type PlanNotice, type PlanUpdate } from "@bean/core";
+import { roomListChangeGuard, type DelegateEvent, type PlanStateEvent, type RoomListChange } from "@bean/host";
 
 type Notice = { key: string; body: string };
-type NoticeDeps = { focused: (mountId: string) => boolean; show: (mountId: string, body: string) => void };
+/** The chat a notice is about: by its id, or (one with none, or from an older core) by the window's mount in it. */
+export interface NoticeChat { chatId?: string; mountId?: string }
+type NoticeDeps = { focused: () => boolean; show: (chat: NoticeChat, body: string) => void };
 
-/** A chat plan's desktop notification (#1456), from its mount's `plan` push — fixed wording only: no
- * agent output, command output or note body ever reaches the OS notification center. Notifies on the
- * finish and on a pause/failure the user didn't cause; never on their own Pause, Stop or steering. */
-export function planNotice(e: PlanStateEvent): Notice | undefined {
+/** "today 21:14" / "tomorrow 9:14": a plan waits at most a day. */
+function clock(at: number, now: Date): string {
+  const d = new Date(at);
+  return `${d.toDateString() === now.toDateString() ? "today" : "tomorrow"} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** A plan that waits for the user or expired (#1948) — fixed wording only: no agent output, command output or note body ever
+ * reaches the OS notification center. Never on their own Pause or steering. */
+export function waitingNotice(n: PlanNotice, now = new Date()): Notice | undefined {
+  if (n.cause !== "system") return undefined;
+  // Once per stop: its push, its row and a replay of either tell the same one.
+  const key = `${n.planId}:${n.generation}:${n.stepId}:${n.state}`;
+  if (n.state === "expired") return { key, body: `Plan expired at step ${n.step} — continue it from its card.` };
+  const until = n.expiresAt === undefined ? "" : ` · expires ${clock(n.expiresAt, now)}`;
+  return { key, body: `${n.state === "checkpoint" ? "Plan waiting for approval" : "Plan paused"} at step ${n.step}${until}` };
+}
+
+/** Any move of a chat's plan (#1456): the above, and its finish or failure. */
+export function planNotice(e: PlanUpdate, now = new Date()): Notice | undefined {
   if (e.cause !== "system") return undefined;
   const n = e.steps.length;
   if (e.state === "done") return { key: `${e.planId}:done`, body: `Plan finished · ${n} step${n === 1 ? "" : "s"}` };
-  if ((e.state === "paused" || e.state === "checkpoint") && e.stepIndex !== null) {
-    // Once per pause: a remote replay of the same state (same generation) never notifies twice.
-    return { key: `${e.planId}:${e.generation}:${e.stepIndex}`, body: e.state === "checkpoint" ? `Plan waiting for approval at step ${e.stepIndex + 1}` : `Plan paused at step ${e.stepIndex + 1}` };
-  }
   if (e.state === "failed") return { key: `${e.planId}:failed`, body: "Plan stopped — a step failed" };
-  return undefined;
+  const waits = planNoticeOf(e.planId, e.steps, e);
+  return waits && waitingNotice(waits, now);
 }
 
 /** A chat delegate run's desktop notification (#1561), from its mount's `delegate` push — same fixed,
@@ -26,18 +41,50 @@ export function delegateNotice(e: DelegateEvent): Notice | undefined {
   return undefined;
 }
 
-/** Dedupe by key across replays; `show` only when the chat isn't in front of the user. */
-function createNotices<E extends { mountId?: string }>(notice: (e: E) => Notice | undefined, deps: NoticeDeps) {
+/** Dedupe by key across replays; `show` only when the chat window isn't in front of the user. `old` = no news, but not to be told later either. */
+function createNotices(deps: NoticeDeps) {
   const seen = new Set<string>();
-  return (payload: unknown): void => {
-    const e = payload as E;
-    const n = notice(e);
-    if (!n || e.mountId === undefined || seen.has(n.key)) return;
+  return (chat: NoticeChat, n: Notice | undefined, old = false): void => {
+    if (!n || seen.has(n.key)) return;
     seen.add(n.key);
     // shortcut: unbounded per shell run (a few keys per plan/run); prune if they ever run by the thousand.
-    if (!deps.focused(e.mountId)) deps.show(e.mountId, n.body);
+    if (!old && !deps.focused()) deps.show(chat, n.body);
   };
 }
 
-export const createPlanNotices = (deps: NoticeDeps): (payload: unknown) => void => createNotices(planNotice, deps);
-export const createDelegateNotices = (deps: NoticeDeps): (payload: unknown) => void => createNotices(delegateNotice, deps);
+/** What a remote core's sidebar row says of its chat's plan. */
+const noticeIn = (change: unknown): { chatId: string; notice: PlanNotice } | undefined => {
+  if (!roomListChangeGuard(change)) return undefined;
+  const c = change as RoomListChange;
+  return c.kind === "upsert" && c.row.activity.planNotice ? { chatId: c.row.id, notice: c.row.activity.planNotice } : undefined;
+};
+
+export function createPlanNotices(deps: NoticeDeps) {
+  const tell = createNotices(deps);
+  let listed = false;
+  return {
+    /** A move of a chat's plan on this machine's core. */
+    moved: (chatId: string, e: PlanUpdate): void => tell({ chatId }, planNotice(e)),
+    /** A remote core's push to a window here. */
+    pushed: (payload: unknown): void => { const e = payload as PlanStateEvent; if (e.mountId !== undefined) tell({ mountId: e.mountId }, planNotice(e)); },
+    /** A remote core's sidebar row changed: its plan may wait in a chat no window here has. */
+    listChanged: (change: unknown): void => { const r = noticeIn(change); if (r) tell(r, waitingNotice(r.notice)); },
+    /** Every row, on each attach. What the first one lists was so before this app started: only a plan still waiting is news. */
+    seed(rows: unknown): void {
+      if (!Array.isArray(rows)) return;
+      for (const row of rows) {
+        const r = noticeIn({ kind: "upsert", row });
+        if (r) tell(r, waitingNotice(r.notice), !listed && r.notice.state === "expired");
+      }
+      listed = true;
+    },
+  };
+}
+
+export const createDelegateNotices = (deps: NoticeDeps): (payload: unknown) => void => {
+  const tell = createNotices(deps);
+  return (payload) => {
+    const e = payload as DelegateEvent;
+    if (e.mountId !== undefined) tell({ mountId: e.mountId }, delegateNotice(e));
+  };
+};

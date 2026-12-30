@@ -247,7 +247,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const heard: Record<string, (e: any) => void> = {
     onLiveEvent: (e) => live(mountOf.get(e.sessionId) ?? e.mountId ?? last, e),
     onDelegateEvent: (e) => adapters.observe(mountOf.get(e.taskId) ?? e.mountId ?? last, "delegate", e),
-    onPlanState: (e) => adapters.observe(mountOf.get(e.planId) ?? e.mountId ?? last, "plan", e),
+    onPlanState: ({ mountId, ...e }) => { const id = adapters.chatOf(mountOf.get(e.planId) ?? mountId ?? last); if (id) adapters.observePlan(id, e); },
   };
   for (const k in heard) listeners[k] = (e: unknown) => { heard[k]!(e); publish(); }; // the room hears these whether or not the window does
   const window_ = new Proxy(bean, {

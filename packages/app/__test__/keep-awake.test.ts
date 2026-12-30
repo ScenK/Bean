@@ -40,6 +40,21 @@ describe("keep awake controller", () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
+  it("holds for a live agent's turn and for a plan that runs a step; not while either waits for the user (#1948)", () => {
+    const { ka } = setup();
+    ka.setJobs([job("l", "live")]);
+    expect(ka.held().system).toBe(true);
+    ka.setJobs([{ ...job("l", "live"), waiting: true }]);
+    expect(ka.held().system).toBe(false);
+    ka.setPlan("c1", true);
+    ka.setPlan("c2", true);
+    ka.setPlan("c1", false);
+    ka.setJobs([]); // a job list says nothing of plans
+    expect(ka.held().system).toBe(true);
+    ka.setPlan("c2", false);
+    expect(ka.held().system).toBe(false);
+  });
+
   it("ignores non-work kinds", () => {
     const { start, ka } = setup();
     ka.setJobs([job("c", "chat"), job("b", "bot"), job("r", "reminder"), job("m", "memory")]);

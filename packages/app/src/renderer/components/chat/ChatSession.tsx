@@ -26,8 +26,8 @@ import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
 import { planAgain, PlanBar, PlanCard, withProgress } from "./PlanCard.js";
 import {
-  activePlan, continueRefusal, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  offeredPlan, planCardFor, planEnded, railPlan, retryRow, runAgainCardId,
+  activePlan, continueRefusal, executingPlan, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  offeredPlan, planCardFor, planEnded, railPlan, retryRow, runAgainCardId, waitingPlan,
   type PlanItem,
 } from "./chat-cards.js";
 export * from "./chat-cards.js";
@@ -1411,7 +1411,7 @@ export function ChatSession({
       readWorkRef.current();
     }, (err: unknown) => { if (!goneRef.current) addLocalStatus(stripIpcPrefix(err), "error"); });
   };
-  const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items) || plan?.run?.state === "running";
+  const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items) || executingPlan(items) !== undefined;
   useEffect(() => onWorking(working ? threadRef.current?.id : undefined), [working]);
   const isLive = openNow.length > 0;
   // What Stop / Esc Esc ends (stopWho): the addressee's turn, else the one agent working, else Bean's
@@ -1444,7 +1444,7 @@ export function ChatSession({
     if (focused) setMode("bean");
   };
   useEffect(() => onLive(isLive ? threadRef.current?.id : undefined), [isLive]);
-  const awaiting = hasPendingCard(items);
+  const awaiting = hasPendingCard(items) || waitingPlan(items) !== undefined;
   useEffect(() => onAwaiting(awaiting ? threadRef.current?.id : undefined), [awaiting]);
 
   /** Window close: a link in flight gets its answer first. */

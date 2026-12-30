@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import type { AgentId } from "../../shared/chat-types.js";
 import { agoText } from "../routines/watch-status.js";
-import type { SyncedChatListing } from "@bean/host";
+import type { RoomActivity, SyncedChatListing } from "@bean/host";
 import { kindChip, SURFACE_NAMES, syncedKey } from "./SyncedChat.js";
 import { MOD_LABEL, modKey } from "../../shared/mod-key.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -473,9 +473,11 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, working
   };
   const dropClass = (g: SidebarSection): string => (over === g.key ? " bean-chat-sidebar-group--drop" : "");
   const dropLine = (key: string): string => (over === `before ${key}` ? " bean-chat-sidebar-drop--before" : over === `after ${key}` ? " bean-chat-sidebar-drop--after" : "");
+  const pausedPlans = new Set((threads as (DesktopChatListing & { activity?: RoomActivity })[]).flatMap((t) => (t.activity?.plan === "paused" ? [t.id] : [])));
+  const waits = (key: string): string => (pausedPlans.has(key) ? "Plan paused — waiting for you" : "Awaiting your OK");
   const marker = (key: string) => (working.has(key)
     ? <span class="bean-chat-sidebar-spinner" role="img" aria-label="Working" />
-    : awaiting.has(key) ? <span class="bean-chat-sidebar-awaiting" role="img" aria-label="Awaiting your OK" title="Awaiting your OK" />
+    : awaiting.has(key) ? <span class="bean-chat-sidebar-awaiting" role="img" aria-label={waits(key)} title={waits(key)} />
     : unread.has(key) ? <span class="bean-chat-sidebar-dot" role="img" aria-label="New reply" /> : null);
   return (
     <nav

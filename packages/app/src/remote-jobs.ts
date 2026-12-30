@@ -8,7 +8,8 @@ import type { CoreStatus } from "./channels.js";
 // per-chat `delegate`/`live` pushes it already gets, plus Bean's turn in each chat it shows (its room's `turn`, #1923), onto a shell-side
 // TaskStatus — the same bubbles and orb badge a local core shows. Home stays the polled count, kept apart
 // so a poll can neither overwrite nor bring back a work job. A chat whose window is gone gets no pushes, and its delegates run
-// on (#1926): one "Working…" bubble per chat, from its sidebar row's `activity.working`. Dismissing is local: nothing goes back to
+// on (#1926): one "Working…" bubble per chat, from its sidebar row's `activity.working` — or, when only its plan waits for the user, one that
+// says so and keeps nothing awake (#1948). Dismissing is local: nothing goes back to
 // the core (no new REMOTE_OPS).
 
 /** The core expires a dropped shell after this (attachments.ts `DISCONNECT_GRACE_MS`) without `ended`
@@ -50,7 +51,13 @@ const generic = (j: TaskJob): TaskJob => (j.kind !== "delegate" && j.kind !== "l
 /** Keep-awake on a remote core: a delegate, or a live session in a turn, this shell's chats run there.
  * A session waiting for the user isn't work — it can sit there for hours. */
 export const remoteWorking = (jobs: readonly TaskJob[]): boolean =>
-  jobs.some((j) => j.state === "running" && (j.kind === "delegate" || (j.kind === "live" && !j.waiting)));
+  jobs.some((j) => j.state === "running" && !j.waiting && (j.kind === "delegate" || j.kind === "live"));
+
+/** What a chat's row says goes on there: work, or a plan that only waits for the user. */
+type RoomState = "working" | "checkpoint" | "paused";
+const ROOM_LINES: Record<RoomState, string> = { working: "Working…", checkpoint: "Waiting for approval", paused: "Plan paused" };
+const roomState = (a: { working?: unknown; plan?: unknown }): RoomState | undefined =>
+  a.working === true ? "working" : a.plan === "checkpoint" || a.plan === "paused" ? a.plan : undefined;
 
 export function createRemoteJobs(deps: {
   send: (jobs: TaskJob[]) => void;
@@ -62,15 +69,17 @@ export function createRemoteJobs(deps: {
 }) {
   const timers = deps.timers ?? { set: setTimeout, clear: clearTimeout };
   let home: TaskJob | undefined;
-  /** Chats where something runs on the core, and since when the ones whose window went meanwhile show a bubble. */
-  const working = new Set<string>();
+  /** Chats where something runs or a plan waits on the core, and since when the ones whose window went meanwhile show a bubble. */
+  const rooms = new Map<string, RoomState>();
   const detached = new Map<string, number>();
   const list = (): TaskJob[] => {
     const jobs = work.list();
     // A delegate or agent this shell hears from in that chat already says so.
-    const rooms = [...detached].filter(([chatId]) => !remoteWorking(jobs.filter((j) => j.chatId === chatId)));
-    return [...(home ? [home] : []), ...jobs.map(generic), ...rooms.map(([chatId, startedAt]): TaskJob => (
-      { id: `room:${chatId}`, kind: "delegate", name: "Chat", line: "Working…", detail: "", startedAt, state: "running", chatId }))];
+    const shown = [...detached].filter(([chatId]) => !remoteWorking(jobs.filter((j) => j.chatId === chatId)));
+    return [...(home ? [home] : []), ...jobs.map(generic), ...shown.map(([chatId, startedAt]): TaskJob => {
+      const state = rooms.get(chatId) ?? "working";
+      return { id: `room:${chatId}`, kind: "delegate", name: "Chat", line: ROOM_LINES[state], detail: "", startedAt, state: "running", chatId, ...(state === "working" ? {} : { waiting: true }) };
+    })];
   };
   const work = createTaskStatus(() => deps.send(list()), timers, deps.chatOf);
   let stale: ReturnType<typeof setTimeout> | undefined;
@@ -79,12 +88,12 @@ export function createRemoteJobs(deps: {
 
   const clearWork = (): void => {
     const shown = detached.size > 0;
-    working.clear();
+    rooms.clear();
     detached.clear();
     for (const j of work.list()) work.dismiss(j.id);
     if (shown) deps.send(list());
   };
-  const over = (chatId: string): boolean => { working.delete(chatId); return detached.delete(chatId); };
+  const over = (chatId: string): boolean => { rooms.delete(chatId); return detached.delete(chatId); };
   const detach = (chatId: string): boolean => !detached.has(chatId) && detached.set(chatId, Date.now()) !== undefined;
   /** A later event for a job this shell no longer shows (cleared by a sweep, then a Take back resumed
    * past its acked `started`): rebuilt with a generic label, so `output`/`turn` or a failure don't drop
@@ -95,7 +104,13 @@ export function createRemoteJobs(deps: {
 
   return {
     list,
-    tagChats: work.tagChats,
+    /** A window here may have opened a chat: it shows its waiting plan itself. */
+    tagChats: (): void => {
+      work.tagChats();
+      const here = [...detached.keys()].filter((id) => rooms.get(id) !== "working" && deps.holds?.(id));
+      for (const id of here) detached.delete(id);
+      if (here.length > 0) deps.send(list());
+    },
     /** The polled Home count's bubble (undefined = no posts). */
     setHome(job: TaskJob | undefined): void {
       home = job;
@@ -131,7 +146,7 @@ export function createRemoteJobs(deps: {
      * nothing more for a mount it no longer holds. Failures stay; what runs on there shows by its chat. */
     releaseMount(mountId: string): void {
       const chatId = deps.chatOf?.(mountId);
-      const on = chatId !== undefined && working.has(chatId) && !deps.holds?.(chatId) && detach(chatId);
+      const on = chatId !== undefined && rooms.has(chatId) && !deps.holds?.(chatId) && detach(chatId);
       for (const j of work.list()) if (j.mountId === mountId && j.state === "running") work.dismiss(j.id);
       if (on) deps.send(list());
     },
@@ -141,24 +156,26 @@ export function createRemoteJobs(deps: {
       const e = payload as RoomListChange;
       if (e.kind === "refresh") return;
       const id = e.kind === "delete" ? e.id : e.row.id;
-      if (e.kind === "delete" || !e.row.activity.working) { if (over(id)) deps.send(list()); return; }
-      working.add(id);
-      if (!deps.holds?.(id) && detach(id)) deps.send(list());
+      const state = e.kind === "delete" ? undefined : roomState(e.row.activity);
+      if (!state) { if (over(id)) deps.send(list()); return; }
+      const moved = rooms.get(id) !== state;
+      rooms.set(id, state);
+      if ((!deps.holds?.(id) && detach(id)) || (moved && detached.has(id))) deps.send(list());
     },
     /** Every chat as the core lists it on attach. A core that doesn't say what runs changes nothing. */
     seedRooms(rows: unknown): void {
       if (!Array.isArray(rows)) return;
-      const known = rows.filter((r) => isObj(r) && str(r.id) && isObj(r.activity)) as { id: string; activity: { working?: unknown } }[];
+      const known = rows.filter((r) => isObj(r) && str(r.id) && isObj(r.activity)) as { id: string; activity: { working?: unknown; plan?: unknown } }[];
       if (known.length === 0) return;
-      const on = new Set(known.flatMap((r) => (r.activity.working === true ? [r.id] : [])));
-      for (const id of [...working, ...detached.keys()]) if (!on.has(id)) over(id);
-      for (const id of on) {
-        working.add(id);
+      const on = new Map(known.flatMap((r) => { const state = roomState(r.activity); return state ? [[r.id, state] as const] : []; }));
+      for (const id of [...rooms.keys(), ...detached.keys()]) if (!on.has(id)) over(id);
+      for (const [id, state] of on) {
+        rooms.set(id, state);
         // One a window here has shows by its pushes, unless the sweep took its bubbles.
-        if (!deps.holds?.(id) || !work.list().some((j) => j.chatId === id && j.state === "running")) detach(id);
+        if (!deps.holds?.(id) || (state === "working" && !work.list().some((j) => j.chatId === id && j.state === "running"))) detach(id);
       }
       // A delegate that ended while this shell was away too long to be told. An off-the-record chat isn't listed: not known.
-      const idle = new Set(known.flatMap((r) => (on.has(r.id) ? [] : [r.id])));
+      const idle = new Set(known.flatMap((r) => (on.get(r.id) === "working" ? [] : [r.id])));
       for (const j of work.list()) if (j.kind === "delegate" && j.state === "running" && j.chatId !== undefined && idle.has(j.chatId)) work.dismiss(j.id);
       deps.send(list());
     },

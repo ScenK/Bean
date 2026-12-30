@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { chatWorkSessions, dbFile, findDelegateRun, deleteDesktopChat, interruptLegs, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
 import { createChatWork } from "../src/chat-work.js";
 import { createLiveTasks, type LiveBinding } from "../src/live-tasks.js";
-import { createPlanTasks, type PlanStateEvent } from "../src/plan-tasks.js";
+import { createPlanTasks } from "../src/plan-tasks.js";
 
 const CHAT = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const facts: WorkFacts = { routines: [], signals: [], groups: [], running: () => undefined };
@@ -202,24 +202,24 @@ describe("a plan (#1793)", () => {
     let n = 0;
     const cbs: LiveSessionCallbacks[] = [];
     const tasks = createLiveTasks({
-      dir, enabledClis: () => ["claude", "codex"], cliModels: () => [], projectAllowed: async () => true, newId: () => `s${++n}`, send: (e) => plans.observe(e),
+      dir, enabledClis: () => ["claude", "codex"], cliModels: () => [], projectAllowed: async () => true, newId: () => `s${++n}`, send: (e) => plans.observe(CHAT, e),
       onTurnBegin: work.begin, onTurnEnd: work.end, onTurnSession: work.session,
       engine: (_req, cb) => { cbs.push(cb); return { pid: undefined, send: () => true, stop: () => {}, interrupt: () => true } as never; },
     });
     const unused = async (): Promise<never> => { throw new Error("not in this plan"); };
-    let last: PlanStateEvent | undefined;
+    let last: import("@bean/core").PlanUpdate | undefined;
     let ids = 0;
     const plans = createPlanTasks({
-      live: tasks, holder: () => 1, chatOf: () => CHAT, threadOf: () => CHAT, enabledClis: () => ["claude", "codex"], projectAllowed: async () => true,
+      live: tasks, ownerOf: (chatId) => ({ chatId, clientId: 1, mountId: "m1" }), saved: () => true, enabledClis: () => ["claude", "codex"], projectAllowed: async () => true,
       runCommand: unused, evaluate: unused, summarize: unused, saveNote: unused, archiveNote: unused, record: work.plan, push: (_k, e) => { last = e; }, newId: () => `p${++ids}`,
     });
     const tick = () => new Promise((r) => setTimeout(r, 5));
-    await plans.start("m1", { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }] });
+    await plans.start(CHAT, { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }] });
     await tick();
     cbs[0]!.onTurnComplete({ result: "", failed: "no credits" } as never);
     await tick();
     expect(detail()!.work).toMatchObject({ state: "waiting", ask: "decide" });
-    expect(await plans.reassign("m1", "p1", "a", "claude", last!.generation)).toEqual({ ok: true });
+    expect(await plans.reassign(CHAT, "p1", "a", "claude", last!.generation)).toEqual({ ok: true });
     await tick();
     const planEntries = () => detail()!.entries.filter((e) => e.kind === "plan");
     expect(planEntries().map((e) => [e.runId, e.finishedAt !== undefined])).toEqual([["p1", true], ["p2", false]]);
@@ -240,10 +240,10 @@ describe("a plan (#1793)", () => {
     });
     const unused = async (): Promise<never> => { throw new Error("not in this plan"); };
     const plans = createPlanTasks({
-      live: tasks, holder: () => 1, chatOf: () => CHAT, threadOf: () => CHAT, enabledClis: () => ["codex"], projectAllowed: async () => true,
+      live: tasks, ownerOf: (chatId) => ({ chatId, clientId: 1, mountId: "m1" }), saved: () => true, enabledClis: () => ["codex"], projectAllowed: async () => true,
       runCommand: unused, evaluate: unused, summarize: unused, saveNote: unused, archiveNote: unused, record: work.plan, push: () => {}, newId: () => "p1",
     });
-    await plans.start("m1", { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }, { kind: "command", id: "b", command: "true" }] });
+    await plans.start(CHAT, { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }, { kind: "command", id: "b", command: "true" }] });
     await new Promise((r) => setTimeout(r, 20));
     expect(legs()).toEqual(["plan", "running"]);
     plans.releaseAll(); // the host's order on quit

@@ -33,7 +33,7 @@ import {
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
 import { createChatClose, type ChatClose } from "./chat-close.js";
 import { createPush, hostPush, roomPush, HOST_PUSH_CHANNELS } from "./push.js";
-import { createDelegateNotices, createPlanNotices } from "./plan-notices.js";
+import { createDelegateNotices, createPlanNotices, type NoticeChat } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
 import { createKeepAwake, keepAwakeFile, keepAwakeTooltip, loadKeepAwake, saveKeepAwake, type KeepAwakeState } from "./keep-awake.js";
@@ -687,10 +687,10 @@ app.whenReady().then(async () => {
   // A chat task's bubble or notification click: bring up the chat window on the chat that owns it. By its
   // thread (#1887), so a window opened after the owner's closed lands on it too; a chat with no thread
   // (unsaved, off the record) only exists in the window that holds its mount.
-  const showChatOf = (mountId: string, chatId?: string): void => {
-    if (chatId !== undefined) { openChatOn({ surface: "desktop", conversationId: chatId, mountId }); return; }
+  const showChatOf = (mountId?: string, chatId?: string): void => {
+    if (chatId !== undefined) { openChatOn({ surface: "desktop", conversationId: chatId, ...(mountId !== undefined ? { mountId } : {}) }); return; }
     openComponent("chat");
-    push.send(mountId, IPC.showChatMount, mountId);
+    if (mountId !== undefined) push.send(mountId, IPC.showChatMount, mountId);
   };
   ipcMain.on(IPC.openChatMount, (_e, mountId: unknown, chatId: unknown) => {
     if (typeof mountId === "string") showChatOf(mountId, typeof chatId === "string" ? chatId : undefined);
@@ -747,18 +747,18 @@ app.whenReady().then(async () => {
       n.show();
     },
   };
-  // A chat plan's finish / unasked pause (#1456) or a chat delegate run's end (#1561): raised here from
-  // its mount's `plan` / `delegate` push (local or remote), fixed wording, only while the chat window
-  // isn't focused; a click shows that chat.
+  // A chat plan's finish, unasked pause or expiry (#1456, #1948) or a chat delegate run's end (#1561): raised here from
+  // the plan's own moves, a remote chat's sidebar row, or the `delegate` push; fixed wording, only while the chat
+  // window isn't focused; a click shows that chat, open in a window or not.
   // shortcut: "focused" = the chat window, not the chat shown in it; ask the renderer if a hidden chat ever needs it.
   const chatOf = (mountId: string): string | undefined => (host ? host.chatOf(mountId) : remoteIpc?.threadOf(mountId));
   const chatNoticeDeps = {
     focused: () => componentWindows.get("chat")?.isFocused() === true,
-    show: (mountId: string, body: string) => {
+    show: ({ chatId, mountId }: NoticeChat, body: string) => {
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: personaTitle(), body });
       const release = (): void => { shownNotifications.delete(n); };
-      n.on("click", () => { release(); showChatOf(mountId, chatOf(mountId)); });
+      n.on("click", () => { release(); showChatOf(mountId, chatId ?? (mountId === undefined ? undefined : chatOf(mountId))); });
       n.on("close", release);
       shownNotifications.add(n);
       if (shownNotifications.size > 20) shownNotifications.delete(shownNotifications.values().next().value!);
@@ -793,11 +793,14 @@ app.whenReady().then(async () => {
         dir,
         builtinDir: projectDir,
         push: (mountId, kind, payload) => {
-          if (kind === "plan") planNotices(payload);
           if (kind === "delegate") delegateNotices(payload);
           hostPush(push)(mountId, kind, payload);
         },
         chatRooms: roomPush(push),
+        onPlan: (chatId, e) => {
+          keepAwake.setPlan(chatId, e.state === "running" || e.active !== undefined);
+          planNotices.moved(chatId, e);
+        },
         onJobs: (jobs) => {
           keepAwake.setJobs(jobs); // before the avatar check: the hold must track work even without a window
           // Mid-reload the old document is gone; the finished reload replays the current list.
@@ -896,7 +899,7 @@ app.whenReady().then(async () => {
         onPush: (mountId, kind, payload) => {
           // A chat this shell already released gets no bubble: nothing would ever end it.
           if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
-          if (remoteMounts.has(mountId) && kind === "plan") planNotices(payload);
+          if (remoteMounts.has(mountId) && kind === "plan") planNotices.pushed(payload);
           if (remoteMounts.has(mountId) && kind === "delegate") delegateNotices(payload);
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
@@ -911,6 +914,7 @@ app.whenReady().then(async () => {
           else if (kind === "threads") {
             push.broadcast(IPC.roomListChanged, payload);
             jobs.onRoomList(payload);
+            planNotices.listChanged(payload);
           }
         },
         // Core-owned chats' own messages (#1890), to this machine's chat window.
@@ -923,7 +927,7 @@ app.whenReady().then(async () => {
           if (status.kind === "remote" && status.state === "attached") {
             remoteIpc?.reattach();
             // What goes on in chats no window here holds (#1926): it may have started or ended while this shell was away.
-            if (supports("chatThreadList")) r.call("chatThreadList", []).then(jobs.seedRooms, () => {});
+            if (supports("chatThreadList")) r.call("chatThreadList", []).then((rows) => { jobs.seedRooms(rows); planNotices.seed(rows); }, () => {});
             // A window that asked for the CLI catalog before the core was reachable refetches it now.
             push.broadcast(IPC.cliAvailabilityChanged, undefined);
           }

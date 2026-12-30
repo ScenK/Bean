@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult, type LiveCli } from "@bean/core";
+import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult, type LiveCli, type PlanUpdate } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoom } from "../src/chat-rooms.js";
 import { createDelegateTasks } from "../src/delegate-tasks.js";
-import type { RoomCard, RoomSend } from "../src/contract.js";
+import { roomMetaGuard, type RoomCard, type RoomSend } from "../src/contract.js";
 import { REMOTE_OPS } from "../src/remote.js";
 import type { LiveStartResult } from "../src/live-tasks.js";
 import { createRoomAdapters, type OpenSession, type RoomAdapters } from "../src/room-adapters.js";
@@ -544,18 +544,35 @@ describe("live agents", () => {
 });
 
 describe("a plan", () => {
-  const state = (over: object) => ({ mountId: M, planId: "pl1", generation: 1, state: "running", stepIndex: 0, steps: [{ id: "s1", status: "running", rounds: 0 }], cause: "system", ...over });
+  const state = (over: object) => ({ planId: "pl1", generation: 1, state: "running", stepIndex: 0, steps: [{ id: "s1", status: "running", rounds: 0 }], cause: "system", ...over }) as PlanUpdate;
 
   test("start, checkpoint and end move its card, whichever of the push and the answer comes first", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [{ id: "s1", kind: "agent", cli: "claude", instruction: "go", checkpoint: true }] } } as never });
     expect(room().activity).toEqual(ASKS);
-    await adapters.planStart(M, async () => { adapters.observe(M, "plan", state({})); return { planId: "pl1" }; });
+    await adapters.planStart(M, async () => { adapters.observePlan(A, state({})); return { planId: "pl1" }; });
     expect(card("plan")).toMatchObject({ planId: "pl1", run: { state: "running" } });
     expect(room().activity.working).toBe(true);
-    adapters.observe(M, "plan", state({ generation: 2, state: "checkpoint" }));
+    expect(room().meta.plan).toMatchObject({ planId: "pl1", state: "running", stepId: "s1", stepIndex: 0, totalSteps: 1 });
+    adapters.observePlan(A, state({ generation: 2, state: "checkpoint", expiresAt: 99 }));
     expect(card("plan")).toMatchObject({ run: { state: "checkpoint", generation: 2 } });
+    // It waits: no spinner, but it is said, and the chat can't be deleted from under it.
+    const notice = { planId: "pl1", generation: 2, stepId: "s1", step: 1, state: "checkpoint", expiresAt: 99, cause: "system" };
+    expect(room().activity).toEqual({ ...ASKS, plan: "checkpoint", planNotice: notice });
+    expect(room().meta.plan).toEqual({ cardId: card("plan")!.id, planId: "pl1", state: "checkpoint", generation: 2, expiresAt: 99, stepId: "s1", stepIndex: 0, totalSteps: 1 });
+    expect(roomMetaGuard(room().meta)).toBe(true);
+    expect(rooms.blocksDelete(A, true)).toMatchObject({ running: true, reason: expect.stringMatching(/plan is waiting/) });
+    // Work beside it still shows, and so does a paused step's command while it finishes.
+    room().apply({ type: "delegate", step: "continued", id: "d1", taskId: "t1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" }, buffered: [] });
+    expect(room().activity).toMatchObject({ working: true, awaiting: true, plan: "checkpoint" });
+    room().apply({ type: "delegate", step: "event", id: "e1", event: { taskId: "t1", type: "cancelled" } });
+    expect(room().activity.working).toBe(false);
+    adapters.observePlan(A, state({ generation: 3, state: "paused", active: { kind: "command", command: "x" }, cause: "user" }));
+    expect(room().activity).toMatchObject({ working: true, plan: "paused", planNotice: { state: "paused", cause: "user" } });
+    adapters.observePlan(A, state({ generation: 4, state: "interrupted", stepIndex: null, expired: { stepIndex: 0 }, continuable: true }));
+    expect(room().activity).toMatchObject({ working: false, planNotice: { state: "expired", step: 1 } });
+    expect(room().activity.plan).toBeUndefined();
     adapters.release(M);
-    adapters.observe(M, "plan", state({ generation: 3, state: "done", stepIndex: null, steps: [{ id: "s1", status: "done", rounds: 0 }] }));
+    adapters.observePlan(A, state({ generation: 5, state: "done", stepIndex: null, steps: [{ id: "s1", status: "done", rounds: 0 }] }));
     expect(card("plan")).toMatchObject({ run: { state: "done" } });
     expect(room().activity).toEqual(IDLE);
   });

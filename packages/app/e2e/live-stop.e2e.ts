@@ -28,10 +28,10 @@ while IFS= read -r line; do
 done
 `;
 
-// #1793: its third step runs until Bean quits, and logs each time it starts.
+// #1793: its third step runs until Bean quits, and logs each time it starts. #1948: the second waits for approval.
 const PLAN = { steps: [
   { id: "one", kind: "command", command: "true" },
-  { id: "two", kind: "command", command: "true" },
+  { id: "two", kind: "command", command: "true", checkpoint: "push" },
   { id: "three", kind: "command", command: 'echo run >> "$HOME/plan-runs.txt"; sleep 120' },
 ] };
 
@@ -157,6 +157,18 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await composer.press("Enter");
     const shown = chat.locator(".bean-chat:not([hidden])");
     await shown.getByRole("button", { name: "Start", exact: true }).click({ timeout: 15_000 });
+    // It waits for the user (#1948): the sidebar says so instead of spinning, and the chat can't be deleted from under it.
+    await expect(shown.locator(".bean-plan-bar")).toContainText("Step 2 of 3 · Waiting for approval", { timeout: 15_000 });
+    const planChat = chat.locator(".bean-chat-sidebar-row").filter({ hasText: "ship the release" });
+    await expect(planChat.getByRole("img", { name: "Awaiting your OK" })).toBeVisible();
+    await expect(planChat.getByRole("img", { name: "Working" })).toHaveCount(0);
+    const waits = await chat.evaluate(async () => {
+      const { bean } = window as unknown as { bean: { chatThreadList: () => Promise<{ id: string; activity?: { working: boolean; plan?: string; planNotice?: object } }[]>; chatThreadDelete: (id: string, opts: { force: true }) => Promise<unknown> } };
+      const row = (await bean.chatThreadList()).find((t) => t.activity?.plan !== undefined);
+      return { activity: row?.activity, deleted: row && await bean.chatThreadDelete(row.id, { force: true }) };
+    });
+    expect(waits).toMatchObject({ activity: { working: false, plan: "checkpoint", planNotice: { step: 2, state: "checkpoint" } }, deleted: { running: true } });
+    await shown.locator(".bean-plan-bar").getByRole("button", { name: "Continue" }).click();
     await expect(shown.locator(".bean-plan-bar")).toContainText("Step 3 of 3", { timeout: 15_000 });
     await expect.poll(planRuns, { timeout: 15_000 }).toBe("run\n");
 

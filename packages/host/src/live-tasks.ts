@@ -500,7 +500,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   // Why this chat can't open an `agent` session (in canonical project `pin`, when known) now, if it can't.
   const refusal = (o: LiveOwner, agent: LiveCli, want?: string): { error: string; code?: LiveRefusalCode } | undefined => {
     const held = deps.botHeld?.(o.chatId);
-    if (held) return { error: `${LIVE_AGENT_NAMES[held]} is still running in the Discord bot — available here when it ends.` };
+    if (held) return { error: `${LIVE_AGENT_NAMES[held]} is still running in the Discord bot — available here when it ends.`, code: "botHeld" };
     if (hasSession(o, agent)) return { error: `This chat already has a ${LIVE_AGENT_NAMES[agent]} session — end it first.` };
     const pin = open(o)[0]?.pin;
     if (want !== undefined && pin !== undefined && pin !== want) {

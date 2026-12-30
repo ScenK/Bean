@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
-  activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease, withUnfinishedTurn,
+  activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, executingPlan, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, latestPlanNotice, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, waitingPlan, withSchedulerLease, withUnfinishedTurn,
   type ChatItem, type DeviceKind, type LiveCli, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
@@ -325,10 +325,24 @@ export class ChatRoom {
   get activity(): RoomActivity {
     const { items } = this.state;
     const { lives } = this;
+    const plan = waitingPlan(items);
+    const planNotice = latestPlanNotice(items);
     return {
       working: this.busy || lives.some((l) => l.state === "starting" || l.state === "busy") || items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true))
-        || hasActiveDelegates([...items], 0) || hasRunningSprouts(items) || activePlan(items) !== undefined,
-      live: this.liveOpen || lives.length > 0, awaiting: hasPendingCard(items),
+        || hasActiveDelegates([...items], 0) || hasRunningSprouts(items) || executingPlan(items) !== undefined,
+      live: this.liveOpen || lives.length > 0, awaiting: plan !== undefined || hasPendingCard(items),
+      ...(plan ? { plan } : {}), ...(planNotice ? { planNotice } : {}),
+    };
+  }
+
+  private get planMeta(): RoomMeta["plan"] {
+    const it = activePlan(this.state.items);
+    if (!it) return undefined;
+    const run = it.state === "started" ? it.run : undefined;
+    const step = run && run.stepIndex !== null ? it.plan.steps[run.stepIndex] : undefined;
+    return {
+      cardId: it.id, ...(it.planId !== undefined ? { planId: it.planId } : {}), state: run?.state ?? "starting", generation: run?.generation ?? 0,
+      ...(run?.expiresAt !== undefined ? { expiresAt: run.expiresAt } : {}), ...(step ? { stepId: step.id, stepIndex: run!.stepIndex! } : {}), totalSteps: it.plan.steps.length,
     };
   }
 
@@ -338,6 +352,7 @@ export class ChatRoom {
     const grantCardId = this.deps.grantOf?.(this.chatId);
     const { lives } = this;
     const project = this.projectIn(lives);
+    const plan = this.planMeta;
     return {
       title: this.title, noteSlug: this.noteSlug, incognito: this.incognito, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
@@ -345,7 +360,7 @@ export class ChatRoom {
       ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
       ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}), ...(grantCardId !== undefined ? { grantCardId } : {}),
       ...(project ? { project } : {}), ...(lives.length > 0 ? { live: lives } : {}), ...(this.botHeld ? { botHeld: this.botHeld } : {}),
-      ...(this.relay ? { relay: this.relay } : {}),
+      ...(this.relay ? { relay: this.relay } : {}), ...(plan ? { plan } : {}),
     };
   }
 
@@ -656,9 +671,10 @@ export class ChatRoomStore {
   blocksDelete(chatId: string, force: boolean, holders: string[] = []): Exclude<ThreadDeleteReply, { deleted: true }> | undefined {
     const room = this.rooms.get(chatId);
     if (room?.ephemeral) throw new Error("An off-the-record chat isn't in the history.");
-    const { live, working } = this.activityOf(chatId);
+    const { live, working, plan } = this.activityOf(chatId);
     if (live) return { running: true, reason: "An agent session is still open in that chat." };
     if (working) return { running: true, reason: "Something is still running in that chat." };
+    if (plan) return { running: true, reason: "A plan is waiting for you in that chat." };
     const mounts = [...room?.viewerIds() ?? [], ...holders];
     return force || mounts.length === 0 ? undefined : { openOn: [...new Set(mounts.map((m) => this.device(this.shellOf(m))))] };
   }

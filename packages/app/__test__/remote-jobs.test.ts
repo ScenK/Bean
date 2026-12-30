@@ -163,6 +163,30 @@ describe("createRemoteJobs (#1440)", () => {
       expect(remoteWorking(sent.at(-1)!)).toBe(false);
     });
 
+    it("a plan that only waits says so and keeps nothing awake; work beside it does (#1948)", () => {
+      const plan = (state: "checkpoint" | "paused" | undefined, working = false): void =>
+        jobs.onRoomList({ kind: "upsert", row: { ...row(working, C2), activity: { working, live: false, awaiting: state !== undefined, ...(state ? { plan: state } : {}) } } });
+      plan("checkpoint");
+      expect(sent.at(-1)).toEqual([expect.objectContaining({ id: `room:${C2}`, line: "Waiting for approval", waiting: true, chatId: C2 })]);
+      expect(remoteWorking(sent.at(-1)!)).toBe(false);
+      plan("paused");
+      expect(sent.at(-1)![0]).toMatchObject({ line: "Plan paused", waiting: true });
+      plan("paused", true);
+      expect(sent.at(-1)![0]).toMatchObject({ line: "Working…" });
+      expect(sent.at(-1)![0]!.waiting).toBeUndefined();
+      expect(remoteWorking(sent.at(-1)!)).toBe(true);
+      plan("paused");
+      expect(remoteWorking(sent.at(-1)!)).toBe(false);
+      held.add(C2); // a window opens the chat: it shows the plan itself
+      jobs.tagChats();
+      expect(sent.at(-1)).toEqual([]);
+      held.delete(C2);
+      jobs.seedRooms([{ ...row(false, C2), activity: { working: false, live: false, awaiting: true, plan: "paused" } }]);
+      expect(sent.at(-1)).toEqual([expect.objectContaining({ id: `room:${C2}`, line: "Plan paused", waiting: true })]);
+      plan(undefined);
+      expect(sent.at(-1)).toEqual([]);
+    });
+
     it("work told after the window went shows too; a deleted chat's bubble goes; other changes and junk do nothing", () => {
       close();
       tell(true);

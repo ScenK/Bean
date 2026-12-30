@@ -1,8 +1,8 @@
 # Keep the Mac awake (#188)
 
 `packages/app/src/keep-awake.ts` owns at most one id per blocker type. **System**
-(`prevent-app-suspension`): held while any `delegate`/`routine` task-status job is `running`
-(reconciled in `createTaskStatus`'s send callback, *before* the avatar-destroyed check), or always
+(`prevent-app-suspension`): held while any `delegate`/`routine`/`live` task-status job is `running` and not `waiting`
+(reconciled in `createTaskStatus`'s send callback, *before* the avatar-destroyed check) or a chat's plan runs a step (`setPlan`, never while it waits, #1948), or always
 when the tray's **Keep Mac Awake** is checked. **Display** (`prevent-display-sleep`, #202): held only
 while Keep Mac Awake *and* **Keep Display On** are checked — work never holds the display. Both flags
 live in `userData/keep-awake.json` (`{ alwaysOn, display }`); the display flag is remembered while

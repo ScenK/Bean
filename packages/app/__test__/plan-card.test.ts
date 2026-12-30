@@ -11,7 +11,6 @@ import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
 import { restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
-import { planNotice, createPlanNotices, delegateNotice, createDelegateNotices } from "../src/plan-notices.js";
 
 type PlanItem = Extract<ChatItem, { kind: "plan" }>;
 
@@ -99,20 +98,19 @@ describe("PlanCard (#1456)", () => {
     expect(root.textContent).toContain("The note wasn't written: quota");
   });
 
-  it("an expired plan names its step on the card and rail, has no bar or notice, and survives a restore (#1642)", () => {
-    const e = ev({ state: "interrupted", stepIndex: null, active: undefined, expired: { stepIndex: 2 }, reason: "Expired at step 3 — waiting for approval" });
+  it("an expired plan names its step on the card and rail, has no bar, and survives a restore (#1642)", () => {
+    const e = ev({ state: "interrupted", stepIndex: null, active: undefined, expired: { stepIndex: 2 }, reason: "Expired at step 3 after 24 hours without approval." });
     const live = card({ state: "started", planId: "p1", run: runOf(e) });
     const [restored] = restoreItems(JSON.parse(JSON.stringify([live]))) as PlanItem[];
     for (const item of [live, restored!]) {
       const root = mount(item);
       expect(root.querySelector("[role=status]")?.firstChild?.textContent).toBe("Expired");
-      expect(root.textContent).toContain("Expired at step 3 — waiting for approval");
+      expect(root.textContent).toContain("Expired at step 3 after 24 hours without approval.");
       expect(railWhere(item)).toBe("Expired · step 3 of 3");
       const bar = document.createElement("div");
       act(() => render(h(PlanBar, { item, agents: [], onReassign: async () => {}, onControl: noop }), bar));
       expect(bar.textContent).toBe("");
     }
-    expect(planNotice(e)).toBeUndefined();
   });
 
   it("the bar: progress and controls by state; gone once the plan ends", () => {
@@ -437,53 +435,7 @@ describe("plan rows and work", () => {
   });
 });
 
-describe("plan notifications", () => {
-  it("fixed wording; the finish and an unasked pause only — never the user's own moves", () => {
-    expect(planNotice(ev({ state: "done", stepIndex: null }))?.body).toBe("Plan finished · 3 steps");
-    expect(planNotice(ev({ state: "paused", stepIndex: 1, reason: "secret command output" }))?.body).toBe("Plan paused at step 2");
-    expect(planNotice(ev({ state: "checkpoint", stepIndex: 2 }))?.body).toBe("Plan waiting for approval at step 3");
-    expect(planNotice(ev({ state: "paused", cause: "user" }))).toBeUndefined();
-    expect(planNotice(ev({ state: "stopped", stepIndex: null, cause: "user" }))).toBeUndefined();
-    expect(planNotice(ev({ state: "running" }))).toBeUndefined();
-  });
-
-  it("deduped by plan across a replay; silent while the chat is focused", () => {
-    const shown: string[] = [];
-    let focused = false;
-    const observe = createPlanNotices({ focused: () => focused, show: (_m, body) => shown.push(body) });
-    observe(ev({ state: "paused", stepIndex: 1 }));
-    observe(ev({ state: "paused", stepIndex: 1 })); // a remote reconnect's replay
-    observe(ev({ state: "checkpoint", stepIndex: 2 })); // another stop in the same generation still notifies
-    focused = true;
-    observe(ev({ state: "done", stepIndex: null }));
-    focused = false;
-    observe(ev({ state: "done", stepIndex: null }));
-    expect(shown).toEqual(["Plan paused at step 2", "Plan waiting for approval at step 3"]);
-  });
-
-  it("a delegate run notifies only when it ended on its own, with fixed output-free wording", () => {
-    const m = "m1";
-    expect(delegateNotice({ mountId: m, taskId: "t", type: "done", result: "secret output /Users/x" })?.body).toBe("Agent run finished");
-    expect(delegateNotice({ mountId: m, taskId: "t", type: "failed", message: "secret error /Users/x" })?.body).toBe("Agent run failed");
-    expect(delegateNotice({ mountId: m, taskId: "t", type: "started", projectPath: "/p", instruction: "i" })).toBeUndefined();
-    expect(delegateNotice({ mountId: m, taskId: "t", type: "output", line: "l" })).toBeUndefined();
-    expect(delegateNotice({ mountId: m, taskId: "t", type: "cancelled" })).toBeUndefined();
-  });
-
-  it("a delegate run notifies once per taskId across a replay; silent while the chat is focused", () => {
-    const shown: [string, string][] = [];
-    let focused = false;
-    const observe = createDelegateNotices({ focused: () => focused, show: (mountId, body) => shown.push([mountId, body]) });
-    observe({ mountId: "m1", taskId: "t1", type: "done", result: "r" });
-    observe({ mountId: "m1", taskId: "t1", type: "done", result: "r" }); // a remote reconnect's replay
-    observe({ mountId: "m2", taskId: "t2", type: "cancelled" });
-    focused = true;
-    observe({ mountId: "m2", taskId: "t3", type: "failed", message: "x" });
-    focused = false;
-    observe({ mountId: "m2", taskId: "t4", type: "failed", message: "x" });
-    expect(shown).toEqual([["m1", "Agent run finished"], ["m2", "Agent run failed"]]);
-  });
-
+describe("the agent pill", () => {
   it("AgentPill preserves an unrecognized project path instead of labeling it scratch", () => {
     const show = (projectPath: string): string => {
       const root = document.createElement("div");

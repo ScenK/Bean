@@ -100,7 +100,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const at = (): string => (deps.now?.() ?? new Date()).toISOString();
   /** The chat each window's mount works in; dropped at release. */
   const chats = new Map<string, string>();
-  /** The chat of a running delegate or plan: its events outlive the mount. */
+  /** The chat of a running delegate: its events outlive the mount. */
   const owners = new Map<string, string>();
   const claims = new Set<string>();
   const earlyDelegate = new Map<string, DelegateUpdate[]>();
@@ -471,21 +471,19 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     relay.left(room, event.reason);
   };
 
-  const onPlan = (k: string, { mountId: _m, ...e }: PlanUpdate & { mountId?: string }): void => {
-    const chatId = owners.get(e.planId) ?? roomOf(k)?.chatId;
-    const room = chatId === undefined ? undefined : rooms.open(chatId);
+  const onPlan = (chatId: string, e: PlanUpdate): void => {
+    const room = rooms.open(chatId);
     if (!room) return;
     const { items } = room.state;
     // Its first push beats the start's answer.
     const card = planCardFor(items, e) ?? (e.replaces === undefined ? cardIn(room, "plan", (it) => it.state === "starting" && it.planId === undefined) : undefined);
     if (!card) return;
-    owners.set(e.planId, room.chatId);
     const { rows, key } = planRows(withReassigned(card, e), e, planKeys.get(e.planId), deps.beanName(), newId);
     if (key !== undefined) planKeys.set(e.planId, key);
     room.apply({ type: "plan", step: "stateEvent", id: card.id, event: e, rows });
     const now = cardIn(room, "plan", (it) => it.id === card.id);
     relay.wake(room);
-    if (now && planEnded(now) && !now.run?.continuable) { owners.delete(e.planId); planKeys.delete(e.planId); }
+    if (now && planEnded(now) && !now.run?.continuable) planKeys.delete(e.planId);
   };
   const planCard = (k: string, planId: unknown): { room: ChatRoom; card: Card<"plan"> } | undefined => {
     const room = roomOf(k);
@@ -784,15 +782,23 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
       if (![...chats.values()].includes(chatId)) sweep();
     },
+    /** A move of `chatId`'s plan, as `observeLive`: told once, before any window hears it. */
+    observePlan(chatId: string, e: PlanUpdate): void {
+      try {
+        onPlan(chatId, e);
+      } catch (err) {
+        console.error("bean: chat room update failed:", errorText(err)); // never breaks the plan it is about
+      }
+      if (![...chats.values()].includes(chatId)) sweep();
+    },
     /** The chat's sessions changed, or its room opened. */
     syncLives,
     /** The mounts working in a chat. */
     mountsOf: (chatId: string): string[] => [...chats].flatMap(([k, id]) => (id === chatId ? [k] : [])),
-    /** A host push to a mount, before it goes out. A live event isn't told here (`observeLive`). */
+    /** A host push to a mount, before it goes out. A live event or a plan isn't told here (`observeLive`, `observePlan`). */
     observe(k: string, kind: MountPushKind, payload: unknown): void {
       try {
         if (kind === "delegate") onDelegate(k, payload as DelegateUpdate);
-        else if (kind === "plan") onPlan(k, payload as PlanUpdate);
       } catch (err) {
         console.error("bean: chat room update failed:", errorText(err)); // never breaks the run it is about
       }

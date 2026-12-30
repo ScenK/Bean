@@ -1,4 +1,4 @@
-import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ChatQuote, type ContractRange, type DesktopChatListing, type DeviceKind, type ImageAttachment, type LiveCli, type PdfAttachment, type ReactionName } from "@bean/core";
+import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ChatQuote, type ContractRange, type DesktopChatListing, type DeviceKind, type ImageAttachment, type LiveCli, type PdfAttachment, type PlanNotice, type PlanState, type ReactionName } from "@bean/core";
 import type { BoundView } from "./chat.js";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
@@ -259,8 +259,9 @@ export const coRecipientsGuard: Guard = (v) =>
 /** One opening of a chat's room: a reopened room gets a new `incarnation`, and nothing of the old one applies to it. */
 export interface RoomKey { chatId: string; incarnation: string }
 export interface RoomCursor extends RoomKey { rev: number }
-/** `working` = something runs; `live` = an agent session is open; `awaiting` = its latest card waits for an answer. */
-export interface RoomActivity { working: boolean; live: boolean; awaiting: boolean }
+/** `working` = something runs; `live` = an agent session is open; `awaiting` = a card or a plan waits for an answer.
+ * `plan` = how its plan waits (never `working` by itself); `planNotice` = what a shell notifies about it, also once it expired. */
+export interface RoomActivity { working: boolean; live: boolean; awaiting: boolean; plan?: "checkpoint" | "paused"; planNotice?: PlanNotice }
 export interface RoomMeta {
   title: string; noteSlug: string | null; incognito: boolean;
   /** Went off the record once: never saved again, even with that off. */
@@ -279,6 +280,8 @@ export interface RoomMeta {
   grantCardId?: string;
   /** The folder the chat's agents work in (#1943): `path` "" = Bean's scratch workspace. `pinned` = an agent that starts or runs, or a plan, holds the chat to it. */
   project?: { path: string; name: string; pinned: boolean };
+  /** The plan that's starting or hasn't ended (#1948). `expiresAt` = when it ends by itself, while it waits for the user. */
+  plan?: { cardId: string; planId?: string; state: "starting" | PlanState; generation: number; expiresAt?: number; stepId?: string; stepIndex?: number; totalSteps: number };
   /** The chat's agent sessions, whichever window or thread opened them; `sessionId` is there from the start's first moment.
    * `project` as above, once the core let it start there. `steersDiscord` = the one its linked thread talks to. */
   live?: {
@@ -378,7 +381,7 @@ export type RoomLive = RoomKey & { mountId: string; clientMsgId: string } & Room
 /** "Let them talk" on or off (#1947): it runs in the core, and shows in `RoomMeta.relay`. */
 export type RoomRelay = RoomKey & { mountId: string; clientMsgId: string; enabled: boolean };
 /** Why a session can't open: `cap` = too many are open, `project` = its project isn't the chat's or isn't configured, `gone` = it, or the chat, is no more. */
-export type LiveRefusalCode = "cap" | "project" | "gone";
+export type LiveRefusalCode = "cap" | "project" | "gone" | "botHeld";
 /** What changed is in the room (`RoomMeta.live`). */
 export type RoomLiveReply = RoomDone & { code?: LiveRefusalCode };
 /** A message to live agents, and with `bean` to Bean too (#1945): one row, `clientMsgId`, whoever gets it. A chat with a room names its
@@ -439,7 +442,10 @@ export const roomSubscribeGuard: Guard = (v) => exact({ mountId: str, sinceIncar
 /** `attach.device`: what the shell runs on. Absent = an older shell. */
 export const attachDeviceGuard: Guard = opt(exact({ kind: oneOf("mac", "windows", "ios", "ipad") }));
 const roomDocumentShape = shape({ id: str, name: str, size: nat });
-const activityGuard = shape({ working: bool, live: bool, awaiting: bool });
+const activityGuard = shape({
+  working: bool, live: bool, awaiting: bool, plan: opt(oneOf("checkpoint", "paused")),
+  planNotice: opt(shape({ planId: str, generation: nat, stepId: str, step: nat, state: oneOf("checkpoint", "paused", "expired"), expiresAt: opt(num), cause: oneOf("user", "system") })),
+});
 // Answers and pushes take unknown extra fields: a newer core may add some.
 export const roomMetaGuard: Guard = shape({
   title: str, noteSlug: nullable(str), incognito: bool, notSaved: bool, unreadable: bool, readOnly: bool, dirty: bool, saveError: opt(str), savedRev: nat,
@@ -449,6 +455,7 @@ export const roomMetaGuard: Guard = shape({
   queue: opt(arr(shape({ id: str, text: str, quote: opt(quoteGuard), imageCount: opt(nat), pdf: opt(shape({ name: str, size: nat })), coRecipients: opt(arr(str)), unsent: opt(oneOf(true)) }))),
   document: opt(roomDocumentShape), grantCardId: opt(str),
   project: opt(shape({ path: str, name: str, pinned: bool })),
+  plan: opt(shape({ cardId: str, planId: opt(str), state: str, generation: nat, expiresAt: opt(num), stepId: opt(str), stepIndex: opt(nat), totalSteps: nat })),
   live: opt(arr(shape({
     agent: (v) => isLiveCli(v), sessionId: str, project: opt(str), projectName: opt(str), state: oneOf("starting", "open", "busy", "stopping"), turns: nat,
     model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)), mountId: opt(str),

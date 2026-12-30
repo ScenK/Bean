@@ -1,22 +1,22 @@
 import {
   advancePlan, approveCheckpoint, canReassignStep, continueExpiredPlan, isPlanContinuable, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, reassignPlanStep, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
-  type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
+  type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type LiveUpdate, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanProgress, type PlanRefusal, type PlanState, type PlanStep, type PlanStepStatus, type PlanUpdate, type Routine,
 } from "@bean/core";
-import { canonicalPath, type LiveEvent, type LiveOwner, type LiveResumeResult, type LiveSendResult, type LiveStartResult } from "./live-tasks.js";
-import type { ClientId } from "./shell-ops.js";
+import { canonicalPath, type LiveOwner, type LiveResumeResult, type LiveSendResult, type LiveStartResult } from "./live-tasks.js";
+import type { LiveRefusalCode } from "./contract.js";
 
-// The interactive plan executor (#1455, epic #1449): one confirmed plan per desktop task chat (mount),
-// run host-side over the chat's live pool (live-tasks.ts) and runShellCommand, so neither the renderer
+// The interactive plan executor (#1455, epic #1449): one confirmed plan per desktop task chat, whatever
+// windows show it (#1948), run host-side over the chat's live pool (live-tasks.ts) and runShellCommand, so neither the renderer
 // nor a remote shell can skip a gate, a checkpoint or the Home refusal. The grant (core plan-grant.ts)
 // is the authority and lives in memory only — a restart drops it (its progress is kept, #1793), nothing resumes on its own. Every
 // await is followed by a generation check: a pause, Stop or release in between makes the result stale.
-// Its notices ride the mount's `plan` push only — never `deps.notification` / owner DMs.
+// Its notices ride the `plan` push only — never `deps.notification` / owner DMs.
 
 export const HOME_PLAN_REFUSED = "Plans run in a task chat, not in Home — start a task chat for this.";
 export const PLAN_UNSAVED = "Plans run in a saved task chat — this one isn't saved (or is off the record).";
-const PLAN_MOVED = "The chat this plan ran in changed — it stopped.";
+const PLAN_PRIVATE = "This chat went off the record — its plan stopped.";
 const DESKTOP_ACTOR = "owner";
 /** How much of a settled command's output the chat gets (its end — where a failure says why). */
 const COMMAND_TAIL = 4000;
@@ -24,7 +24,7 @@ const COMMAND_TAIL = 4000;
 const IDLE_CHECK_MS = 60_000;
 
 export type { PlanStepStatus };
-/** The `plan` push (mount-tagged). By its `cause` the shell notifies only on `done` or a
+/** The `plan` push, as each window in the chat gets it. By its `cause` the shell notifies only on `done` or a
  * `system` pause/failure — never for the user's own Pause or Stop. */
 export interface PlanStateEvent extends PlanUpdate { mountId: string }
 
@@ -49,13 +49,10 @@ export interface PlanTasksDeps {
     sessionOf: (owner: LiveOwner, agent: LiveCli) => { sessionId: string; busy: boolean; pin: string } | undefined;
     turnsOf: (sessionId: string) => number | undefined;
   };
-  /** The client holding the chat now (undefined = released or its shell is gone). */
-  holder: (mountId: string) => ClientId | undefined;
-  /** The chat a mount works in (`LiveOwner.chatId`). */
-  chatOf: (mountId: string) => string;
-  /** The chat thread the mount is pinned to (undefined = unsaved / off the record). A plan binds the
-   * task thread it was granted in; Home or any other thread refuses it at every dispatch. */
-  threadOf: (mountId: string) => string | undefined;
+  /** Whose agent sessions the chat's plan opens and drives: a window's in it, or nobody's (`mountId` ""). */
+  ownerOf: (chatId: string) => LiveOwner;
+  /** The chat is a saved one: not off the record, now or once. Asked again at every dispatch. */
+  saved: (chatId: string) => boolean;
   enabledClis: () => readonly CliName[];
   /** A configured project or Bean's scratch workspace. */
   projectAllowed: (path: string) => Promise<boolean>;
@@ -74,8 +71,8 @@ export interface PlanTasksDeps {
   /** Why nothing new may start now (a core update's latch), checked before every dispatch. */
   refuseStart?: () => string | undefined;
   /** Saves how far the plan got on its chat's work (#1793), before each push: the grant itself is never saved. */
-  record?: (thread: string, progress: PlanProgress, projectPath: string) => void;
-  push: (mountId: string, event: PlanStateEvent) => void;
+  record?: (chatId: string, progress: PlanProgress, projectPath: string) => void;
+  push: (chatId: string, event: PlanUpdate) => void;
   newId: () => string;
   now?: () => number;
 }
@@ -89,8 +86,6 @@ interface Waiter { sessionId: string; turn: number; texts: string[]; settle: (r:
 
 interface Entry {
   grant: PlanGrant;
-  /** The task chat thread the grant was made in (never Home). */
-  thread: string;
   /** The plan as first confirmed: whose agents `reassigned` compares with. */
   confirmed: InteractivePlan;
   /** The plan `grant` replaced (continued after expiry, or a step got another agent). */
@@ -134,7 +129,7 @@ interface Entry {
 
 const REFUSAL_TEXT: Record<PlanRefusal, string> = {
   ended: "This plan has ended.",
-  expired: "This plan sat idle too long — ask Bean for a new one.",
+  expired: "This plan expired after 24 hours — ask Bean for a new one.",
   stale: "The plan moved on since — look again.",
   state: "The plan isn't in a state for that.",
   actor: "Only you can do that.",
@@ -147,7 +142,7 @@ const REFUSAL_TEXT: Record<PlanRefusal, string> = {
 
 const continuable = (e: Entry): boolean => !e.withdrawn && isPlanContinuable(e.grant);
 const refusalText = (e: Entry, reason: PlanRefusal): string =>
-  (reason === "expired" || reason === "ended") && continuable(e) ? "This plan sat idle too long — continue it from its card." : REFUSAL_TEXT[reason];
+  (reason === "expired" || reason === "ended") && continuable(e) ? "This plan expired after 24 hours — continue it from its card." : REFUSAL_TEXT[reason];
 
 const agentOff = (cli: unknown): string => `${isLiveCli(cli) ? LIVE_AGENT_NAMES[cli] : String(cli)} isn't installed or is turned off in Settings.`;
 
@@ -164,7 +159,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   const entries = new Map<string, Entry>();
 
   /** Saves where the plan is (#1793) and returns its steps as the push shows them. */
-  const save = (e: Entry): PlanStateEvent["steps"] => {
+  const save = (k: string, e: Entry): PlanStateEvent["steps"] => {
     const g = e.grant;
     const ended = isPlanEnded(g);
     const status = (s: PlanStep): PlanStepStatus => {
@@ -175,7 +170,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     };
     const steps = g.plan.steps.map((s) => ({ id: s.id, status: status(s), rounds: Object.hasOwn(g.settled, s.id) ? g.settled[s.id]! : 0 }));
     if (g.current !== null) e.at = g.plan.steps.findIndex((s) => s.id === g.current);
-    deps.record?.(e.thread, {
+    deps.record?.(k, {
       planId: g.id, steps: g.plan.steps.map((s) => ({ id: s.id, who: s.kind === "command" ? "command" : s.cli })),
       statuses: steps.map((s) => s.status), rounds: steps.map((s) => s.rounds), current: e.at, state: g.state, ...(g.expired ? { expired: true as const } : {}),
     }, g.projectPath);
@@ -185,18 +180,24 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   const emit = (k: string, e: Entry): void => {
     watchIdle(k, e);
     const g = e.grant;
-    const index = g.current === null ? -1 : g.plan.steps.findIndex((s) => s.id === g.current);
-    const ended = isPlanEnded(g);
-    const steps = save(e);
+    const steps = save(k, e);
+    // Every step ran, its note isn't written yet: still running, at its last step.
+    const finishing = g.state === "done" && e.active?.kind === "note";
+    const index = finishing ? e.at : g.current === null ? -1 : g.plan.steps.findIndex((s) => s.id === g.current);
+    const ended = isPlanEnded(g) && !finishing;
+    const step = g.plan.steps.find((s) => s.id === g.current);
+    // A pause lets the step's command finish.
+    const active = e.active ?? (e.cmd && isPlanWaiting(g) && step?.kind === "command" ? { kind: "command" as const, command: step.command } : undefined);
     const reason = g.reason ?? e.noteError;
     const reassigned = reassignedSteps(e);
     const command = e.settledCommand;
     e.settledCommand = undefined;
     deps.push(k, {
-      mountId: k, planId: g.id, generation: g.generation, state: g.state,
+      planId: g.id, generation: g.generation, state: finishing ? "running" : g.state,
       stepIndex: ended || index < 0 ? null : index,
       steps,
-      ...(e.active ? { active: e.active } : {}),
+      ...(isPlanWaiting(g) ? { expiresAt: g.lastActivity + PLAN_IDLE_MS } : {}),
+      ...(active ? { active } : {}),
       ...(e.note ? { note: e.note } : {}),
       ...(command ? { command } : {}),
       ...(g.exhausted ? { exhausted: true as const } : {}),
@@ -212,8 +213,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
 
   /** Interrupt the plan's last dispatched agent turn (live-tasks refuses it once that turn is over). */
   const interruptLast = (k: string, e: Entry): void => {
-    const owner = e.lastTurn ? ownerOf(k) : undefined;
-    if (owner && e.lastTurn) deps.live.interrupt(owner, e.lastTurn.sessionId, e.lastTurn.turn - 1);
+    if (e.lastTurn) deps.live.interrupt(deps.ownerOf(k), e.lastTurn.sessionId, e.lastTurn.turn - 1);
     e.lastTurn = undefined;
   };
 
@@ -241,7 +241,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const g = e.grant;
     if (!isPlanWaiting(g) || !isPlanExpired(g, now())) return false;
     const step = g.plan.steps.findIndex((s) => s.id === g.current) + 1;
-    invalidate(k, e, "expiry", "system", `Expired at step ${step} — ${g.state === "checkpoint" ? "waiting for approval" : "paused"}`);
+    invalidate(k, e, "expiry", "system", `Expired at step ${step} after 24 hours without approval.`);
     return true;
   };
 
@@ -268,17 +268,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   // Chats moving to Discord (Continue in Discord in flight): no plan may start in them.
   const frozen = new Map<string, number>();
   const cancelAdmission = (k: string): void => { const t = admitting.get(k); if (t) t.cancelled = true; };
-  /** Why the chat can't take a new plan grant now (its thread is unsaved or Home), else undefined. */
+  /** Why the chat can't hold a plan grant now (unsaved, off the record, or Home), else undefined. */
   const identityRefusal = (k: string): string | undefined => {
-    const t = deps.threadOf(k);
-    return t === undefined ? PLAN_UNSAVED : t === HOME_THREAD_ID ? HOME_PLAN_REFUSED : undefined;
-  };
-  /** The grant still belongs to the thread it was made in (not Home, not re-pinned). */
-  const bound = (k: string, e: Entry): boolean => deps.threadOf(k) === e.thread;
-
-  const ownerOf = (k: string): LiveOwner | undefined => {
-    const clientId = deps.holder(k);
-    return clientId === undefined ? undefined : { chatId: deps.chatOf(k), clientId, mountId: k };
+    return k === HOME_THREAD_ID ? HOME_PLAN_REFUSED : deps.saved(k) ? undefined : PLAN_UNSAVED;
   };
 
   /** One of the chat's open agent sessions works in another project than the plan's: no agent can start in this one. */
@@ -307,17 +299,18 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     });
 
   const runAgent = async (k: string, e: Entry, step: PlanStep & { kind: "delegate" }): Promise<StepRun> => {
-    const owner = ownerOf(k);
+    const owner = deps.ownerOf(k);
     const name = LIVE_AGENT_NAMES[step.cli];
-    if (!owner) return { pause: "The chat isn't open — resume when you're back.", cause: "system" };
     const ask = askFor(e, step);
     if (ask.length > ASK_LIMIT) return { pause: `Step ${step.id}'s instruction is too long to send.`, cause: "system" };
     const missed = deltaFor(e, step.cli);
     const seenTo = e.outputs.length;
     const open = deps.live.sessionOf(owner, step.cli);
     const elsewhere = `${name} is working in another project — end its session (or resume when it's in this plan's project).`;
-    // The agent couldn't take the step — its own failure, unless the chat's agents work in another project.
-    const cantStart = (error: string): StepRun => ({ pause: error, cause: "system", ...(inOtherProject(owner, e) ? {} : { agentFailed: true as const }) });
+    // The agent couldn't take the step — its own failure, unless there is no room for any agent now (the cap, Discord's
+    // own session) or the chat's agents work in another project.
+    const cantStart = (r: { error: string; code?: LiveRefusalCode }): StepRun =>
+      ({ pause: r.error, cause: "system", ...(r.code === "cap" || r.code === "botHeld" || inOtherProject(owner, e) ? {} : { agentFailed: true as const }) });
     let sessionId: string | undefined;
     if (open) {
       if (open.pin !== e.pin) return { pause: elsewhere, cause: "system" };
@@ -328,7 +321,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const cliId = e.cliIds.get(step.cli);
       if (cliId !== undefined) {
         const r = deps.live.resume(owner, cliId, missed);
-        if ("error" in r) return cantStart(r.error);
+        if ("error" in r) return cantStart(r);
         if (canonicalPath(r.projectPath) !== e.pin) { deps.live.stop(owner, r.sessionId); return { pause: elsewhere, cause: "system" }; }
         sessionId = r.sessionId;
         e.sessions.add(sessionId);
@@ -338,7 +331,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const turn = (deps.live.turnsOf(sessionId) ?? 0) + 1;
       const settled = waitTurn(e, sessionId, turn);
       const sent = deps.live.send(owner, sessionId, ask, open ? missed : undefined, true);
-      if ("error" in sent) { e.waiter?.settle({ stale: true }); return cantStart(sent.error); }
+      if ("error" in sent) { e.waiter?.settle({ stale: true }); return cantStart(sent); }
       e.lastTurn = { sessionId, turn };
       e.seen.set(step.cli, seenTo);
       return settled;
@@ -347,7 +340,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const gen = e.grant.generation;
     // Aborted by any invalidation: a Stop or steer while the project check awaits means it never spawns.
     const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: deltaFor(e, step.cli) }, { signal: e.think.signal, pin: e.pin });
-    if ("error" in started) return e.grant.generation === gen ? cantStart(started.error) : { stale: true };
+    if ("error" in started) return e.grant.generation === gen ? cantStart(started) : { stale: true };
     e.sessions.add(started.sessionId);
     if (e.grant.generation !== gen) return { stale: true };
     e.seen.set(step.cli, seenTo);
@@ -377,16 +370,19 @@ export function createPlanTasks(deps: PlanTasksDeps) {
    * save checks the chat is still the plan's. One terminal push, after it settles. */
   const finale = async (k: string, e: Entry): Promise<void> => {
     const title = e.grant.plan.noteFinale!.title;
-    e.active = { kind: "note" };
     const signal = e.think.signal;
+    if (e.active?.kind !== "note") {
+      e.active = { kind: "note" };
+      emit(k, e);
+    }
     // Cancelled before it began (a Stop right after a Skip ended the plan): no summary call at all.
     const s = signal.aborted ? { error: "cancelled" } : await deps.summarize(e.grant, e.outputs.map((o) => ({ stepId: o.stepId, text: o.text })), signal);
     if (entries.get(k) !== e) return;
     e.active = undefined;
     if (signal.aborted) {
       e.noteError ??= "The note wasn't written — the plan was stopped first.";
-    } else if (!bound(k, e)) {
-      e.noteError = `The note wasn't written: ${PLAN_MOVED}`;
+    } else if (identityRefusal(k)) {
+      e.noteError = `The note wasn't written: ${PLAN_PRIVATE}`;
     } else if ("error" in s) {
       e.noteError = `The note wasn't written: ${s.error}`;
     } else {
@@ -413,7 +409,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   /** Runs steps while the grant is running; returns at a checkpoint, a pause, the end, or a stale result. */
   const run = async (k: string, e: Entry): Promise<void> => {
     while (entries.get(k) === e && e.grant.state === "running") {
-      if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return; }
+      if (identityRefusal(k)) { invalidate(k, e, "release", "system", PLAN_PRIVATE); return; }
       const refused = deps.refuseStart?.();
       if (refused) { invalidate(k, e, "steering", "system", refused); return; }
       const step = currentStep(e.grant)!;
@@ -423,6 +419,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       e.statuses.delete(step.id);
       emit(k, e);
       const r = step.kind === "command" ? await runCommand(e, step) : await runAgent(k, e, step);
+      if (entries.get(k) === e && e.grant.generation !== gen && step.kind === "command" && isPlanWaiting(e.grant)) emit(k, e); // paused meanwhile: now nothing of it runs
       if (entries.get(k) !== e || e.grant.generation !== gen || "stale" in r) return;
       // The step was working all along, not idle: a long turn mustn't expire the grant under it.
       e.grant = touchPlan(e.grant, now());
@@ -445,7 +442,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         if (entries.get(k) !== e || e.grant.generation !== gen) return;
         e.grant = touchPlan(e.grant, now());
         e.active = undefined;
-        if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return; }
+        if (identityRefusal(k)) { invalidate(k, e, "release", "system", PLAN_PRIVATE); return; }
         if (d.decision === "pause") { invalidate(k, e, "steering", "system", d.reason ?? "Bean's review wants you to look at this step."); return; }
         if (d.decision === "invalid") { invalidate(k, e, "steering", "system", d.why); return; }
         if (d.decision === "done") {
@@ -488,29 +485,28 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   };
 
   /** Whether `plan` may get a grant in this chat now — a start and a continue pass the same checks. */
-  const admit = async (k: string, plan: InteractivePlan): Promise<{ thread: string } | { error: string }> => {
+  const admit = async (k: string, plan: InteractivePlan): Promise<string | undefined> => {
     const who = identityRefusal(k);
-    if (who) return { error: who };
-    if (frozen.has(k)) return { error: "This chat is moving to Discord." };
-    if (admitting.has(k)) return { error: "A plan is already starting in this chat." };
+    if (who) return who;
+    if (frozen.has(k)) return "This chat is moving to Discord.";
+    if (admitting.has(k)) return "A plan is already starting in this chat.";
     const old = entries.get(k);
-    if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return { error: "This chat is already running a plan — stop it first." };
-    if (old?.cmd) return { error: "The last plan's command is still stopping — try again in a moment." };
+    if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return "This chat is already running a plan — stop it first.";
+    if (old?.cmd) return "The last plan's command is still stopping — try again in a moment.";
     const off = plan.steps.find((s) => s.kind === "delegate" && (!isLiveCli(s.cli) || !deps.enabledClis().includes(s.cli)));
-    if (off?.kind === "delegate") return { error: agentOff(off.cli) };
-    const thread = deps.threadOf(k)!;
+    if (off?.kind === "delegate") return agentOff(off.cli);
     const token = { cancelled: false };
     admitting.set(k, token);
     let allowed = false;
     try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ } finally { admitting.delete(k); }
-    if (!allowed) return { error: "That project isn't configured in Bean." };
+    if (!allowed) return "That project isn't configured in Bean.";
     // Re-checked after the await: the user may have acted, the shell dropped, the chat moved to Discord,
-    // been re-pinned (Home) or released meanwhile — a stale confirm never becomes a grant.
-    if (token.cancelled || frozen.has(k)) return { error: "The plan didn't start — the chat changed while it was being checked." };
-    if (deps.threadOf(k) !== thread) return { error: identityRefusal(k) ?? PLAN_MOVED };
-    if (deps.holder(k) === undefined) return { error: "The chat closed." };
-    if (entries.get(k) !== old) return { error: "This chat is already running a plan — stop it first." };
-    return { thread };
+    // gone off the record or been released meanwhile — a stale confirm never becomes a grant.
+    if (token.cancelled || frozen.has(k)) return "The plan didn't start — the chat changed while it was being checked.";
+    const since = identityRefusal(k);
+    if (since) return since;
+    if (entries.get(k) !== old) return "This chat is already running a plan — stop it first.";
+    return undefined;
   };
 
   const release = (k: string): void => {
@@ -520,7 +516,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     invalidate(k, e, "release", "system", "The chat closed.");
     e.cmd?.abort();
     e.think.abort();
-    if (e.active?.kind === "note") save(e); // all its steps ran, but its last push still waited for the note
+    if (cancelFinale(e, "user", "The note wasn't written — the chat closed.")) { // all its steps ran, but its last push still waited for the note
+      e.active = undefined;
+      emit(k, e);
+    }
     entries.delete(k);
   };
 
@@ -530,11 +529,11 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const problem = describePlanError(raw);
       if (problem) return { error: `This plan can't run: ${problem}.` };
       const plan = structuredClone(raw) as InteractivePlan;
-      const a = await admit(k, plan);
-      if ("error" in a) return a;
+      const refused = await admit(k, plan);
+      if (refused) return { error: refused };
       const grant = createPlanGrant(plan, { id: deps.newId(), projectPath: plan.projectPath, actorId: DESKTOP_ACTOR, scopeKey: k }, now());
       const e: Entry = {
-        grant, confirmed: grant.plan, thread: a.thread, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
+        grant, confirmed: grant.plan, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
         sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user", at: 0,
       };
       entries.set(k, e);
@@ -567,11 +566,12 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         if (mark && e.grant.current !== null) e.statuses.set(e.grant.current, mark);
         e.grant = r.grant;
         e.cause = "user";
-        if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return { error: PLAN_MOVED }; }
+        if (identityRefusal(k)) { invalidate(k, e, "release", "system", PLAN_PRIVATE); return { error: PLAN_PRIVATE }; }
         // A plan that just ended (Skip past its last step) is pushed `done` once, by the run, after any finale;
         // its finale counts as pending from now, so Stop / a steer / a drop can cancel it before it starts.
-        if (r.grant.state !== "done") emit(k, e);
-        else if (r.grant.plan.noteFinale && !e.note) e.active = { kind: "note" };
+        const note = r.grant.state === "done" && r.grant.plan.noteFinale && !e.note;
+        if (note) e.active = { kind: "note" };
+        if (note || r.grant.state !== "done") emit(k, e);
         drive(k, e);
         return { ok: true };
       };
@@ -609,9 +609,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         case "continueExpired": {
           if (e.grant.generation !== gen) return { error: REFUSAL_TEXT.stale };
           if (!continuable(e)) return { error: REFUSAL_TEXT.state };
-          if (deps.threadOf(k) !== e.thread) return { error: identityRefusal(k) ?? PLAN_MOVED };
-          const a = await admit(k, e.grant.plan);
-          if ("error" in a) return a;
+          const refused = await admit(k, e.grant.plan);
+          if (refused) return { error: refused };
           if (!continuable(e)) return { error: REFUSAL_TEXT.state }; // withdrawn while it was being checked
           const old = e.grant.id;
           const r = continueExpiredPlan(e.grant, { id: deps.newId(), actorId: DESKTOP_ACTOR }, now());
@@ -649,9 +648,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (expire(k, e)) return { error: refusalText(e, "expired") };
       if (!isLiveCli(cli) || !deps.enabledClis().includes(cli)) return { error: agentOff(cli) };
       if (frozen.has(k)) return { error: "This chat is moving to Discord." };
-      if (!bound(k, e)) return { error: identityRefusal(k) ?? PLAN_MOVED };
-      const owner = ownerOf(k);
-      if (!owner) return { error: "The chat closed." };
+      const who = identityRefusal(k);
+      if (who) return { error: who };
+      const owner = deps.ownerOf(k);
       const step = e.grant.plan.steps.find((s) => s.id === e.grant.current);
       const r = reassignPlanStep(e.grant, {
         id: deps.newId(), actorId: DESKTOP_ACTOR, generation: typeof generation === "number" ? generation : NaN,
@@ -665,7 +664,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const old = e.grant;
       // The old plan's saved progress ends here, or its entry would keep the chat's work waiting.
       e.grant = invalidatePlan(old, "cancel", now());
-      save(e);
+      save(k, e);
       e.grant = r.grant;
       e.replaces = old.id;
       e.cause = "user";
@@ -696,9 +695,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       return { ok: true };
     },
 
-    /** Every live event of the chat, once for each mount in it (`event.mountId`): a plan step settles only on the exact turn it dispatched. */
-    observe(event: LiveEvent): void {
-      const e = entries.get(event.mountId);
+    /** Every live event of the chat, once: a plan step settles only on the exact turn it dispatched. */
+    observe(k: string, event: LiveUpdate): void {
+      const e = entries.get(k);
       if (!e) return;
       if (event.type === "session" && e.sessions.has(event.sessionId)) e.cliIds.set(event.agent, event.receipt.sessionId);
       const w = e.waiter;
@@ -731,7 +730,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "cancel", "user", reason);
     },
 
-    /** The remote shell holding the chat dropped or was displaced: no new dispatch until the user resumes. */
+    /** The last connected window in the chat dropped or was displaced: no new dispatch until the user resumes. */
     disconnected(k: string): void {
       cancelAdmission(k);
       const e = entries.get(k);
@@ -778,7 +777,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (e) withdraw(k, e);
     },
 
-    /** The chat was released (closed, evicted, its shell's grace ran out): the plan ends with it. */
+    /** The chat's last window left (closed, evicted, its shell's grace ran out): the plan ends with it (until #1951). */
     release,
 
     /** Bean quits: called before its child processes are killed, or a killed command's exit code would go on record as a failed step. */
@@ -791,6 +790,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     workingCount(): number {
       return new Set([...admitting.keys(), ...[...entries.keys()].filter(isWorking)]).size;
     },
+
+    /** Chats whose plan only waits for the user: a core update would end it too. */
+    waitingCount: (): number => [...entries].filter(([k, e]) => isPlanWaiting(e.grant) && !isWorking(k)).length,
   };
 }
 

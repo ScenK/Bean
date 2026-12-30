@@ -56,7 +56,9 @@ export interface PlanRunState {
   /** The step running, waiting at its checkpoint, or paused at (0-based); null once ended. */
   stepIndex: number | null;
   steps: PlanStepState[];
-  /** What's working now: an agent's turn, a command, Bean's review of a step, or the note finale. */
+  /** While it waits for the user (a checkpoint, a pause): when it ends by itself (Unix ms). */
+  expiresAt?: number;
+  /** What's working now: an agent's turn, a command (a paused plan's may still be finishing), Bean's review of a step, or the note finale. */
   active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
   note?: { slug: string; title: string; version: number };
   /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
@@ -453,7 +455,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const rest = planId === undefined ? saved : { ...saved, ranAs: planId };
       if (it.state === "pending" || it.state === "starting") return { ...rest, state: "expired" };
       if (!it.run || ["done", "stopped", "failed"].includes(it.run.state)) return rest;
-      const { active: _a, ...run } = it.run;
+      const { active: _a, expiresAt: _x, ...run } = it.run;
       // Nothing is on any more, as in core's interruptedProgress: a step that only waited for approval never started.
       const steps = run.steps.map((s) => (s.status === "running" ? { ...s, status: "interrupted" as const } : s.status === "waiting" ? { ...s, status: "pending" as const } : s));
       return { ...rest, run: { ...run, steps, state: "interrupted" } };

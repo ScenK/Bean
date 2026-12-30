@@ -468,7 +468,7 @@ describe("createLiveTasks resume (Continue live)", () => {
   it("while the Discord bot still runs the adopted thread's session, that chat can't start or resume one (#1588)", async () => {
     const r = resumable();
     const h = harness({ findResumable: r.find, botHeld: (k) => (k === A.chatId ? "claude" : undefined) });
-    const held = { error: "Claude Code is still running in the Discord bot — available here when it ends." };
+    const held = { error: "Claude Code is still running in the Discord bot — available here when it ends.", code: "botHeld" };
     expect(h.live.resume(A, "sess-1")).toEqual(held);
     expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "hi", requestId: "r1" })).toMatchObject(held);
     expect(h.reqs).toEqual([]);

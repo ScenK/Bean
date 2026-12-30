@@ -129,7 +129,8 @@ it("a window leaving stops its own work and nothing else: another one goes on wi
   settle(await confirmed({ sendCard: SEND }));
   expect(starts[0]!.req).toMatchObject({ chatId: A, mountId: M1 });
   sessions.release(ME, M1);
-  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledExactlyOnceWith(M1);
+  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount]) expect(stop).toHaveBeenCalledExactlyOnceWith(M1);
+  expect(plans.release).toHaveBeenCalledExactlyOnceWith(A); // until #1951
   expect(delegateTasks.cancelChat).not.toHaveBeenCalled(); // its delegates run on (#1926)
   expect(sends.release).not.toHaveBeenCalledWith(A); // the waiting card keeps the room open
   view(M2);
@@ -233,7 +234,8 @@ it("a reload keeps a saved chat's window, its grant and its cards, and stops not
   sessions.reloadClient(ME);
   expect(store.peek(A)).toBeUndefined(); // an idle room closes; its window is still in the chat
   expect(sessions.holder(M1)).toBe(ME);
-  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release, sends.release]) expect(stop).not.toHaveBeenCalledWith(M1);
+  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount]) expect(stop).not.toHaveBeenCalledWith(M1);
+  expect(plans.release).not.toHaveBeenCalledWith(A);
   expect(sends.release).not.toHaveBeenCalledWith(A);
   view(M1);
   await say(M1);
@@ -252,7 +254,8 @@ it("an off-the-record chat ends with its last window, with all it held", async (
   sessions.release(ME, M2);
   expect(store.peek(A)).toBeUndefined();
   expect(delegateTasks.cancelChat).toHaveBeenCalledWith(A);
-  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount, plans.release]) expect(stop).toHaveBeenCalledWith(M2);
+  for (const stop of [delegateTasks.cancelMount, liveTasks.stopMount]) expect(stop).toHaveBeenCalledWith(M2);
+  expect(plans.release).toHaveBeenCalledWith(A);
   for (const s of [sends, drafts, coordination]) expect(s.release).toHaveBeenCalledWith(A);
   opts.onSession?.({ sessionId: SESSION, cli: "claude", browser: false, projectPath: "/p" }); // late: it grants nothing
   expect(opts.onEnd?.({ taskId: "task-1", type: "done", result: "x" })).toBe(false);

@@ -109,6 +109,39 @@ export const planOffered = (it: PlanItem): boolean => it.planId !== undefined &&
 export const activePlan = (items: readonly ChatItem[]): PlanItem | undefined =>
   items.findLast((it): it is PlanItem => it.kind === "plan" && (it.state === "starting" || (it.planId !== undefined && !planEnded(it))));
 
+/** The active plan while it does something: starting, running a step, or finishing a paused step's command. */
+export const executingPlan = (items: readonly ChatItem[]): PlanItem | undefined => {
+  const it = activePlan(items);
+  return it && (it.state === "starting" || it.run?.state === "running" || it.run?.active !== undefined) ? it : undefined;
+};
+
+/** How the active plan waits for the user, if it does. */
+export const waitingPlan = (items: readonly ChatItem[]): "checkpoint" | "paused" | undefined => {
+  const it = activePlan(items);
+  const state = it?.state === "started" ? it.run?.state : undefined;
+  return state === "checkpoint" || state === "paused" ? state : undefined;
+};
+
+/** A plan that waits for the user or expired doing so, as a shell with no window on its chat tells it. `step` is 1-based. */
+export interface PlanNotice {
+  planId: string; generation: number; stepId: string; step: number; state: "checkpoint" | "paused" | "expired"; expiresAt?: number; cause: "user" | "system";
+}
+
+/** What there is to tell about the chat's latest plan: `steps` and `run` are the plan's. */
+export const planNoticeOf = (planId: string, steps: readonly { id: string }[], run: PlanRunState): PlanNotice | undefined => {
+  const state = run.expired ? "expired" : run.state === "checkpoint" || run.state === "paused" ? run.state : undefined;
+  const index = run.expired?.stepIndex ?? run.stepIndex;
+  const step = index === null ? undefined : steps[index];
+  if (!state || index === null || !step) return undefined;
+  return { planId, generation: run.generation, stepId: step.id, step: index + 1, state, ...(run.expiresAt !== undefined ? { expiresAt: run.expiresAt } : {}), cause: run.cause };
+};
+
+/** `planNoticeOf` the chat's latest plan that ran. */
+export const latestPlanNotice = (items: readonly ChatItem[]): PlanNotice | undefined => {
+  const it = items.findLast((i): i is PlanItem => i.kind === "plan" && i.planId !== undefined);
+  return it?.planId !== undefined && it.state === "started" && it.run ? planNoticeOf(it.planId, it.plan.steps, it.run) : undefined;
+};
+
 /** The expired plan that can still be continued (#1643): it keeps the chat mounted on a switch (a release
  * drops its saved results), but it isn't running — no close warning, no spinner. */
 export const offeredPlan = (items: readonly ChatItem[]): PlanItem | undefined =>
