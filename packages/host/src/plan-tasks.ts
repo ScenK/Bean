@@ -114,7 +114,7 @@ interface Entry {
   /** The last agent turn the plan dispatched — kept past a pause, so Stop still ends it (live-tasks
    * refuses the interrupt once that turn is over). */
   lastTurn?: { sessionId: string; turn: number };
-  /** The running command: aborted by Stop, a release or a handover — a Pause lets it finish. */
+  /** The running command: aborted by Stop or a release — a Pause lets it finish. */
   cmd?: AbortController;
   /** Bean's review / summary turn in flight: aborted by any invalidation. */
   think: AbortController;
@@ -268,10 +268,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.idleTimer.unref();
   };
 
-  // Starts awaiting their checks, per chat: a steer, drop, handover or release cancels one.
+  // Starts awaiting their checks, per chat: a steer, drop or release cancels one.
   const admitting = new Map<string, { cancelled: boolean; why?: string } & PlanRef>();
-  // Chats moving to Discord (Continue in Discord in flight): no plan may start in them.
-  const frozen = new Map<string, number>();
   const cancelAdmission = (k: string): void => { const t = admitting.get(k); if (t) t.cancelled = true; };
   /** Why the chat can't hold a plan grant now (unsaved, off the record, or Home), else undefined. */
   const identityRefusal = (k: string): string | undefined => {
@@ -493,7 +491,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   const admit = async (k: string, plan: InteractivePlan, of: PlanRef): Promise<string | undefined> => {
     const who = identityRefusal(k);
     if (who) return who;
-    if (frozen.has(k)) return "This chat is moving to Discord.";
     if (admitting.has(k)) return "A plan is already starting in this chat.";
     const old = entries.get(k);
     if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return "This chat is already running a plan — stop it first.";
@@ -506,9 +503,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ } finally { admitting.delete(k); }
     if (token.why !== undefined) return token.why;
     if (!allowed) return "That project isn't configured in Bean.";
-    // Re-checked after the await: the user may have acted, the shell dropped, the chat moved to Discord,
-    // gone off the record or been released meanwhile — a stale confirm never becomes a grant.
-    if (token.cancelled || frozen.has(k)) return "The plan didn't start — the chat changed while it was being checked.";
+    // Re-checked after the await: the user may have acted, the shell dropped, the chat gone
+    // off the record or been released meanwhile — a stale confirm never becomes a grant.
+    if (token.cancelled) return "The plan didn't start — the chat changed while it was being checked.";
     const since = identityRefusal(k);
     if (since) return since;
     if (entries.get(k) !== old) return "This chat is already running a plan — stop it first.";
@@ -690,7 +687,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
       if (expire(k, e)) return { error: refusalText(e, "expired") };
       if (!isLiveCli(cli) || !deps.enabledClis().includes(cli)) return { error: agentOff(cli) };
-      if (frozen.has(k)) return { error: "This chat is moving to Discord." };
       const who = identityRefusal(k);
       if (who) return { error: who };
       const owner = deps.ownerOf(k);
@@ -771,35 +767,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const e = entries.get(k);
       if (!e || cancelFinale(e, "user", `${reason} The note wasn't written.`)) return;
       if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "cancel", "user", reason);
-    },
-
-    /** Continue in Discord is in flight for this chat: no plan starts (a pending one is cancelled) until
-     * the returned thaw. */
-    freeze(k: string): () => void {
-      cancelAdmission(k);
-      frozen.set(k, (frozen.get(k) ?? 0) + 1);
-      let thawed = false;
-      return () => {
-        if (thawed) return;
-        thawed = true;
-        const n = (frozen.get(k) ?? 1) - 1;
-        if (n > 0) frozen.set(k, n); else frozen.delete(k);
-      };
-    },
-
-    /** Continue in Discord: refused while the plan runs; a paused one ends here (its command reaped first)
-     * and nothing of it moves to Discord. */
-    async handover(k: string): Promise<string | undefined> {
-      if (admitting.has(k)) return "A plan is starting in this chat — wait for it, then pause or stop it.";
-      const e = entries.get(k);
-      if (!e) return undefined;
-      if (e.grant.state === "running" || e.grant.state === "checkpoint" || e.active?.kind === "note") {
-        return "A plan is running in this chat — pause or stop it first.";
-      }
-      if (e.grant.state === "paused") invalidate(k, e, "cancel", "user", "Ended — the chat moved to Discord.");
-      withdraw(k, e);
-      await e.loop;
-      return undefined;
     },
 
     /** The chat was linked to a Discord thread (#1579): it stays here and its plans go on, but an expired one

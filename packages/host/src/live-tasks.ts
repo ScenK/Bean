@@ -40,13 +40,8 @@ export interface LiveStartRequest {
   model?: string;
   /** Optional reasoning effort for `model`; must be in that model's clis.json `efforts`. */
   effort?: string;
-  /** The shell's id for this request (≤REQUEST_ID_LIMIT), echoed on `started`: a remote shell that
-   * lost the reply across a reconnect pairs the start by it, never by agent or project. */
-  requestId?: string;
   // Core-owned rooms only (#1886, room-adapters.ts LiveRef); ignored without them.
   chatId?: string;
-  /** The hand-off offer an app from before #1946 answers with it: refused (room-adapters.ts). */
-  cardId?: string;
   /** The user row this start delivers: one row, however many agents it goes to. */
   userRowId?: string;
   /** The words as typed, when `ask` says more. */
@@ -68,19 +63,8 @@ export type LiveResumeResult = { sessionId: string; agent: LiveCli; projectPath:
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
 export const HANDOFF_CHARS = HANDOFF_CAPS.chars;
 export const LABEL_LIMIT = 2000;
-export const REQUEST_ID_LIMIT = 200;
 // Upper bound on what main even looks at; the handoff keeps far fewer.
 const HISTORY_MAX = 200;
-/** Continue in Discord's own caps: the thread's model reads the carry as history, not a CLI's
- * opening prompt, so it keeps far more than a handoff. Core's MAX_CONTINUE_TAIL bounds the sum. */
-export const CARRY_ITEMS = 60;
-export const CARRY_CHARS = 32000;
-export const CARRY_ITEM_CHARS = 4000;
-/** The desktop chat's own summary of the messages before the carried ones — compact.ts's SUMMARY_MAX_CHARS, so a valid one is never cut. */
-export const CARRY_SUMMARY_CHARS = 8000;
-interface Caps { items: number; chars: number; itemChars: number }
-const CARRY_CAPS: Caps = { items: CARRY_ITEMS, chars: CARRY_CHARS, itemChars: CARRY_ITEM_CHARS };
-
 /** At most this many sessions at once across every chat — they run with permissions bypassed.
  * Starting and stopping ones count. */
 export const LIVE_SESSION_CAP = 10;
@@ -105,35 +89,6 @@ export interface LiveBoundSnapshot { sessions: LiveBoundSession[]; threadAgent?:
 export type ThreadAgentState = ThreadAgent & { state: BoundLiveState };
 /** A bound steer or stop's answer (core BoundAckResult). */
 export type BoundAnswer = BoundAckResult;
-
-/** The newest items that fit `caps`, oldest first, each `Who: text` passed through `shape`. */
-function pickRecent(history: readonly HandoffItem[], caps: Caps): string[] {
-  const picked: string[] = [];
-  let used = 0;
-  for (let i = history.length - 1; i >= 0 && picked.length < caps.items; i--) {
-    const item = history[i]!;
-    const text = item.text.trim();
-    if (!text) continue;
-    const body = text.length > caps.itemChars ? `${text.slice(0, caps.itemChars)}…` : text;
-    const who = item.role === "user" ? "User" : item.agent ? LIVE_AGENT_NAMES[item.agent] : "Bean";
-    const entry = `${who}: ${body}`;
-    if (used + entry.length > caps.chars) break;
-    picked.unshift(entry);
-    used += entry.length;
-  }
-  return picked;
-}
-
-/** Continue in Discord (#697): the recent chat as plain `Who: text` blocks under the carry caps,
- * led by the desktop chat's summary — the bot quotes and frames it (core `formatCarriedBlock`).
- * The renderer sends only the messages after its latest summary, so the summary covers everything
- * before them. `count` = messages carried (the summary isn't one). Untrusted renderer input. */
-export function buildCarryTail(raw: unknown, rawSummary?: unknown): { tail: string; count: number } {
-  const picked = pickRecent(parseHistory(raw), CARRY_CAPS);
-  const summary = typeof rawSummary === "string" ? rawSummary.trim().slice(0, CARRY_SUMMARY_CHARS) : "";
-  const lead = picked.length > 0 && summary ? [`Summary of the earlier messages: ${summary}`] : [];
-  return { tail: [...lead, ...picked].join("\n\n"), count: picked.length };
-}
 
 /** What the project pin compares and turns spawn in: the real directory as the OS resolves it — so
  * `/p/` and `/p` are one project and a retargeted link is another. `.native`: JS realpathSync folds
@@ -260,8 +215,6 @@ interface Session {
   /** Catch-up items not yet sent — staged by a resume, merged by sends, framed (core buildDelta) into
    * the next turn the engine dispatches (frameTurn), then cleared. */
   delta: HandoffItem[];
-  /** liveStart's requestId, echoed on `started`. */
-  requestId?: string;
   /** Unset while startup awaits its checks — a stop then means "never spawn". */
   /** The project check let it start there: only then does its chat hear the project. */
   allowed?: true;
@@ -577,7 +530,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       type: "started", projectPath, handedOver,
       ...(isScratch(s) ? { scratch: true as const } : {}),
       ...(prompt === "" ? { waiting: true as const } : {}),
-      ...(s.requestId ? { requestId: s.requestId } : {}),
     });
     const wire = resolveWireModel(deps.cliModels(), agent, s.model, s.effort);
     // Before the engine: it may dispatch the opening turn (and report it consumed) inside the call.
@@ -718,10 +670,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if ((model !== undefined && typeof model !== "string") || (effort !== undefined && typeof effort !== "string")) return { error: "Invalid live session request." };
       const unoffered = pickRefusal(agent, model, effort);
       if (unoffered !== undefined) return { error: unoffered };
-      const requestId = req.requestId;
-      if (requestId !== undefined && (typeof requestId !== "string" || !requestId || requestId.length > REQUEST_ID_LIMIT)) {
-        return { error: "Invalid live session request." };
-      }
       const handoff = buildHandoff(parseHistory(req.history), req.ask);
       if ("error" in handoff) return handoff;
       const projectPath = req.projectPath || deps.scratchPath || "";
@@ -737,7 +685,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
         ask: deps.offRecord?.(owner.mountId) ? "" : label || req.ask.trim(), ...(plan ? { planTurn: true } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
-        ...(requestId ? { requestId } : {}),
       };
       register(sessionId, s);
       let allowed = false;

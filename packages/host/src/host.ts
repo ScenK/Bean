@@ -43,7 +43,7 @@ import {
 import { createLiveTasks, type LiveOwner } from "./live-tasks.js";
 import { answerBoundRequest, answerBoundStart } from "./bound-steer.js";
 import { createPlanTasks, type PlanStateEvent, type PlanTasks } from "./plan-tasks.js";
-import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
+import { buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { createMemoryEpisodes } from "./memory-episodes.js";
@@ -1008,11 +1008,6 @@ export async function createHost(deps: HostDeps) {
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
-    deskContinue: buildDeskContinueHandler({
-      listDestinations: () => listDestinations(db),
-      deskContinue: (body) => bots.deskContinue("discord", body),
-      planHandover: (k) => plans?.handover(sessions.chatOf(k)) ?? Promise.resolve(undefined),
-    }),
     deskLink: buildDeskLinkHandlers({
       listDestinations: () => listDestinations(db),
       send: (body) => bots.deskContinueLink("discord", body),
@@ -1096,7 +1091,6 @@ export async function createHost(deps: HostDeps) {
 
   chatClosed = sessions.chatClosed;
   grantOf = sessions.grantCardOf;
-  deps.onQuit(sessions.dropAllStaged);
   deps.onQuit(roomCalls.images.dropAll);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;

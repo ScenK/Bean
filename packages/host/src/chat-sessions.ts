@@ -1,25 +1,21 @@
 import {
   createGrant, GRANT_IDLE_MS, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
-  isGrantExpired, matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
+  isGrantExpired, matchGrant, refreshGrant, reserveFollowUp, revokeGrant,
   type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
-import { rmSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir } from "node:os";
 import { buildChatMounts, type buildChatHandler, type buildChatThreadHandlers, type SproutWork } from "./chat.js";
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
-import type { buildDeskContinueHandler, buildDeskLinkHandlers, DeskContinueReply, DeskLinkReply } from "./desk-continue.js";
+import type { buildDeskLinkHandlers, DeskLinkReply } from "./desk-continue.js";
 import type { buildSyncedChatHandlers } from "./synced-chats.js";
 import { HAND_OVER_REFUSED, type createBotHeld } from "./bot-held.js";
 import type { buildSendHandlers } from "./destinations.js";
 import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from "./live-tasks.js";
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
-import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
+import type { PlanTasks } from "./plan-tasks.js";
 import type { buildMemoryHandlers } from "./memory.js";
-import { PRIVATE_IMAGE_REFUSED } from "./room-images.js";
 import type { LiveRef, RoomAdapters } from "./room-adapters.js";
 import { HOST_CLIENT, scopedChat, type ClientId, type HostPush } from "./shell-ops.js";
 
@@ -72,8 +68,6 @@ export interface ChatSessionsDeps {
   gatherContext?: (turns: readonly ChatTurn[], anchor: TaskAnchor) => Promise<TaskContext>;
   /** A reaction on a message in a chat (#1286, `buildChatReact`). Absent = refused. */
   react?: ReturnType<typeof buildChatReact>;
-  /** Continue in Discord (#697, `buildDeskContinueHandler`). Absent = refused. */
-  deskContinue?: ReturnType<typeof buildDeskContinueHandler>;
   /** Continue in Discord from a plain chat (#1579, `buildDeskLinkHandlers`). Absent = refused. */
   deskLink?: ReturnType<typeof buildDeskLinkHandlers>;
   /** A chat was unlinked by its own Unlink (#1587), before its binding's detached sessions are swept. */
@@ -124,7 +118,6 @@ interface SettledRun { chat: string; generation: number; failure?: string; epoch
  * and is refused unless that client is the chat window and the mount is attached to it. A release
  * drops the mount's thread pin/latch, memory state, live session and `onRelease` state; what goes by the chat's own id
  * stays while its room is open, and Bean's turn and delegates run on there. An off-the-record chat ends with its last window. */
-const NOT_ATTACHED = "This window lost its place in the chat. Reopen the chat from the sidebar.";
 
 export function createChatSessions(deps: ChatSessionsDeps) {
   const mounts = buildChatMounts();
@@ -287,7 +280,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     letGo(id, c);
     if (inUse(c)) return;
     dropChat(c);
-    dropStaged(id);
   };
   /** The last window left an off-the-record chat: nothing of it stays (its room goes with its last viewer). */
   const endPrivate = (id: string, c: string): void => {
@@ -296,7 +288,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     leave(id);
     letGo(id, c);
     dropChat(c);
-    dropStaged(id);
   };
   const release = (client: ClientId, mountId: unknown): void => {
     if (typeof mountId !== "string" || mounts.holder(mountId) !== client) return;
@@ -326,13 +317,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     const run = (d: unknown): ReturnType<typeof deps.liveTasks.resume> => deps.liveTasks.resume(ownerIn(client, o.mountId), sessionId, d);
     return deps.rooms.liveResume(o.mountId, sessionId, delta, run);
   };
-  // The old way to stage an agent's image, by window (`chatStageImage`): no window calls it since `roomStageImage` (room-images.ts).
-  let stageDir: Promise<string> | undefined;
-  let stageRoot: string | undefined;
-  const dropStaged = (k: string): void => {
-    if (stageRoot) void rm(join(stageRoot, k), { recursive: true, force: true }).catch(() => {});
-  };
-
   const synced = (): NonNullable<ChatSessionsDeps["synced"]> => {
     if (!deps.synced) throw new Error("Synced chats aren't available.");
     return deps.synced;
@@ -489,34 +473,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.isChatClient(client)) throw new Error("Chats run in the chat window.");
       return mounts.ofClient(client).find((k) => deps.rooms.chatOf(k) === chatId);
     },
-    /** `offRecord` = the chat is off the record and has no room yet to say so. */
-    stageImage: async (client: ClientId, mountId: unknown, data: unknown, mime: unknown, offRecord?: unknown): Promise<string | undefined> => {
-      const k = key(client, mountId);
-      if (typeof data !== "string" || typeof mime !== "string") throw new Error("malformed image");
-      // Nothing of an off-the-record chat goes to disk; an agent reads its images from there (#1889).
-      const isPrivate = (): boolean => offRecord === true || deps.memory.isIncognito(k);
-      if (isPrivate()) throw new Error(PRIVATE_IMAGE_REFUSED);
-      stageDir ??= mkdtemp(join(tmpdir(), "bean-images-")).then((d) => (stageRoot = d), (err: unknown) => { stageDir = undefined; throw err; });
-      const dir = join(await stageDir, k);
-      const staged = stageImages([{ data, mimeType: mime }], dir).then(([path]) => path);
-      await staged.catch(() => {});
-      // Released while it was written: the release's cleanup may have run first (or raced the write) —
-      // drop the late file, and say why rather than the write's own error.
-      if (mounts.holder(k) !== client) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-        throw new Error("unknown chat session");
-      }
-      if (isPrivate()) { // switched on while it was written
-        const file = await staged.catch(() => undefined);
-        if (file) await rm(file, { force: true }).catch(() => {});
-        throw new Error(PRIVATE_IMAGE_REFUSED);
-      }
-      return staged;
-    },
-    /** The shell quits: every staged image goes (synchronous, like the host's other quit teardowns). */
-    dropAllStaged: (): void => {
-      if (stageRoot) rmSync(stageRoot, { recursive: true, force: true });
-    },
     /** The chat window's history sidebar (list, search, star, rename, group, delete): no mount, chat window only. */
     history: (client: ClientId): ChatSessionsDeps["threads"] => {
       if (!deps.isChatClient(client)) throw new Error("Chat history is for the chat window.");
@@ -606,7 +562,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     liveSend: (client: ClientId, mountId: unknown, sessionId: unknown, text: unknown, delta?: unknown, ref?: LiveRef) => {
       const o = liveOwner(client, mountId);
-      if (ref?.relayed === undefined) steer(o?.mountId); // passed on by an older app: not the user's
+      steer(o?.mountId);
       if (!o) return { error: NOT_LIVE };
       const run = (d: unknown, t: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(ownerIn(client, o.mountId), sessionId, t, d);
       return deps.rooms.liveSend(o.mountId, sessionId, text, delta, ref, run);
@@ -653,20 +609,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       steer(o.mountId);
       return deps.botHeld.steer(o.chatId, text, generation);
     },
-    /** Continue in Discord (#697, #1330): one chat (client + attached mount), never Home; the chat's
-     * incognito latch is read here, not sent — same guards for a local window and a remote shell. */
-    deskContinue: async (client: ClientId, mountId: unknown, req: unknown): Promise<DeskContinueReply> => {
-      const k = key(client, mountId);
-      if (!deps.deskContinue) return { failed: "Continue in Discord isn't available." };
-      if (deps.threads.pinnedOf(k) === HOME_THREAD_ID) return { failed: HOME_CONTINUE_REFUSED };
-      // No plan may start in this chat while it moves (#1455); the handler ends a paused one first.
-      const thaw = deps.plans?.freeze(chatOf(k));
-      try {
-        return await deps.deskContinue({ mountId: k }, deps.memory.isIncognito(k), req);
-      } finally {
-        thaw?.();
-      }
-    },
     /** Continue in Discord from a plain chat (#1579): links this chat to a thread; it stays here and writable.
      * Never Home; the incognito latch is read here, not sent. */
     deskContinueLink: async (client: ClientId, mountId: unknown, req: unknown): Promise<DeskLinkReply> => {
@@ -687,45 +629,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if ("linked" in r) deps.plans?.linked(chatOf(k));
       deps.rooms.linked(k, r);
       return r;
-    },
-    /** Start from an app before `roomPlan`. What runs is the plan on the stored card, not the one it sends (#1949). */
-    planStart: (client: ClientId, mountId: unknown, _plan: unknown, cardId?: string): Promise<{ planId: string } | { error: string }> => {
-      const k = key(client, mountId);
-      if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
-      const refused = deps.refuseStart?.();
-      if (refused) return Promise.resolve({ error: refused });
-      const { plans } = deps;
-      return deps.rooms.planStart(k, cardId, (plan, id) => plans.start(chatOf(k), plan, id));
-    },
-    /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note / Continue an expired one on this chat's plan. */
-    planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {
-      // A chat released here (its shell's grace ran out): the plan may still run.
-      const k = tryKey(client, mountId);
-      if (k === undefined) return Promise.resolve({ error: NOT_ATTACHED });
-      if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
-      const refused = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore" || action === "continueExpired" ? deps.refuseStart?.() : undefined;
-      if (refused) return Promise.resolve({ error: refused });
-      const { plans } = deps;
-      const run = (): Promise<PlanAnswer> => plans.control(chatOf(k), planId, action, generation, stepId);
-      return deps.rooms.planControl(k, planId, run);
-    },
-    /** Give the step whose agent failed to another agent (#1849). */
-    planReassign: (client: ClientId, mountId: unknown, planId: unknown, stepId: unknown, cli: unknown, generation: unknown): Promise<PlanAnswer> => {
-      const k = tryKey(client, mountId);
-      if (k === undefined) return Promise.resolve({ error: NOT_ATTACHED });
-      if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
-      const refused = deps.refuseStart?.();
-      if (refused) return Promise.resolve({ error: refused });
-      const { plans } = deps;
-      const run = (): Promise<PlanAnswer> => plans.reassign(chatOf(k), planId, stepId, cli, generation);
-      return deps.rooms.planControl(k, planId, run);
-    },
-    /** Save a finished plan as a Sprout (mount-checked; remote since #1539). */
-    planGraduate: (client: ClientId, mountId: unknown, grantId: unknown, name: unknown): Promise<PlanAnswer> => {
-      const k = key(client, mountId);
-      if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
-      const { plans } = deps;
-      return deps.rooms.planGraduate(k, grantId, name, () => plans.graduate(chatOf(k), grantId, name));
     },
     /** Synced chats (#1331): the list is the chat window's (no mount); a transcript, a desk turn and
      * Continue live are one attached chat's. The handlers scope every id to the current owner's catalog. */

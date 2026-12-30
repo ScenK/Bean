@@ -8,7 +8,7 @@ import {
   type BoundRenderEvent, type CliModels, type CliName, type LiveSessionCallbacks, type LiveSessionRequest, type ResumableRun,
 } from "@bean/core";
 import {
-  ASK_LIMIT, LABEL_LIMIT, LIVE_SESSION_CAP, REQUEST_ID_LIMIT, createLiveTasks, liveSpawnFn, mergeDelta, stripFileLinks,
+  ASK_LIMIT, LABEL_LIMIT, LIVE_SESSION_CAP, createLiveTasks, liveSpawnFn, mergeDelta, stripFileLinks,
   type HandoffItem, type LiveBinding, type LiveEvent, type ThreadAgentState,
 } from "../src/live-tasks.js";
 import type { TaskJob } from "../src/task-status.js";
@@ -474,7 +474,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const h = harness({ findResumable: r.find, botHeld: (k) => (k === A.chatId ? "claude" : undefined) });
     const held = { error: "Claude Code is still running in the Discord bot — available here when it ends.", code: "botHeld" };
     expect(h.live.resume(A, "sess-1")).toEqual(held);
-    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "hi", requestId: "r1" })).toMatchObject(held);
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "hi" })).toMatchObject(held);
     expect(h.reqs).toEqual([]);
     expect(h.live.resume(B, "sess-1")).toMatchObject({ agent: "claude" });
   });
@@ -861,19 +861,6 @@ describe("catch-up delta (#1451)", () => {
   });
 });
 
-describe("requestId (#1451)", () => {
-  it("echoes a start's requestId on its started event, and validates it", async () => {
-    const h = harness();
-    expect(await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a", requestId: "req-1" })).toMatchObject({ sessionId: "s1" });
-    expect(h.events[0]!.e).toMatchObject({ type: "started", requestId: "req-1" });
-    await h.live.start(B, { agent: "claude", projectPath: "/proj", ask: "a" });
-    expect(h.events.at(-1)!.e).not.toHaveProperty("requestId");
-    for (const requestId of [7, "", "x".repeat(REQUEST_ID_LIMIT + 1)]) {
-      expect(await h.live.start({ clientId: 3, mountId: "m3" }, { agent: "claude", projectPath: "/proj", ask: "a", requestId })).toEqual({ error: "Invalid live session request." });
-    }
-  });
-});
-
 describe("per-session run records with several CLIs in one chat (#1451)", () => {
   it("claude's record moves to its child, codex's stays on this process; each goes when its own child exits", async () => {
     const h = harness({ pid: 4242 });
@@ -888,24 +875,6 @@ describe("per-session run records with several CLIs in one chat (#1451)", () => 
     h.live.stop(A, "s2");
     h.cbs[1]!.onExit();
     expect(record(h.dir, "s2")).toBeUndefined();
-  });
-});
-
-describe("live ops on the remote wire (#1451)", () => {
-  it("a trailing delta is optional, never null; liveStart's requestId is a string", async () => {
-    const { REMOTE_OPS } = await import("../src/remote.js");
-    const { argsOk } = await import("../src/contract.js");
-    const ok = (name: string, ...args: unknown[]): boolean => argsOk(REMOTE_OPS[name]!.args, args);
-    const delta = [{ role: "user", text: "hi", to: "codex" }, { role: "reply", text: "ok", agent: "claude" }];
-    expect(ok("liveSend", "s", "t", "m")).toBe(true);
-    expect(ok("liveSend", "s", "t", "m", delta)).toBe(true);
-    expect(ok("liveSend", "s", "t", "m", null)).toBe(false); // what an `undefined` would become in JSON
-    expect(ok("liveSend", "s", "t", "m", delta, "extra")).toBe(false);
-    expect(ok("liveResume", "s", "m")).toBe(true);
-    expect(ok("liveResume", "s", "m", delta)).toBe(true);
-    expect(ok("liveResume", "s", "m", [{ role: "user" }])).toBe(false);
-    expect(ok("liveStart", { agent: "codex", projectPath: "", ask: "a", requestId: "r" }, "m")).toBe(true);
-    expect(ok("liveStart", { agent: "codex", projectPath: "", ask: "a", requestId: 1 }, "m")).toBe(false);
   });
 });
 

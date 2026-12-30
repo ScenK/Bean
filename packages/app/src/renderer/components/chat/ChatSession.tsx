@@ -673,13 +673,16 @@ export function ChatSession({
 
   /** A line only this window shows; a chat's facts are the room's to write. */
   const addLocalStatus = (text: string, tone: "info" | "error", id = newId()): void => addLocal({ kind: "status", id, text, tone });
-  // End on the core: these sessions, and the chat's delegate task with them, so follow-ups get a card again. A chat with no room yet, or an
-  // older core, takes them one by one. The room says each ended, with Continue live, once its child is gone.
+  /** The core can't control agent sessions (or hasn't said so yet): the chat says why. */
+  const noLiveControl = (): boolean => {
+    const s = caps.support("roomLive");
+    if (s !== "yes") addLocalStatus(s === "no" ? unsupportedCopy(caps) : "Waiting for the core…", "error");
+    return s !== "yes";
+  };
+  // End on the core: these sessions, and the chat's delegate task with them, so follow-ups get a card again. The room says each ended,
+  // with Continue live, once its child is gone.
   const endOnCore = (ids: readonly string[]): void => {
-    if (caps.support("roomLive") !== "yes" || !room.view()) {
-      for (const id of ids.length ? ids : [""]) void (caps.liveEnd === "yes" ? window.bean.liveStop(id, mountId, true) : window.bean.liveStop(id, mountId));
-      return;
-    }
+    if (noLiveControl()) return;
     void room.live({ do: "end", sessionIds: [...ids] }).then((no) => { if (no && no.code !== "gone" && !goneRef.current) addLocalStatus(no.refused, "error"); });
   };
   const endAll = (list = openLives()): void => { if (list.length) endOnCore(list.map((l) => l.sessionId)); };
@@ -1034,7 +1037,7 @@ export function ChatSession({
     const sessionId = receipt?.sessionId;
     const agent = receipt?.agent;
     if (!sessionId || !agent || livesNow()[agent] || reopeningRef.current.has(agent) || readOnly()) return; // read-only once continued
-    if (caps.support("roomLive") !== "yes") { addLocalStatus(caps.support("roomLive") === "no" ? unsupportedCopy(caps) : "Waiting for the core…", "error"); return; }
+    if (noLiveControl()) return;
     // A session the Discord bot holds (#1589) moves here first: the host asks the bot to release it.
     const prevMode = modeRef.current;
     setMode(agent);
@@ -1053,9 +1056,8 @@ export function ChatSession({
   // Stop / Esc Esc: end that agent's running turn, keep the session. The core drops it if that turn already ended (our `turns` is behind).
   const interruptTurn = (agent: LiveCli): void => {
     const l = livesNow()[agent];
-    if (!l?.busy || l.stopping) return;
-    if (caps.support("roomLive") === "yes") void room.live({ do: "interrupt", sessionId: l.sessionId, turns: l.turns });
-    else window.bean.liveInterrupt(l.sessionId, mountId, l.turns).catch(() => {}); // an older core
+    if (!l?.busy || l.stopping || noLiveControl()) return;
+    void room.live({ do: "interrupt", sessionId: l.sessionId, turns: l.turns });
   };
 
   // Steer from Discord (#1583): this linked chat's `agent` session becomes the one Discord steers.

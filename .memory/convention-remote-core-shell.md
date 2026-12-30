@@ -14,12 +14,9 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   registered — the preload decides which fires); other core channels reject (host-bound controls are hidden by `useCapabilities`, #812);
   `handshake` answers from the attach reply. Mounts → window ids are tracked here for push routing; every
   (re)attach re-sends `chatAttach` (a chat opened while reconnecting never reached the core).
-- **A lost `liveStart` reply** (the drop came after the core started it): the call isn't failed — it
-  waits for the core's `started` (live, or in the resume replay) for the same chat and
-  `requestId` (that id only — never agent/project, which a newer start shares, #1451; one without it just fails), and
-  resolves with that id; never re-sent. No `started` within `ORPHAN_START_MS` of the reattach =
-  it never ran → reject. Every other in-flight call fails at once on a drop, `roomCard` included: the chat's room says what became of it (#1926, #1927).
-- **An End drops what would open its sessions and still waits for a slot** (#1944, #1945): `liveStart` by `requestId`, `roomLive`'s `resume` and
+- **A drop fails every in-flight call at once**, `roomCard` included: the chat's room says what became of it (#1926, #1927). Nothing is recovered or re-sent (the
+  `liveStart` recovery went with #1952).
+- **An End drops what would open its sessions and still waits for a slot** (#1944, #1945): `roomLive`'s `resume` and
   `roomAgentSend` by `clientMsgId`. Since #1947 the window names only sessions the room lists, so nothing unsent is named any more. A new op that opens a session joins that set.
 - **A lost `roomAgentSend` reply** fails like any call: the chat's room says whether the message is there, the window gives the draft back with
   "Delivery unknown", and nobody sends it again.

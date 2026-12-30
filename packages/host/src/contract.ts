@@ -66,8 +66,6 @@ export interface HandshakeExtra {
   handoffCheck?: boolean;
   /** Whether a `workList` row says which run it is about and how it got stuck (`leg`, `stuck`, #1786); absent = an older core. */
   workRows?: boolean;
-  /** `liveStop` takes the user's End (#1925). An older core refuses the argument, one that has `roomCard` too. */
-  liveEnd?: boolean;
 }
 
 export interface Handshake extends HandshakeExtra {
@@ -90,7 +88,6 @@ export const buildHandshake = (core: string, platform: string, capabilities: Cap
   ...(extra.textDocuments !== undefined ? { textDocuments: extra.textDocuments } : {}),
   ...(extra.handoffCheck !== undefined ? { handoffCheck: extra.handoffCheck } : {}),
   ...(extra.workRows !== undefined ? { workRows: extra.workRows } : {}),
-  ...(extra.liveEnd !== undefined ? { liveEnd: extra.liveEnd } : {}),
 });
 
 /** A wire list of short names: an array of at most `max` strings of 1–64 chars, deduplicated; else undefined. */
@@ -152,8 +149,7 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
     || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")
     || (v.textDocuments !== undefined && typeof v.textDocuments !== "boolean")
     || (v.handoffCheck !== undefined && typeof v.handoffCheck !== "boolean")
-    || (v.workRows !== undefined && typeof v.workRows !== "boolean")
-    || (v.liveEnd !== undefined && typeof v.liveEnd !== "boolean")) {
+    || (v.workRows !== undefined && typeof v.workRows !== "boolean")) {
     return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   }
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
@@ -166,7 +162,6 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
         ...(v.textDocuments !== undefined ? { textDocuments: v.textDocuments as boolean } : {}),
         ...(v.handoffCheck !== undefined ? { handoffCheck: v.handoffCheck as boolean } : {}),
         ...(v.workRows !== undefined ? { workRows: v.workRows as boolean } : {}),
-        ...(v.liveEnd !== undefined ? { liveEnd: v.liveEnd as boolean } : {}),
       }),
       contract: agreed.contract, minContract: core.min, maxContract: core.max,
     },
@@ -372,8 +367,8 @@ export type RoomStageImage = { chatId: string; incarnation?: string; mountId: st
 /** `id` = what a send names the image by (`StagedRef`), `label` = its number in `[Image #N]`. `refused` = why, for the user. */
 export type RoomStageImageReply = { ok: true; id: string; label: number } | { ok: true } | { refused: string };
 /** A control on the chat's agent sessions (#1944). `end` names the sessions the window saw, so a late End never ends a newer one, and
- * also ends the chat's delegate task grant (`[]` = only that). An id the core doesn't know is skipped: a start not answered yet goes by its
- * `requestId`, which the shell knows it by while it is unsent. `turns` = the turns the window had seen: an interrupt of an earlier one is dropped.
+ * also ends the chat's delegate task grant (`[]` = only that). An id the core doesn't know is skipped: a send or resume not answered yet goes
+ * by its `clientMsgId`, which the shell knows it by while it is unsent. `turns` = the turns the window had seen: an interrupt of an earlier one is dropped.
  * `resume` = Continue live on an ended session's row. `generation` = the Discord link's. */
 export type RoomLiveDo =
   | { do: "end"; sessionIds: string[] } | { do: "interrupt"; sessionId: string; turns: number } | { do: "resume"; rowId: string }
@@ -442,11 +437,6 @@ export const offRecordFields = { incognito: opt(bool), notSaved: opt(bool) };
 export const IMAGE_LABEL_MAX = 999_999_999;
 const imageLabelGuard: Guard = (v) => nat(v) && (v as number) >= 1 && (v as number) <= IMAGE_LABEL_MAX;
 const stagedGuard: Guard = arr(exact({ id: uuidGuard, label: imageLabelGuard, agent: opt((v) => isLiveCli(v)) }));
-export const liveRefFields = {
-  staged: opt(stagedGuard),
-  ...cardRefFields, ...offRecordFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
-};
-export const liveRefGuard: Guard = exact({ ...liveRefFields, relayed: opt(str) });
 const roomKey = { chatId: uuidGuard, incarnation: uuidGuard };
 const roomCursor = { ...roomKey, rev: nat };
 export const roomKeyGuard: Guard = exact(roomKey);
@@ -552,8 +542,6 @@ export const roomPlanGuard: Guard = either(
   exact({ do: oneOf("graduate"), ...roomPlanFields, name: str }), exact({ do: oneOf("undoNote"), ...roomPlanFields, version: nat }),
   exact({ do: oneOf("status"), ...roomPlanFields }),
 );
-/** `liveStop`'s last argument: the user pressed End, so the chat's delegate grant ends too (#1925). */
-export const liveEndGuard: Guard = opt(oneOf(true));
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */
 export const homeMarkSeenGuard: Guard = roomIdGuard;
 export const homeSeenGuard: Guard = shape({ pending: nat });

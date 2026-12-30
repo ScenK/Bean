@@ -26,18 +26,20 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143, #1942: 144, #1944: 145, #1945: 146, #1947: 148); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143, #1942: 144, #1944: 145, #1945: 146, #1947: 148, #1952: 134); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "liveEvent", "planState", "cliAvailabilityChanged",
       "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
       "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(148);
-    // The rooms took these over (#1891, #1928).
+    expect(core).toHaveLength(134);
+    // The rooms took these over (#1891, #1928, #1952).
     for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito",
       "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
-      "sendToDestination", "routineDraftSave", "chatBoardConfirm", "chatGroupPauseConfirm"]) {
+      "sendToDestination", "routineDraftSave", "chatBoardConfirm", "chatGroupPauseConfirm",
+      "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "planStart", "planControl", "deskContinue",
+      "liveBotSteer", "liveBoundAttach", "liveBoundSelect", "planGraduate", "planReassign", "chatStageImage"]) {
       for (const list of [IPC, CHANNEL_CONTRACT, REMOTE_OPS]) expect(Object.hasOwn(list, gone), gone).toBe(false);
       expect(SHELL_REMOTE_OPS).not.toContain(gone);
     }
@@ -48,14 +50,6 @@ describe("service contract (#807)", () => {
     // Never config's raw key: getConfig over the wire blanks it.
     expect(REMOTE_OPS.getConfig!.run({ handlers: { getConfig: () => ({ openaiApiKey: "sk-secret" }) } } as never, -1 as never))
       .toEqual({ openaiApiKey: "" });
-    // Plans (#1455): controls go over the wire; saving one as a Sprout too since #1539 (mount-checked).
-    for (const k of ["planStart", "planControl"]) expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
-    expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(true);
-    for (const [action, ok] of [["continueExpired", true], ["cancel", false]] as const) { // #1643
-      const args = ["p", action, 1, "", "m"];
-      expect(contractRefusal(IPC.planControl, args, []) === undefined, action).toBe(ok);
-      expect(argsOk(REMOTE_OPS.planControl!.args, args.slice(0, REMOTE_OPS.planControl!.args.length)), action).toBe(ok);
-    }
   });
 
   it("a core-owned chat's rows change only inside the host (#1886): no channel takes a transcript action", () => {
@@ -67,7 +61,6 @@ describe("service contract (#807)", () => {
     const id = "a0000000-0000-4000-8000-000000000001";
     for (const [name, args, ok] of [
       ["saveSkill", ["a", "b", { chatId: id, cardId: "c" }], true], ["saveSkill", ["a", "b", { chatId: "x" }], false],
-      ["liveSend", ["s", "t", "m", [], { userRowId: "u" }], true], ["liveSend", ["s", "t", "m", [], { row: {} }], false],
       ["roomSend", [{ chatId: id, mountId: "m", clientMsgId: id, message: "m", source: "typed" }], true], ["roomSend", [{ chatId: "x", mountId: "m", clientMsgId: id, message: "m", source: "typed" }], false],
     ] as const) {
       expect(contractRefusal(IPC[name], [...args], []) === undefined, name).toBe(ok);
@@ -75,20 +68,11 @@ describe("service contract (#807)", () => {
     }
   });
 
-  it("End's flag on liveStop is guarded the same on both sides (#1925)", () => {
-    for (const [args, ok] of [[["s", "m"], true], [["", "m", true], true], [["s", "m", false], false]] as const) {
-      expect(contractRefusal(IPC.liveStop, [...args], []) === undefined).toBe(ok);
-      expect(argsOk(REMOTE_OPS.liveStop!.args, [...args])).toBe(ok);
-    }
-  });
-
   it("a send to an agent names staged images by id, never by path (#1942)", () => {
     const id = "a0000000-0000-4000-8000-000000000001";
     for (const [staged, ok] of [[[{ id, label: 1, agent: "claude" }, { id, label: 2 }], true], [[{ id: "/a.png", label: 1 }], false], [[{ id, label: 1, path: "/a.png" }], false], [[{ id, label: 1, agent: "bean" }], false]] as const) {
-      const send = ["s", "hi", "m", undefined, { staged }];
-      const start = [{ agent: "claude", projectPath: "/p", ask: "hi", staged }, "m"];
-      expect([contractRefusal(IPC.liveSend, send, []) === undefined, argsOk(REMOTE_OPS.liveSend!.args, send)]).toEqual([ok, ok]);
-      expect([contractRefusal(IPC.liveStart, start, []) === undefined, argsOk(REMOTE_OPS.liveStart!.args, start)]).toEqual([ok, ok]);
+      const send = [{ chatId: id, mountId: "m", clientMsgId: id, message: "hi", to: ["claude"], staged }];
+      expect([contractRefusal(IPC.roomAgentSend, send, []) === undefined, argsOk(REMOTE_OPS.roomAgentSend!.args, send)]).toEqual([ok, ok]);
     }
   });
 
@@ -131,15 +115,6 @@ describe("service contract (#807)", () => {
     expect(contractRefusal(IPC.roomListChanged, [{ kind: "delete", id: key.chatId }], [])).toBeUndefined();
     expect(contractRefusal(IPC.roomDeleted, [{ ...key, reason: "deleted", device: "Mac" }], [])).toBeUndefined();
     expect([PUSH_ROUTES[IPC.roomChanged], PUSH_ROUTES[IPC.roomDeleted], PUSH_ROUTES[IPC.roomListChanged]]).toEqual(["mount", "mount", "broadcast"]);
-  });
-
-  it("planReassign (#1849) takes a plan, step, agent, generation and mount, and older cores are seen to lack it", () => {
-    for (const [args, ok] of [[["p", "fix", "codex", 2, "m"], true], [["p", "fix", "codex", "2", "m"], false], [["p", "fix", 1, 2, "m"], false], [["p", "fix", "codex", 2], false]] as const) {
-      expect(contractRefusal(IPC.planReassign, args, []) === undefined).toBe(ok);
-      expect(argsOk(REMOTE_OPS.planReassign!.args, args)).toBe(ok);
-    }
-    expect(LEGACY_V9_OPS).not.toContain("planReassign");
-    expect(SHELL_REMOTE_OPS).toContain("planReassign");
   });
 
   it("Take back / Check again / Take over (#1379) are the shell's own, never sent to a core", () => {
@@ -375,14 +350,14 @@ describe("service contract (#807)", () => {
     const fn = vi.fn(() => "ok");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     ipc.handle(IPC.updateMemory, fn);
-    ipc.on(IPC.liveStop, fn);
+    ipc.on(IPC.chatRelease, fn);
     ipc.handle(IPC.getTheme, fn);
     const e = { sender: { id: 1 } };
     expect(() => handles.get(IPC.updateMemory)!(e, "id", 42)).toThrow(/malformed payload on bean:update-memory/);
     expect(() => handles.get(IPC.updateMemory)!(e, "id", "text", "extra")).toThrow(/malformed/);
-    ons.get(IPC.liveStop)!(e, { mountId: "x" }, "t");
+    ons.get(IPC.chatRelease)!(e, { mountId: "x" }, "t");
     expect(fn).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/dropped — malformed payload on bean:live-stop/));
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/dropped — malformed payload on bean:chat-release/));
     expect(handles.get(IPC.updateMemory)!(e, "id", "text")).toBe("ok");
     expect(handles.get(IPC.getTheme)!(e, "anything")).toBe("ok"); // shell: not the host's to check
     warn.mockRestore();

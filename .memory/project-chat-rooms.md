@@ -56,7 +56,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 
 **Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
 (`roomSend.cardId`), which has a call of its own. A plan's tap (#1949, [project-interactive-plans](project-interactive-plans.md)) names the room's `incarnation`,
-and so does an offer's (#1945, #1946). That one also names, in its `edits`, the agent, project and model the card showed; `liveStart` with an offer's `cardId` (an app from before) is refused. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
+and so does an offer's (#1945, #1946). That one also names, in its `edits`, the agent, project and model the card showed. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
@@ -132,7 +132,7 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 - **`chatThreadDelete`** asks `blocksDelete`: a chat with work under way is refused (`running`), one open somewhere asks first (`openOn`; `force` = the user
   said yes).
 - A reload that unsubscribes a private chat discards it. `openOn` names a shell by its `attach.device` ("a Mac"); one that sent none is "another device".
-- **A new chat's privacy rides its first request** (`incognito`, `notSaved` in `create` of `roomSend` / `roomCard`, and on `liveStart`; in `create` of `roomStageImage`), since it has no
+- **A new chat's privacy rides its first request** (`incognito`, `notSaved` in `create` of `roomSend` / `roomCard` / `roomAgentSend` / `roomStageImage`), since it has no
   room to tell yet. `notSaved` = 🕶 was on and is off again: still never saved. A room that exists is told by `roomIntent`.
 
 **The desktop chat on a room (#1890):** `room-view.ts` holds the view, `ChatSession.tsx` draws it. App tests get a core from `__test__/room-bean.ts`,
@@ -183,6 +183,6 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
   room lists it (#1947). A message to a reopened session comes back only if the CLI never took the session up. A core without the op gets no message to agents.
 - **Several agents, or Bean beside them (#1946), are one `roomAgentSend`.** The draft comes back only when nobody got it; a refused leg is the room's to say. `agentText` = the agents' words where Bean gets a file or a picture instead of its path or label.
 - **Bean's leg starts before the agents join the row**, so its turn learns that the row is shared from `coRecipients`, not from the row.
-- All sessions a message opens share its `clientMsgId` as `requestId`: an End of one must not drop the send for the others (`remote-core.ts`).
-- **Viewing a linked chat takes back the sessions left running under its link** (`subscribe` in `host.ts`); no window calls `liveBoundAttach` any more.
+- All sessions a message opens go by its `clientMsgId` while it is unsent: an End of one must not drop the send for the others (`remote-core.ts`).
+- **Viewing a linked chat takes back the sessions left running under its link** (`subscribe` in `host.ts`), through `chat-sessions.liveBoundAttach`.
 - Who you talk to is per chat and per device (`keepAddressee`, `localStorage`), never for a private chat; a reload restores an agent only while it runs.
