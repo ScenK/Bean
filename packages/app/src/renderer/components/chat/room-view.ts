@@ -1,11 +1,10 @@
-import { reduceTranscript, type TranscriptAction, type TranscriptResult, type TranscriptState } from "@bean/core/chat-transcript";
+import { reduceTranscript, type TranscriptAction, type TranscriptEffect, type TranscriptState } from "@bean/core/chat-transcript";
 import type { RoomCursor, RoomIntent, RoomMeta, RoomPush, WireRow } from "@bean/host";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import type { ChatItem } from "../../shared/chat-types.js";
 import { loadAgentImages, type LoadedImage } from "./agent-images.js";
 
-// A chat window's side of a core-owned room (#1890): it shows what the room pushes and changes nothing itself. On only with
-// `window.bean.roomBacked` (tests, until #1891). See .memory/project-chat-rooms.md.
+// A chat window's side of a core-owned room (#1890): it shows what the room pushes and changes nothing itself. See .memory/project-chat-rooms.md.
 
 /** What the window holds of its chat's room: every row, as of `cursor`. */
 export interface RoomView { cursor: RoomCursor; items: ChatItem[]; meta: RoomMeta }
@@ -35,7 +34,8 @@ export function followRoom(view: RoomView, m: RoomPush, item: (row: WireRow) => 
   return { cursor: { chatId, incarnation, rev }, items, meta };
 }
 
-/** What a user's action is as a request to the room; undefined = the host's executors do it, or it is this window's own. */
+/** What a user's action is as a request to the room; undefined = the host's executors do it, or it is this window's own.
+ * Undoing a Forgot row asks directly: the fact stays in the core, so the reducer here has nothing to undo. */
 export function intentOf(a: TranscriptAction): RoomIntent | undefined {
   switch (a.type) {
     case "card": case "sprout": return a.step === "dismiss" ? { type: "cardDismiss", cardId: a.id } : undefined;
@@ -44,7 +44,6 @@ export function intentOf(a: TranscriptAction): RoomIntent | undefined {
     case "plan": return a.step === "cancel" ? { type: "planCancel", cardId: a.id } : undefined;
     case "bean": return a.step === "retry" ? { type: "retryDismiss", rowId: a.id } : undefined;
     case "memory": return a.step === "undo" ? { type: "memoryUndo", rowId: a.id } : undefined;
-    case "forgot": return a.step === "undo" ? { type: "forgotUndo", rowId: a.id } : undefined;
     case "continued": return a.step === "moved" ? { type: "continuedPointer", surface: "discord", conversationId: a.threadId, title: a.title, partial: a.partial } : undefined;
     default: return undefined;
   }
@@ -63,22 +62,20 @@ function beforeEnd(items: readonly ChatItem[], a: TranscriptAction): readonly Ch
   return a.step === "continued" ? items.filter((it) => !(it.kind === "delegate" && it.taskId === a.taskId)) : items;
 }
 
-/** The dispatcher's step. `room` = the rows are the room's: an action moves only this window's queue, and what else it would
+/** A finished run's outcome turn, still sent from this window (#1872); the host saves, deletes and restores. */
+export type Loopback = Extract<TranscriptEffect, { type: "delegateLoopback" | "sproutLoopback" }>;
+
+/** The dispatcher's step. The rows are the room's: an action moves only this window's queue, and what else it would
  * do goes out as an intent or comes back from the host. `took` = it applies to what the chat shows. */
-export function stepTranscript(state: TranscriptState, action: TranscriptAction | RoomItems, room: boolean): TranscriptResult & { took: boolean; intent?: RoomIntent } {
-  if (action.type === "room") return { state: { ...state, items: action.items }, took: true };
-  if (!room) {
-    const r = reduceTranscript(state, action);
-    return { ...r, took: r.state.items !== state.items || r.state.queue !== state.queue };
-  }
+export function stepTranscript(state: TranscriptState, action: TranscriptAction | RoomItems): { state: TranscriptState; effects: Loopback[]; took: boolean; intent?: RoomIntent } {
+  if (action.type === "room") return { state: { ...state, items: action.items }, effects: [], took: true };
   const before = { ...state, items: beforeEnd(state.items, action) };
   const r = reduceTranscript(before, action);
   const took = r.state.items !== before.items || r.state.queue !== before.queue;
   const intent = took ? intentOf(action) : undefined;
   return {
     state: { items: state.items, queue: r.state.queue }, took, ...(intent ? { intent } : {}),
-    // The host saves, deletes and restores; a run's outcome turn is still sent from here (#1872).
-    effects: r.effects?.filter((e) => e.type === "delegateLoopback" || e.type === "sproutLoopback") ?? [],
+    effects: r.effects?.filter((e): e is Loopback => e.type === "delegateLoopback" || e.type === "sproutLoopback") ?? [],
   };
 }
 
@@ -92,13 +89,15 @@ const mounts = (): Record<string, string> => {
 export const mountOfRoom = (chatId: string): string | undefined => mounts()[chatId];
 export const keepRoomMount = (chatId: string, mountId: string): void => sessionStorage.setItem(MOUNTS_KEY, JSON.stringify({ ...mounts(), [chatId]: mountId }));
 export const forgetRoomMount = (mountId: string): void => {
-  if (window.bean.roomBacked === true) sessionStorage.setItem(MOUNTS_KEY, JSON.stringify(Object.fromEntries(Object.entries(mounts()).filter(([, m]) => m !== mountId))));
+  sessionStorage.setItem(MOUNTS_KEY, JSON.stringify(Object.fromEntries(Object.entries(mounts()).filter(([, m]) => m !== mountId))));
 };
 
 export interface RoomLink {
   view: () => RoomView | undefined;
   /** Views `chatId`; `again` = afresh, whatever it holds. */
   join: (chatId: string, again?: boolean) => Promise<RoomView>;
+  /** Views afresh, after a reconnect, the chat it holds or last asked for: a first message can reach the core without its answer. */
+  rejoin: () => Promise<RoomView> | undefined;
   push: (m: RoomPush) => void;
   /** Returns why it wasn't done, or undefined. */
   intent: (intent: RoomIntent) => Promise<string | undefined>;
@@ -109,8 +108,9 @@ export interface RoomLink {
 
 export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: RoomView | undefined) => void; lost: (err: unknown) => void }): RoomLink {
   let view: RoomView | undefined;
+  let wanted: string | undefined;
   let asking: { chatId: string; answer: Promise<RoomView> } | undefined;
-  let early: RoomPush[] = [];
+  let early: RoomPush[] | undefined; // while an answer is on its way
   let left = false;
   const pictures = new Map<string, readonly (string | LoadedImage)[]>();
   const loading = new Set<string>();
@@ -151,6 +151,7 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
         if (r) next = r;
       }
       if (again) continue;
+      early = undefined;
       show(next);
       return next;
     }
@@ -158,6 +159,7 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
   const join = (chatId: string, again = false): Promise<RoomView> => {
     if (asking?.chatId === chatId) return asking.answer;
     if (view?.cursor.chatId === chatId && !again) return Promise.resolve(view);
+    wanted = chatId;
     const mine = { chatId, answer: ask(chatId).finally(() => { if (asking === mine) asking = undefined; }) };
     asking = mine;
     return mine.answer;
@@ -165,8 +167,12 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
   return {
     view: () => view,
     join,
+    rejoin: () => {
+      const chatId = view?.cursor.chatId ?? wanted;
+      return chatId === undefined ? undefined : join(chatId, true);
+    },
     push: (m) => {
-      if (asking?.chatId === m.chatId) { early.push(m); return; }
+      if (asking?.chatId === m.chatId && early) { early.push(m); return; }
       if (left || view?.cursor.chatId !== m.chatId) return;
       const r = followRoom(view, m, item);
       if (r === "again") join(m.chatId, true).catch((err: unknown) => {

@@ -37,15 +37,13 @@ const handlerFor = (calls: Array<{ name: string; args: unknown }>, results: stri
   return buildChatHandler(deps);
 };
 
-test("a typed 'every weekday at 8:30' saves a series; the reply names schedule, zone and next date; tracked line has the schedule", async () => {
+test("a typed 'every weekday at 8:30' saves a series; the reply names schedule, zone and next date", async () => {
   const results: string[] = [];
-  const tracked: string[] = [];
   const handler = handlerFor([{ name: "set_reminder", args: { text: "water the seedlings", repeat: { time: "08:30", days: [1, 2, 3, 4, 5] } } }], results);
-  await handler({ history: [], message: "every weekday at 8:30 remind me to water the seedlings", source: "typed", incognito: true }, undefined, "m1", undefined, undefined, undefined, tracked);
+  await handler({ history: [], message: "every weekday at 8:30 remind me to water the seedlings", source: "typed", incognito: true }, undefined, "m1");
   const [saved] = await loadReminders(file());
   expect(saved).toMatchObject({ text: "water the seedlings", at: new Date(2026, 11, 14, 8, 30).toISOString(), repeat: { time: "08:30", days: [1, 2, 3, 4, 5] } });
   expect(results).toEqual([`repeating reminder saved: Weekdays at 8:30 AM (America/Toronto), next Mon, Dec 14 (id ${saved!.id})`]);
-  expect(tracked).toEqual(["[repeating reminder set, Weekdays at 8:30 AM (America/Toronto): water the seedlings]"]);
 });
 
 test("'every day for 10 days' keeps until and the confirmation shows the end date", async () => {
@@ -57,11 +55,9 @@ test("'every day for 10 days' keeps until and the confirmation shows the end dat
 test("repeat on a non-typed turn is refused and saves nothing — not even a one-off", async () => {
   for (const source of ["loopback", "skill", undefined] as const) {
     const results: string[] = [];
-    const tracked: string[] = [];
-    const handler = handlerFor([{ name: "set_reminder", args: { text: "x", at: "2026-12-12T09:00:00-05:00", repeat: { time: "09:00", days: "daily" } } }], results);
-    await handler({ history: [], message: "remind me daily", ...(source ? { source } : {}), incognito: true }, undefined, "m1", undefined, undefined, undefined, tracked);
+      const handler = handlerFor([{ name: "set_reminder", args: { text: "x", at: "2026-12-12T09:00:00-05:00", repeat: { time: "09:00", days: "daily" } } }], results);
+    await handler({ history: [], message: "remind me daily", ...(source ? { source } : {}), incognito: true }, undefined, "m1");
     expect(results[0]).toMatch(/^error: a repeating reminder can only be set/);
-    expect(tracked).toEqual([]);
   }
   // The shared list (routine chat steps' source) refuses it too.
   const shared = buildActionTools({ remindersFile: file(), dbFile: "/b/m", systemControls: () => false }).find((t) => t.spec.name === "set_reminder")!;
@@ -103,13 +99,12 @@ test("one-off set_reminder is unchanged", async () => {
   expect(r).toEqual({ id: expect.any(String), text: "call mom", at: "2026-12-12T09:00:00-05:00" });
 });
 
-test("pause_reminder (#1630): a typed turn skips, pauses and resumes, tracking one line each and none on a refusal", async () => {
+test("pause_reminder (#1630): a typed turn skips, pauses and resumes", async () => {
   await updateReminders(file(), (all) => { all.push({ id: "s", text: "stand-up", at: new Date(2026, 11, 12, 8, 30).toISOString(), repeat: { time: "08:30", days: "daily" } }); });
   const results: string[] = [];
-  const tracked: string[] = [];
   for (const args of [{ skipDate: "2026-12-12" }, { skipDate: "2026-12-12" }, { resumeOn: "2026-12-14" }, { resume: true }, { resume: true }]) {
     await handlerFor([{ name: "pause_reminder", args: { id: "s", ...args } }], results)(
-      { history: [], message: "change it", source: "typed", incognito: true }, undefined, "home", undefined, undefined, undefined, tracked);
+      { history: [], message: "change it", source: "typed", incognito: true }, undefined, "home");
   }
   expect(results).toEqual([
     "skipped Sat, Dec 12, 8:30 AM; next time is Sun, Dec 13, 8:30 AM: stand-up",
@@ -117,11 +112,6 @@ test("pause_reminder (#1630): a typed turn skips, pauses and resumes, tracking o
     "paused; next time is Mon, Dec 14, 8:30 AM: stand-up",
     "resumed; next time is Sat, Dec 12, 8:30 AM: stand-up",
     "nothing changed: it isn't paused; the next time is still Sat, Dec 12, 8:30 AM: stand-up",
-  ]);
-  expect(tracked).toEqual([
-    "[repeating reminder skipped for Sat, Dec 12, next Sun, Dec 13, 8:30 AM: stand-up]",
-    "[repeating reminder paused, next Mon, Dec 14, 8:30 AM: stand-up]",
-    "[repeating reminder resumed, next Sat, Dec 12, 8:30 AM: stand-up]",
   ]);
 });
 

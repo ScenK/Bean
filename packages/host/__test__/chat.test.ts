@@ -930,66 +930,6 @@ test("the tracked schedule (#1420) rides Home turns, never a task chat", async (
   expect(seen).toEqual([true, false]);
 });
 
-test("a turn's set reminder and planted Seed come back as Bean lines for its memory episode; a refused call adds none (#1214)", async () => {
-  let calls = 0;
-  const handler = buildChatHandler({
-    loadSkills: async () => [],
-    loadProjects: async () => [],
-    loadPersona: async () => ({ name: "Bean", tags: [] }) as Persona,
-    converse: async () => {
-      calls += 1;
-      if (calls > 1) return { content: "done", toolCalls: [] };
-      return { content: "", toolCalls: [
-        { id: "1", name: "set_reminder", args: { text: "call mom", at: "2026-12-01T09:00:00-08:00" } },
-        { id: "2", name: "set_reminder", args: { text: "bad", at: "never" } },
-        { id: "3", name: "plant_seed", args: { topicKey: "refund", text: "watch the refund" } },
-        { id: "4", name: "plant_seed", args: { topicKey: "full", text: "one too many" } },
-        { id: "5", name: "resolve_seed", args: { topicKey: "parcel" } },
-        { id: "6", name: "resolve_seed", args: { topicKey: "gone", status: "dismissed" } },
-        { id: "7", name: "mute_event", args: { id: "cal:a", muted: true } },
-        { id: "8", name: "mute_event", args: { id: "cal:gone", muted: true } },
-        { id: "9", name: "plant_seed", args: { topicKey: "asleep", text: "new words" } },
-        { id: "10", name: "snooze_seed", args: { topicKey: "refund", until: "2026-12-28" } },
-        { id: "11", name: "snooze_seed", args: { topicKey: "refund", until: null } },
-        { id: "12", name: "snooze_seed", args: { topicKey: "gone", until: null } },
-      ] };
-    },
-    getModel: () => "m",
-    projectSkillsDir: "/b/project-skills",
-    skillsDir: "/b/skills",
-    projectsFile: "/b/projects.json",
-    personaFile: "/b/persona.json",
-    projectPersonaFile: "/b/project-persona.json",
-    loadMemories: async () => [],
-    dbFile: "/b/memory.json",
-    actions: [{
-      spec: { name: "set_reminder", description: "", parameters: { type: "object", properties: {} } },
-      run: async (args) => (Number.isNaN(Date.parse((args as { at: string }).at)) ? "error: set_reminder needs { text, at }" : "reminder saved for x"),
-    }],
-    seedTools: () => [{
-      spec: { name: "plant_seed", description: "", parameters: { type: "object", properties: {} } },
-      run: async (args) => ((args as { topicKey: string }).topicKey === "full" ? "not planted: Seeds already hold 7 active items" : (args as { topicKey: string }).topicKey === "asleep" ? "existing seed reworded: new words\nIt's still snoozed until Monday, Dec 28, 2026 — tell the owner." : "seed planted: watch the refund"),
-    }, {
-      spec: { name: "snooze_seed", description: "", parameters: { type: "object", properties: {} } },
-      run: async (args) => {
-        const { topicKey, until } = args as { topicKey: string; until: string | null };
-        return topicKey === "gone" ? 'no active seed "gone" — it may already be crossed off; nothing changed'
-          : `${until ? "seed snoozed until Monday, Dec 28, 2026" : "seed awake again"}: refund\nwatch the refund`;
-      },
-    }, {
-      spec: { name: "resolve_seed", description: "", parameters: { type: "object", properties: {} } },
-      run: async (args) => ((args as { topicKey: string }).topicKey === "gone" ? 'no active seed "gone" — it may already be crossed off; nothing changed' : "seed done: [parcel] Watching the parcel"),
-    }, {
-      spec: { name: "mute_event", description: "", parameters: { type: "object", properties: {} } },
-      run: async (args) => ((args as { id: string }).id === "cal:gone" ? 'no tracked event with id "cal:gone" — nothing changed' : "heads-up muted: Standup (Mon Dec 21 15:00)\nIt already started, so no heads-up is coming either way."),
-    }],
-  });
-  const tracked: string[] = [];
-  await handler({ history: [], message: "remind me", source: "typed" }, undefined, "m1", undefined, undefined, undefined, tracked);
-  expect(tracked).toEqual(["[reminder set for 2026-12-01T09:00:00-08:00: call mom]", "[seed planted: watch the refund]", "[seed done: parcel]", "[heads-up muted: Standup (Mon Dec 21 15:00)]",
-    "[seed planted: new words]", "[seed snoozed until Monday, Dec 28, 2026: refund]", "[seed awake again: refund]"]);
-});
-
 test("desktop recall is the owner's scope: a member's private row never reaches the prompt; remember saves owner-private (#1215)", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

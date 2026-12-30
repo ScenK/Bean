@@ -6,11 +6,11 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
@@ -98,9 +98,8 @@ declare global {
       chat(req: ChatRequest, mountId: string): Promise<ConverseResult>;
       /** Stop that chat's running Bean turn — ignored unless `turnId` is the one running; its `chat()` then resolves `stopped`. */
       chatStop(mountId: string, turnId: string): void;
-      onChatImageProgress(cb: (mountId: string) => void): void;
       /** Writes a pasted/dragged image (base64) to a private temp file for an agent to read; its path. */
-      chatStageImage(data: string, mime: string, mountId: string): Promise<string>;
+      chatStageImage(data: string, mime: string, offRecord: boolean, mountId: string): Promise<string>;
       getModel(): Promise<string>;
       getPathForFile(file: File): string;
       getTheme(): Promise<Theme>;
@@ -273,17 +272,8 @@ declare global {
       renameMemoryCategory(from: string, to: string): Promise<number>;
       /** The owner's chatops ids, so Persona files owner-DM rows under the owner's sections. */
       memoryOwnerIds(): Promise<string[]>;
-      /** Fire-and-forget at chat close: main extracts + saves in the background. */
-      rememberOnClose(transcript: CloseTurn[], opts: { incognito: boolean; rejected: string[]; mountId: string }): void;
-      setChatIncognito(on: boolean, mountId: string): void;
-      /** Write-through of this chat's transcript; undefined = refused (the chat went incognito). */
-      chatThreadSave(req: ChatThreadSaveRequest, mountId: string): Promise<ChatThreadAck | undefined>;
       /** A saved thread for this chat (mount) to restore; refused if another open chat holds it. */
       chatThreadGet(id: string, mountId: string): Promise<PendingChatThread>;
-      /** Home on the main log (#1000): the owner's DM rows past `cursor`; refused for any other chat. */
-      chatMainSince(cursor: number, mountId: string): Promise<MainPull>;
-      /** A desk chat bound to a Discord thread (#1576): its thread rows past `cursor`, for `generation` only. */
-      chatBoundSince(cursor: number, generation: string, mountId: string): Promise<BoundPull>;
       chatUnbind(generation: string, mountId: string): Promise<UnbindReply>;
       /** Reconnect here (#1581): bind a chat an older plain Continue left read-only back to its thread. */
       chatReconnect(conversationId: string, mountId: string): Promise<ReconnectReply>;
@@ -292,8 +282,6 @@ declare global {
       chatGatherContext(anchor: TaskAnchor, mountId: string): Promise<TaskContext>;
       /** A reaction on a Bean message in this chat (#1286); resolves ignored when it doesn't apply. */
       chatReact(req: ChatReactRequest, mountId: string): Promise<ReactionOutcome>;
-      /** A bot wrote the main log: the chat (mount) holding Home should pull. */
-      onChatMainChanged(cb: (mountId: string) => void): void;
       /** A core-owned chat room (#1890): the whole room, or what changed since `sinceRev`. One mount views one chat. */
       roomSubscribe(chatId: string, opts: RoomSubscribe): Promise<RoomSubscribed>;
       roomLoadOlder(cursor: RoomCursor, beforeItemId: string, limit: number): Promise<RoomPage>;
@@ -306,8 +294,6 @@ declare global {
       /** A saved chat's sidebar row changed, on any device. */
       onRoomListChanged(cb: (e: RoomListChange) => void): void;
       onRoomDeleted(cb: (e: RoomDeleted) => void): void;
-      /** Core-owned rooms are on (`roomsOn`). No preload sets it until the cutover (#1891), which removes it. */
-      roomBacked?: true;
       /** Saved threads, newest first (main prunes past 90 days on each list). */
       chatThreadList(): Promise<DesktopChatListing[]>;
       chatThreadSearch(query: string): Promise<DesktopChatHit[]>;
@@ -339,7 +325,6 @@ declare global {
       /** Retry link / Check again (#1579). */
       deskContinueRelink(mountId: string): Promise<DeskLinkReply>;
       /** Tagged with the chat (mount) whose turn it captured. */
-      onMemoryUpdated(cb: (saved: Array<{ id: string; text: string; category?: string }>, mountId: string) => void): void;
       getMemoryBatch(): Promise<MemoryBatch | undefined>;
       undoMemoryBatch(): Promise<number>;
       getLastDream(): Promise<DreamDigest | undefined>;

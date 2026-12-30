@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, cardRefFields, cardRefGuard, chatRefFields, coRecipientsGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveRefFields, liveRefGuard, offRecordFields, nameList, negotiateContract, pauseGuard, roomCursorGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -113,15 +113,9 @@ const chatRequest = shape({
   delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
   ...chatRefFields,
 });
-// Home over SSH (#997): its open and its saves, so a remote shell reaches the main conversation too.
-const threadSave = shape({
-  id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
-  bindingGeneration: opt(str), bindingCursor: opt(num),
-});
-const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
-const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields });
+const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str), ...cardRefFields, ...offRecordFields });
 const botSurface = oneOf("discord", "teams");
 const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
@@ -256,11 +250,6 @@ interface RemoteOp {
   args: readonly Guard[];
   run: (d: RemoteDeps, client: ClientId, ...args: any[]) => unknown;
 }
-/** The rooms' handlers, on a core that owns its chats (from #1891). */
-export const roomsOf = (h: Pick<HostHandlers, "rooms">): NonNullable<HostHandlers["rooms"]> => {
-  if (!h.rooms) throw new Error("This Bean doesn't share its chats between windows yet.");
-  return h.rooms;
-};
 const op = (run: Run, ...args: Guard[]): RemoteOp => ({ args, run: (d, c, ...a) => run(d.handlers, c, ...a) });
 /** A core without the self-update (the desktop's own, or a test) refuses these like an unknown op. */
 const updates = (d: RemoteDeps): { update: NonNullable<RemoteDeps["update"]>; updateStatus: NonNullable<RemoteDeps["updateStatus"]> } => {
@@ -282,19 +271,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatRelease: op((h, c, mountId) => h.chat.release(c, mountId), str),
   chat: op((h, c, req, mountId) => h.chat.chat(c, mountId, req), chatRequest, str),
   chatStop: op((h, c, mountId, turnId) => h.chat.stop(c, mountId, turnId), str, str),
-  chatIncognito: op((h, c, on, mountId) => h.chat.incognito(c, mountId, on), bool, str),
-  // Mount-checked like every chat op: a chat's thread pin and Home's drain are the host's, per mount.
-  // keepNote: an older v9 shell can't look notes up, so its save never unlinks one; a `noteLink` shell (#1541)
-  // links and unlinks like a local window.
-  chatThreadSave: {
-    args: [threadSave, str],
-    run: (d, c, req, mountId) => d.handlers.chat.threadSave(c, mountId, req, { keepNote: !d.attachments.hasFeature(c, "noteLink") }),
-  },
+  // Mount-checked like every chat op.
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
-  // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
-  chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
-  // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.
-  chatBoundSince: op((h, c, cursor, generation, mountId) => h.chat.boundSince(c, mountId, cursor, generation), num, str, str),
   // Unlink a bound chat (#1580): mount-checked; a stale generation is refused.
   chatUnbind: op((h, c, generation, mountId) => h.chat.unbind(c, mountId, generation), str, str),
   // Reconnect an older plain-continued chat to its thread (#1581): mount-checked; the host checks the saved pointer.
@@ -304,7 +282,6 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
   chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
-  rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
   chatSproutRun: op((h, c, name, thread, mountId, force, cardId) => h.chat.sproutRun(c, mountId, name, thread, force, cardId), str, str, str, opt(bool), opt(roomIdGuard)),
   chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force, cardId) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force, cardId), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str)), opt(roomIdGuard)),
@@ -337,7 +314,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // A signal / group-pause card's answer (#1673): only in the chat whose turn built it.
   chatBoardConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "signal", answer), cardAnswerGuard, str),
   chatGroupPauseConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "group", answer), cardAnswerGuard, str),
-  chatStageImage: op((h, c, data, mime, mountId) => h.chat.stageImage(c, mountId, data, mime), str, str, str),
+  chatStageImage: op((h, c, data, mime, offRecord, mountId) => h.chat.stageImage(c, mountId, data, mime, offRecord), str, str, bool, str),
   // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
   chatThreadList: op((h, c) => h.chat.history(c).list()),
   chatThreadSearch: op((h, c, query) => h.chat.history(c).search(query), str),
@@ -408,10 +385,10 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   noteImage: op((h, _c, id) => h.notes.image(id), str),
   // A count only (#961): the remote shell's Home bubble and dot.
   homePending: op((h) => h.homePending()),
-  roomSubscribe: op((h, c, chatId, opts) => roomsOf(h).subscribe(c, chatId, opts), uuidGuard, roomSubscribeGuard),
-  roomLoadOlder: op((h, c, cursor, beforeItemId, limit) => roomsOf(h).loadOlder(c, cursor, beforeItemId, limit), roomCursorGuard, roomIdGuard, roomLimitGuard),
-  roomUnsubscribe: op((h, c, key, mountId) => roomsOf(h).unsubscribe(c, key, mountId), roomKeyGuard, str),
-  roomIntent: op((h, c, req) => roomsOf(h).intent(c, req), roomIntentGuard),
+  roomSubscribe: op((h, c, chatId, opts) => h.rooms.subscribe(c, chatId, opts), uuidGuard, roomSubscribeGuard),
+  roomLoadOlder: op((h, c, cursor, beforeItemId, limit) => h.rooms.loadOlder(c, cursor, beforeItemId, limit), roomCursorGuard, roomIdGuard, roomLimitGuard),
+  roomUnsubscribe: op((h, c, key, mountId) => h.rooms.unsubscribe(c, key, mountId), roomKeyGuard, str),
+  roomIntent: op((h, c, req) => h.rooms.intent(c, req), roomIntentGuard),
   homeMarkSeen: op((h, _c, upToPostId) => h.homeMarkSeen(upToPostId), homeMarkSeenGuard),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
   translate: op((h, _c, text) => h.translate(text), str),

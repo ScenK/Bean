@@ -41,12 +41,7 @@ export interface ChatSessionApi {
   home: () => boolean;
   /** Its thread was renamed in the sidebar: the stored title, for Continue in Discord. */
   renamed: (title: string) => void;
-  /** An automatic memory receipt for this chat — only an older core (before #1214) still pushes one. */
-  memoryUpdated: (saved: Array<{ id: string; text: string; category?: string }>) => void;
-  imageProgress: () => void;
-  /** A bot wrote the main log (#1000): Home pulls the owner's DM rows. */
-  mainChanged: () => void;
-  /** A remote core (re)attached: Home re-opens on it (a restarted core lost its pin), then pulls. */
+  /** A remote core (re)attached: what it didn't get while away is asked again, and the chat is viewed afresh. */
   reattached: () => void;
   runPrompt: (p: ChatPrompt) => void;
   /** Nothing said, staged or saved yet: a pushed prompt can start here instead of in a new chat. */
@@ -56,7 +51,7 @@ export interface ChatSessionApi {
   notices: (notices: InterruptedRunNotice[]) => void;
   /** A sidebar pick ("new" or a thread id) while this chat is shown. */
   open: (target: string) => void;
-  /** Its final save or leave check is in flight: `open` is a no-op until it lands. */
+  /** Its leave check is in flight: `open` is a no-op until it lands. */
   switching: () => boolean;
   /** An error row in this chat (a failed sidebar delete). */
   error: (text: string) => void;
@@ -64,12 +59,10 @@ export interface ChatSessionApi {
   tasks: () => Promise<ChatTasks>;
   /** Stop them (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: the final save. `dropQueued` = closing for real: messages still queued are dropped. */
+  /** Window close: waits for a link in flight. `dropQueued` = closing for real: messages still queued are dropped. */
   closeOut: (dropQueued?: boolean) => Promise<void>;
-  /** What's on screen is what the last landed write holds (or there's nothing to write). */
+  /** The core has saved what is on screen (or there is nothing to save). */
   saved: () => boolean;
-  /** Close-time memory, once main has committed to the close (after `closeOut`). */
-  remember: () => void;
   /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
    * record), a card waiting on you, or a terminal still starting. */
   shouldTuck: () => boolean;
@@ -79,10 +72,8 @@ export interface ChatSessionApi {
   toggleTerminal: () => void;
   /** A terminal tab shortcut while this chat is shown. */
   terminalShortcut: (s: TabShortcut) => void;
-  /** Home (#1329): a task chat it spun off saved for the first time — its pointer row goes in. */
-  taskLinked: (threadId: string, title: string) => void;
-  /** Home: a task chat it spun off was discarded unsent — no pointer. */
-  taskDropped: () => void;
+  /** Home (#1329): a task chat it spun off is saved, or was discarded unsent. */
+  spinSettled: () => void;
   /** Its core-owned room changed (#1890). */
   roomPush: (m: RoomPush) => void;
   /** Its chat was deleted, or went off the record on another device: gives up what it holds, and returns the unsent draft. */
@@ -113,8 +104,6 @@ export interface ChatSessionProps {
   prefillUrl?: ChatDrop;
   setThreads: (update: (prev: DesktopChatListing[]) => DesktopChatListing[]) => void;
   onActive: (id: string | undefined, home?: boolean) => void;
-  /** Its switch-away save is in flight (the sidebar waits). */
-  onBusy: (busy: boolean) => void;
   /** Its thread while it has work in flight (the sidebar spinner), undefined once idle. */
   onWorking: (threadId: string | undefined) => void;
   /** Its thread while an agent (live) session is open — the sidebar's green bar; undefined = none. */
@@ -126,7 +115,7 @@ export interface ChatSessionProps {
   /** A reply or live turn landed while hidden (the sidebar dot). */
   onUnread: () => void;
   /** This shown chat is leaving for the pick: `keep` = it stays mounted, hidden (work in flight);
-   * otherwise it's evicted (saved, memory handed off) and the shell unmounts it. */
+   * otherwise the shell unmounts it. */
   onSwitch: (target: string, keep: boolean) => void;
   /** A hidden chat evicted itself (sweep): the shell unmounts it. */
   onEvicted: () => void;
@@ -135,8 +124,6 @@ export interface ChatSessionProps {
   /** This chat parks its unsaved draft in that slot (+ New task chat's preview), or, undefined,
    * gives the slot up if it holds it. */
   onDraftSlot: (preview: string | undefined) => void;
-  /** Receipts that landed after this thread's chat was switched away — shown again on restore. */
-  takeLateReceipts: (threadId: string) => Array<Array<{ id: string; text: string; category?: string }>>;
   /** The app-spawned Discord bot is running (Continue in Discord needs it). */
   discordBot: boolean;
   /** The remote core's host when it's too old to say whether its bots run (#1330). */
@@ -148,7 +135,7 @@ export interface ChatSessionProps {
   /** Home's Open as task: the shell opens the task chat and calls `start` (the gather); false = refused. */
   onSpinOff?: (s: { quote: ChatQuote; name: string; start: () => Promise<TaskContext> }) => boolean;
   /** A spun-off chat's first landed save: its thread id and stored title. */
-  onFirstSave?: (threadId: string, title: string) => void;
+  onFirstSave?: () => void;
   /** Show a desktop thread, as a sidebar pick would (Home's task-link rows). */
   onOpenThread?: (threadId: string) => void;
   /** #1588: for this chat's thread, the CLI of a session the Discord bot still runs in its linked thread —

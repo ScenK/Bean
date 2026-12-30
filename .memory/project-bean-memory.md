@@ -8,28 +8,22 @@ migration (see [[safety-memory-append-vs-replace]]), the old `~/.bean/memory.jso
 `~/.bean/notes/*.md` files are imported once on first `openDb()` call and then left untouched —
 see `db.ts`'s `migrateFromFiles`.
 
-- **Automatic, no confirm card (#177):** closing the chat window is instant — the renderer sends
-  `rememberOnClose(transcript, { incognito })` fire-and-forget and calls `allowChatClose` (the
-  `reviewBeforeClose` intercept carries a mode, `chat-close.ts`). **Close memory is deferred while
-  the window is tucked (#1439):** Cmd+W on a window with work or unsaved state hides it instead,
-  so no close-time memory is sent — a live session's turns are captured only when the window really
-  closes (a later tuck that finds it idle, a core switch, a quit). A hidden renderer that crashes
-  loses that capture (the "closed unexpectedly" bubble says so).
-  **A quit is a close too (#862):** `before-quit` cancels the first quit while the chat window
-  closes. Local core: a `quit`-mode request = close with no Keep/Stop card (quit stops the
-  work), then the exit waits for `memory.settled()` (in-flight captures + catch-ups; capped at
-  `QUIT_MEMORY_WAIT_MS`) — the extraction runs in-process and would die with it. Host `onQuit`
+- **Automatic, no confirm card (#177):** the core writes memory from each chat's saved row
+  (`memory-episodes.ts`, [project-chat-rooms](project-chat-rooms.md)); a window sends nothing and closes at once (#1891). A crash
+  loses nothing: the next boot reviews what is past the cursor.
+  **A local quit (#862):** `before-quit` cancels the first quit while the chat window closes (a `quit`-mode request: no
+  Keep/Stop card, quit stops the work), then waits for `host.rememberOnQuit` (capped at `QUIT_MEMORY_WAIT_MS`) — the
+  extraction runs in-process and would die with it. Host `onQuit`
   teardown and terminal kills run once (`onQuitTeardown`) — on a local quit *before* the
   chat closes: its close cleanup SIGTERMs live agents and drops their sessions, so a later SIGKILL
   of their trees would miss tools in their own process groups and orphan them. The host
   (`buildMemoryHandlers` in `host/src/memory.ts`) runs `extractMemories` → `appendMemories` and keeps the id
   batch in memory. **Silent (#1214):** no avatar bubble and no chat row for an automatic save —
-  idle episodes and close batches alike set the batch, and Persona's **Just remembered · Undo**
+  an episode sets the batch, and Persona's **Just remembered · Undo**
   deletes exactly that batch's ids (Persona's Recent lists them: `rememberedDays`, 7 days, the digest's visibility rule); the Undo window lasts
   until the next batch or app restart. The batch is set *before* `appendMemories` (dream excludes
   it) and rolled back if the insert throws. Legacy `kind: "memory"` chat rows ("Remembered: … ·
-  Undo") still render — from saved threads as `kept` (no Undo), or from an older core's
-  `memoryUpdated` push, which the shell still accepts (channel + shape unchanged, contract v6).
+  Undo") still render from saved threads as `kept` (no Undo).
   A broken save (`failed`, or any load/store rejection) raises a sticky `memory:error` bubble
   ("Couldn't update memory") via `onMemoryFailure`; nothing worth saving shows nothing. Logs
   carry the rejected *count* only, never fact text.

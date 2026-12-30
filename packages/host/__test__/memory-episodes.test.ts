@@ -7,7 +7,6 @@ import {
   claimSchedulerLease, deleteDesktopChat, deleteMemories, getDesktopChat, loadMemories, ownsSchedulerLease, saveDesktopChat, type ChatItem, type ChatTurn, type Memory,
 } from "@bean/core";
 import { ChatRoomStore, type ChatRoom } from "../src/chat-rooms.js";
-import { createChatSessions } from "../src/chat-sessions.js";
 import { createMemoryEpisodes, QUIT_EPISODES_MS } from "../src/memory-episodes.js";
 import { buildMemoryHandlers, EPISODE_IDLE_MS } from "../src/memory.js";
 
@@ -229,26 +228,4 @@ test("a chat that goes off the record is never reviewed, even while its saved ro
   await quiet();
   expect(asked.map((a) => a.fresh)).toEqual([["one"]]);
   expect(await saved()).toEqual([]);
-});
-
-test("a room's chat is remembered from its room only, not from its window too", async () => {
-  let inRoom = true;
-  const legacyMemory = { open: vi.fn(), release: vi.fn(), isIncognito: () => false, noteTurn: vi.fn(() => false), rememberOnClose: vi.fn(async () => []) };
-  const sessions = createChatSessions({
-    isChatClient: () => true, chat: async () => ({ reply: "ok" }), memory: legacyMemory, push: vi.fn(),
-    threads: { release: vi.fn() }, delegateTasks: { cancelMount: vi.fn() }, liveTasks: { stopMount: vi.fn() },
-    rooms: { inRoom: () => inRoom, release: vi.fn(), chat: (_k: string, req: unknown, run: (r: unknown) => unknown) => run(req) },
-  } as unknown as Parameters<typeof createChatSessions>[0]);
-  sessions.attach(1, M1);
-  const turn = async (): Promise<void> => {
-    await sessions.chat(1, M1, { history: [], message: "hi", source: "typed", turnId: "t1" });
-    sessions.rememberOnClose(1, [{ role: "user", content: "hi", source: "typed" }], { mountId: M1 });
-  };
-  await turn();
-  expect(legacyMemory.noteTurn).not.toHaveBeenCalled();
-  expect(legacyMemory.rememberOnClose).not.toHaveBeenCalled();
-  inRoom = false; // a request that named no chat
-  await turn();
-  expect(legacyMemory.noteTurn).toHaveBeenCalledOnce();
-  expect(legacyMemory.rememberOnClose).toHaveBeenCalledOnce();
 });

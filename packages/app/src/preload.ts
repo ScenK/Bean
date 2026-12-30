@@ -2,15 +2,15 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
-  Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
+  Memory, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCursor, RoomDeleted, RoomIntentReply, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
@@ -84,8 +84,7 @@ contextBridge.exposeInMainWorld("bean", {
   chatRelease: (mountId: string): void => ipcRenderer.send(IPC.chatRelease, mountId),
   chat: (req: ChatRequest, mountId: string): Promise<ConverseResult> => ipcRenderer.invoke(IPC.chat, req, mountId),
   chatStop: (mountId: string, turnId: string): void => ipcRenderer.send(IPC.chatStop, mountId, turnId),
-  chatStageImage: (data: string, mime: string, mountId: string): Promise<string> => ipcRenderer.invoke(IPC.chatStageImage, data, mime, mountId),
-  onChatImageProgress: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatImageProgress, (_e, mountId: string) => cb(mountId)),
+  chatStageImage: (data: string, mime: string, offRecord: boolean, mountId: string): Promise<string> => ipcRenderer.invoke(IPC.chatStageImage, data, mime, offRecord, mountId),
   getModel: (): Promise<string> => ipcRenderer.invoke(IPC.getModel),
   // File/folder drags (Finder) populate dataTransfer.files, not text/uri-list — this is the
   // only way to recover an absolute path from a dropped File since Electron 32 (File.path was
@@ -245,21 +244,12 @@ contextBridge.exposeInMainWorld("bean", {
   updateMemoryCategory: (id: string, category: string | null): Promise<void> => ipcRenderer.invoke(IPC.updateMemoryCategory, id, category),
   renameMemoryCategory: (from: string, to: string): Promise<number> => ipcRenderer.invoke(IPC.renameMemoryCategory, from, to),
   memoryOwnerIds: (): Promise<string[]> => ipcRenderer.invoke(IPC.memoryOwnerIds),
-  rememberOnClose: (transcript: CloseTurn[], opts: { incognito: boolean; rejected: string[]; mountId: string }): void =>
-    ipcRenderer.send(IPC.rememberOnClose, transcript, opts),
-  setChatIncognito: (on: boolean, mountId: string): void => ipcRenderer.send(IPC.chatIncognito, on, mountId),
-  chatThreadSave: (req: ChatThreadSaveRequest, mountId: string): Promise<ChatThreadAck | undefined> =>
-    ipcRenderer.invoke(IPC.chatThreadSave, req, mountId),
   chatThreadGet: (id: string, mountId: string): Promise<PendingChatThread> => ipcRenderer.invoke(IPC.chatThreadGet, id, mountId),
-  chatMainSince: (cursor: number, mountId: string): Promise<MainPull> => ipcRenderer.invoke(IPC.chatMainSince, cursor, mountId),
-  chatBoundSince: (cursor: number, generation: string, mountId: string): Promise<BoundPull> =>
-    ipcRenderer.invoke(IPC.chatBoundSince, cursor, generation, mountId),
   chatUnbind: (generation: string, mountId: string): Promise<UnbindReply> => ipcRenderer.invoke(IPC.chatUnbind, generation, mountId),
   chatReconnect: (conversationId: string, mountId: string): Promise<ReconnectReply> => ipcRenderer.invoke(IPC.chatReconnect, conversationId, mountId),
   chatAdopt: (conversationId: string, mountId: string): Promise<PendingChatThread> => ipcRenderer.invoke(IPC.chatAdopt, conversationId, mountId),
   chatGatherContext: (anchor: TaskAnchor, mountId: string): Promise<TaskContext> => ipcRenderer.invoke(IPC.chatGatherContext, anchor, mountId),
   chatReact: (req: ChatReactRequest, mountId: string): Promise<ReactionOutcome> => ipcRenderer.invoke(IPC.chatReact, req, mountId),
-  onChatMainChanged: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatMainChanged, (_e, mountId: string) => cb(mountId)),
   roomSubscribe: (chatId: string, opts: RoomSubscribe): Promise<RoomSubscribed> => ipcRenderer.invoke(IPC.roomSubscribe, chatId, opts),
   roomLoadOlder: (cursor: RoomCursor, beforeItemId: string, limit: number): Promise<RoomPage> => ipcRenderer.invoke(IPC.roomLoadOlder, cursor, beforeItemId, limit),
   roomUnsubscribe: (key: RoomKey, mountId: string): Promise<{ ok: true }> => ipcRenderer.invoke(IPC.roomUnsubscribe, key, mountId),
@@ -289,8 +279,6 @@ contextBridge.exposeInMainWorld("bean", {
   deskContinueRelink: (mountId: string): Promise<DeskLinkReply> => ipcRenderer.invoke(IPC.deskContinueRelink, mountId),
   onSyncedChatEvent: (cb: (e: SyncedChatEvent) => void) =>
     ipcRenderer.on(IPC.syncedChatEvent, (_e, ev: SyncedChatEvent) => cb(ev)),
-  onMemoryUpdated: (cb: (saved: Array<{ id: string; text: string; category?: string }>, mountId: string) => void) =>
-    ipcRenderer.on(IPC.memoryUpdated, (_e, p: { saved: Array<{ id: string; text: string; category?: string }>; mountId: string }) => cb(p.saved, p.mountId)),
   getMemoryBatch: (): Promise<MemoryBatch | undefined> => ipcRenderer.invoke(IPC.getMemoryBatch),
   undoMemoryBatch: (): Promise<number> => ipcRenderer.invoke(IPC.undoMemoryBatch),
   getLastDream: (): Promise<DreamDigest | undefined> => ipcRenderer.invoke(IPC.getLastDream),

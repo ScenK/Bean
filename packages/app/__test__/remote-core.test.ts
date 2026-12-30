@@ -257,13 +257,13 @@ describe("remote core over the attach bridge (#811)", () => {
   });
 
   it("a newer core says to update this shell, never the core (#1883)", async () => {
-    const v11 = { contract: 11, minContract: 11, maxContract: 11, ...peer };
-    const check = checkHandshake(v11) as { message: string };
-    const own = await answered({ type: "error", handshake: v11, message: check.message });
+    const v12 = { contract: 12, minContract: 12, maxContract: 12, ...peer };
+    const check = checkHandshake(v12) as { message: string };
+    const own = await answered({ type: "error", handshake: v12, message: check.message });
     expect(own.status).toMatchObject({ state: "mismatch", message: check.message });
-    const custom = await answered({ type: "error", handshake: { contract: 11, ...peer }, message: "Too old for shared rooms." });
+    const custom = await answered({ type: "error", handshake: { contract: 12, ...peer }, message: "Too old for shared rooms." });
     expect(custom.status.message).toBe(`Too old for shared rooms. ${check.message}`);
-    const attached = await answered({ type: "attached", generation: 1, handshake: v11 });
+    const attached = await answered({ type: "attached", generation: 1, handshake: v12 });
     for (const { status, spawned } of [own, custom, attached]) {
       expect(status.state).toBe("mismatch");
       expect(status.message).toMatch(/update the Bean app on this computer/);
@@ -273,10 +273,10 @@ describe("remote core over the attach bridge (#811)", () => {
   });
 
   it("attaches to a core whose range overlaps, and to a legacy single-number one (#1883)", async () => {
-    for (const range of [{ contract: 10, minContract: 10, maxContract: 11 }, { contract: 10 }]) {
+    for (const range of [{ contract: 11, minContract: 11, maxContract: 12 }, { contract: 11 }]) {
       expect((await answered({ type: "attached", generation: 1, handshake: { ...range, ...peer } })).status.state).toBe("attached");
     }
-    const inverted = await answered({ type: "attached", generation: 1, handshake: { contract: 10, minContract: 11, maxContract: 10, ...peer } });
+    const inverted = await answered({ type: "attached", generation: 1, handshake: { contract: 11, minContract: 12, maxContract: 11, ...peer } });
     expect(inverted.status).toMatchObject({ state: "mismatch", message: expect.stringMatching(/malformed/) });
   });
 });
@@ -511,7 +511,7 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
       [IPC.chatThreadList, []], [IPC.chatThreadSearch, ["q"]], [IPC.chatThreadDelete, ["t"]], [IPC.chatThreadStar, ["t", true]],
       [IPC.chatThreadRename, ["t", "x"]], [IPC.chatThreadGroup, [["t"], null]], [IPC.chatThreadGroupRename, ["a", "b"]],
       [IPC.sendToDestination, ["p", "0", MOUNT]], [IPC.routineDraftSave, ["d", MOUNT]], [IPC.planGraduate, ["p", "n", MOUNT]],
-      [IPC.chatStageImage, ["aGk=", "image/png", MOUNT]],
+      [IPC.chatStageImage, ["aGk=", "image/png", false, MOUNT]],
     ] as const;
     for (const [ch, args] of cases) {
       await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args)), ch).rejects.toThrow(/only for the chat window/);
@@ -596,25 +596,33 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: M1 });
     remote.onRoom({ type: "roomDeleted", ...key, reason: "deleted", device: "Studio" }, { send });
     expect(send).toHaveBeenLastCalledWith(M1, IPC.roomDeleted, { ...key, reason: "deleted", device: "Studio" });
+    // Gone off the record while open: the new page can't ask for its mount, so its work stops with the old one.
+    await handles.get(IPC.roomSubscribe)!(e, CHAT, { mountId: M1 });
+    remote.onRoom({ type: "room", ...key, rev: 3, ops: [{ op: "meta", meta: { ...meta, incognito: true, notSaved: true } }] } as never, { send });
+    call.mockClear();
+    remote.reloadClient(7);
+    expect(call.mock.calls).toEqual([["chatRelease", [M1]]]);
+    expect(mounts.size).toBe(0);
   });
 
-  it("learns which thread a chat writes from its loads and saves, and forgets it only when it goes off the record (#1887)", async () => {
-    const call = vi.fn(async (op: string, args: unknown[]) => (op === "chatThreadGet" || op === "chatThreadSave" ? { id: (args[0] as { id?: string }).id ?? args[0] } : undefined));
+  it("learns which thread a chat writes from the chats it views, never an off-the-record one, and keeps it after a release (#1887)", async () => {
+    const call = vi.fn(async (op: string): Promise<unknown> => (op === "roomSubscribe" ? { incarnation: "i", meta: { notSaved: false } } : undefined));
     const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
-    const seen: unknown[] = [];
     const remote = registerRemoteIpc(
       { handle: (c, f) => { handles.set(c, f); }, on: () => {} },
-      { core: { call, handshake: () => undefined }, mounts: new Map(), isChatClient: () => true, onThreadSaved: () => seen.push(remote.threadOf("m1")) },
+      { core: { call, handshake: () => undefined }, mounts: new Map(), isChatClient: () => true },
     );
+    const [T1, T2] = ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"] as const;
     const e = { sender: { id: 7 } };
     for (const m of ["m1", "m2"]) await handles.get(IPC.chatAttach)!(e, m);
-    await handles.get(IPC.chatThreadSave)!(e, { id: "t1", title: "x", items: [] }, "m1");
-    expect(seen).toEqual(["t1"]); // known by the time the save is told
-    await handles.get(IPC.chatThreadGet)!(e, "t2", "m2");
-    expect(remote.threadOf("m2")).toBe("t2");
-    await handles.get(IPC.chatIncognito)!(e, true, "m1");
+    const view = async (chatId: string, mountId: string): Promise<void> => { await handles.get(IPC.roomSubscribe)!(e, chatId, { mountId }); };
+    await view(T1, "m1");
+    await view(T2, "m2");
+    expect([remote.threadOf("m1"), remote.threadOf("m2")]).toEqual([T1, T2]);
+    call.mockImplementation(async () => ({ incarnation: "i", meta: { notSaved: true } }));
+    await view(T1, "m1"); // off the record since
     remote.releaseClient(7);
-    expect([remote.threadOf("m1"), remote.threadOf("m2")]).toEqual([undefined, "t2"]);
+    expect([remote.threadOf("m1"), remote.threadOf("m2")]).toEqual([undefined, T2]);
   });
 
   it("dismissTask stays in the shell: no call to the core", () => {
@@ -883,7 +891,7 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     await tick();
     core.takeOver();
     await tick();
-    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: 10, minContract: 10, maxContract: 10, ifFree: false, takeoverGeneration: 7, features: ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] });
+    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: 11, minContract: 11, maxContract: 11, ifFree: false, takeoverGeneration: 7, features: ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] });
     kids[2]!.send({ type: "busy", generation: 8, working: true }); // the other machine changed meanwhile
     await tick();
     expect(core.status()).toMatchObject({ state: "busy", working: true, staleTakeover: true });

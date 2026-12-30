@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { botHeldText, ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
 import { MAX_IMAGES_PER_MESSAGE, DOC_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, type AgentId, type LiveStamp, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
-import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
-import { actionTook, isFeedback, reactionRequest } from "./reactions.js";
+import { agentQuoted } from "./quote.js";
+import { isFeedback, reactionRequest } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
@@ -11,58 +11,55 @@ import { useOnAttached } from "../../shared/core-read.js";
 import { focusComposer } from "./focus-composer.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
-  CARRY_ITEMS, keyedTurns, modelHistory, sinceSummary, handoffItems, lastExchange, liveHandoff, isLiveAgent, offerAgent,
-  agentDelta, agentStates, closeTranscript, linkExcerpt, cursorOf, resumableReceipt, stopWho,
+  CARRY_ITEMS, keyedTurns, modelHistory, sinceSummary, handoffItems, lastExchange, isLiveAgent, offerAgent,
+  agentStates, linkExcerpt, resumableReceipt, stopWho,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   projectGate, projectPathOf, SENT, type ProjectState, type ProjectsStatus, type SendVerdict,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import { beanOnlyDraft, routeOf } from "./mentions.js";
-import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, refusalText, settleLeg, type DeliveryPhase, type DeliveryState } from "./fan-out.js";
+import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, settleLeg, type DeliveryPhase, type DeliveryState } from "./fan-out.js";
 import { newRound, newTalk, RELAY_MAX, relayAgents, relayAsk, relayNext, relayWaits, turnEnded } from "./relay.js";
-import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
-import { loadAgentImages } from "./agent-images.js";
+import { ASK_LIMIT } from "@bean/core/handoff";
 import type { TabShortcut } from "./TerminalPane.js";
-import { continuedTo, conversationKeys, HOME_THREAD_ID, normalizeForSave, pdfAskAgain, restoreItems, resumesAfterGap, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, threadTitle, type BindingEndView } from "./chat-thread.js";
-import { type CardOutcome, type QueuedMessage, type StatusRow, type TranscriptAction, type TranscriptEffect } from "@bean/core/chat-transcript";
+import { continuedTo, HOME_THREAD_ID, pdfAskAgain, threadTitle } from "./chat-thread.js";
+import { type QueuedMessage, type StatusRow, type TranscriptAction } from "@bean/core/chat-transcript";
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
 import { planAgain, PlanBar, PlanCard, withProgress } from "./PlanCard.js";
 import {
   activePlan, continueRefusal, grantCardAfter, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  offeredPlan, planCardFor, planEnded, planRows, queuedRow, railPlan, retryRow, runAgainCardId, withReassigned,
+  offeredPlan, planCardFor, planEnded, queuedRow, railPlan, retryRow, runAgainCardId,
   type PlanItem, type QueuedSend,
 } from "./chat-cards.js";
 export * from "./chat-cards.js";
-export { closeTranscript, linkExcerpt } from "./agent-mode.js";
+export { linkExcerpt } from "./agent-mode.js";
 export * from "./chat-session-util.js";
-import { THREAD_SAVE_MS, ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, threadSessionRow, leftDraft, previewOf, noteImageWarnings, type LeaveFlow, type LiveState, type LivePool, type SharedRow, type TurnRef } from "./chat-session-util.js";
+import { ipcError, linkedOf, sameDelivery, leaveTitle, GONE_FROM_HISTORY, GATHER_TIMEOUT_MS, TASK_TITLE_MAX, leftDraft, previewOf, noteImageWarnings, type LeaveFlow, type LiveState, type LivePool, type Refill, type SharedRow, type TurnRef } from "./chat-session-util.js";
 import type { ChatDraft, ChatPrompt, ChatSessionProps, ChatTasks, LinkedThread } from "./chat-session-types.js";
 export type * from "./chat-session-types.js";
-import { createRoomLink, forgetRoomMount, keepRoomMount, roomGone, stepTranscript, type RoomItems, type RoomLink, type RoomView } from "./room-view.js";
+import { createRoomLink, forgetRoomMount, keepRoomMount, roomGone, stepTranscript, type Loopback, type RoomItems, type RoomLink, type RoomView } from "./room-view.js";
 import { leadOf, useLocalRows, withLocalRows } from "./local-rows.js";
 import { useHomeSeen } from "./home-seen.js";
 import { useCapabilities } from "../../shared/capabilities.js";
-import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
+import { ADOPT_PREFIX } from "./ChatSidebar.js";
 import { composePrompt, linkedNoteData } from "@bean/core/prompt";
-import { isTextDocument } from "@bean/core/text-document";
-import { RUN_ONCE_UNKNOWN, runOnceResultText, sproutCheckText } from "@bean/core/sprout-trigger";
-import { CARD_LEAD, COORDINATION_CHANGED } from "@bean/core/card-record";
+import { CARD_LEAD } from "@bean/core/card-record";
 import { GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
 import type {
-  CliName, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TurnSource, WorkRow,
+  CliName, ImageAttachment, LiveCli, LinkedNote, Note, PlanProgress, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TurnSource, WorkRow,
 } from "@bean/core";
 import type { DelegateEvent, LiveEvent, LiveStartResult, PlanAnswer, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
-import type { BoundPull, CloseTurn, DeskLinkReply, LiveRef, MainPull, RoomIntent, RoomMeta, RoomRef } from "@bean/host";
+import type { DeskLinkReply, LiveRef, RoomIntent, RoomMeta, RoomRef } from "@bean/host";
 
-/** One chat inside the chat window. A switch evicts it — final save, close-time memory, release —
+/** One chat inside the chat window. A switch evicts an idle one —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
 export function ChatSession({
-  mountId, restoreId, startIncognito, handover, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, outdatedCore, onOpenSynced,
+  mountId, restoreId, startIncognito, handover, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, discordBot, outdatedCore, onOpenSynced,
   spinOff, onSpinOff, onFirstSave, onOpenThread, botHeldOf, onAdoptFailed, onRelinked,
 }: ChatSessionProps) {
   const threadRef = useRef<{ id: string; title: string } | undefined>(undefined);
@@ -73,10 +70,7 @@ export function ChatSession({
   const itemsRef = useRef<ChatItem[]>([]);
   // This window's own rows: never in `items`.
   const { local, localRef, addLocal, patchLocal, dropLocal } = useLocalRows(itemsRef);
-  // A rolling summary (#975) is model history only: the panel (and so Find and its rows) never sees it.
-  const shownItems = useMemo(() => withLocalRows(items, local).filter((it) => it.kind !== "summary"), [items, local]);
-  // A core-owned chat (#1890, room-view.ts): the room holds the transcript; this window shows it and asks for changes.
-  const roomOn = window.bean.roomBacked === true;
+  // The chat is the core's (#1890, room-view.ts): the room holds the transcript; this window shows it and asks for changes.
   const [roomMeta, setRoomMeta] = useState<RoomMeta | undefined>(undefined);
   const roomMetaRef = useRef<RoomMeta | undefined>(undefined);
   const roomRef = useRef<RoomLink | undefined>(undefined);
@@ -95,9 +89,8 @@ export function ChatSession({
     window.bean.chatAttach(mountId);
     return () => window.bean.chatRelease(mountId);
   }, []);
-  // Off the record: per window (a new chat starts off). Read at close, and mirrored to main so it
-  // also stops episodes still in flight. Facts captured before it was switched on stay saved —
-  // Persona's "Just remembered" keeps their Undo.
+  // Off the record: per chat (a new one starts off). The room says it once there is one; until then it goes along with the
+  // request that makes the room. Facts captured before it was switched on stay saved — Persona's "Just remembered" keeps their Undo.
   const [incognito, setIncognito] = useState(false);
   const incognitoRef = useRef(false);
   incognitoRef.current = incognito;
@@ -106,7 +99,6 @@ export function ChatSession({
   /** How far the chat's last plan got, from its work (#1793). */
   const [planProgress, setPlanProgress] = useState<PlanProgress | undefined>(undefined);
   const workRef = useRef<WorkRow | undefined>(undefined);
-  // Sent from the toggle itself, not an effect: a close right after the click must not beat it.
   const toggleIncognito = (): void => {
     // Home never goes off the record: its control opens a separate, off-the-record chat.
     if (homeRef.current) { open("incognito"); return; }
@@ -118,11 +110,8 @@ export function ChatSession({
     incognitoRef.current = on;
     // A queued message was typed under the old setting: it goes back to you rather than out under the new one.
     returnQueued();
-    window.bean.setChatIncognito(on, mountId);
     setIncognito(on);
-    // Main deletes the saved thread and latches the window unsavable; mirrored here so no save is
-    // even attempted. Sticky — toggling back off doesn't resume history, but its notice goes with
-    // the switch (the chat staying out of the sidebar is the lasting cue).
+    // Sticky — toggling back off doesn't put the chat in history: its notice goes, "Not saved" stays.
     if (on) latchPrivate();
     else dropLocal(removedNoticeRef.current);
   };
@@ -130,16 +119,11 @@ export function ChatSession({
     if (unsavableRef.current) return;
     unsavableRef.current = true;
     onDraftSlot(undefined); // off the record: never held behind + New task chat
-    clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = undefined;
     removedNoticeRef.current = newId();
     addLocalStatus("Removed from history. Nothing in this chat will be saved.", "info", removedNoticeRef.current);
     const gone = threadRef.current?.id;
     setThreads((prev) => prev.filter((t) => t.id !== gone));
   };
-  // Desktop chat history (core chat-transcript). `threadRef` (declared at the top) is assigned on the first composer input (or
-  // by a restore); `savedRef` is the last written snapshot — a restore's is the baseline, so only a
-  // real change writes and viewing a chat never bumps it. `flushRef` = write on the next render.
   // A history pick still loading: not blank (a pushed prompt would merge into the restored thread),
   // so New chat and pushed prompts switch away instead. Cleared when the restore settles.
   const restoringRef = useRef(restoreId !== undefined);
@@ -148,12 +132,7 @@ export function ChatSession({
   const unsavableRef = useRef(false);
   // An off-the-record chat has no thread: its sprout runs name this one, known only to main's memory.
   const offRecordThreadRef = useRef<string>(crypto.randomUUID());
-  const savedRef = useRef<string | undefined>(undefined);
-  // The last snapshot whose write landed (savedRef runs ahead of it while a write is in flight).
-  const landedRef = useRef<string | undefined>(undefined);
-  // The conversation the last landed save held (conversationKeys): a save adding to it touches the thread.
-  const savedKeysRef = useRef(new Set<string>());
-  // The thread has a sidebar row to come back through: restored, or a save of it landed (#1402).
+  // The chat has a sidebar row to come back through (#1402).
   const rowRef = useRef(false);
   // A spun-off task chat (#1329): its first landed save links it from Home; the gathered title, if
   // it arrived before the first send, names the thread.
@@ -161,29 +140,10 @@ export function ChatSession({
   const spinTitleRef = useRef<string | undefined>(undefined);
   // Home: task chats spun off it that haven't saved or been discarded yet — Home stays mounted for them.
   const spinsRef = useRef(0);
-  // Home (#960): its posts arrive with the restore and are appended only while this chat is
-  // shown; `undrained` = appended post ids not yet confirmed drained by a landed save.
   const homeRef = useRef(false);
   const [home, setHome] = useState(false);
-  const waitingPostsRef = useRef<Array<{ id: string; sprout: string; body: string; createdAt: string }>>([]);
-  const undrainedRef = useRef(new Set<string>());
-  // Home on the main log (#997): the host holds the model history; this chat sends only the keyed
-  // turns it hasn't had acked (a chat turn or a save acks them — a lost ack just re-sends, and the
-  // host appends a key once). Restored items count as acked: the save that kept them flushed them.
-  const logRef = useRef(false);
-  const ackedRef = useRef(new Set<string>());
-  const pendingTurns = (): KeyedTurn[] => keyedTurns(shared(), bindingRef.current !== undefined)
-    // Bean's turn in flight joins the log with its reply (host-side), marker included — and so does a
-    // shared fan-out row reserved for Bean's queued or running leg (#1513).
-    .filter((t) => !ackedRef.current.has(t.key) && t.key !== beanTurnRef.current?.id && !reservedRef.current.has(t.key));
-  const ackKeys = (keys: Iterable<string>): void => { for (const k of keys) ackedRef.current.add(k); };
-  // The owner's DM exchanges (#1000): pulled from the log past this cursor (the host keeps it beside
-  // the thread; each save stores it). One pull at a time; one asked for meanwhile runs after it.
-  const mainCursorRef = useRef(0);
-  // A chat bound to a Discord thread (#1577) runs on the thread's log like Home on main: deltas, and its
-  // thread rows pulled past `mainCursorRef`. `generation` rides every bound op (a stale one answers
-  // `unbound`); `dedupe` = the `gen` its rows carry (the generation, plus a token after a `reset`).
-  const bindingRef = useRef<{ generation: string; dedupe: string } | undefined>(undefined);
+  // A chat bound to a Discord thread (#1577): `generation` rides every bound op (a stale one answers `unbound`).
+  const bindingRef = useRef<{ generation: string } | undefined>(undefined);
   // The thread it's linked to (#1579), for the header chip, with where its delivery stands (#1581).
   const [linked, setLinkedState] = useState<LinkedThread | undefined>(undefined);
   const linkedRef = useRef<LinkedThread | undefined>(undefined);
@@ -193,7 +153,6 @@ export function ChatSession({
   const frozenRef = useRef<string | undefined>(undefined);
   const freeze = (generation: string, at: LinkedThread): void => {
     bindingRef.current = undefined;
-    logRef.current = false;
     frozenRef.current = generation;
     setLinked({ ...at, delivery: { state: "owner-changed" } });
   };
@@ -204,50 +163,13 @@ export function ChatSession({
   const [reconnectable, setReconnectable] = useState(false);
   // The core released this mount for good (a remote shell's grace ran out, #1582): Reopen mounts the thread afresh.
   const [expired, setExpired] = useState(false);
-  // Any op answered `unbound` (the binding ended or moved on): this chat goes on as an ordinary one.
-  // What the thread left it (#1580) comes with the answer, or — an answer that only said `unbound` —
-  // from one more pull under the old generation, which claims a tombstone if there is one.
-  const unbind = (ended?: true | BindingEndView): void => {
-    const b = bindingRef.current;
-    if (!b) return;
-    const at = linkedRef.current;
+  // Any op answered `unbound` (the binding ended or moved on): this chat goes on as an ordinary one. The room keeps what the thread left it (#1580).
+  const unbind = (): void => {
     bindingRef.current = undefined;
-    logRef.current = false;
     setLinked(undefined);
-    if (roomOn) return; // the room keeps what the thread left it
-    if (typeof ended === "object") { keepEnded(ended); return; }
-    window.bean.chatBoundSince(mainCursorRef.current, b.generation, mountId).then((p) => {
-      if (typeof p.unbound === "object") keepEnded(p.unbound);
-      // Its owner changed: read-only with the chip, not an ordinary chat.
-      else if (p.delivery?.state === "owner-changed" && at && !goneRef.current && !bindingRef.current && !frozenRef.current) freeze(b.generation, at);
-    }, () => {});
-  };
-  // The thread's context as this chat's latest summary, and the row saying the link ended; saved now.
-  const keepEnded = (e: BindingEndView): void => {
-    if (goneRef.current) return;
-    dispatch({ type: "bindingEnded", id: newId(), end: e, fallbackTitle: threadRef.current?.title ?? "" });
   };
   // The session Discord steers in this linked chat (#1583), as the host last said (liveBoundAttach / liveBoundSelect).
   const [threadAgent, setThreadAgent] = useState<string | undefined>(undefined);
-  // A reopened linked chat (#1583): the id of its "While you were away · N" row while its first pulls run.
-  const awayRef = useRef<string | undefined>(undefined);
-  const pullingMainRef = useRef(false);
-  const pullMainAgainRef = useRef(false);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const flushRef = useRef(false);
-  /** Save on the next render, and have one: an accepted leg or session changes what `shared()` saves, not always an item. */
-  const [flushes, setFlushes] = useState(0);
-  const flushSoon = (): void => { flushRef.current = true; setFlushes((n) => n + 1); };
-  // Each write resolves to whether it landed (it never rejects) — a switch waits on that.
-  const savingRef = useRef<Promise<boolean>>(Promise.resolve(true));
-  const typedSinceLoadRef = useRef(false);
-  // Set while a switch saves this chat on its way out; the sidebar stays disabled meanwhile.
-  const evictingRef = useRef(false);
-  const [evicting, setEvicting] = useState(false);
-  useEffect(() => onBusy(evicting), [evicting]);
-  // Facts undone from a (legacy) memory row or forgotten by forget_memory — handed to close
-  // catch-up so it won't re-save them.
-  const rejectedMemoriesRef = useRef<string[]>([]);
   const [linkedNote, setLinkedNote] = useState<LinkedNote | undefined>(undefined);
   const [projects, setProjects] = useState<Project[]>([]);
   const [lastUsedModels, setLastUsedModels] = useState<Record<string, string>>({});
@@ -292,26 +214,30 @@ export function ChatSession({
   // moved by `dispatch` alone, shown after the items as "Not read yet" bubbles. Their documents stay in this window.
   const typedQueueRef = useRef<readonly QueuedMessage[]>([]);
   const [typedQueue, setTypedQueue] = useState<readonly QueuedMessage[]>([]);
+  // A rolling summary (#975) is model history only: the panel (and so Find and its rows) never sees it. The room doesn't
+  // know yet that Bean's leg of a shared row waits here (#1513), so its row says so.
+  const shownItems = useMemo(() => {
+    const waits = new Set(typedQueue.flatMap((m) => (m.coRecipients ? [m.id] : [])));
+    return withLocalRows(items, local).filter((it) => it.kind !== "summary").map((it) => (it.kind === "user" && waits.has(it.id) && !it.beanQueued
+      ? { ...it, targets: [...new Set<AgentId>(["bean", ...userTargets(it)])], beanQueued: true as const } : it));
+  }, [items, local, typedQueue]);
   const queuedPdfsRef = useRef(new Map<string, PinnedPdf>());
   /** The transcript's one way to change (#1870; a test bans any other). The ref moves at once, so a close or the
-   * next line reads it; effects run once, here (`run`: a caller that has to hold them). False = the action changed nothing. */
-  const dispatch = (action: TranscriptAction | RoomItems, run: (e: TranscriptEffect) => void = runEffect): boolean => {
-    const { state, effects, intent, took } = stepTranscript({ items: itemsRef.current, queue: typedQueueRef.current }, action, roomOn);
+   * next line reads it; effects run once, here. False = the action changed nothing. */
+  const dispatch = (action: TranscriptAction | RoomItems): boolean => {
+    const { state, effects, intent, took } = stepTranscript({ items: itemsRef.current, queue: typedQueueRef.current }, action);
     if (!took) return false;
     itemsRef.current = state.items as ChatItem[];
     typedQueueRef.current = state.queue;
     setTypedQueue(state.queue);
     setItems(itemsRef.current);
     if (intent) tellRoom(intent);
-    effects?.forEach((e) => run(e));
+    effects.forEach(runEffect);
     return true;
   };
   const tellRoom = (intent: RoomIntent): void => void room.intent(intent).then((why) => { if (why !== undefined && !goneRef.current) addLocalStatus(why, "error"); });
-  const runEffect = (e: TranscriptEffect): void => {
-    if (e.type === "save") flushRef.current = true;
-    else if (e.type === "deleteMemories") void deleteMemories(e.id, e.saved);
-    else if (e.type === "restoreMemory") void restoreMemory(e.id, e.row);
-    else void sendRef.current(e.send.text, e.send.display, true, undefined, e.send.source, e.send.settledTask, undefined, undefined, undefined, undefined, e.type === "sproutLoopback" ? { jobId: e.jobId } : undefined);
+  const runEffect = (e: Loopback): void => {
+    void sendRef.current(e.send.text, e.send.display, true, undefined, e.send.source, e.send.settledTask, undefined, undefined, undefined, undefined, e.type === "sproutLoopback" ? { jobId: e.jobId } : undefined);
   };
   const composerRef = useRef<HTMLTextAreaElement>(null);
   // Agent mode: who answers typed composer text. A pick only switches; the agent spawns on the
@@ -413,11 +339,12 @@ export function ChatSession({
     const entry = imageLabelsRef.current.get(n);
     if (entry) imageLabelsRef.current.set(n, { ...entry, preview });
   };
-  const stageImage = (img: ImageAttachment): Promise<string> => window.bean.chatStageImage(img.data, img.mimeType, mountId);
+  const stageImage = (img: ImageAttachment): Promise<string> => window.bean.chatStageImage(img.data, img.mimeType, incognitoRef.current, mountId);
   // Text handed back to the composer (a rejected Continue live); a fresh object per hand-back.
-  const [refill, setRefill] = useState<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
+  const [refill, setRefill] = useState<Refill | undefined>(undefined);
+  const lostRef = useRef<(Refill & { id: string }) | undefined>(undefined); // handed back when the connection dropped; the core may have it
   // Merges multiple hand-backs in the same render tick before ChatPanel consumes `refill`.
-  const pendingRefillRef = useRef<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
+  const pendingRefillRef = useRef<Refill | undefined>(undefined);
   useEffect(() => { pendingRefillRef.current = undefined; park(); }, [refill]); // the composer has it by now
   const livesRef = useRef<LivePool>({});
   const setLive = (agent: LiveCli, l: LiveState | undefined): void => {
@@ -428,19 +355,15 @@ export function ChatSession({
   const openLives = (): LiveState[] => Object.values(livesRef.current);
   // The sessions a close or eviction would end: none in a linked chat — they run on, on the host (#1582).
   const heldLives = (): LiveState[] => (bindingRef.current ? [] : openLives());
-  // Catch-up (#1452): per agent, one batch per send (the start's handoff too) of the chat items it
-  // carried, oldest first. `consumed` events mark the ones the agent picked up; a successful `turn`
-  // commits only those to its cursor, a failed or interrupted one drops them (they go again), and
-  // batches still waiting stay for the turn that takes them.
+  // Per agent, one batch per send it hasn't finished a turn on (the start's handoff too), oldest first; `consumed` = it picked that one up.
   // `rowless` = a passed-on reply ("Let them talk"): its pickup clears no user row.
-  type Batch = { ids: string[]; consumed: boolean; rowless?: true };
+  type Batch = { consumed: boolean; rowless?: true };
   const inflightRef = useRef(new Map<LiveCli, Batch[]>());
   const batches = (agent: LiveCli): Batch[] => {
     let list = inflightRef.current.get(agent);
     if (!list) inflightRef.current.set(agent, list = []);
     return list;
   };
-  const inFlight = (agent: LiveCli): Set<string> => new Set(batches(agent).flatMap((b) => b.ids));
   // "Let them talk" (relay.ts). Off for every new or reopened chat.
   const [relay, setRelay] = useState(false);
   const talkRef = useRef(newTalk());
@@ -452,8 +375,7 @@ export function ChatSession({
   // them until it does (a refusal takes them out of the transcript).
   // Every message to an agent the host hasn't accepted yet (a start awaiting admission, a send awaiting
   // its answer, anything sent to a reopen not yet confirmed), with the draft it came from: nothing
-  // shared reads it — Bean's history, the Home log, handoffs, deltas, the Discord carry, the saved
-  // thread — and a refusal takes the row out and puts the draft back (handBack).
+  // shared reads it — handoffs, deltas, the Discord carry — and a refusal takes the row out and puts the draft back (handBack).
   const unacceptedRef = useRef(new Map<string, { text?: string; quote?: ChatQuote; delivered?: true }>());
   // Multi-`@` rows (#1512), by row id: one delivery per agent (fan-out.ts). Session-scoped — a reload
   // restores the row as saved, with only the agents that accepted it. `typed` = the draft it came from.
@@ -467,15 +389,8 @@ export function ChatSession({
     staged: number[]; images?: ImageAttachment[]; pdf?: PinnedPdf; legs: Map<LiveCli, DeliveryState>;
   };
   const fansRef = useRef(new Map<string, Fan>());
-  // Shared rows Bean's leg will send as its own turn (#1513), from enqueue/dispatch until that turn
-  // settles or its queue entry is given up: no Home delta or save logs them as a plain turn first.
-  const reservedRef = useRef(new Set<string>());
   // Fan-out rows already handed back to the composer: a draft comes back once, however many legs fail.
   const refilledRef = useRef(new Set<string>());
-  const unconfirmed = (): Set<string> => new Set([
-    ...unacceptedRef.current.keys(),
-    ...[...fansRef.current].flatMap(([id, f]) => (f.bean || [...f.legs.values()].some((l) => l.phase === "accepted") ? [] : [id])),
-  ]);
   const shared = (): ChatItem[] => {
     const out = unacceptedRef.current;
     const fans = fansRef.current;
@@ -524,9 +439,7 @@ export function ChatSession({
     queuedPdfsRef.current.delete(id);
     return doc;
   };
-  // A close drops what's queued: a shared row's Bean leg lets go of its reservation, so the last save logs the row.
   const dropQueue = (): void => {
-    for (const m of typedQueueRef.current) if (m.coRecipients) reservedRef.current.delete(m.id);
     queuedPdfsRef.current.clear();
     dispatch({ type: "bean", step: "clearQueue" });
   };
@@ -551,7 +464,7 @@ export function ChatSession({
   const setPdf = (p: (PinnedPdf & { sent: boolean }) | undefined): void => { pdfRef.current = p; setPdfState(p); };
   const attachPdf = (next: PinnedPdf): void => {
     const old = pdfRef.current;
-    if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one document per chat.`, "info");
+    if (old) addLocalStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one document per chat.`, "info");
     setPdf({ ...next, sent: false });
   };
   /** The staged document no send has taken yet. */
@@ -563,7 +476,7 @@ export function ChatSession({
     const carried = [...queuedPdfsRef.current].flatMap(([id, doc]) => (doc.data === old?.data ? [id] : []));
     for (const id of carried) queuedPdfsRef.current.delete(id);
     dispatch({ type: "bean", step: "unpin", ids: carried });
-    if (old?.sent) addStatus(`📄 ${old.filename} removed — ${beanNameRef.current} no longer sees it.`, "info");
+    if (old?.sent) addLocalStatus(`📄 ${old.filename} removed — ${beanNameRef.current} no longer sees it.`, "info");
   };
   // A pending (never sent) PDF carried into an agent leaves Bean: the agent gets its path as text —
   // or, with no path, the Finder notice. A sent one stays pinned for Bean; the handoff marks it.
@@ -578,140 +491,6 @@ export function ChatSession({
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
   const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow, attach?: PinnedPdf, ref?: TurnRef) => Promise<void>>(async () => {});
 
-  const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current ?? null, logRef.current ? mainCursorRef.current : null]);
-  // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
-  // whether the current snapshot is saved (true when there's nothing to save).
-  const saveThread = (): Promise<boolean> => {
-    clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = undefined;
-    const t = threadRef.current;
-    if (roomOn || !t || unsavableRef.current) return Promise.resolve(true);
-    const snap = snapshot();
-    if (snap === savedRef.current) return savingRef.current;
-    savedRef.current = snap;
-    const [items, noteSlug, mainCursor] = JSON.parse(snap) as [ChatItem[], string | null, number | null];
-    // Home posts this save holds are drained by it (main reads them from `items`, one transaction), so
-    // a failed save leaves them pending.
-    const drained = [...undrainedRef.current].filter((id) => items.some((it) => it.kind === "post" && it.postId === id));
-    const turns = logRef.current ? pendingTurns() : undefined;
-    const binding = bindingRef.current;
-    const cursor = mainCursor === null ? {} : binding ? { bindingGeneration: binding.generation, bindingCursor: mainCursor } : { mainCursor };
-    const keys = conversationKeys(items);
-    savingRef.current = savingRef.current
-      // Inside the chain: compared with what the save before this one landed, not a stale baseline.
-      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...cursor,
-        touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
-      .then((ack) => {
-        landedRef.current = snap;
-        if (ack) { savedKeysRef.current = keys; rowRef.current = true; }
-        for (const id of drained) undrainedRef.current.delete(id);
-        if (ack?.unbound) unbind();
-        else if (ack && turns) ackKeys(turns.map((x) => x.key));
-        if (ack) setThreads((prev) => withSaveAck(prev, ack, items));
-        if (ack?.work && !workRef.current) readWorkRef.current(); // its first turn began before the chat was saved
-        if (ack && spinOff && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(ack.id, ack.title); }
-        return true;
-      }, (err: unknown) => {
-        if (savedRef.current === snap) savedRef.current = undefined;
-        console.error("chat history save failed:", err);
-        return false;
-      });
-    return savingRef.current;
-  };
-  useEffect(() => {
-    if (roomOn) return; // the core saves it
-    // A chat that never ends (Home) stays bounded on screen too (#976): one trim, then this effect
-    // again.
-    // Home's turns not yet on the main log stay until acked (#1452).
-    if (itemsRef.current.length > THREAD_ITEMS_MAX + THREAD_LIVE_SLACK && dispatch({
-      type: "trim", undrained: new Set(undrainedRef.current), unacked: new Set(logRef.current ? pendingTurns().map((t) => t.key.split(":")[0]!) : []),
-    })) return;
-    if (!threadRef.current || unsavableRef.current) return;
-    if (flushRef.current) { flushRef.current = false; void saveThread(); return; }
-    saveTimerRef.current ??= setTimeout(() => void saveThread(), THREAD_SAVE_MS);
-  }, [items, linkedNote, flushes]);
-  // Every unmount path writes first (evict, closeOut) or must not write (discard), so a debounced
-  // save still pending then is stale: left alone it fires a second later against whatever is mounted.
-  useEffect(() => () => clearTimeout(saveTimerRef.current), []);
-
-  // Home's waiting posts, once per post id, at the end (the prompt prefix stays byte-stable). No model
-  // turn: a post is context for the owner's next message. Saved (and drained) on the next render.
-  const appendPosts = (): boolean => {
-    const posts = waitingPostsRef.current;
-    waitingPostsRef.current = [];
-    return dispatch({ type: "homePosts", id: newId(), posts });
-  };
-  // A hidden Home doesn't drain. Opened (shown again, picked again, its jump-down pill), it asks main
-  // for the pending posts first: that list replaces the held one, so a post that expired or landed
-  // meanwhile is right. A failed read appends nothing; a failed save drains nothing (#961: the count,
-  // so the bubble, dot and pill, stays) — the next open asks again, and re-saves posts already here.
-  // `after` (a remote core reattached, #1000): run even while hidden — the open also re-pins Home on a
-  // restarted core, which the DM pull and the saves need — then call it.
-  const pullPosts = (after?: () => void): void => {
-    if (roomOn || (hiddenRef.current && !after) || !homeRef.current) return;
-    window.bean.chatThreadGet("home", mountId).then((t) => {
-      if (goneRef.current || !homeRef.current || "missing" in t || !t.home || t.id !== threadRef.current?.id) return;
-      if (!hiddenRef.current) {
-        for (const p of t.home.posts) undrainedRef.current.add(p.id);
-        waitingPostsRef.current = t.home.posts;
-        // A drained post (a check-in above all) may come with new Seeds (#1159).
-        if (t.home.posts.length > 0) { refreshSeeds(); refreshReminders(); }
-        if (!appendPosts()) void saveThread();
-      }
-      after?.();
-    }, () => {});
-  };
-  // Home on the main log (#1000): the owner's DM rows past the cursor — on show, focus, a bot's ping
-  // and the end of a desktop turn (deferred while one is in flight: its end pulls). No unread mark: the
-  // owner wrote them. A failed read changes nothing; the next trigger asks again.
-  // A bound chat (#1577) pulls its thread's rows the same way, page by page (`hasMore`), for its
-  // generation only: an answer for an older one is dropped; `unbound` unbinds; `reset` (the log restarted
-  // under the cursor) shows the trim notice and starts a fresh seq dedupe.
-  const pullMain = (): void => {
-    if (!logRef.current || goneRef.current) return;
-    if (busyRef.current || pullingMainRef.current) { pullMainAgainRef.current = true; return; }
-    pullingMainRef.current = true;
-    const binding = bindingRef.current;
-    const read: Promise<MainPull & Partial<BoundPull>> = binding
-      ? window.bean.chatBoundSince(mainCursorRef.current, binding.generation, mountId) : window.bean.chatMainSince(mainCursorRef.current, mountId);
-    read.then((pull) => {
-      // An ended link's context is handed out once (#1580): kept even if another answer unbound this chat meanwhile.
-      if (binding && typeof pull.unbound === "object" && pull.generation === binding.generation) {
-        if (bindingRef.current === binding) unbind(pull.unbound); else keepEnded(pull.unbound);
-        return;
-      }
-      if (goneRef.current || !logRef.current || bindingRef.current !== binding) return;
-      if (binding) {
-        if (pull.generation !== binding.generation) return;
-        if (pull.unbound) { unbind(); return; }
-        const at = linkedRef.current;
-        if (pull.delivery && at) {
-          if (pull.delivery.state === "owner-changed") { freeze(binding.generation, at); return; }
-          if (!sameDelivery(at.delivery, pull.delivery)) setLinked({ ...at, delivery: pull.delivery });
-        }
-        if (pull.reset) binding.dedupe = `${binding.generation}~${newId()}`;
-        if (pull.hasMore) pullMainAgainRef.current = true;
-      }
-      const before = mainCursorRef.current;
-      mainCursorRef.current = pull.cursor;
-      const changed = dispatch(binding
-        ? { type: "boundPull", id: newId(), pull, gen: binding.dedupe, reset: pull.reset === true, awayId: awayRef.current }
-        : { type: "mainPull", id: newId(), pull });
-      if (!pull.hasMore) awayRef.current = undefined;
-      if (!changed && pull.cursor !== before) void saveThread();
-    }, () => {}).finally(() => {
-      pullingMainRef.current = false;
-      if (!pullMainAgainRef.current) return;
-      pullMainAgainRef.current = false;
-      pullMain();
-    });
-  };
-  useEffect(() => { if (!hidden) { pullPosts(); pullMain(); } }, [hidden]);
-  useEffect(() => {
-    const onFocus = (): void => { if (!hiddenRef.current) pullMain(); };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
   useEffect(() => {
     // A remote core may be reconnecting when a chat mounts: keep the defaults (a turn's reply still
     // carries the model) rather than throw an unhandled rejection.
@@ -744,87 +523,8 @@ export function ChatSession({
     }
   }, [runModels]);
 
-  // A thread picked from history: restored inert (restoreItems), its snapshot the baseline. The
-  // linked-note chip comes back only if that note still exists. A failed restore (a remote core still
-  // connecting, #1095) keeps its error row's id: the next attach retries it and drops the row.
+  // A failed restore (a remote core still connecting, #1095) keeps its error row's id: the next attach retries it and drops the row.
   const failedRestoreRef = useRef<string | undefined>(undefined);
-  const restore = (): void => {
-    if (!restoreId) return;
-    if (roomOn) { restoreRoom(restoreId); return; }
-    const adopting = restoreId.startsWith(ADOPT_PREFIX) ? restoreId.slice(ADOPT_PREFIX.length) : undefined;
-    (adopting !== undefined ? window.bean.chatAdopt(adopting, mountId) : window.bean.chatThreadGet(restoreId, mountId)).then(async (t) => {
-      if (goneRef.current) return;
-      if ("missing" in t) {
-        restoringRef.current = false;
-        addLocalStatus(GONE_FROM_HISTORY, "info");
-        return;
-      }
-      if (t.noteSlug) await restoreNote(t.noteSlug);
-      if (goneRef.current) return;
-      restoringRef.current = false;
-      threadRef.current = { id: t.id, title: t.title };
-      onActive(t.id, t.home !== undefined);
-      if (t.home) {
-        homeRef.current = true;
-        setHome(true);
-        waitingPostsRef.current = t.home.posts;
-        for (const p of t.home.posts) undrainedRef.current.add(p.id);
-      }
-      let saved = restoreItems(t.items);
-      const stamp = restoreProject(saved, t.home !== undefined);
-      // A linked thread's session project (#1588): the chat's project unless a session here stamped one, and the
-      // terminal's cwd. Adopted just now: its last session too, to Continue live.
-      if (t.binding?.project) { threadProjectRef.current = t.binding.project; if (!stamp) establishProject(t.binding.project); }
-      if (t.adopted?.session) {
-        saved = [...saved, { kind: "status", ...threadSessionRow(t.adopted.session, t.title) }];
-        flushRef.current = true; // new, not part of the restored baseline: the next save keeps it
-      }
-      // A changed owner (#1581): the chip stays, read-only, until Unlink.
-      if (t.binding?.delivery.state === "owner-changed") freeze(t.binding.generation, linkedOf(t.binding));
-      const binding = t.binding && t.binding.delivery.state !== "owner-changed" ? t.binding : undefined;
-      if (binding) {
-        bindingRef.current = { generation: binding.generation, dedupe: binding.generation };
-        setLinked(linkedOf(binding));
-        awayRef.current = newId();
-        attachBound();
-      }
-      setReconnectable(t.reconnectable === true);
-      if (t.home?.log || binding) {
-        logRef.current = true;
-        mainCursorRef.current = (binding ? binding.cursor : t.home?.cursor) ?? 0;
-        ackKeys(keyedTurns(saved).map((x) => x.key));
-        // A pre-cutover Continue in Discord pointer would keep the main conversation read-only for
-        // good: dropped here, and from the row by the next save.
-        if (t.home?.log) saved = saved.filter((it) => it.kind !== "continued");
-      }
-      // Running sprout cards settle from main's record of their runs (their results loop back below).
-      const held: TranscriptEffect[] = [];
-      // PDF bytes are never saved: this also asks for the file again. Part of the baseline, so viewing still
-      // never writes; the ask is skipped once a later save has kept it.
-      dispatch({ type: "restore", id: newId(), items: saved });
-      dispatch({ type: "sprout", step: "reconcileRestored", ids: new Set(saved.map((it) => it.id)), outcomes: t.sprouts }, (e) => held.push(e));
-      savedRef.current = landedRef.current = snapshot();
-      savedKeysRef.current = conversationKeys(normalizeForSave(itemsRef.current));
-      rowRef.current = true;
-      // A receipt that missed this chat (it was switched away mid-capture) comes back live, Undo
-      // included — and is then saved like any new row.
-      for (const saved of takeLateReceipts(t.id)) {
-        dispatch({ type: "memory", step: "saved", id: newId(), saved });
-        flushRef.current = true;
-      }
-      // Its link ended while it was closed (#1580): the thread's context and the row, kept now.
-      if (t.unbound) dispatch({ type: "bindingEnded", id: newId(), end: t.unbound, fallbackTitle: t.title });
-      if (!hiddenRef.current) appendPosts();
-      held.forEach(runEffect);
-      pullMain();
-      // An end pushed while the thread loaded found no card and waited: its card is here now.
-      for (const [jobId, e] of pendingSproutEndsRef.current) {
-        if (!itemsRef.current.some((it) => "jobId" in it && it.jobId === jobId)) continue;
-        pendingSproutEndsRef.current.delete(jobId);
-        applySproutEvent(e);
-      }
-    }, restoreFailed);
-  };
   const restoreFailed = (err: unknown): void => {
     if (goneRef.current) return;
     restoringRef.current = false;
@@ -839,7 +539,7 @@ export function ChatSession({
     const notes = slug ? await window.bean.listNotes().catch(() => undefined) : undefined;
     if (goneRef.current) return;
     const note = notes?.find((n) => n.slug === slug);
-    // A lookup that failed (#1541: a core still connecting) is not "that note is gone": saves keep the link.
+    // A lookup that failed (#1541: a core still connecting) is not "that note is gone": the chat keeps the link.
     unresolvedNoteSlugRef.current = slug && !notes ? slug : undefined;
     if (!note) return;
     const linked = { slug: note.slug, title: note.title, version: note.version, body: note.body };
@@ -854,12 +554,13 @@ export function ChatSession({
     return stamp;
   };
 
-  // --- A core-owned chat (#1890). Restored = viewed: its room says the rest.
-  const restoreRoom = (target: string): void => {
+  // Restored = viewed (#1890): its room says the rest.
+  const restore = (): void => {
+    if (!restoreId) return;
     void (async () => {
-      let id = target === "home" ? HOME_THREAD_ID : target;
-      if (target.startsWith(ADOPT_PREFIX)) {
-        const t = await window.bean.chatAdopt(target.slice(ADOPT_PREFIX.length), mountId);
+      let id = restoreId === "home" ? HOME_THREAD_ID : restoreId;
+      if (restoreId.startsWith(ADOPT_PREFIX)) {
+        const t = await window.bean.chatAdopt(restoreId.slice(ADOPT_PREFIX.length), mountId);
         if ("missing" in t) throw new Error("that thread is gone");
         id = t.id;
       }
@@ -889,17 +590,32 @@ export function ChatSession({
     const viewed = room.join(chatId).catch(() => undefined);
     return request.finally(async () => { await viewed; await room.join(chatId).catch((err: unknown) => { if (roomGone(err)) onRoomLostRef.current(err); }); });
   };
-  const roomCard = (cardId: string): RoomRef | undefined => { const chatId = room.view()?.cursor.chatId; return roomOn && chatId !== undefined ? { chatId, cardId } : undefined; };
+  const roomCard = (cardId: string): RoomRef | undefined => { const chatId = room.view()?.cursor.chatId; return chatId !== undefined ? { chatId, cardId } : undefined; };
   // A spun-off chat's gathered context, until the room has it.
   const briefRef = useRef<{ row: string; text?: string } | undefined>(undefined);
-  const spinRef = (): Pick<LiveRef, "spinOff"> => (roomOn && spinOff && briefRef.current
+  const spinRef = (): Pick<LiveRef, "spinOff"> => (spinOff && briefRef.current
     ? { spinOff: { ...(spinTitleRef.current ? { title: spinTitleRef.current } : {}), ...(briefRef.current.text ? { brief: briefRef.current.text } : {}) } } : {});
   // Bean's turn that this page didn't start (it was reloaded meanwhile, or another window's): the composer waits for it too.
   const adoptedTurnRef = useRef(false);
   onRoomRef.current = (v, was) => {
     if (goneRef.current) return;
     dispatch({ type: "room", items: v.items });
+    const lost = lostRef.current;
+    if (lost && v.items.some((it) => it.id === lost.id)) { lostRef.current = undefined; dropLocal(`${lost.id}:lost`); setRefill({ ...lost, undo: true }); } // it was sent after all
+    if (was && was.cursor.incarnation !== v.cursor.incarnation) stoppingRef.current.clear(); // a restarted core runs none of them
+    // Went off the record while the core was still making or opening it: that holds, even switched off again since.
+    const late = !was && unsavableRef.current && !v.meta.notSaved ? { on: incognitoRef.current } : undefined;
     if (v.meta !== was?.meta) takeRoomMeta(v.meta);
+    if (late) { tellRoom({ type: "setIncognito", on: true }); if (!late.on) tellRoom({ type: "setIncognito", on: false }); }
+    // An end pushed before its card was here waited for it.
+    for (const [jobId, e] of [...pendingSproutEndsRef.current]) {
+      if (!v.items.some((it) => "jobId" in it && it.jobId === jobId)) continue;
+      pendingSproutEndsRef.current.delete(jobId);
+      applySproutEvent(e);
+    }
+    // A post (a check-in above all) may come with new Seeds (#1159).
+    const post = v.items.findLast((it) => it.kind === "post")?.id;
+    if (homeRef.current && post !== undefined && was && post !== was.items.findLast((it) => it.kind === "post")?.id) { refreshSeeds(); refreshReminders(); }
     if (briefRef.current && v.items.some((it) => it.id === `${v.cursor.chatId}:brief`)) { dropLocal(briefRef.current.row); briefRef.current = undefined; }
     const at = v.items.findIndex((it) => it.kind === "working");
     if (at >= 0 && !busyRef.current && !beanTurnRef.current) {
@@ -915,7 +631,7 @@ export function ChatSession({
     if (was) return;
     rowRef.current = !v.meta.notSaved;
     if (rowRef.current) keepRoomMount(v.cursor.chatId, mountId);
-    if (spinOff && rowRef.current && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(v.cursor.chatId, v.meta.title); }
+    if (spinOff && rowRef.current && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(); }
     if (linkedNoteRef.current) tellNote(); // linked before the room was there
   };
   const takeRoomMeta = (m: RoomMeta): void => {
@@ -929,7 +645,7 @@ export function ChatSession({
     if (b?.delivery.state === "owner-changed") { if (frozenRef.current !== b.generation) freeze(b.generation, linkedOf(b)); return; }
     const fresh = b !== undefined && bindingRef.current?.generation !== b.generation;
     frozenRef.current = undefined;
-    bindingRef.current = b && { generation: b.generation, dedupe: b.generation };
+    bindingRef.current = b && { generation: b.generation };
     if (b ? !linkedRef.current || !sameDelivery(linkedRef.current.delivery, b.delivery) || linkedRef.current.conversationId !== b.conversationId : linkedRef.current) setLinked(b && linkedOf(b));
     if (b?.project) threadProjectRef.current = b.project;
     if (fresh) attachBound();
@@ -944,6 +660,8 @@ export function ChatSession({
     rowRef.current = false;
     if (threadRef.current && !homeRef.current) { offRecordThreadRef.current = threadRef.current.id; threadRef.current = undefined; onActive(undefined); park(); }
   };
+  /** What a request says of a chat no room knows yet: the core keeps none of it. */
+  const offRecord = (): { incognito?: true; notSaved?: true } => ({ ...(incognitoRef.current ? { incognito: true } : {}), ...(unsavableRef.current ? { notSaved: true } : {}) });
   /** The linked note as the room has it: what this window links or unlinks goes there. */
   const tellNote = (): void => {
     const slug = linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current ?? null;
@@ -967,7 +685,7 @@ export function ChatSession({
   useEffect(() => { if (handover) takeDraft(handover.draft, handover.notice); }, []);
   const nearBottomRef = useRef(true);
   const draftImagesRef = useRef<ImageAttachment[]>([]);
-  useHomeSeen(roomOn && home && !hidden, items, nearBottomRef);
+  useHomeSeen(home && !hidden, items, nearBottomRef);
   const retryRestore = (): boolean => {
     const row = failedRestoreRef.current;
     // Nothing failed, or the chat moved on (a turn started a thread of its own): nothing to retry.
@@ -1015,8 +733,6 @@ export function ChatSession({
         linkedNoteRef.current = linked;
         setLinkedNote(linked);
       }
-      // An untitled chat gets a thread now, so it's in history (not marked typed: no close memory).
-      if (!roomOn) nameThread(threadTitle(p.label));
       // An agent never sees linkedNote (that rides Bean turns), so the note goes in the ask, its
       // image refs staged into `[Image #N]` labels it can open (#950). Staging awaits, so an End or a
       // switch meanwhile is seen: the note follows the chat to whoever has it now.
@@ -1043,9 +759,10 @@ export function ChatSession({
     if (!spinOff) return;
     const row = newId();
     briefRef.current = { row };
-    addStatus(`Gathering context from your chat with ${spinOff.name}…`, "info", undefined, row);
+    addLocalStatus(`Gathering context from your chat with ${spinOff.name}…`, "info", row);
     const settle = (patch: Omit<StatusRow, "id">, brief?: string): void => {
-      if (roomOn) { patchLocal(row, patch); briefRef.current = { row, ...(brief ? { text: brief } : {}) }; } else dispatch({ type: "bean", step: "summary", id: newId(), row: { id: row, ...patch }, brief });
+      patchLocal(row, patch);
+      briefRef.current = { row, ...(brief ? { text: brief } : {}) };
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), GATHER_TIMEOUT_MS); });
@@ -1083,10 +800,9 @@ export function ChatSession({
     ref?: TurnRef,
   ): Promise<void> => {
     const message = text.trim();
-    const release = (): void => { if (sharedRow && id) reservedRef.current.delete(id); };
-    if (!message || readOnly()) { release(); return; } // read-only: no turn, so no new cards
+    if (!message || readOnly()) return; // read-only: no turn, so no new cards
     if (busyRef.current) {
-      if (sharedRow && id) { strandBeanLeg(id); return; } // never dropped silently: its row says so
+      if (sharedRow && id) { strandBeanLeg(); return; } // never dropped silently: its row says so
       // A delegate outcome queued behind the user's own turn still reports (Bean sees every outcome,
       // #1131) but can't follow up: the user's turn ended the chain (#1132; the host refuses it too).
       const follow = settledTask !== undefined && !beanTurnRef.current?.user ? { settledTask } : {};
@@ -1096,7 +812,6 @@ export function ChatSession({
     busyRef.current = true;
     setBusy(true);
     setStatus("working");
-    const workingId = newId();
     const turnId = id ?? newId();
     setBeanTurn({ id: turnId, ...(source === "typed" || source === "skill" ? { user: true } : {}) });
     // The pinned PDF goes with every Bean turn; only the turn that attaches it shows its chip.
@@ -1104,55 +819,19 @@ export function ChatSession({
     // an outcome turn or a card's prompt never sends it. That file is attached even if another was pinned since (#1513).
     const doc = attach ? { ...attach, sent: false } : pdfRef.current?.sent ? pdfRef.current : undefined;
     if (attach && pdfRef.current?.data === attach.data) setPdf({ ...attach, sent: true });
-    // The divider rule (#977) over what's already here: a gap means Bean gets the core's marker line.
-    const at = new Date().toISOString();
-    // A shared row is already in the transcript: the gap is measured from what came before it.
-    const gap = resumesAfterGap(sharedRow ? itemsRef.current.filter((it) => it.id !== turnId) : itemsRef.current, at);
     // A turn that sent the PDF and failed unpins it, so the next turn isn't sunk by the same file.
     const unpinFailed = (): void => { if (doc && pdfRef.current?.data === doc.data) setPdf(undefined); };
 
-    // Image bytes ride only on the current turn; older turns keep a text placeholder
-    // (mirrors chatops — see core's latestUserImages doc comment). The latest rolling summary
-    // stands for everything before it; the core folds more in once past its budget (#975).
-    // On the main log (#997) the host builds the history: this chat sends its unacked turns instead.
-    // A quote rides as its own framed context turn right before this one (chatops' replied-to block),
-    // never inside `message`: the host reads that as the user's typed words. Once this turn is
-    // history, chatTurns folds the block into it.
-    const quoted: CloseTurn | undefined = quote ? { role: "user", content: quoteBlock(quote) } : undefined;
-    const pending = logRef.current ? pendingTurns() : undefined;
     const turnBinding = bindingRef.current;
-    // Its `display` heads this exchange's owner-DM mirror; the host holds it until the reply (#1306).
-    const delta = pending && quote && quoted
-      ? [...pending, { key: `${turnId}:quote`, role: "user" as const, content: quoted.content, display: mirrorQuote(quote) }]
-      : pending;
-    // A shared row is its own turn's message, never another turn's history — this one's or one still queued (#1513).
-    const reserved = reservedRef.current;
-    const built = delta ? { summary: undefined, turns: [], owners: [] } : modelHistory(reserved.size ? shared().filter((it) => !reserved.has(it.id)) : shared());
-    const { summary, owners } = built;
-    const history = quoted && !delta ? [...built.turns, quoted] : built.turns;
-    if (quoted && !delta) owners.push(turnId);
-    // Only now that the history is built: the transcript moves at once, and this message isn't history yet.
-    const pdfChip = attach ? { pdf: { name: attach.filename, size: attach.size } } : {};
-    dispatch({
-      type: "bean", step: "working", id: workingId, text: attach ? `Reading ${attach.filename}…` : "Spinning up",
-      user: sharedRow ? { id: turnId, ...pdfChip } : {
-        kind: "user", id: turnId, text: message, display, source, at, ...(quote ? { quote } : {}),
-        images: images?.map((i) => `data:${i.mimeType};base64,${i.data}`),
-        ...pdfChip,
-      },
-    });
-    const replyId = newId();
-    const chatId = roomOn ? roomChat(display ?? message) : undefined;
+    const chatId = roomChat(display ?? message);
     if (images?.length) room.picture(turnId, images.map((i) => `data:${i.mimeType};base64,${i.data}`));
 
     try {
       const documents = doc ? [{ data: doc.data, filename: doc.filename }] : undefined;
-      const res = await viaRoom(chatId, window.bean.chat({ ...(chatId !== undefined ? { chatId, ...ref, ...spinRef(), ...(display ? { display } : {}), ...(quote ? { quote } : {}) } : {}), history, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}), message, ...(gap ? { gap } : {}), source, incognito: incognitoRef.current, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(sharedRow?.coRecipients.length ? { coRecipients: sharedRow.coRecipients } : {}), ...(turnBinding ? { bindingGeneration: turnBinding.generation } : {}) }, mountId));
+      const res = await viaRoom(chatId, window.bean.chat({ chatId, ...ref, ...spinRef(), ...offRecord(), ...(display ? { display } : {}), ...(quote ? { quote } : {}), history: [], message, source, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(sharedRow?.coRecipients.length ? { coRecipients: sharedRow.coRecipients } : {}), ...(turnBinding ? { bindingGeneration: turnBinding.generation } : {}) }, mountId));
       if (res.loopback?.claimed === false) return; // this run's outcome was told already
-      // The host appended the delta, this turn and its reply — unless the binding was stale (#1577):
-      // then the turn ran unbound and this chat goes on as an ordinary one.
+      // The binding was stale (#1577): the turn ran unbound and this chat goes on as an ordinary one.
       if (res.unbound && bindingRef.current === turnBinding) unbind();
-      else if (delta) ackKeys([...delta.map((x) => x.key), turnId, replyId]);
       if (res.model) setModel(res.model);
       // A Home turn may have planted a seed (#1172): the chip reads it now, not on next focus.
       if (homeRef.current && !res.error) { refreshSeeds(); refreshReminders(); }
@@ -1162,44 +841,13 @@ export function ChatSession({
       const failed = res.error !== undefined && !res.stopped;
       // A Stop that lost the race to a finished reply still means "don't go on" (#1435).
       lastTurnOkRef.current = !failed && !res.stopped && !(beanTurnRef.current?.id === turnId && beanTurnRef.current.stopping);
-      if (doc && failed) {
-        unpinFailed();
-        const why = isTextDocument(doc.filename) ? "it may be too long for this model"
-          : "it may have too many pages or be password-protected, or this model doesn't take files";
-        res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — ${why}. I've unpinned it; drop it again to retry.`;
-      }
-      // Forgotten facts go to close catch-up as already handled, so closing doesn't re-save them.
-      rejectedMemoriesRef.current.push(...(res.forgotten ?? []).map((m) => m.text));
+      if (failed) unpinFailed();
       // A notice that the grant itself is gone takes its line off the first card.
       const gone = [GRANT_MISMATCH_TEXT.none, GRANT_MISMATCH_TEXT.revoked, GRANT_MISMATCH_TEXT.expired, GRANT_MISMATCH_TEXT.stale];
       if (res.delegateNotice && gone.includes(res.delegateNotice)) setGrant(undefined);
 
       const generated = res.generatedImages?.filter((g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string");
       if (generated?.length) room.picture(`${turnId}:reply`, generated);
-      dispatch({
-        type: "bean", step: "reply", id: newId(), working: workingId, turn: turnId, marker: res.gapMarker, owners, summary: res.summary,
-        // `target`: the host's main-log key for this reply (chat.ts), what a reaction names it by (#1287).
-        ...(!failed && (res.reply.trim() || generated?.length) ? { reply: {
-          kind: "reply", id: replyId, text: res.reply, images: generated?.length ? generated : undefined, at: new Date().toISOString(), target: `desktop:${turnId}:reply`,
-        } } : {}),
-      });
-      if (failed) dispatch({
-        type: "bean", step: "failRetry", id: newId(), working: workingId, turn: turnId, failure: { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }, doc: doc?.filename,
-      });
-      const card = { id: "", state: "pending" as const };
-      const propose = (cards: ChatItem[]): void => void dispatch({ type: "card", step: "propose", cards: cards.map((c) => ({ ...c, id: newId() })) });
-      propose([
-        ...(res.proposedRun ? [{ ...card, kind: "proposal" as const, run: res.proposedRun }] : []),
-        ...(res.proposedNote ? [{ ...card, kind: "note" as const, note: res.proposedNote }] : []),
-        ...(res.proposedSkill ? [{ ...card, kind: "skill" as const, skill: res.proposedSkill }] : []),
-        ...(res.proposedTodo ? [{ ...card, kind: "todo" as const, todo: res.proposedTodo }] : []),
-      ]);
-      if (res.sproutRun) dispatch({ type: "sprout", step: "propose", id: newId(), plan: res.sproutRun });
-      propose([
-        ...(res.sendCard ? [{ ...card, kind: "send" as const, card: res.sendCard }] : []),
-        ...(res.coordinationCard ? [{ ...card, kind: "coordination" as const, card: res.coordinationCard }] : []),
-        ...(res.routineDraft ? [{ ...card, kind: "routine" as const, card: res.routineDraft }] : []),
-      ]);
       // A follow-up the host already resumed: its running card, with any early events replayed.
       if (res.continuedDelegate) {
         const { taskId, proposal } = res.continuedDelegate;
@@ -1207,13 +855,6 @@ export function ChatSession({
         dispatch({ type: "delegate", step: "continued", id: newId(), taskId, proposal, buffered });
         for (const e of buffered) noteGrant(itemsRef.current, e);
       }
-      // Above a delegate card: why it isn't a follow-up. Alone: a follow-up the host refused (#1132), a needs-you line.
-      if (res.delegateNotice) addFact(res.delegateNotice, "info");
-      if (res.proposedDelegate) dispatch({ type: "delegate", step: "propose", id: newId(), proposal: res.proposedDelegate });
-      propose([
-        ...(res.proposedLiveSession ? [{ ...card, kind: "offer" as const, offer: res.proposedLiveSession }] : []),
-        ...(res.proposedPlan ? [{ ...card, kind: "plan" as const, plan: res.proposedPlan.plan }] : []),
-      ]);
       const skillName = res.proposedDelegate?.skillName;
       if (skillName) {
         void window.bean.getModelMemory(skillName).then((modelId) => {
@@ -1223,27 +864,21 @@ export function ChatSession({
           if (eff) setLastUsedEfforts((prev) => ({ ...prev, [skillName]: eff }));
         }, () => {});
       }
-      // The turn's receipts go under its reply and cards, then the Stop row last.
-      for (const m of res.remembered ?? []) addFact(`🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, "done");
-      for (const m of res.forgotten ?? []) dispatch({ type: "forgot", step: "saved", id: newId(), row: m });
-      if (res.stopped) dispatch({ type: "bean", step: "stop", id: newId(), turn: turnId, edit: source === "typed" && !sharedRow, actionsRan: res.actionsRan, unpinned: attach?.filename });
-      flushRef.current = true;
       setStatus("idle");
       if (hiddenRef.current) onUnread();
     } catch (err) {
       // Main refuses a document that isn't a real PDF or readable text (or is oversize): say so and unpin it.
-      const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
+      if (doc) addLocalStatus(`${doc.filename} was unpinned: ${ipcError(err)}`, "error");
       unpinFailed();
       lastTurnOkRef.current = false;
-      dispatch({ type: "bean", step: "failRetry", id: newId(), working: workingId, turn: turnId, failure: { unreachable: `Failed to reach ${beanNameRef.current}.${why}` }, doc: doc?.filename });
       // The room never took it: nothing there shows it.
-      if (roomOn && !itemsRef.current.some((it) => it.id === turnId)) {
-        addLocalStatus(ipcError(err), "error");
+      if (!itemsRef.current.some((it) => it.id === turnId)) {
+        if (!doc) addLocalStatus(ipcError(err), "error", `${turnId}:lost`);
         if (source === "typed" && !sharedRow) refillComposer(message, quote, images);
+        if (isConnectionLost(err)) lostRef.current = { id: turnId, text: message, images, quote };
       }
       setStatus("error");
     } finally {
-      release();
       // A queued turn keeps the chat busy until the effect below hands it off, so nothing sent
       // meanwhile overtakes it.
       if (queuedSendsRef.current.length === 0 && !(lastTurnOkRef.current && typedQueueRef.current.some((m) => !m.unsent))) {
@@ -1252,12 +887,10 @@ export function ChatSession({
       }
       if (beanTurnRef.current?.id === turnId) setBeanTurn(undefined);
       setTurnsSettled((n) => n + 1);
-      pullMain();
     }
   };
   sendRef.current = sendMessage;
-  // A queued turn starts only once the one before it has settled in the transcript, so its
-  // history then holds that turn's reply, summary and gap marker (#977).
+  // A queued turn starts only once the one before it has settled.
   // Internal turns (delegate results) go first; typed ones only after a success — after a failure
   // they go back to the composer, even while an internal turn still runs.
   useEffect(() => {
@@ -1303,7 +936,7 @@ export function ChatSession({
       back.push(m);
     }
     dispatch({ type: "bean", step: "dequeue", ids: [...back, ...stranded].map((m) => m.id), unsent });
-    for (const m of stranded) { takeQueuedPdf(m.id); strandBeanLeg(m.id); }
+    for (const m of stranded) { takeQueuedPdf(m.id); strandBeanLeg(); }
     if (back.length === 0) return;
     const images = back.flatMap((m) => m.images ?? []);
     const quote = back.find((m) => m.quote)?.quote;
@@ -1312,30 +945,21 @@ export function ChatSession({
     for (const { id } of back) {
       const doc = takeQueuedPdf(id);
       if (doc && pdfRef.current?.data === doc.data) setPdf({ ...doc, sent: false });
-      else if (doc) addStatus(pdfAskAgain(doc.filename), "info");
+      else if (doc) addLocalStatus(pdfAskAgain(doc.filename), "info");
     }
   };
 
-  // Bean's leg of a shared row that won't run now (the turn before it failed or stopped, #1513): the
-  // bubble stops waiting and an inline Try again retries only Bean on that row — never the composer.
-  const strandBeanLeg = (rowId: string): void => {
-    reservedRef.current.delete(rowId);
-    const text = `${beanNameRef.current} didn't answer this — the turn before it didn't finish.`;
-    if (roomOn) addLocalStatus(text, "error"); // the room never had Bean as a recipient of it
-    dispatch({ type: "bean", step: "strand", turn: rowId, row: { id: newId(), tone: "error", text, retry: { turn: rowId } } });
-  };
-  // A chat fact, saved with the transcript. A hint only this window needs (a refused tap or send) goes to addLocalStatus.
-  const addStatus = (text: string, tone: "info" | "done" | "error", details?: string[], id = newId()): void => {
-    if (roomOn) addLocal({ kind: "status", id, text, tone, ...(details?.length ? { details } : {}) });
-    else dispatch({ type: "appendSystem", row: { id, text, tone, ...(details?.length ? { details } : {}) } });
-  };
-  /** A fact a core-owned room writes itself. */
-  const addFact = (text: string, tone: "info" | "done" | "error"): void => { if (!roomOn) addStatus(text, tone); };
+  // Bean's leg of a shared row that won't run now (the turn before it failed or stopped, #1513): the room never had Bean as
+  // a recipient of it.
+  const strandBeanLeg = (): void => addLocalStatus(`${beanNameRef.current} didn't answer this — the turn before it didn't finish.`, "error");
+  /** A line only this window shows; a chat's facts are the room's to write. */
   const addLocalStatus = (text: string, tone: "info" | "error", id = newId()): void => addLocal({ kind: "status", id, text, tone });
-  // End one agent's session (End, a project change, a close) and say where the chat goes next. A
-  // session still starting is stopped once its id arrives (startSession). The row offers Continue live
-  // (and `@agent` resumes it), disabled until the child's `ended` event clears `exiting`.
-  const endSession = (agent: LiveCli, next?: string, handBackSelf = true): void => {
+  /** Ended here, and its child not known to be gone yet: nothing goes to that agent until then. */
+  const stoppingRef = useRef(new Map<LiveCli, string>());
+  const stillStopping = (agent: LiveCli): boolean => !livesRef.current[agent] && stoppingRef.current.has(agent);
+  // End one agent's session (End, a project change, a close). A session still starting is stopped once its id arrives
+  // (startSession). The room says it ended, with Continue live, once the child is gone.
+  const endSession = (agent: LiveCli, handBackSelf = true): void => {
     const l = livesRef.current[agent];
     if (!l) return;
     setLive(agent, undefined);
@@ -1348,20 +972,14 @@ export function ChatSession({
     inflightRef.current.delete(agent);
     endGrant(); // End closes the task: follow-ups get a card again
     if (handBackSelf) handBack(l); // what it never accepted goes back to the composer
-    if (l.sessionId) window.bean.liveStop(l.sessionId, mountId);
-    dispatch({ type: "appendSystem", row: {
-      id: newId(), tone: "info",
-      text: `${AGENT_NAMES[l.agent]} ended (${l.turns} turn${l.turns === 1 ? "" : "s"})${next ? ` → ${next}` : ""}`,
-      ...(l.receipt ? { receipt: l.receipt, ...(l.sessionId ? { exiting: l.sessionId } : {}) } : {}),
-    } });
+    if (l.sessionId) { window.bean.liveStop(l.sessionId, mountId); stoppingRef.current.set(agent, l.sessionId); }
   };
-  const endAll = (next?: string): void => {
+  const endAll = (): void => {
     const list = openLives();
     // A fan-out row rides on several sessions: each id once.
     handBackRows([...new Set(list.flatMap((l) => l.rows))]);
     for (const l of list) refuseLegs(l, "you ended its session");
-    for (const l of list) dispatch({ type: "live", step: "released", agent: l.agent, key: l.key });
-    for (const l of list) endSession(l.agent, next, false);
+    for (const l of list) endSession(l.agent, false);
   };
 
   // Who you talk to (#1452): a switch never ends a sibling session. The chat's project stays pinned
@@ -1442,29 +1060,14 @@ export function ChatSession({
     }
   };
 
-  // The Working bubble opens here only while the row still waits: a `consumed` that beat this IPC
-  // reply already opened it (and its turn may have ended since), so a late reply mustn't reopen one.
-  // The send carries what the agent missed (#1452): the host frames it ahead of the text when the turn
-  // dispatches. Its ids are in flight until a turn completes; a refused send takes them back.
-  // `relayed` = whose reply "Let them talk" passes on: no user row, so the catch-up row says who speaks to whom.
+  // `relayed` = whose reply "Let them talk" passes on: no user row. What the agent missed (#1452) is the host's to add, from the room.
   const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string, relayed?: LiveCli): Promise<void> => {
-    const l0 = livesRef.current[agent];
-    const session = l0 && cliSession(l0);
-    const cursor = cursorOf(itemsRef.current, agent, session);
-    // The row being sent never rides in its own catch-up (a Retried fan-out row no longer names this agent).
-    const d = agentDelta(itemsRef.current, agent, cursor, new Set([...inFlight(agent), ...unconfirmed(), rowId]));
-    // The reply passed on goes last: the size caps keep the newest item, and later bubbles may sit below it.
-    const at = relayed ? d.items.findLastIndex((h) => h.role === "reply" && h.agent === relayed) : -1;
-    if (at >= 0) d.items.push(...d.items.splice(at, 1));
     // A fan-out leg (#1512): this try's answer only counts while it is still the leg's attempt.
     const attempt = fansRef.current.get(rowId)?.legs.get(agent)?.attempt;
-    // No cursor of its own though it has one somewhere (a reopened session, or turns completed here and
-    // their reply was trimmed): it doesn't know where it left off — a recap.
-    const recap = d.lost || (cursor === undefined && (l0?.resumedFrom !== undefined || (l0?.turns ?? 0) > 0));
-    const batch: Batch = { ids: d.ids, consumed: false, ...(relayed ? { rowless: true as const } : {}) };
+    const batch: Batch = { consumed: false, ...(relayed ? { rowless: true as const } : {}) };
     batches(agent).push(batch);
     let lost = false;
-    const res = await (roomOn ? window.bean.liveSend(sessionId, text, mountId, undefined, liveRow(rowId, relayed)) : window.bean.liveSend(sessionId, text, mountId, ...(d.items.length ? [d.items] : [])))
+    const res = await window.bean.liveSend(sessionId, text, mountId, undefined, liveRow(rowId, relayed))
       .catch(() => { lost = true; return { error: "Couldn't reach the agent session." }; });
     if ("error" in res && attempt !== undefined) {
       // A lost answer may still have landed: said so, never retried or handed back (its batch stays for a pickup).
@@ -1479,7 +1082,6 @@ export function ChatSession({
       if (list.includes(batch)) list.splice(list.indexOf(batch), 1);
       // Refused: the message never reached it — out of the transcript, back to the composer.
       handBackRows([rowId]);
-      dispatch({ type: "live", step: "released", agent, row: rowId });
       addLocalStatus(res.error, "error");
       return;
     }
@@ -1494,30 +1096,18 @@ export function ChatSession({
       const entry = unacceptedRef.current.get(rowId);
       if (entry) entry.delivered = true;
     }
-    const name = AGENT_NAMES[agent];
-    const framed = res.caughtUp > 0 ? buildDelta(d.items, text) : undefined;
-    if (framed) dispatch({ type: "appendSystem", row: {
-      id: newId(), tone: "info",
-      text: relayed ? `${AGENT_NAMES[relayed]} → ${name}` : (recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
-        : `Caught up on ${res.caughtUp} message${res.caughtUp === 1 ? "" : "s"} → ${name}${res.truncated ? " (trimmed to fit)" : ""}`),
-      details: "lines" in framed ? framed.lines : [],
-    } });
     // A passed-on reply has no row to tell a late answer by: its batch is gone once its turn ended.
     const over = relayed !== undefined && !batches(agent).includes(batch);
-    const bubble = { id: newId(), at: new Date().toISOString(), session: sessionId, agent };
-    if (relayed === undefined) dispatch({ type: "live", step: "delivered", ...bubble, row: rowId });
-    else if (!over) dispatch({ type: "live", step: "relay", ...bubble });
     const l = livesRef.current[agent];
     if (l?.sessionId === sessionId && !over) setLive(agent, { ...l, busy: true });
   };
 
-  // The user rows this window sent, as the host needs them to put them in a core-owned room.
+  // The user rows this window sent, as the host needs them to put them in the chat's room.
   const sentRowsRef = useRef(new Map<string, NonNullable<LiveRef["row"]>>());
   const addUserRow = (row: Extract<ChatItem, { kind: "user" }>): void => {
     const { id, text, display, quote, source, images } = row;
-    if (roomOn) sentRowsRef.current.set(id, { text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), ...(source === "skill" ? { skill: true } : {}) });
+    sentRowsRef.current.set(id, { text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), ...(source === "skill" ? { skill: true } : {}) });
     if (images?.length) room.picture(id, images);
-    dispatch({ type: "live", step: "appendUserTargets", row });
   };
   const liveRow = (id: string, relayed?: LiveCli): LiveRef => {
     const row = sentRowsRef.current.get(id);
@@ -1546,10 +1136,7 @@ export function ChatSession({
       turns: 0, busy: true, queued: [], rows: [],
     };
     setLive(agent, l);
-    // A fan-out leg's own row is its ask, not history (a Retry's row is already shared by its siblings).
-    const history = liveHandoff(fanRow ? shared().filter((it) => it.id !== fanRow) : shared());
-    // The opening handoff hands over the whole chat: its first completed turn moves the cursor past it.
-    inflightRef.current.set(agent, [{ ids: agentDelta(shared(), agent, undefined, new Set()).ids, consumed: false }]);
+    inflightRef.current.set(agent, [{ consumed: false }]);
     const userId = fanRow ?? newId();
     l.rows.push(userId);
     const attempt = fanRow ? attachLeg(fanRow, agent, l, l.key) : undefined;
@@ -1558,10 +1145,10 @@ export function ChatSession({
       unacceptedRef.current.set(userId, refill !== undefined ? { text: refill, ...(quote ? { quote } : {}) } : {});
       addUserRow({ kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: { [agent]: l.key }, to: agent, at: new Date().toISOString() });
     }
-    const chatId = roomOn ? roomChat(label ?? text) : undefined;
+    const chatId = roomChat(label ?? text);
     const res: LiveStartResult = await viaRoom(chatId, window.bean.liveStart(
       // requestId = this start's key: a remote shell that loses the reply in a reconnect pairs the start by it.
-      { ...(chatId !== undefined ? { chatId, ...liveRow(userId), ...spinRef(), ...(cardId ? { cardId } : {}) } : {}), agent, projectPath: l.projectPath, ask, history, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
+      { chatId, ...liveRow(userId), ...spinRef(), ...offRecord(), ...(cardId ? { cardId } : {}), agent, projectPath: l.projectPath, ask, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
       mountId,
     ))
       .catch(() => ({ error: `${AGENT_NAMES[agent]} couldn't start.` }));
@@ -1573,7 +1160,7 @@ export function ChatSession({
         setLive(agent, undefined);
         inflightRef.current.delete(agent);
         // A fan-out leg's refusal row says it, and so does a room that goes on.
-        if (!fanRow && !(roomOn && room.view())) addStatus(res.error, "error");
+        if (!fanRow && !room.view()) addLocalStatus(res.error, "error");
       }
       return;
     }
@@ -1586,15 +1173,6 @@ export function ChatSession({
     const cur = livesRef.current[agent];
     if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return; } // ended while starting
     setLive(agent, { ...cur, sessionId: res.sessionId, queued: [] });
-    if (res.handedOver > 0) {
-      // The same pure formatter the host framed the opening turn with: the exact lines it sent.
-      const sent = buildHandoff(history, ask);
-      dispatch({ type: "live", step: "handedOver", after: userId, row: {
-        id: newId(), tone: "info",
-        text: `Handed over ${res.handedOver} message${res.handedOver === 1 ? "" : "s"} → ${AGENT_NAMES[agent]}`,
-        details: "lines" in sent ? sent.lines : [],
-      } });
-    }
     for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);
   };
 
@@ -1661,12 +1239,10 @@ export function ChatSession({
     });
     if (!back.length) return;
     talkRef.current.paused = true; // the message that started the round never got there
-    dispatch({ type: "live", step: "handBack", ids: back.map((b) => b.id) });
     const texts = back.flatMap((b) => (b.text !== undefined ? [b.text] : []));
     const quote = back.find((b) => b.quote)?.quote;
     if (texts.length) refillComposer(texts.join("\n\n"), quote);
   };
-  // Drafts handed back in the same tick merge before ChatPanel consumes `refill`.
   const refillComposer = (text: string, quote?: ChatQuote, images?: ImageAttachment[]): void => {
     const prior = pendingRefillRef.current;
     const mergedQuote = prior?.quote ?? quote;
@@ -1679,20 +1255,17 @@ export function ChatSession({
   const handBack = (l: LiveState, reason = "its session ended"): void => {
     handBackRows(l.rows);
     refuseLegs(l, reason);
-    dispatch({ type: "live", step: "released", agent: l.agent, key: l.key });
   };
 
   // --- Multi-`@` fan-out (#1512). A leg attaches to a session (its key and, for a fresh start, the
   // start's requestId), then settles: accepted on admission (fresh start), on the send's ack (open
   // session) or on ack + receipt in either order (a reopen); refused when the host says no or its
   // session goes first; unknown when the answer was lost.
-  const stampOf = (l: LiveState | undefined): { stamp?: LiveStamp } => (l?.receipt ? { stamp: { session: l.receipt.sessionId, project: l.projectPath } } : {});
   const attachLeg = (rowId: string, agent: LiveCli, l: LiveState, requestId?: string): string | undefined => {
     const leg = fansRef.current.get(rowId)?.legs.get(agent);
     if (!leg) return undefined;
     leg.sessionKey = l.key;
     if (requestId) leg.requestId = requestId;
-    dispatch({ type: "live", step: "pending", row: rowId, agent, key: l.key, ...stampOf(l) });
     return leg.attempt;
   };
   // Legs riding on `l` that it never accepted: refused, `reason` said on their row.
@@ -1707,25 +1280,12 @@ export function ChatSession({
     const legs = fan && settleLeg(fan.legs, agent, attempt, phase, reason);
     if (!fan || !legs) return; // another attempt's answer, or already settled
     fan.legs = legs;
-    if (phase === "delivered") return;
-    flushSoon(); // the save holds the row's final addressing
-    if (phase === "accepted") {
-      dispatch({ type: "live", step: "legAccepted", row: rowId, agent, bean: fan.bean, ...stampOf(livesRef.current[agent]) });
-      return;
-    }
-    const name = AGENT_NAMES[agent];
     if (phase === "unknown") {
-      dispatch({ type: "live", step: "legUnknown", row: rowId, agent, note: { id: newId(), tone: "error",
-        text: `Delivery unknown — ${name} may not have this message (${(reason ?? "no answer").replace(/\.$/, "")}). Check its reply before sending it again.` } });
+      addLocalStatus(`Delivery unknown — ${AGENT_NAMES[agent]} may not have this message (${(reason ?? "no answer").replace(/\.$/, "")}). Check its reply before sending it again.`, "error");
       return;
     }
-    // Siblings keep it: this agent leaves its recipients, with a Retry for the rest of this session
-    // (its warning about sibling replies is derived live, ChatPanel's retryWarning).
-    const all = allRefused(legs) && !fan.bean;
-    dispatch({ type: "live", step: "legRefused", row: rowId, agent, bean: fan.bean, all, note: {
-      id: newId(), tone: "error", text: refusalText(agent, reason ?? "no details"), ...(all ? {} : { deliveryRetry: { rowId, agent } }),
-    } });
-    if (all) {
+    if (phase !== "refused") return;
+    if (allRefused(legs) && !fan.bean) {
       // Nobody got it: the row left the transcript and the draft comes back — once. (Bean's own turn
       // keeps a mixed row, #1513: only the agents' Retry rows.)
       if (!refilledRef.current.has(rowId)) {
@@ -1785,7 +1345,7 @@ export function ChatSession({
       own = own.trimEnd();
     }
     // Still this chat's to send: it may have been continued or saved away while the images staged.
-    if (readOnly() || evictingRef.current) return held("This chat changed while the images were attached — nothing was sent.");
+    if (readOnly()) return held("This chat changed while the images were attached — nothing was sent.");
     if (unsentPdf() !== pending) return held("The attached document changed while the images were attached — nothing was sent. Send again to include what's attached now.");
     const withPath = pending?.path ? `${pending.path} ${own}` : own;
     const legAsk = skill ? composePrompt(skill, withPath) : withPath;
@@ -1795,13 +1355,11 @@ export function ChatSession({
       return legText(quote ? agentQuoted(quote, framed) : framed, own, imageLabelsRef.current, a, staged).length;
     }).find((n) => n > ASK_LIMIT);
     if (long) return held(`That message is too long to send (${long} of ${ASK_LIMIT} characters).`);
-    startThread(typed);
     // Agents only: the PDF leaves Bean (its path, said once). With Bean it is Bean's now: pinned as sent, so
     // a later send can't take it while Bean's leg waits — and that leg carries this file as its own.
     if (!bean) takePendingPdf();
     else if (pending) setPdf({ ...pending, sent: true });
     const rowId = newId();
-    if (bean) reservedRef.current.add(rowId); // before any leg's acceptance or a save can publish it
     const queued = bean && busyRef.current;
     fansRef.current.set(rowId, {
       agents, bean, ask: legAsk, own, ...(display ? { display } : {}), typed, ...(quote ? { quote } : {}), project: launchProject(),
@@ -1841,13 +1399,12 @@ export function ChatSession({
       state: projectStateRef.current, projectsStatus: projectsStatusRef.current, projects: gateProjects(), explicitScratchOverride: scratchOverrideRef.current,
     });
     const blocked = !clis.includes(agent) ? `${name} isn't installed or is turned off in Settings.`
-      : !livesRef.current[agent] && resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current)?.exiting ? `${name} is still stopping — Retry in a moment.`
+      : stillStopping(agent) ? `${name} is still stopping — Retry in a moment.`
       : gate !== "ready" ? `Pick a project for ${name} first (send it a message), then Retry.`
       : launchProject() !== fan.project ? `This chat is in ${projectLabel(launchProject())} now, not ${projectLabel(fan.project)} where that was sent — send it to ${name} again instead.`
       : undefined;
     if (blocked) { addLocalStatus(blocked, "error"); return; }
     fan.legs = new Map(fan.legs).set(agent, { attempt: newId(), phase: "awaiting" });
-    dispatch({ type: "live", step: "legRetry", id: statusId });
     launchLeg(rowId, agent);
   };
 
@@ -1877,11 +1434,12 @@ export function ChatSession({
         return;
       }
       void window.bean.liveBotSteer(typed, mountId).then(
-        (r) => ("error" in r ? refuse(r.error, "error") : pullMain()),
+        (r) => ("error" in r ? refuse(r.error, "error") : undefined),
         () => refuse("Couldn't reach the Discord bot — nothing was sent.", "error"),
       );
       return;
     }
+    if (stillStopping(agent)) { refuse(`${AGENT_NAMES[agent]} is still stopping — send that again in a moment.`, "info"); return; }
     if (!livesRef.current[agent]) {
       const found = resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current);
       // Its last session ran in another project than the chat is on now: a fresh one here, said so.
@@ -1893,17 +1451,13 @@ export function ChatSession({
         return;
       }
       if (found?.project !== undefined && found.project !== here) {
-        addStatus(`${AGENT_NAMES[agent]}'s last session here ran in ${projectLabel(found.project)} — starting a fresh one in ${projectLabel(here)}.`, "info");
+        addLocalStatus(`${AGENT_NAMES[agent]}'s last session here ran in ${projectLabel(found.project)} — starting a fresh one in ${projectLabel(here)}.`, "info");
         void startSession(agent, text, display, true, true, quote, typed, fanRow);
-        return;
-      }
-      if (found?.exiting) {
-        refuse(`${AGENT_NAMES[agent]} is still stopping — send that again in a moment.`, "info");
         return;
       }
       // A session with no recorded project (an older chat's) can't be matched to this one: fresh, said so.
       if (found && found.project === undefined && here === "") {
-        addStatus(`${AGENT_NAMES[agent]}'s earlier session here isn't tied to a project — starting a fresh one. Continue live on its row reopens it.`, "info");
+        addLocalStatus(`${AGENT_NAMES[agent]}'s earlier session here isn't tied to a project — starting a fresh one. Continue live on its row reopens it.`, "info");
         void startSession(agent, text, display, true, true, quote, typed, fanRow);
         return;
       }
@@ -1928,20 +1482,14 @@ export function ChatSession({
   // Commands parse here only — replies, streamed agent text, loopbacks and skill prompts never
   // pass through this path.
   // `quote` rides with a plain send or a chat skill; commands that start no turn drop it.
-  // The first send of a chat names its thread (and counts as typed since the load).
-  // With rooms on, only a request that makes the room names it (`roomChat`): until then the chat parks like any unsaved one.
-  const startThread = (raw: string): void => {
-    typedSinceLoadRef.current = true;
-    if (!roomOn) nameThread(spinTitleRef.current ?? threadTitle(raw));
-  };
+  // Only a request that makes the room names the chat (`roomChat`): until then it parks like any unsaved one.
   const nameThread = (title: string): void => {
     if (threadRef.current || unsavableRef.current) return;
-    threadRef.current = { id: roomOn ? offRecordThreadRef.current : crypto.randomUUID(), title };
+    threadRef.current = { id: offRecordThreadRef.current, title };
     onActive(threadRef.current.id);
   };
   const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict | Promise<SendVerdict> => {
     if (readOnly()) return { kind: "held", reason: "blocked" }; // read-only: it lives in Discord now
-    if (evictingRef.current) return { kind: "held", reason: "blocked" }; // its final save is running (a live-only send gets past ChatPanel's busy)
     // The project gate (#1511): a send that would launch an agent waits for a seen destination. Same
     // routing the composer's destination strip shows; a bare `@agent` only switches.
     const route = routeOf(raw, modeRef.current);
@@ -1959,7 +1507,7 @@ export function ChatSession({
           : slash?.kind === "ambiguous" ? { kind: "ambiguous", slug: slash.slug, names: slash.names }
             : slash?.kind === "unknown" ? { kind: "unknown", slug: slash.slug } : undefined,
         pdfNoPath: withBean && !!doc && !doc.sent && !doc.path,
-        exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
+        exiting: stillStopping,
         askFor: (a) => {
           const own = slash?.kind === "skill" ? slash.rest : route.ask;
           const framed = fanFrame(skill ? composePrompt(skill, own) : own, a, route.to);
@@ -1978,7 +1526,7 @@ export function ChatSession({
     if (single) {
       const hint = liveBlocker({
         to: [single],
-        exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
+        exiting: stillStopping,
         askFor: (a) => composedAsk(a, route.ask, one !== undefined, quote),
       });
       if (hint) return { kind: "held", reason: "blocked", hint };
@@ -1997,7 +1545,6 @@ export function ChatSession({
     // Several recipients: one shared row, each agent sent it at once; who you're addressing stays. Its
     // thread starts only once the send is prepared (a held one names nothing).
     if (route.to.length > 1) return fanOut(route.to, route.ask, raw, quote, images);
-    startThread(raw);
     // One `@agent` anywhere (#1450, #1512) switches the addressee first; what's left may be a `/skill`.
     if (one !== undefined) {
       const agent = one;
@@ -2082,7 +1629,7 @@ export function ChatSession({
       const path = img && await stageImage(img).catch(() => undefined);
       return path && labelImage(path, `${ask}\n${note.body}`, agent);
     });
-    return { data: linkedNoteData({ ...note, body: text }), warn: () => noteImageWarnings(agent, failed, over).forEach((w) => addStatus(w.text, w.tone)) };
+    return { data: linkedNoteData({ ...note, body: text }), warn: () => noteImageWarnings(agent, failed, over).forEach((w) => addLocalStatus(w.text, w.tone)) };
   };
 
   // Bean's pending image chips, carried into an agent: each is staged and appended as a label. No
@@ -2123,7 +1670,7 @@ export function ChatSession({
     // project. An offer start isn't remembered.
     const launch = offerLaunch(item.offer.projectPath, agent, picksRef.current, projects, runModels);
     const projectPath = openLives()[0]?.projectPath ?? launch.projectPath;
-    endSession(agent, AGENT_NAMES[agent]); // an older offer's Start replaces that agent's session; siblings stay
+    endSession(agent); // an older offer's Start replaces that agent's session; siblings stay
     setMode(agent);
     // The card showed this project and you confirmed it: an explicit pick.
     establishProject(projectPath);
@@ -2148,7 +1695,7 @@ export function ChatSession({
   // #1589: Stop / Esc Esc on the session the bot holds — `stop` in its thread, as typed there.
   const stopBotHeld = (): void => {
     void window.bean.liveBotSteer("stop", mountId).then(
-      (r) => { if ("error" in r) addLocalStatus(r.error, "error"); else pullMain(); },
+      (r) => { if ("error" in r) addLocalStatus(r.error, "error"); },
       () => addLocalStatus("Couldn't reach the Discord bot — the session wasn't stopped.", "error"),
     );
   };
@@ -2246,6 +1793,7 @@ export function ChatSession({
       attachBound();
       return;
     }
+    if (e.type === "ended" && stoppingRef.current.get(agent) === e.sessionId) stoppingRef.current.delete(agent);
     if (!knownSessionsRef.current.has(e.sessionId)) return;
     // A session opening or closing in a linked chat can change which one Discord steers (#1583): ask again.
     if (bindingRef.current && (e.type === "started" || e.type === "ended")) attachBound();
@@ -2253,58 +1801,32 @@ export function ChatSession({
     if (e.type === "started" && livesRef.current[agent]?.continuing) return;
     // This CLI's current session, if the event is its own (a late one from an ended session only closes bubbles).
     const cur = livesRef.current[agent]?.sessionId === e.sessionId ? livesRef.current[agent] : undefined;
-    const at = new Date().toISOString();
-    // Pickup: only the current session's rows clear (a late event from an ended one has no rows left).
     if (e.type === "consumed") {
       if (!cur) return;
       // The sends it picked up — their catch-up belongs to the turn now running.
       const took = batches(agent).filter((x) => !x.consumed).slice(0, e.count);
       for (const b of took) b.consumed = true;
-      const rows = e.count - took.filter((b) => b.rowless).length;
-      dispatch({ type: "live", step: "consumed", id: newId(), at, session: e.sessionId, key: cur.key, agent, count: rows });
       return;
     }
-    if (e.type === "turn" || e.type === "ended") flushSoon();
     if (e.type === "turn" && hiddenRef.current) onUnread();
-    // Only a completed turn moves the agent's cursor (#1452), by what that turn picked up: an
-    // interrupted or failed one drops those (they go again with the next send), sends still waiting
-    // stay for their own turn, and the session's end drops everything.
-    let handed: string[] = [];
-    if (cur && e.type === "turn") {
-      const list = batches(agent);
-      handed = list.filter((b) => b.consumed).flatMap((b) => b.ids);
-      inflightRef.current.set(agent, list.filter((b) => !b.consumed));
-    }
+    if (cur && e.type === "turn") inflightRef.current.set(agent, batches(agent).filter((b) => !b.consumed)); // sends still waiting stay for their own turn
     if (cur && e.type === "ended") inflightRef.current.delete(agent);
     const ok = e.type === "turn" && !e.failed && !e.interrupted && cur !== undefined;
-    const cli = cur && cliSession(cur);
     if (cur && e.type === "turn") talkRef.current = turnEnded(talkRef.current, agent, ok ? e.result : "");
     if (cur && e.type === "ended" && e.reason !== "ended") talkRef.current.paused = true; // an idle timeout isn't a stop
-    if (e.type === "turn") dispatch({ type: "live", step: "turnCommit", id: newId(), at, event: e });
-    else if (e.type === "ended") dispatch({ type: "live", step: "ended", event: e });
-    else dispatch({ type: "live", step: "streamEvent", id: newId(), at, event: e });
-    if (ok) dispatch({ type: "live", step: "cursor", session: e.sessionId, agent, ids: handed, cli });
-    // The paths are on the reply already (a save keeps them as links); thumbnails fill in as each loads.
-    const paths = e.type === "turn" ? e.images : undefined;
-    const reply = paths?.length ? itemsRef.current.findLast((it) => it.kind === "reply" && it.agentImages === paths)?.id : undefined;
-    if (paths && reply) void loadAgentImages(paths, mountId, (image) => void dispatch({ type: "live", step: "image", id: reply, image }));
     if (!cur) return;
     if (e.type === "turn") setLive(agent, { ...cur, turns: cur.turns + 1, busy: false, stopping: false });
     // A queued follow-up starts right after the last turn's end: turn-start (or its first output) says so.
     if ((e.type === "turn-start" || e.type === "output" || e.type === "text") && !cur.busy) setLive(agent, { ...cur, busy: true });
     if (e.type === "session") {
       setLive(agent, { ...cur, receipt: e.receipt });
-      // Confirmed: its messages record the session (and project) now, saved with the thread — a reload
-      // reopens it whether or not a turn completed.
       // A reopen is confirmed: accept only sends whose own liveSend already succeeded; unresolved follow-ups wait on theirs.
       for (const id of cur.rows) if (unacceptedRef.current.get(id)?.delivered) unacceptedRef.current.delete(id);
-      dispatch({ type: "live", step: "stamp", rows: cur.rows, agent, stamp: { session: e.receipt.sessionId, project: cur.projectPath } });
       // A reopen's fan-out legs: acked already = accepted now (an ack after this accepts on its own).
       for (const id of new Set(cur.rows)) {
         const leg = fansRef.current.get(id)?.legs.get(agent);
         if (leg?.sessionKey === cur.key && leg.phase === "delivered") settleFan(id, agent, leg.attempt, "accepted");
       }
-      flushSoon();
     }
     if (e.type !== "ended") return;
     // An idle timeout or a crash never changes who you're talking to (#1452).
@@ -2313,23 +1835,13 @@ export function ChatSession({
     // no answer — say so, take it out of the transcript and hand it back; the next send starts fresh.
     const neverOpened = e.reason === "failed" && cur.continuing === true && !cur.receipt;
     handBack(cur, e.error ?? (e.reason === "failed" ? "it stopped unexpectedly" : "its session ended"));
-    const name = AGENT_NAMES[agent];
-    // The child has exited: the receipt's Continue live is ready at once.
-    const receipt = cur.receipt ? { receipt: cur.receipt } : {};
-    // `key` (#1583): a linked chat's host logged this end too — a pulled copy is deduped against it.
-    const row = (text: string, tone: "info" | "error"): void => void dispatch({ type: "appendSystem", row: { id: newId(), text, tone, ...receipt, ...(e.key ? { turnKey: e.key } : {}) } });
     if (neverOpened && cur.resumedFrom) rejectedReceiptsRef.current.add(cur.resumedFrom);
-    if (neverOpened) row(`${e.error ?? `${name} couldn't reopen that session.`} ${freshStart(agent)}`, "error");
-    else if (e.reason === "failed") row(`${name} stopped unexpectedly: ${e.error ?? "no details"}.`, "error");
-    else if (e.reason === "ended") row(`${name} session ended (idle for 30 min, or it exited). @${agent} ${cur.receipt ? "picks it up again" : "starts a fresh one with this chat"}.`, "info");
-    else if (e.by === "discord") row(`${name} session — Stopped from Discord.`, "info"); // #1585: `stop` in the linked thread
   };
 
   // Only a `target: chat` run confirms; ProposalCard keeps any other (restored) one inert.
   const confirmProposal = (id: string, editedPrompt: string, run: RouteSuggestion): void => {
     if (run.target !== "chat") return;
     if (!claimCard(id)) return;
-    addFact("Running here…", "done");
     void sendMessage(editedPrompt, `▶ ${run.skillName}`, false, undefined, "skill", undefined, undefined, undefined, undefined, undefined, { cardId: id });
   };
 
@@ -2344,7 +1856,6 @@ export function ChatSession({
   const lostStartsRef = useRef(new Set<string>());
   // The agent the plan is dispatching to now: its fresh session's `started` is adopted (onLiveEvent).
   const planAgentRef = useRef<LiveCli | undefined>(undefined);
-  const planKeysRef = useRef(new Map<string, string>());
   const planCard = (pred: (it: PlanItem) => boolean): PlanItem | undefined =>
     (itemsRef.current.find((it): it is PlanItem => it.kind === "plan" && pred(it)) ?? localCard("plan", pred));
   function applyPlanState(e: PlanStateEvent): void {
@@ -2357,13 +1868,8 @@ export function ChatSession({
       lostStartsRef.current.delete(starting.id);
       card = starting;
     }
-    const { mountId: _m, ...event } = e;
-    const { rows, key } = planRows(withReassigned(card, e), e, planKeysRef.current.get(e.planId), beanNameRef.current);
-    if (key !== undefined) planKeysRef.current.set(e.planId, key);
     planAgentRef.current = e.state === "running" && e.active?.kind === "delegate" ? e.active.agent : undefined;
-    dispatch({ type: "plan", step: "stateEvent", id: card.id, event, rows });
     readWorkRef.current();
-    flushSoon();
     if (hiddenRef.current && e.state !== "running") onUnread();
   }
   const startPlan = async (id: string): Promise<void> => {
@@ -2372,27 +1878,23 @@ export function ChatSession({
     if (!card || readOnly() || (mine ? card.state !== "pending" : !dispatch({ type: "plan", step: "starting", id }))) return;
     if (mine) patchLocal(id, { state: "starting" });
     let lost = false;
-    const r = await window.bean.planStart(card.plan, mountId, ...(roomOn ? [id] : [])).catch((err: unknown) => { lost = true; return { error: ipcError(err) }; });
+    const r = await window.bean.planStart(card.plan, mountId, id).catch((err: unknown) => { lost = true; return { error: ipcError(err) }; });
     // Already adopted from its first push: nothing more to do.
     if (planCard((it) => it.id === id)?.planId !== undefined) return;
     if ("error" in r) {
       // No answer (a remote drop) may still have started it: its replayed push claims this card.
       if (lost) lostStartsRef.current.add(id);
       patchLocal(id, { state: "pending", error: r.error });
-      dispatch({ type: "plan", step: "error", id, error: lost ? `${r.error} — if it started, this card picks it up when the core is back.` : r.error });
-      return;
+      if (lost) addLocalStatus(`${r.error} — if it started, this card picks it up when the core is back.`, "error");
     }
-    dispatch({ type: "plan", step: "started", id, planId: r.planId });
   };
   /** An interrupted plan goes on as a new card (#1793), confirmed like any plan. */
   const continuePlan = (id: string): void => {
     const card = planCard((it) => it.id === id);
-    const again = card && planAgain(card, itemsRef.current, planProgress);
+    const again = card && planAgain(card, withLocalRows(itemsRef.current, localRef.current), planProgress);
     if (!again || readOnly()) return;
     const next: ChatItem = { kind: "plan", id: newId(), plan: again.plan, state: "pending", ...(again.note ? { note: again.note } : {}) };
-    if (roomOn) addLocal(next);
-    else dispatch({ type: "card", step: "propose", cards: [next] });
-    flushRef.current = true;
+    addLocal(next);
   };
   const cancelPlan = (id: string): void => { dropLocal(id); dispatch({ type: "plan", step: "cancel", id }); };
   const controlPlan = async (id: string, action: PlanControl): Promise<void> => {
@@ -2414,7 +1916,6 @@ export function ChatSession({
     if (!("error" in r)) return;
     // The core holds no grant for it (restarted, or the chat was released there): the card is over.
     if ("gone" in r && r.gone) {
-      if (card.planId) dispatch({ type: "plan", step: "gone", id: card.id, planId: card.planId, error: r.error });
       readWorkRef.current();
       if (planEnded(card) && !quiet) addLocalStatus(r.error, "error");
       return;
@@ -2425,9 +1926,7 @@ export function ChatSession({
     const card = planCard((it) => it.id === id);
     if (!card?.planId) return "This plan isn't this chat's anymore.";
     const r = await window.bean.planGraduate(card.planId, name, mountId).catch((err: unknown) => ({ error: ipcError(err) }));
-    if ("error" in r) return r.error;
-    dispatch({ type: "plan", step: "graduate", id, name });
-    return undefined;
+    return "error" in r ? r.error : undefined;
   };
 
   const confirmDelegate = async (id: string, editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }): Promise<void> => {
@@ -2446,8 +1945,8 @@ export function ChatSession({
       window.bean.setModelMemory(`effort:${skillName}`, effort).catch((err: unknown) => console.error("couldn't remember the effort:", err));
       setLastUsedEfforts((prev) => ({ ...prev, [skillName]: effort }));
     }
-    const chatId = roomOn ? roomChat(item.proposal.instruction) : undefined;
-    const start = viaRoom(chatId, window.bean.delegateStart({ ...(chatId !== undefined ? { chatId, cardId: id } : {}), projectPath, prompt: editedPrompt, instruction: item.proposal.instruction, model, ...(effort ? { effort } : {}), skillName, cli }, mountId));
+    const chatId = roomChat(item.proposal.instruction);
+    const start = viaRoom(chatId, window.bean.delegateStart({ chatId, cardId: id, ...offRecord(), projectPath, prompt: editedPrompt, instruction: item.proposal.instruction, model, ...(effort ? { effort } : {}), skillName, cli }, mountId));
     // A delegate never moves the chat's live destination: at most it suggests its project to an unset chat
     // (core's absolute scratch path is "" in chat terms).
     if (openLives().length === 0) suggestProject(chatProject(projectPath));
@@ -2461,9 +1960,8 @@ export function ChatSession({
     } catch (err) {
       // Refused, or (remote core) the connection dropped before the core confirmed it: the card says so
       // instead of sitting on "Starting…".
-      if (mine && roomOn && !threadRef.current) { patchLocal(id, { state: "pending" }); addLocalStatus(ipcError(err), "error"); park(); } // no chat yet: offered again, wherever this one waits
+      if (mine && !threadRef.current) { patchLocal(id, { state: "pending" }); addLocalStatus(ipcError(err), "error"); park(); } // no chat yet: offered again, wherever this one waits
       else patchLocal(id, { state: "failed", error: ipcError(err) });
-      dispatch({ type: "delegate", step: "startFailed", id, error: ipcError(err) });
     } finally {
       pendingDelegateStartsRef.current.delete(id);
     }
@@ -2513,7 +2011,6 @@ export function ChatSession({
     if (shared) {
       // Its agents have it: the row stays, only Bean's turn runs again on it.
       dispatch({ type: "bean", step: "retry", id: rowId, keepTurn: true });
-      reservedRef.current.add(turn.id);
       void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, turn.id, { coRecipients: shared }, again);
       return;
     }
@@ -2530,8 +2027,7 @@ export function ChatSession({
     const prompt = composePrompt(skill, rest);
     const instruction = `${skill.name}${rest ? ` — ${rest}` : ""}`;
     const proposal = { projectPath: dest.projectPath, instruction, skillName: skill.name, composedPrompt: prompt };
-    if (roomOn) for (const it of [{ ...cardLead(), id: leadOf(id) }, { kind: "delegate" as const, id, proposal, state: "pending" as const, tail: [] }]) addLocal(it);
-    else dispatch({ type: "delegate", step: "propose", id, proposal, lead: cardLead() });
+    for (const it of [{ ...cardLead(), id: leadOf(id) }, { kind: "delegate" as const, id, proposal, state: "pending" as const, tail: [] }]) addLocal(it);
     setAutoFocusDelegateId(id);
   };
 
@@ -2552,9 +2048,6 @@ export function ChatSession({
   // A confirm card's tap (#1540): `claim` holds it to one tap (false = it isn't waiting any more); a refusal offers it
   // again; a connection lost after the call went out may have saved, so it settles "unknown", never offered again.
   const claimCard = (id: string): boolean => dispatch({ type: "card", step: "claim", id });
-  const reofferCard = (id: string): void => void dispatch({ type: "card", step: "retry", id });
-  const settleCard = (id: string, outcome: CardOutcome): void => void dispatch({ type: "card", step: "settle", id, outcome });
-
   /** Note card id → the image ids already stored for it (uploadNoteImages), so a retried Save never stores them twice. */
   const noteUploadsRef = useRef(new Map<string, string[]>());
   const saveNote = async (id: string, edited: ProposedNote, asNew: boolean, images?: string[]): Promise<void> => {
@@ -2578,7 +2071,7 @@ export function ChatSession({
         ...(!asNew && edited.baseVersion !== undefined ? { expectedVersion: edited.baseVersion } : {}),
         source: "chat" as const,
       };
-      const slug = await (roomOn ? window.bean.saveNote(draft, undefined, roomCard(id)) : window.bean.saveNote(draft));
+      const slug = await window.bean.saveNote(draft, undefined, roomCard(id));
       noteUploadsRef.current.delete(id);
       // Keep the linked chip current after an in-place update (v3 → v4) — only when this chat was
       // already linked to that note: saving never links Home or an unlinked task chat (#1428).
@@ -2586,81 +2079,46 @@ export function ChatSession({
         const fresh = (await window.bean.listNotes().catch(() => [])).find((n) => n.slug === slug); // saved either way
         if (fresh) setLinkedNote({ slug: fresh.slug, title: fresh.title, version: fresh.version, body: fresh.body });
       }
-      settleCard(id, { kind: "note", state: "saved" });
-      addFact(`✓ Saved to Notes — "${edited.title}"`, "done");
     } catch (err) {
-      if (sent && isConnectionLost(err)) return settleCard(id, { kind: "note", state: "unknown" });
-      reofferCard(id);
+      if (sent && isConnectionLost(err)) return; // the room says what became of it
       const message = err instanceof Error ? err.message : String(err);
-      let text = `Couldn't save the note: ${message}`;
+      if (!sent) addLocalStatus(`Couldn't save the note: ${message}`, "error"); // the room never heard of it
       // A stale-version refusal (core NoteChangedError) changes no link.
-      if (message.includes("changed since Bean read it")) {
-        addFact("This note changed since Bean read it — ask again to redraft.", "error");
-        return;
-      }
+      if (message.includes("changed since Bean read it")) return;
       // A linked update fails once its note is archived or deleted elsewhere: unlink and point
       // at the way out. Any other failure (transient) keeps the link so a retry still updates.
-      if (!asNew && edited.slug !== undefined) {
-        const notes = await window.bean.listNotes({ includeArchived: true }).catch(() => undefined);
-        const now = notes?.find((n) => n.slug === edited.slug);
-        if (notes && (!now || now.archivedAt)) {
-          const name = now?.title ?? edited.title;
-          text = now ? `"${name}" is archived — restore it in Notes, or use Save as new note.` : `"${name}" was deleted — use Save as new note.`;
-          if (linkedNoteRef.current?.slug === edited.slug) {
-            linkedNoteRef.current = undefined;
-            setLinkedNote(undefined);
-          }
-        }
-      }
-      addFact(text, "error");
+      if (asNew || edited.slug === undefined) return;
+      const notes = await window.bean.listNotes({ includeArchived: true }).catch(() => undefined);
+      const now = notes?.find((n) => n.slug === edited.slug);
+      if (!notes || (now && !now.archivedAt)) return;
+      addLocalStatus(now ? `"${now.title}" is archived — restore it in Notes, or use Save as new note.` : `"${edited.title}" was deleted — use Save as new note.`, "error");
+      if (linkedNoteRef.current?.slug !== edited.slug) return;
+      linkedNoteRef.current = undefined;
+      setLinkedNote(undefined);
     }
   };
 
-  // A reaction on a Bean reply or Home post (#1287). 👍❤️👎 toggle in place at once (inert: a failed
-  // call puts the pick back); 🌱✅ keep their pill only once the core says it took. Never a dialog.
+  // A reaction on a Bean reply or Home post (#1287). 👍❤️👎 toggle; 🌱✅ stay once taken. The room shows
+  // the pill once it took. Never a dialog.
   const [reactBusy, setReactBusy] = useState<ReadonlySet<string>>(new Set());
   const [reactFailed, setReactFailed] = useState<ReadonlySet<string>>(new Set());
   const mark = (set: typeof setReactBusy, key: string, on: boolean): void =>
     set((prev) => { const n = new Set(prev); if (on) n.add(key); else n.delete(key); return n; });
   const react = (id: string, r: ReactionName): void => {
     const it = itemsRef.current.find((x) => x.id === id);
-    const req = it && reactionRequest(it);
-    if (!it || !req || (it.kind !== "reply" && it.kind !== "post" && it.kind !== "dm")) return;
+    if (!it || !reactionRequest(it) || (it.kind !== "reply" && it.kind !== "post" && it.kind !== "dm")) return;
     const key = `${id}:${r}`;
     const had = it.reactions?.includes(r) ?? false;
-    const put = (on: boolean): void => void dispatch({ type: "bean", step: "reaction", id, name: r, on });
     mark(setReactFailed, key, false);
-    if (roomOn) {
-      if ((had && !isFeedback(r)) || reactBusy.has(key)) return;
-      mark(setReactBusy, key, true);
-      void room.intent({ type: "react", target: id, reaction: r, ...(had ? { removed: true } : {}) })
-        .then((why) => mark(setReactFailed, key, why !== undefined)).finally(() => mark(setReactBusy, key, false));
-      return;
-    }
-    if (isFeedback(r)) {
-      put(!had);
-      window.bean.chatReact({ ...req, emoji: r, ...(had ? { removed: true } : {}) }, mountId).catch(() => { put(had); mark(setReactFailed, key, true); });
-      return;
-    }
-    if (had || reactBusy.has(key)) return;
+    if ((had && !isFeedback(r)) || reactBusy.has(key)) return;
     mark(setReactBusy, key, true);
-    window.bean.chatReact({ ...req, emoji: r }, mountId).then(
-      (out) => { if (actionTook(out)) put(true); else mark(setReactFailed, key, true); },
-      () => mark(setReactFailed, key, true),
-    ).finally(() => mark(setReactBusy, key, false));
+    void room.intent({ type: "react", target: id, reaction: r, ...(had ? { removed: true } : {}) })
+      .then((why) => mark(setReactFailed, key, why !== undefined)).finally(() => mark(setReactBusy, key, false));
   };
 
+  // The room settles a card once the core answers, or offers it again saying why (#1886); a lost connection's answer comes with the reattach.
   const saveSkill = async (id: string, edited: ProposedSkill): Promise<void> => {
-    if (!claimCard(id)) return;
-    try {
-      await window.bean.saveSkill(edited.name, edited.body, ...(roomOn ? [roomCard(id)] : []));
-      settleCard(id, { kind: "skill", state: "saved" });
-      addFact(`✓ Saved skill — "${edited.name}"`, "done");
-    } catch (err) {
-      if (isConnectionLost(err)) return settleCard(id, { kind: "skill", state: "unknown" });
-      reofferCard(id);
-      addFact(`Couldn't save the skill: ${err instanceof Error ? err.message : String(err)}`, "error");
-    }
+    if (claimCard(id)) await window.bean.saveSkill(edited.name, edited.body, roomCard(id)).catch(() => {});
   };
 
   // A todo card's Run now / Queue (#923): queued with its dispatch, so the task's own result comes
@@ -2674,28 +2132,13 @@ export function ChatSession({
     try {
       // The result's origin is this chat's thread: give an untitled chat one now, so it's in history.
       nameThread(threadTitle(text));
-      const res = await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force && (item.jobId ?? true), ...(roomOn ? [id] : []));
-      if (!("jobId" in res)) {
-        reofferCard(id);
-        if (!roomOn) addLocalStatus(res.reason, "error"); // the room says it
-        return;
-      }
+      const res = await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force && (item.jobId ?? true), id);
+      if (!("jobId" in res)) return;
       const { jobId } = res;
-      const result = res.outcome === "running" ? "Running only this task — its result comes back here."
-        : res.outcome === "next" ? `${routine} is working on another task. Yours runs next, right after it.`
-        : res.blocked ? `Queued — waiting on \`${res.blocked.on}\``
-        : mode === "queue" && item.todo.held ? `Queued — waiting on \`${item.todo.held.on}\``
-        : res.reason ? `${res.reason} — it's first in the queue; its result comes back here.`
-        : `Queued${res.ahead ? ` · ${res.ahead} ahead` : ""} — I'll report here when it runs.`;
-      flushRef.current = true;
-      settleCard(id, { kind: "todo", state: res.outcome === "running" ? "running" : "queued", jobId, result, held: res.blocked });
       const early = pendingSproutEndsRef.current.get(jobId);
       pendingSproutEndsRef.current.delete(jobId);
       if (early) applySproutEvent(early);
-    } catch (err) {
-      reofferCard(id);
-      if (!roomOn) addLocalStatus(`Couldn't hand over the task: ${err instanceof Error ? err.message : String(err)}`, "error");
-    }
+    } catch { /* the room says it */ }
   };
 
   // Triggers exactly the action frozen on the card. A run answers at admission (#921): the card keeps
@@ -2703,65 +2146,27 @@ export function ChatSession({
   const triggerSprout = async (id: string): Promise<void> => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "sprout" }> => it.kind === "sprout" && it.id === id);
     if (!item || !dispatch({ type: "sprout", step: "claim", id })) return;
-    const settle = (result: string, failed = false, state: "done" | "scheduled" = "done"): void =>
-      void dispatch({ type: "sprout", step: "settle", id, state, result, failed });
     const { plan } = item;
-    if (plan.once) {
-      const { at, replaces } = plan.once;
-      try {
-        const res = await window.bean.routinesRunOnce(plan.routine, { at, ...(replaces !== undefined ? { replaces } : {}) }, ...(roomOn ? [roomCard(id)] : []));
-        const result = runOnceResultText(plan, res);
-        if (res.status !== "scheduled") return settle(result, true);
-        settle(result, false, "scheduled");
-      } catch (err) {
-        settle(isConnectionLost(err) ? RUN_ONCE_UNKNOWN : `Not scheduled: ${err instanceof Error ? err.message : String(err)}`, true);
-      }
-      return;
-    }
     const force = plan.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
-    // Held since the card was made: it goes back to waiting, now saying so and offering the one run past it.
-    const hold = (held: NonNullable<typeof plan.held>): void => void dispatch({ type: "sprout", step: "hold", id, held });
     try {
-      if (plan.action === "check") {
-        const checked = await window.bean.routinesCheckNow(plan.routine, force, ...(roomOn ? [roomCard(id)] : []));
-        if (checked.blocked && checked.newItems === 0 && !checked.error) { hold(checked.blocked); return; }
-        settle(sproutCheckText(checked, plan.queuesNew), Boolean(checked.error));
-      }
+      if (plan.once) await window.bean.routinesRunOnce(plan.routine, { at: plan.once.at, ...(plan.once.replaces !== undefined ? { replaces: plan.once.replaces } : {}) }, roomCard(id));
+      else if (plan.action === "check") await window.bean.routinesCheckNow(plan.routine, force, roomCard(id));
       else {
-        // The run's origin is this chat's thread: give an untitled chat one now, so it's in history.
+        // The run's origin is this chat's thread.
         nameThread(threadTitle(plan.actionLine));
-        const res = await window.bean.chatSproutRun(plan.routine, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force, ...(roomOn ? [id] : []));
-        const jobId = res.jobId;
-        if (res.blocked) { hold(res.blocked); return; }
-        if (!jobId) { settle(res.reason ?? "Couldn't start"); return; }
-        dispatch({ type: "sprout", step: "admit", id, jobId });
+        const { jobId, blocked } = await window.bean.chatSproutRun(plan.routine, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force, id);
+        if (blocked || !jobId) return;
         const early = pendingSproutEndsRef.current.get(jobId);
         pendingSproutEndsRef.current.delete(jobId);
         if (early) applySproutEvent(early);
       }
-    } catch (err) {
-      settle(err instanceof Error ? err.message : String(err), true);
-    }
+    } catch { /* the room says it */ }
   };
 
   // Main re-resolves the picked row and posts the body it kept; the receipt names where it went.
   const confirmSend = async (id: string, optionId: string): Promise<void> => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "send" }> => it.kind === "send" && it.id === id);
-    if (!item || !claimCard(id)) return;
-    try {
-      const res = await window.bean.sendToDestination(item.card.id, optionId, mountId);
-      if (res.ok) {
-        settleCard(id, { kind: "send", state: "sent" });
-        addFact(`Queued → ${res.label}`, "done");
-        return;
-      }
-      reofferCard(id);
-      addFact(`Couldn't send: ${res.error}`, "error");
-    } catch (err) {
-      if (isConnectionLost(err)) return settleCard(id, { kind: "send", state: "unknown" });
-      reofferCard(id);
-      addFact(`Couldn't send: ${err instanceof Error ? err.message : String(err)}`, "error");
-    }
+    if (item && claimCard(id)) await window.bean.sendToDestination(item.card.id, optionId, mountId).catch(() => {});
   };
 
   // Main keeps the change and re-reads what it would do; when that moved, the card shows the new version.
@@ -2774,35 +2179,13 @@ export function ChatSession({
       answer({ cancel: item.card.id }, mountId).catch(() => {}); // nothing was applied either way
       return;
     }
-    claimCard(id);
-    try {
-      const res = await answer(item.card.id, mountId);
-      if ("done" in res) settleCard(id, { kind: "coordination", state: "done" });
-      else if ("changed" in res) dispatch({ type: "card", step: "retry", id, changed: { card: res.changed, notice: COORDINATION_CHANGED } });
-      else settleCard(id, { kind: "coordination", state: "failed", notice: res.problem });
-    } catch (err) {
-      if (isConnectionLost(err)) return settleCard(id, { kind: "coordination", state: "unknown" });
-      settleCard(id, { kind: "coordination", state: "failed", notice: err instanceof Error ? err.message : String(err) });
-    }
+    await answer(item.card.id, mountId).catch(() => {});
   };
 
   // Main re-checks and saves the draft it kept, switched on.
   const saveRoutineDraft = async (id: string): Promise<void> => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "routine" }> => it.kind === "routine" && it.id === id);
-    if (!item || !claimCard(id)) return;
-    const fail = (error: string): void => {
-      reofferCard(id);
-      addFact(`Couldn't save the sprout: ${error}`, "error");
-    };
-    try {
-      const res = await window.bean.routineDraftSave(item.card.id, mountId);
-      if (!res.ok) return fail(res.error);
-      settleCard(id, { kind: "routine", state: "saved" });
-      addFact(`Saved sprout "${res.name}" — it's on.`, "done");
-    } catch (err) {
-      if (isConnectionLost(err)) return settleCard(id, { kind: "routine", state: "unknown" });
-      fail(err instanceof Error ? err.message : String(err));
-    }
+    if (item && claimCard(id)) await window.bean.routineDraftSave(item.card.id, mountId).catch(() => {});
   };
 
   const dismissSprout = (id: string): void => void dispatch({ type: "sprout", step: "dismiss", id });
@@ -2811,30 +2194,6 @@ export function ChatSession({
   // wouldn't have offered on its own.
   const saveToNotes = (): void => {
     void sendMessage("Save this conversation as a note (use the propose_note tool).", "📝 Save to notes", false, undefined, "skill");
-  };
-
-  const deleteMemories = async (id: string, saved: Extract<TranscriptEffect, { type: "deleteMemories" }>["saved"]): Promise<void> => {
-    try {
-      await window.bean.deleteMemories(saved.map((m) => m.id));
-      rejectedMemoriesRef.current.push(...saved.map((m) => m.text));
-      dispatch({ type: "memory", step: "undone", id });
-    } catch (err) {
-      dispatch({ type: "memory", step: "undoFailed", id, row: { id: newId(), text: `Couldn't undo: ${err instanceof Error ? err.message : String(err)}`, tone: "error" } });
-    }
-  };
-
-  // A forget receipt's Undo: re-append the exact deleted row; restored only once the append lands.
-  const restoreMemory = async (id: string, row: Extract<TranscriptEffect, { type: "restoreMemory" }>["row"]): Promise<void> => {
-    try {
-      await window.bean.appendMemories([row]);
-      // Back in memory, so close catch-up may cite it again.
-      const i = rejectedMemoriesRef.current.indexOf(row.text);
-      if (i >= 0) rejectedMemoriesRef.current.splice(i, 1);
-      dispatch({ type: "forgot", step: "restored", id });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      dispatch({ type: "forgot", step: "undoFailed", id, error: /UNIQUE/i.test(msg) ? "a memory with this id already exists" : msg });
-    }
   };
 
   // A sprout run's end (main's `sprout` push): the card settles and the result loops back once. An
@@ -2869,21 +2228,6 @@ export function ChatSession({
       pendingDelegateEventsRef.current.delete(e.taskId);
       noteGrant(itemsRef.current, e);
     }
-    // Thumbnails fill in as each loads; a replayed `done` (the card already settled) loads nothing.
-    if (changed && (e.type === "done" || e.type === "failed") && e.images?.length) {
-      void loadAgentImages(e.images, mountId, (image) => void dispatch({ type: "delegate", step: "image", taskId: e.taskId, image }));
-    }
-  };
-
-  // Close-time memory for this chat, handed to main fire-and-forget — sent before the release (same
-  // IPC pipe, so main sees it first). Main extracts in the background; Undo lives in Persona.
-  const rememberNow = (): void => {
-    if (roomOn) return; // the core remembers a chat from its saved row
-    // Shared items only: a message no agent accepted yet is no evidence of anything (#1510).
-    const transcript = closeTranscript(shared(), typedSinceLoadRef.current);
-    if (transcript.length > 0) {
-      window.bean.rememberOnClose(transcript, { incognito: incognitoRef.current, rejected: rejectedMemoriesRef.current, mountId });
-    }
   };
 
   // Anything that keeps this chat mounted when it's switched away from: a Bean request in flight or
@@ -2896,7 +2240,7 @@ export function ChatSession({
   // agent pick — a saved thread's through its sidebar row, an unsaved chat's only while it holds the
   // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to. A card
   // still waiting for your answer is held too (#1402: eviction would expire it), but only once its
-  // thread has a sidebar row: a new chat's switch saves first, and a failed save keeps it shown.
+  // thread has a sidebar row to come back through.
   const hasWork = (): boolean => (!unsavableRef.current && threadRef.current !== undefined && hasDraft()) || (holdsSlot() && waiting())
     || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
     || hasPendingCard(localRef.current.map((l) => l.row))
@@ -2998,17 +2342,17 @@ export function ChatSession({
   useEffect(() => {
     if (!relay || !talkRef.current.due || talkRef.current.paused) return;
     // An agent message pauses a running plan, so the talk waits for the user instead.
-    if (readOnly() || evictingRef.current || activePlan(items)) { talkRef.current.due = false; return; }
+    if (readOnly() || activePlan(items)) { talkRef.current.due = false; return; }
     if (relayWaits(items) || openLives().some((l) => l.busy || l.stopping || !l.sessionId)) return;
     talkRef.current.due = false;
     const agents = talkersOf(openLives()); // as open now: one may have ended since this render
     const next = relayNext(talkRef.current, agents);
     const names = agents.map((a) => AGENT_NAMES[a]).join(" and ");
     if (!next) return;
-    if (next === "done") { addStatus(`${names} are done — over to you.`, "info"); return; }
+    if (next === "done") { addLocalStatus(`${names} are done — over to you.`, "info"); return; }
     if (talkRef.current.passed >= RELAY_MAX) {
       setRelay(false);
-      addStatus(`${names} paused after ${RELAY_MAX} replies — turn Let them talk back on to continue.`, "info");
+      addLocalStatus(`${names} paused after ${RELAY_MAX} replies — turn Let them talk back on to continue.`, "info");
       return;
     }
     talkRef.current.passed++;
@@ -3017,58 +2361,39 @@ export function ChatSession({
   // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
   const endAgent = (agent: LiveCli): void => {
     const focused = modeRef.current === agent;
-    endSession(agent, focused ? beanNameRef.current : undefined);
+    endSession(agent);
     if (focused) setMode("bean");
   };
   const endEvery = (): void => {
     const focused = isLiveAgent(modeRef.current) && livesRef.current[modeRef.current] !== undefined;
-    endAll(focused ? beanNameRef.current : undefined);
+    endAll();
     if (focused) setMode("bean");
   };
   useEffect(() => onLive(isLive ? threadRef.current?.id : undefined), [isLive]);
   const awaiting = hasPendingCard(items);
   useEffect(() => onAwaiting(awaiting ? threadRef.current?.id : undefined), [awaiting]);
 
-  // Window close: write the thread one last time (main re-checks the incognito latch); its memory
-  // follows once the close is committed (ChatWindow's finish). The second write picks up anything that
-  // arrived during the first; whether it all landed is `saved()`, checked right before the close.
+  /** Window close. A Cmd+W never drops what's queued: one queued meanwhile hides the window instead (shouldTuck). */
   const closeOut = async (dropQueued = false): Promise<void> => {
-    // Before any await. A Cmd+W save never drops: one queued meanwhile hides the window instead (shouldTuck).
     if (dropQueued) dropQueue();
     await continuingRef.current;
-    if (await saveThread()) await saveThread();
   };
 
-  // The final save must land (otherwise this chat stays, with an error row when shown), then memory,
-  // then the shell unmounts this chat — which releases it. The composer is blocked meanwhile
-  // (ChatPanel's busy); work started some other way during the save (a Plan-popup prompt, a
-  // loopback) keeps it mounted instead. Resolves to whether it's gone.
-  const evict = async (): Promise<boolean> => {
-    if (evictingRef.current) return false;
-    evictingRef.current = true;
-    setEvicting(true);
-    // The second write picks up anything that landed while the first was in flight (a no-op otherwise).
-    const saved = (await saveThread()) && (await saveThread()) && (!roomOn || isSaved());
-    evictingRef.current = false;
-    setEvicting(false);
-    if (!saved) {
+  /** Whether this chat may be unmounted: a room that couldn't save stays, with an error row when shown, and so does one with work. */
+  const evictable = (): boolean => {
+    if (!isSaved()) {
       if (!hiddenRef.current) addLocalStatus("Couldn't save this chat, so it stays open — try switching again.", "error");
       return false;
     }
-    if (hasWork()) return false;
-    rememberNow();
-    return true;
+    return !hasWork();
   };
 
-  /** What's on screen is what the last landed write holds; a room says so itself. */
-  const isSaved = (): boolean => (roomOn ? !roomMetaRef.current || roomMetaRef.current.unreadable || (!roomMetaRef.current.dirty && roomMetaRef.current.saveError === undefined)
-    : !threadRef.current || unsavableRef.current || snapshot() === landedRef.current);
+  /** The core holds everything on screen. */
+  const isSaved = (): boolean => !roomMetaRef.current || roomMetaRef.current.unreadable || (!roomMetaRef.current.dirty && roomMetaRef.current.saveError === undefined);
 
-  // Off the record: leaving discards the chat (rememberNow carries the incognito flag, then the
-  // unmount's chatRelease).
+  // Off the record: leaving discards the chat (the unmount's chatRelease).
   const discard = (target: string): void => {
     setLeaveFlow(null);
-    rememberNow();
     onSwitch(target, false);
   };
 
@@ -3084,7 +2409,7 @@ export function ChatSession({
   const leftHere = (queued: readonly QueuedMessage[] = []): ChatDraft | undefined => leftDraft(withImagePaths(composerRef.current?.value.trim() ?? "", imageLabelsRef.current), draftImagesRef.current, quoteRef.current, unsentPdf(), queued, queuedPdfsRef.current);
   /** Handed back after you left, to a chat with no sidebar row: it waits behind + New task chat, or joins the draft that is there. */
   const park = (): void => {
-    if (!roomOn || !hiddenRef.current || threadRef.current || unsavableRef.current || holdsSlot() || !waiting()) return;
+    if (!hiddenRef.current || threadRef.current || unsavableRef.current || holdsSlot() || !waiting()) return;
     const other = sessions.get(draftSlot() ?? "");
     if (!other) onDraftSlot(draftPreview());
     else if (hasDraft()) { other.takeDraft(leftHere(), "A message from the chat you left wasn't sent, so it's back here."); composerRef.current!.value = ""; sweep(); }
@@ -3102,12 +2427,11 @@ export function ChatSession({
   // a fresh task chat ("task": a drop or pushed prompt). A chat with work stays mounted, hidden; an
   // idle one is evicted. A synced chat shows over this one, which stays mounted unless it's discarded.
   const open = (target: string): void => {
-    if (evictingRef.current || leavingRef.current) return;
-    // Home picked again (its bubble, a banner): already here, so just catch up on its posts (#961). A
-    // mount still restoring Home counts as Home: the restore brings the posts.
-    if (target === "home" && (homeRef.current || (restoreId === "home" && restoringRef.current))) { pullPosts(); return; }
+    if (leavingRef.current) return;
+    // Home picked again (its bubble, a banner): already here. A mount still restoring Home counts as Home.
+    if (target === "home" && (homeRef.current || (restoreId === "home" && restoringRef.current))) return;
     // New chat from an unsaved, unused one (draft or not): it already is the new chat.
-    if (target === "new" ? !threadRef.current && itemsRef.current.length === 0 && !restoringRef.current && !(roomOn && localRef.current.length > 0 && !waiting()) : target === threadRef.current?.id) return;
+    if (target === "new" ? !threadRef.current && itemsRef.current.length === 0 && !restoringRef.current && !(localRef.current.length > 0 && !waiting()) : target === threadRef.current?.id) return;
     const overlay = isSyncedKey(target);
     const drafted = waiting();
     // An unsaved chat's draft (or a parked one's live shell) goes behind + New task chat — unless the
@@ -3128,17 +2452,14 @@ export function ChatSession({
     if (overlay) { onSwitch(target, true); return; }
     if (parks) { onDraftSlot(draftPreview()); onSwitch(target, true); return; }
     if (hasWork()) { onSwitch(target, true); return; }
-    void (async () => {
-      if (await evict()) onSwitch(target, false);
-      else if (hasWork()) onSwitch(target, true);
-    })();
+    if (evictable()) onSwitch(target, false);
   };
 
   // Hidden and idle again: evicted at the next switch. A failed save just stays for the next try;
   // shown again meanwhile (the user picked it) = it stays.
   const sweep = (): void => {
     if (!hiddenRef.current || hasWork()) return;
-    void evict().then((gone) => { if (gone && hiddenRef.current) onEvicted(); });
+    if (evictable()) onEvicted();
   };
 
   const stopTasks = async (): Promise<void> => {
@@ -3178,66 +2499,32 @@ export function ChatSession({
     threadId: () => threadRef.current?.id,
     home: () => homeRef.current,
     renamed: (title) => { if (threadRef.current) threadRef.current = { ...threadRef.current, title }; },
-    memoryUpdated: (saved) => void dispatch({ type: "memory", step: "saved", id: newId(), saved }),
-    // generate_image started inside the current turn — flip the working bubble so the
-    // (up to a minute) wait reads as painting, not a hang.
-    imageProgress: () => {
-      if (beanTurnRef.current?.stopping) return; // the row is on its way out
-      dispatch({ type: "bean", step: "progress", text: "🎨 Painting" });
-    },
-    mainChanged: pullMain,
-    // Mount-time pulls that failed while connecting (#1095) run again: the `/` catalogs, the projects
-    // and a failed restore (which pulls Home's DM rows itself); otherwise Home re-opens and pulls.
+    // Pulls that failed while connecting (#1095) run again: catalogs, projects, a failed restore; else the room is viewed afresh.
     reattached: () => {
       // A restarted core lost the plan's grant: `status` re-pushes its state, or says it's gone.
       for (const p of [activePlan(itemsRef.current), offeredPlan(itemsRef.current)]) if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
       loadProjectsCatalog();
       if (retryRestore()) return;
-      const viewed = room.view()?.cursor.chatId;
-      if (viewed !== undefined) { room.join(viewed, true).then(attachBound, onRoomLostRef.current); return; }
-      // A bound chat re-opens its thread too (a restarted core lost the pin and the binding index), then pulls.
-      const t = threadRef.current;
-      const binding = bindingRef.current;
-      if (binding && t) {
-        window.bean.chatThreadGet(t.id, mountId).then((got) => {
-          if (!("missing" in got) && got.unbound && bindingRef.current !== binding) { keepEnded(got.unbound); return; }
-          if (goneRef.current || bindingRef.current !== binding) return;
-          if (!("missing" in got) && got.binding?.generation === binding.generation && got.binding.delivery.state === "owner-changed") freeze(binding.generation, linkedOf(got.binding));
-          else if ("missing" in got || got.binding?.generation !== binding.generation) unbind("missing" in got ? true : got.unbound);
-          else { pullMain(); attachBound(); }
-        }, (err: unknown) => {
-          if (!goneRef.current && bindingRef.current === binding && /unknown chat session/.test(String(err))) mountGone();
-        });
-        return;
-      }
-      pullPosts(pullMain);
+      room.rejoin()?.then(attachBound, onRoomLostRef.current);
     },
     runPrompt,
     blank: untouched,
     writable: () => !readOnly(),
-    // Rendered as a `reply` (not `status`) so it enters conversation history: a later "retry" needs
-    // the full instruction (notice.text) in context, not just the short bubble text (notice.display).
-    // shortcut: a core-owned chat only shows it here, until the host writes these itself (#1872).
-    notices: (notices) => roomOn ? notices.forEach((n) => addLocalStatus(n.display, "info")) : void dispatch({ type: "delegate", step: "interrupted", id: newId(), at: new Date().toISOString(), notices }),
+    // shortcut: only shown here, until the host writes these itself (#1872).
+    notices: (notices) => notices.forEach((n) => addLocalStatus(n.display, "info")),
     open,
-    switching: () => evictingRef.current || leavingRef.current,
+    switching: () => leavingRef.current,
     error: (text) => addLocalStatus(text, "error"),
     tasks,
     stopTasks,
     closeOut,
     saved: isSaved,
-    remember: rememberNow,
     shouldTuck: () => hasWork() || hasDraft() || hasPendingCard([...itemsRef.current, ...localRef.current.map((l) => l.row)]) || startingShellsRef.current > 0,
     sweep,
     toggleTerminal,
     terminalShortcut: (sc) => terminalShortcutRef.current?.(sc),
-    taskLinked: (threadId, title) => {
-      spinsRef.current = Math.max(0, spinsRef.current - 1);
-      // The ref too: a window close saves Home right after this, before any re-render (closeAll).
-      dispatch({ type: "taskLink", id: newId(), threadId, title });
-    },
-    taskDropped: () => { spinsRef.current = Math.max(0, spinsRef.current - 1); },
+    spinSettled: () => { spinsRef.current = Math.max(0, spinsRef.current - 1); },
     roomPush: room.push,
     roomGone: () => leftHere(typedQueueRef.current.filter((m) => !m.coRecipients)),
     takeDraft,
@@ -3256,12 +2543,12 @@ export function ChatSession({
     : !discordBot ? "Start the Discord bot in Settings first."
     : !linkable && plan && plan.run?.state !== "paused" ? "Pause or end the plan first."
     // Only Bean's own turn blocks a link: an agent session keeps running through it.
-    : busy || evicting || (!linkable && (openNow.some((l) => l.busy || awaitingTurn(l.agent)) || unread(items))) ? "Wait for the current turn to finish."
+    : busy || (!linkable && (openNow.some((l) => l.busy || awaitingTurn(l.agent)) || unread(items))) ? "Wait for the current turn to finish."
     : incognito ? "Off-the-record chats aren't saved, so they can't continue in Discord."
     : continued ? "Already continued in Discord."
     : items.some((it) => it.kind === "status" && it.link !== undefined && it.link.action !== "open") ? "Retry the link first."
     : bindingRef.current ? "This chat is already linked to a Discord thread."
-    : logRef.current || (roomOn && home) ? "This conversation already follows you to your DMs — start a task chat to continue in a channel."
+    : home ? "This conversation already follows you to your DMs — start a task chat to continue in a channel."
     : !linkable && openNow.some((l) => !l.sessionId) ? "The agent session is still starting."
     : !threadRef.current || !items.some((it) => it.kind === "user" || it.kind === "reply") ? "Nothing to continue yet."
     : undefined;
@@ -3285,22 +2572,17 @@ export function ChatSession({
       res = await request;
       const r = res;
       const moved = !("failed" in r) && !("refused" in r);
-      // The session was stopped for a move that didn't happen: Continue live picks it up here.
-      const stranded = !moved && l?.receipt && livesRef.current[l.agent] === undefined ? l.receipt : undefined;
       if (moved) {
         dispatch({
           type: "continued", step: "moved", id: newId(), threadId: r.threadId, title, partial: "partial" in r,
           ...(l ? { note: { id: newId(), text: `${AGENT_NAMES[l.agent]} moved to Discord.`, tone: "info" } } : {}),
         });
-      } else if (l && stranded) {
-        dispatch({ type: "appendSystem", row: { id: newId(), text: `${AGENT_NAMES[l.agent]} stopped — it didn't move to Discord.`, tone: "info", receipt: stranded } });
       }
       // The chat is read-only from here: sibling sessions end cleanly, each with its Continue live row.
       if (moved) for (const s of openLives()) if (s.agent !== l?.agent) endSession(s.agent);
     } finally {
       continuingRef.current = undefined;
     }
-    flushRef.current = true;
     if ("failed" in res) return res.failed;
     if ("refused" in res) return continueRefusal(res.refused);
     if (l) setMode("bean");
@@ -3327,48 +2609,30 @@ export function ChatSession({
     }
     if ("failed" in res) return res.failed;
     if ("refused" in res) return continueRefusal(res.refused);
-    applyLink(res, title, items);
+    applyLink(res, title);
     return undefined;
   };
-  const linkRow = (text: string, tone: "done" | "error", link: StatusRow["link"]): StatusRow => ({ id: newId(), text, tone, link });
-  // A link's outcome, in place of `replace` (a Retry link / Check again row) when given.
-  const applyLink = (res: Exclude<DeskLinkReply, { failed: string } | { refused: unknown }>, title: string, items: readonly ChatItem[], replace?: string): void => {
-    let row: StatusRow;
-    if ("linked" in res) {
-      const view = res.linked;
-      const name = view.title || title;
-      // What the chat already holds is on the log (the seed) or older than it: none of it goes again.
-      ackKeys(keyedTurns([...items], true).map((t) => t.key));
-      bindingRef.current = { generation: view.generation, dedupe: view.generation };
-      logRef.current = !roomOn;
-      mainCursorRef.current = view.cursor;
-      setLinked({ ...linkedOf(view), title: name });
-      row = linkRow(`Linked to Discord · #${name}`, "done", { action: "open", conversationId: view.conversationId });
-    } else if ("unlinked" in res) {
-      row = linkRow("Thread opened, not linked", "error", { action: "retry" });
-    } else {
-      row = linkRow("Couldn't confirm the link", "error", { action: "check" });
-    }
-    dispatch({ type: "continued", step: "link", row, replace });
-    if ("linked" in res) {
-      pullMain();
-      // The session in focus when the chat links is the one Discord steers (#1583); with none, the host's pick.
-      const focused = modeRef.current;
-      if (isLiveAgent(focused) && livesRef.current[focused]?.sessionId && caps.support("liveBoundSelect") !== "no") steerFromDiscord(focused);
-      else attachBound();
-      composerRef.current?.focus();
-    }
+  // A link's outcome: its row is the room's to write.
+  const applyLink = (res: Exclude<DeskLinkReply, { failed: string } | { refused: unknown }>, title: string): void => {
+    if (!("linked" in res)) return;
+    const view = res.linked;
+    bindingRef.current = { generation: view.generation };
+    setLinked({ ...linkedOf(view), title: view.title || title });
+    // The session in focus when the chat links is the one Discord steers (#1583); with none, the host's pick.
+    const focused = modeRef.current;
+    if (isLiveAgent(focused) && livesRef.current[focused]?.sessionId && caps.support("liveBoundSelect") !== "no") steerFromDiscord(focused);
+    else attachBound();
+    composerRef.current?.focus();
   };
-  // Unlink (#1580), confirmed in the chip menu: the host ends the binding and hands back the thread's
-  // context. A refusal means the link already ended (a `/new`): that end is read instead.
+  // Unlink (#1580), confirmed in the chip menu: the host ends the binding, and the room keeps the
+  // thread's context. A refusal means the link already ended (a `/new`).
   const unlink = async (): Promise<void> => {
     const b = bindingRef.current;
     const frozen = b ? undefined : frozenRef.current;
     const generation = b?.generation ?? frozen;
     if (!generation) return;
-    let res: Awaited<ReturnType<typeof window.bean.chatUnbind>>;
     try {
-      res = await window.bean.chatUnbind(generation, mountId);
+      await window.bean.chatUnbind(generation, mountId);
     } catch (err) {
       addLocalStatus(`Couldn't unlink: ${err instanceof Error ? err.message : String(err)}`, "error");
       return;
@@ -3378,15 +2642,12 @@ export function ChatSession({
       if (frozenRef.current !== frozen) return;
       frozenRef.current = undefined;
       setLinked(undefined);
-      if (!("failed" in res)) keepEnded(res);
       return;
     }
-    if ("failed" in res) unbind();
-    else if (bindingRef.current === b) unbind(res);
-    else keepEnded(res); // another answer unbound it meanwhile: this context is still the one handed out
+    if (bindingRef.current === b) unbind();
   };
-  // Reconnect here (#1581): an older plain Continue's chat links back to its thread. Nothing it holds goes
-  // again (every turn acked), the pointer is dropped, and the first pull starts after the carried block.
+  // Reconnect here (#1581): an older plain Continue's chat links back to its thread. The room
+  // drops the pointer.
   const canReconnect = reconnectable && continued !== undefined && caps.support("chatReconnect") !== "no";
   const reconnect = async (): Promise<void> => {
     const pointer = continuedTo(itemsRef.current);
@@ -3403,12 +2664,10 @@ export function ChatSession({
     if (goneRef.current) return;
     if ("failed" in res) { setReconnectable(false); addLocalStatus(res.failed, "error"); return; }
     setReconnectable(false);
-    // An agent-mode Continue's thread (#1589): its catalogued session gets a Continue live row (unless the chat has one).
-    dispatch({ type: "continued", step: "reconnected", ...(res.session ? { session: threadSessionRow(res.session, pointer.title) } : {}) });
-    applyLink(res, pointer.title, itemsRef.current);
+    applyLink(res, pointer.title);
     onRelinked?.(); // the sidebar's listing learns the binding now: a bot-held session shows at once
   };
-  const linkAgain = async (rowId: string): Promise<void> => {
+  const linkAgain = async (): Promise<void> => {
     if (continuingRef.current) return;
     const request = window.bean.deskContinueRelink(mountId).catch((err: unknown) => ({ failed: err instanceof Error ? err.message : String(err) }));
     continuingRef.current = request;
@@ -3420,12 +2679,8 @@ export function ChatSession({
     }
     // A refusal leaves the host's kept thread in place: Retry link stays. A failure dropped it.
     if ("refused" in res) { addLocalStatus(continueRefusal(res.refused), "error"); return; }
-    if ("failed" in res) {
-      dispatch({ type: "clearTransient", id: rowId });
-      addStatus(res.failed, "error");
-      return;
-    }
-    applyLink(res, linked?.title ?? threadRef.current?.title ?? "", itemsRef.current, rowId);
+    if ("failed" in res) { addLocalStatus(res.failed, "error"); return; }
+    applyLink(res, linked?.title ?? threadRef.current?.title ?? "");
   };
 
   const stopAndDiscard = async (): Promise<void> => {
@@ -3451,7 +2706,6 @@ export function ChatSession({
       <ChatPanel
         hidden={hidden}
         homePosts={home && homePending}
-        onHomePosts={pullPosts}
         mountId={mountId}
         room={roomMeta}
         onRetrySave={() => tellRoom({ type: "retrySave" })}
@@ -3469,8 +2723,8 @@ export function ChatSession({
         items={typedQueue.length ? [...shownItems, ...typedQueue.flatMap((m) => m.coRecipients ? [] : m.unsent
           ? [queuedRow(m, false), { kind: "status" as const, id: `${m.id}:unsent`, tone: "error" as const, text: "Not sent — its images or reply didn't fit beside your draft. It comes back to the composer once you send that draft." }]
           : [queuedRow(m, true)])] : shownItems}
-        busy={busy || evicting}
-        canQueue={!evicting && !isLiveAgent(mode)}
+        busy={busy}
+        canQueue={!isLiveAgent(mode)}
         model={model}
         status={status}
         prefillUrl={prefillUrl}
@@ -3547,7 +2801,7 @@ export function ChatSession({
         renderPlan={(it) => (
           <PlanCard
             item={withProgress(it, planProgress)}
-            again={planAgain(it, items, planProgress)}
+            again={planAgain(it, shownItems, planProgress)}
             onAgain={() => continuePlan(it.id)}
             projectName={projects.find((x) => x.path === it.plan.projectPath)?.name ?? it.plan.projectPath}
             canOpenNote={canOpenNote}
@@ -3576,9 +2830,9 @@ export function ChatSession({
         onRetryDelivery={retryDelivery}
         onContinueLive={(id) => void continueLive(id)}
         onSaveToNotes={saveToNotes}
-        // An older core keeps the link on every save (keepNote) — no ✕ that wouldn't stick (#1541).
         onUnlink={canOpenNote ? () => { unresolvedNoteSlugRef.current = undefined; setLinkedNote(undefined); } : undefined}
         incognito={incognito}
+        notSaved={unsavableRef.current}
         onToggleIncognito={toggleIncognito}
         onWorkDone={work && work.state !== "closed" && !work.chat?.running ? () => finishWork(work) : undefined}
         home={home}
@@ -3608,12 +2862,12 @@ export function ChatSession({
         onBotStop={stopBotHeld}
         terminalProject={threadProjectRef.current}
         onReopen={expired && threadRef.current ? () => onSwitch(threadRef.current!.id, false) : undefined}
-        onLinkAction={(id) => void linkAgain(id)}
+        onLinkAction={() => void linkAgain()}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}
         initialQuote={spinOff?.quote}
         onOpenTask={onOpenThread}
         onMemoryUndo={(id) => void dispatch({ type: "memory", step: "undo", id })}
-        onForgetUndo={(id) => void dispatch({ type: "forgot", step: "undo", id })}
+        onForgetUndo={(id) => tellRoom({ type: "forgotUndo", rowId: id })}
       />
     </>
   );

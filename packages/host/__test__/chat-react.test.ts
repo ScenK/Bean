@@ -9,6 +9,7 @@ import {
 import { buildChatReact, type ChatReactDeps } from "../src/chat-react.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { noRooms } from "./no-rooms.js";
 
 let dir: string;
 let file: string;
@@ -207,11 +208,13 @@ describe("chat sessions' react (#1286)", () => {
     const incognito = new Set<string>();
     const react = vi.fn(async () => ({ ignored: "forbidden" as const }));
     const sessions = createChatSessions({
+    rooms: noRooms(),
       isChatClient: (c) => c === CLIENT,
       chat: (async () => ({ reply: "ok" })) as never,
       memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: (k: string, on: boolean) => { if (on) incognito.add(k); else incognito.delete(k); } } as never,
       threads: buildChatThreadHandlers({
-        dbFile: file, saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
+        blocksDelete: () => undefined,
+        dbFile: file, getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
         starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
         renameDesktopChatGroup: () => [], listDesktopChats: () => [],
       }),
@@ -223,15 +226,15 @@ describe("chat sessions' react (#1286)", () => {
     const req = { messageId: "m", emoji: "🌱", text: "x", incognito: false };
     expect(() => sessions.react(CLIENT, A, req)).toThrow();
     sessions.attach(CLIENT, A);
-    sessions.incognito(CLIENT, A, true);
+    sessions.setPrivate(A, true);
     await sessions.react(CLIENT, A, req);
     expect(react).toHaveBeenCalledWith({ main: false, offRecord: expect.any(Function) }, req);
     const [chat] = react.mock.calls[0]! as unknown as [{ offRecord: () => boolean }];
     expect(chat.offRecord()).toBe(true);
-    sessions.incognito(CLIENT, A, false);
+    sessions.setPrivate(A, false);
     expect(chat.offRecord()).toBe(false); // read live, not a snapshot
     // Release drops the 🕶 state, offRecord stays true.
-    sessions.incognito(CLIENT, A, true);
+    sessions.setPrivate(A, true);
     sessions.release(CLIENT, A);
     incognito.clear();
     expect(chat.offRecord()).toBe(true);
