@@ -262,6 +262,60 @@ describe("a chat window on the core's rooms", () => {
     expect(composer().value).toBe("waits");
   });
 
+  it("Edit on a Not sent message whose answer the connection took: the words come back after the reconnect, once", async () => {
+    const waits = { id: "q1", text: "waits", unsent: true as const };
+    try {
+      for (const cancelled of [true, false]) { // whether the core got to it before the drop
+        rooms[CHAT]!.meta = meta({ queue: [waits] });
+        await open();
+        bean.roomQueue = vi.fn(async () => {
+          if (cancelled) { rooms[CHAT]!.meta = meta(); rooms[CHAT]!.rev++; }
+          throw new Error(LOST);
+        }) as never;
+        await click(button("Edit", shown()));
+        await status("reconnecting");
+        expect(composer().value).toBe("");
+        bean.roomQueue = vi.fn(async () => ({ ok: true })) as never;
+        await status("attached");
+        expect(composer().value).toBe("waits");
+        expect(bean.roomQueue).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+        await act(async () => { render(null, root); listeners.onCoreStatus!({ kind: "local" }); });
+      }
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
+  it("Stop on a message still attaching its document takes it back: it never goes out", async () => {
+    await open();
+    let attached!: (r: unknown) => void;
+    bean.roomDocument = vi.fn(() => new Promise((r) => { attached = r; })) as never;
+    await act(async () => {
+      const drop = new Event("drop", { bubbles: true, cancelable: true });
+      Object.assign(drop, { dataTransfer: { files: [new File(["%PDF-1.4\n%%EOF\n"], "plan.pdf", { type: "application/pdf" })], items: [], types: ["Files"], getData: () => "" } });
+      composer().dispatchEvent(drop);
+    });
+    await vi.waitFor(() => expect(bean.roomDocument).toHaveBeenCalled());
+    await send("read it");
+    for (let i = 0; i < 2; i++) await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await flush();
+    expect(bean.roomStop).not.toHaveBeenCalled();
+    expect(composer().value).toBe("read it");
+    await act(async () => { attached({ ok: true, document: { id: "d1", name: "plan.pdf", size: 10 } }); });
+    await flush();
+    expect(bean.roomSend).not.toHaveBeenCalled();
+    expect(composer().value).toBe("read it");
+  });
+
+  it("a card that comes after its turn is over still brings its skill's remembered model", async () => {
+    bean.getModelMemory = vi.fn(async () => undefined) as never;
+    rooms[CHAT]!.meta = meta({ turn: { id: "t1", rowId: "t1" } });
+    await open();
+    await change(CHAT, [{ op: "meta", meta: meta() }]);
+    await change(CHAT, [{ op: "put", row: { kind: "delegate", id: "d1", state: "pending", tail: [], proposal: { projectPath: "/p", instruction: "x", skillName: "deploy", composedPrompt: "x" } } as unknown as WireRow, afterId: "r1" }]);
+    expect(bean.getModelMemory!.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(["deploy", "effort:deploy"]));
+  });
+
   it("a card another device confirmed first says which", async () => {
     rooms[CHAT]!.items.push({ kind: "proposal", id: "p1", state: "pending", run: { skillName: "shop", composedPrompt: "buy", target: "chat" } } as unknown as WireRow);
     await open();

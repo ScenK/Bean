@@ -13,7 +13,8 @@ memory; `RoomMeta.queue`), so every window shows it and a reload or a closed win
   back after the next send. What is on its way back counts as taken (`fitting`), or two quotes land in one draft.
 - **Any other page** (reloaded, another device) shows `Not sent · Send again · Edit · Remove`; no Edit when the pictures aren't there.
 - **A send whose answer the connection took is "Checking…"** until the room is viewed again: there = the core has it, absent = back to the composer.
-  Never resend by itself. Sent again by the user it is a new message with a new id (`crypto.randomUUID()`; the wire refuses `newId()`'s).
+  The same goes for a lost answer to Edit or a pull-back. Never resend by itself. Sent again by the user it is a new message with a new id (`crypto.randomUUID()`; the wire refuses `newId()`'s).
+- **A Stop before the core was asked** (a document or note link still on its way) takes the message back here; the core knows no such turn yet.
 - `/` commands and agent switches mid-turn are not queued: the draft stays with a hint keyed to the running turn (derived, no reset effect).
 - **Closing never drops a shared chat's queue.** Only a private chat's goes with it (and is asked about, `ChatTasks.queued`), and a confirmed
   "Stop & switch" out of a chat cancels it. Cmd+W still hides the window while anything waits (`hasWork`, #1439).

@@ -564,7 +564,7 @@ export function ChatSession({
     if (v.meta !== was?.meta) takeRoomMeta(v.meta);
     if (late) { void tellRoom({ type: "setIncognito", on: true }); if (!late.on) void tellRoom({ type: "setIncognito", on: false }); }
     bean.onRoom(v, was);
-    if (was) turnChanged(v, was);
+    if (was) moved(v, was);
     // A run's events that came before its card.
     for (const [taskId, events] of [...pendingDelegateEventsRef.current]) {
       if (!v.items.some((it) => it.kind === "delegate" && it.taskId === taskId)) continue;
@@ -581,18 +581,18 @@ export function ChatSession({
     if (spinOff && rowRef.current && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(); }
     if (linkedNoteRef.current) void tellNote(); // linked before the room was there
   };
-  /** Bean's turn moved on: what of its answer isn't in the transcript is asked for. */
-  const turnChanged = (v: RoomView, was: RoomView): void => {
-    if (was.meta.turn === undefined || was.meta.turn.id === v.meta.turn?.id) return;
-    window.bean.getModel().then(setModel, () => {});
-    if (homeRef.current) { refreshSeeds(); refreshReminders(); } // a Home turn may have planted a seed (#1172)
-    if (hiddenRef.current) onUnread();
+  /** What the room's change means outside the transcript. New rows go by themselves: the core tells a turn's end before the rows it made. */
+  const moved = (v: RoomView, was: RoomView): void => {
+    if (was.meta.turn !== undefined && was.meta.turn.id !== v.meta.turn?.id) {
+      window.bean.getModel().then(setModel, () => {});
+      if (homeRef.current) { refreshSeeds(); refreshReminders(); } // a Home turn may have planted a seed (#1172)
+      if (hiddenRef.current) onUnread();
+    }
     const had = new Set(was.items.map((it) => it.id));
-    for (const it of v.items) {
-      if (had.has(it.id)) continue;
+    for (const it of v.items.filter((x) => !had.has(x.id))) {
       // A notice that the grant itself is gone takes its line off the first card.
       if (it.kind === "status" && [GRANT_MISMATCH_TEXT.none, GRANT_MISMATCH_TEXT.revoked, GRANT_MISMATCH_TEXT.expired, GRANT_MISMATCH_TEXT.stale].includes(it.text)) setGrant(undefined);
-      const skillName = it.kind === "delegate" ? it.proposal.skillName : undefined;
+      const skillName = it.kind === "delegate" && it.proposal.skillName;
       if (!skillName) continue;
       void window.bean.getModelMemory(skillName).then((m) => { if (m) setLastUsedModels((prev) => ({ ...prev, [skillName]: m })); }, () => {});
       void window.bean.getModelMemory(`effort:${skillName}`).then((e) => { if (e) setLastUsedEfforts((prev) => ({ ...prev, [skillName]: e })); }, () => {});

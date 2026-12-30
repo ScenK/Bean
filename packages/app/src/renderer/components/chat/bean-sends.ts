@@ -20,7 +20,9 @@ export interface BeanSend {
   withDoc?: boolean;
 }
 /** `sending` = the core hasn't answered; `sent` = it has, and may still hand it back; `checking` = its answer was lost; `unsent` = only here. */
-interface Mine extends BeanSend { id: string; state: "sending" | "sent" | "checking" | "unsent"; at?: { incarnation: string; rev: number }; pulling?: true }
+interface Mine extends BeanSend { id: string; state: "sending" | "sent" | "checking" | "unsent"; at?: { incarnation: string; rev: number }; pulling?: true;
+  /** The core has been asked: until then a Stop takes it back here. */
+  asked?: true }
 /** The document Bean reads with each message. `sent` = a turn has it; `id` = the core's, once it is there; no `data` = not from this page. */
 export type Pinned = PinnedPdf & { sent: boolean; id?: string };
 /** What a "Not sent" line offers. */
@@ -133,7 +135,7 @@ export function useBeanSends(on: {
 
   // --- Sending. ---
   const refused = (m: Mine, why: string, by?: DeviceKind): void => {
-    mine.delete(m.id);
+    if (!mine.delete(m.id)) return; // stopped meanwhile
     on.say(by ? `Confirmed on ${DEVICES[by]}` : why, by ? "info" : "error");
     if (wordsOnly(m)) giveBack([m]); else changed();
   };
@@ -142,6 +144,8 @@ export function useBeanSends(on: {
     await on.note();
     const held = m.withDoc ? await pin(chatId) : undefined;
     if (held !== undefined) { refused(m, held); return; }
+    if (!mine.has(m.id)) return; // stopped before it went out
+    mine.set(m.id, { ...m, asked: true });
     const { coRecipients, display, quote, images, cardId, retryRowId } = m;
     const documentId = m.withDoc ? pdfRef.current?.id : undefined;
     const create = on.create();
@@ -267,12 +271,18 @@ export function useBeanSends(on: {
     if (q) {
       const chatId = on.room.view()?.cursor.chatId;
       if (chatId === undefined) return;
+      const words: Mine = { ...(own ?? { id, source: "typed" as const, text: q.text, ...(q.quote ? { quote: q.quote } : {}) }), state: "sent" };
       try {
         const r = await window.bean.roomQueue({ chatId, id, do: what === "resend" ? "resend" : "cancel" });
         if ("refused" in r) { on.say(r.refused, "error"); return; }
-      } catch (err) { on.say(stripIpcPrefix(err), "error"); return; }
+      } catch (err) {
+        // The core may have let it go: the next view of the room says, and the words come back then.
+        if (what === "edit" && isConnectionLost(err)) put({ ...words, state: "checking" });
+        else on.say(stripIpcPrefix(err), "error");
+        return;
+      }
       if (what !== "resend") drop(id);
-      if (what === "edit") giveBack([{ ...(own ?? { id, source: "typed" as const, text: q.text, ...(q.quote ? { quote: q.quote } : {}) }), state: "sent" }]);
+      if (what === "edit") giveBack([words]);
       return;
     }
     if (!own || own.state !== "unsent") return;
@@ -291,6 +301,12 @@ export function useBeanSends(on: {
   };
   const stop = (): void => {
     const t = turn();
+    const m = t && mine.get(t.id);
+    if (m?.state === "sending" && !m.asked) { // it still waits for its document or note link
+      mine.delete(m.id);
+      if (wordsOnly(m)) giveBack([m]); else { on.say("Stopped before it was sent.", "info"); changed(); }
+      return;
+    }
     const chatId = on.room.view()?.cursor.chatId ?? (t && mine.has(t.id) ? on.chat(mine.get(t.id)!.text) : undefined);
     if (!t || t.stopping || stoppingRef.current === t.id || chatId === undefined) return;
     setStop(t.id);
