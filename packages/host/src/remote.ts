@@ -508,6 +508,10 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 // Never String() wire data: a frame like {"toString":0} makes the coercion throw.
 const message = (err: unknown): string => (err instanceof Error ? err.message : "The call failed.");
 
+/** That app cuts it at 300 characters and always adds the core's update command after it. */
+const PRE_RANGE_REFUSAL = "The Bean app on this computer is older than the core. Update the Bean app on this computer. "
+  + "The core update command shown with this message won't help: the core is already newer.";
+
 /** One shell connection: the attach handshake first, then calls, heartbeats, resume and detach. */
 export function serveConnection(sock: Socket, deps: RemoteDeps): void {
   let attached: { generation: number; clientId: ClientId; deps: RemoteDeps } | undefined;
@@ -544,7 +548,13 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
     if (!shellContract || msg.contract !== shellContract.max) return fail("malformed contract range");
     const agreed = negotiateContract(contractRange(deps.handshake) ?? CONTRACT_RANGE, shellContract);
     if (!agreed.ok) {
-      send({ type: "error", handshake: deps.handshake, message: agreed.message });
+      // An app from before contract ranges (#1883) shows its own "Update the older one" unless the refusal's
+      // handshake names its own version; then it shows this message, and still never attaches (#1914).
+      const preRange = agreed.older === "shell" && msg.minContract === undefined && msg.maxContract === undefined;
+      const { min, max } = shellContract;
+      send(preRange
+        ? { type: "error", handshake: { ...deps.handshake, contract: max, minContract: min, maxContract: max }, message: PRE_RANGE_REFUSAL }
+        : { type: "error", handshake: deps.handshake, message: agreed.message });
       return close();
     }
     const { ifFree, takeoverGeneration } = msg;
