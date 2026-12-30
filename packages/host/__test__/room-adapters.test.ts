@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult } from "@bean/core";
+import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult, type LiveCli } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoom } from "../src/chat-rooms.js";
 import { createDelegateTasks } from "../src/delegate-tasks.js";
 import type { RoomCard, RoomSend } from "../src/contract.js";
 import { REMOTE_OPS } from "../src/remote.js";
-import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
+import type { LiveStartResult } from "../src/live-tasks.js";
+import { createRoomAdapters, type OpenSession, type RoomAdapters } from "../src/room-adapters.js";
 
 const M = "c0000000-0000-4000-8000-000000000001"; // a chat window's mount
 const A = "a0000000-0000-4000-8000-000000000001";
@@ -30,10 +31,16 @@ const redeliver = vi.fn();
 let run: (req: ChatRequest) => Promise<ConverseResult>;
 let act: () => Promise<unknown>;
 
+/** The host's sessions, all in A. */
+let open: OpenSession[];
+const admitted = (sessionId: string, agent: string, more: Partial<OpenSession> = {}): void => {
+  open = [...open.filter((o) => o.sessionId !== sessionId), { sessionId, agent: agent as LiveCli, project: "/p", turns: 0, started: false, ...more }];
+  adapters.syncLives(A);
+};
 const make = (): RoomAdapters => {
   let n = 0;
   return createRoomAdapters({
-    redeliver, rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
+    livesIn: (id) => (id === A ? open : []), redeliver, rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holdersOf: () => [], logged: vi.fn() } as never,
     setIncognito: (_k, on) => { offRecord = on; },
     runner: { run: (_k, sent) => run(sent), refuse: () => undefined, cancelTask: vi.fn() },
@@ -47,7 +54,8 @@ beforeEach(() => {
   claimSchedulerLease(file, "me", "me", Date.now(), 90_000);
   listChanged.mockClear();
   redeliver.mockClear();
-  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", listChanged });
+  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", listChanged, opened: (r) => adapters.syncLives(r.chatId) });
+  open = [];
   logged = undefined;
   offRecord = false;
   adapters = make();
@@ -351,7 +359,8 @@ describe("sprout and todo cards", () => {
 });
 
 describe("live agents", () => {
-  const started = (sessionId: string, agent: string) => adapters.observeLive(A, { sessionId, agent, mountId: M, seq: 1, type: "started", projectPath: "/p", handedOver: 0 });
+  const started = (sessionId: string, agent: string) => { admitted(sessionId, agent); told(sessionId, agent); };
+  const told = (sessionId: string, agent: string) => adapters.observeLive(A, { sessionId, agent, mountId: M, seq: 1, type: "started", projectPath: "/p", handedOver: 0 });
   const event = (sessionId: string, agent: string, e: object) => adapters.observeLive(A, { sessionId, agent, mountId: M, seq: 2, ...e });
   const start = (agent: string, more: object = {}, over: object = {}) => {
     const run = vi.fn(async (_req: unknown) => { started(`s-${agent}`, agent); return { sessionId: `s-${agent}`, handedOver: 0, ...over } as never; });
@@ -371,7 +380,7 @@ describe("live agents", () => {
 
   test("a reopened session that never opens gives back what only it was asked, and offers Retry on a shared message", async () => {
     await start("codex").res; // u1, shared below
-    adapters.liveResume(M, "cli-old", undefined, () => ({ sessionId: "s-re", agent: "claude", projectPath: "/p", scratch: false }) as never);
+    adapters.liveResume(M, "cli-old", undefined, () => { admitted("s-re", "claude"); return { sessionId: "s-re", agent: "claude", projectPath: "/p", scratch: false } as never; });
     const ok = () => ({ ok: true }) as never;
     adapters.liveSend(M, "s-re", "look", undefined, { chatId: A, userRowId: "u1", row: { text: "look" } } as never, ok);
     adapters.liveSend(M, "s-re", "just you", undefined, { chatId: A, userRowId: "u2", row: { text: "just you" } } as never, ok);
@@ -457,6 +466,50 @@ describe("live agents", () => {
     expect(now.activity.live).toBe(false);
     event("s-other", "claude", { type: "text", text: "whose?" }); // no such session here
     expect(now.state.items).toBe(before);
+  });
+
+  test("one still starting is its admitting room's too: neither its start nor what follows lands in a later opening (#1943)", async () => {
+    let answer!: (r: LiveStartResult) => void;
+    const res = adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, userRowId: "u1" }, () => { admitted("s1", "claude"); return new Promise((r) => { answer = r; }); });
+    room().close();
+    const now = room();
+    const before = now.state.items;
+    told("s1", "claude");
+    event("s1", "claude", { type: "turn", result: "late" });
+    answer({ sessionId: "s1", handedOver: 0 });
+    await res;
+    expect(now.state.items).toBe(before);
+    expect(adapters.liveSend(M, "s1", "hi", undefined, { userRowId: "u9" }, () => ({ caughtUp: 0, truncated: false }))).toEqual({ caughtUp: 0, truncated: false });
+    expect(now.state.items).toBe(before);
+  });
+
+  test("one Discord started with no room open is the first room's that opens: sends and events reach it (#1943)", async () => {
+    await chat("hi", "u0", says("hello"));
+    room().close();
+    adapters = make();
+    admitted("s1", "claude", { started: true, cli: "c1", turns: 2, receipt: { sessionId: "c1", agent: "claude", label: "claude · c1" } });
+    told("s1", "claude");
+    expect(rooms.peek(A)).toBeUndefined();
+    adapters.view(M, A, () => rooms.subscribe(A, { mountId: M }));
+    const sent = vi.fn(() => ({ caughtUp: 0, truncated: false }));
+    expect(adapters.liveSend(M, "s1", "go on", undefined, { userRowId: "u1" }, sent)).toEqual({ caughtUp: 0, truncated: false });
+    expect(items().find((it) => it.id === "u1")).toMatchObject({ text: "go on", live: { session: "c1", project: "/p" } });
+    event("s1", "claude", { type: "consumed", count: 1 });
+    event("s1", "claude", { type: "turn", result: "on it" });
+    expect(items().some((it) => it.kind === "reply" && it.text === "on it")).toBe(true);
+    event("s1", "claude", { type: "ended", reason: "ended" });
+    expect(items().at(-1)).toMatchObject({ kind: "status", receipt: { sessionId: "c1" } });
+  });
+
+  test("a start the core refused leaves nothing open", async () => {
+    await adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, userRowId: "u1" }, async () => {
+      admitted("s1", "claude");
+      expect(room().activity.live).toBe(true);
+      open = [];
+      adapters.syncLives(A);
+      expect(room().activity.live).toBe(false);
+      return { error: "no" };
+    });
   });
 
   test("a live push to a mount isn't told a second time; one no window holds still lands (#1943)", async () => {

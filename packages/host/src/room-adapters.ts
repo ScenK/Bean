@@ -56,6 +56,8 @@ export interface RoomAdapterDeps {
   runner?: TurnRunner;
   /** Does what `roomCard` confirms (#1924). Absent = it refuses. */
   cards?: CardRunner;
+  /** The agent sessions a chat has now, one that still starts included (live-tasks.ts `openIn`); whoever changes one calls `syncLives`. */
+  livesIn?: (chatId: string) => OpenSession[];
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -70,7 +72,11 @@ interface Live {
   batches: { ids: string[]; consumed: boolean; rowless?: true }[];
   /** A reopened CLI session: nothing it was sent counts until it reports itself (`receipt`). */
   reopened?: true;
+  /** Its `started` came: from here on only its `ended` lets it go. */
+  started?: true;
 }
+/** A session as the host's registry has it. `reopened` = it still has to report the CLI session it reopened (`cli`). */
+export interface OpenSession { sessionId: string; agent: LiveCli; project: string; turns: number; started: boolean; cli?: string; receipt?: Live["receipt"]; reopened?: true }
 type Card<K extends ChatItem["kind"]> = Extract<ChatItem, { kind: K }>;
 
 /** What the run log keeps of a first message (live-tasks.ts refuses a longer label). */
@@ -311,7 +317,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (delegateOver(e)) owners.delete(e.taskId);
   };
 
-  const showLive = (room: ChatRoom): void => room.setLive([...lives.values()].some((l) => l.chatId === room.chatId));
+  const showLive = (room: ChatRoom): void => room.setLive([...lives.values()].some((l) => l.incarnation === room.incarnation));
   /** Row `rowId` goes to `agent` too. False = it did before. */
   const address = (room: ChatRoom, rowId: string, l: Live, agent: LiveCli, row: NonNullable<LiveRef["row"]>): boolean => {
     const it = room.state.items.find((x) => x.id === rowId);
@@ -346,9 +352,24 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (l.receipt) room.apply({ type: "live", step: "stamp", rows, agent, stamp: { session: l.receipt.sessionId, project: l.project } });
   };
   const unstart = (l: Live): void => { if (starting.includes(l)) starting.splice(starting.indexOf(l), 1); };
-  const linkLive = (sessionId: string, l: Live, room: ChatRoom): void => {
-    unstart(l);
-    lives.set(sessionId, l);
+
+  /** Lets each session of a chat into the room that is open: at its admission, before the host checks anything, or, admitted with
+   * no room open (Discord started it), into the first that opens. That one stays its room: a later opening isn't. */
+  const syncLives = (chatId: string): void => {
+    const open = deps.livesIn?.(chatId) ?? [];
+    for (const [id, l] of lives) if (l.chatId === chatId && !l.started && !open.some((o) => o.sessionId === id)) lives.delete(id); // refused
+    const room = rooms.peek(chatId);
+    if (!room) return;
+    for (const { sessionId, started, ...o } of open) {
+      if (lives.has(sessionId)) continue;
+      // One this host was asked for, or one a plan or Discord opened.
+      const asked = started ? undefined : starting.find((x) => x.incarnation === room.incarnation && (x.agent ?? o.agent) === o.agent);
+      const l: Live = asked ?? { chatId, incarnation: room.incarnation, key: newId(), rows: [], batches: [], ...o };
+      l.agent = o.agent;
+      if (started) l.started = true;
+      unstart(l);
+      lives.set(sessionId, l);
+    }
     showLive(room);
   };
 
@@ -356,21 +377,16 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     const { mountId: _m, seq: _s, ...event } = e;
     const room = rooms.peek(chatId); // never opens one: what no room hears, a linked chat reads from its thread
     const known = lives.get(e.sessionId);
-    if (!room || (known && known.incarnation !== room.incarnation)) {
+    if (!room || !known || known.incarnation !== room.incarnation) {
       if (event.type === "ended") lives.delete(e.sessionId);
       return;
     }
     if (event.type === "started") {
-      // One this host was asked for, or one a plan opened.
-      const l = starting.find((x) => x.incarnation === room.incarnation && (x.agent ?? e.agent) === e.agent)
-        ?? { chatId, incarnation: room.incarnation, key: newId(), project: "", rows: [], turns: 0, batches: [] };
-      l.agent = e.agent;
-      l.project = event.scratch ? "" : event.projectPath;
-      linkLive(e.sessionId, l, room);
+      known.started = true;
+      known.project = event.scratch ? "" : event.projectPath;
       if (event.waiting) return; // reopened: nothing runs until the first send
     }
-    const l = lives.get(e.sessionId);
-    if (!l) return;
+    const l = known;
     if (event.type === "consumed") {
       const took = l.batches.filter((x) => !x.consumed).slice(0, event.count);
       for (const b of took) b.consumed = true;
@@ -648,6 +664,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
       if (![...chats.values()].includes(chatId)) sweep();
     },
+    /** The chat's sessions changed, or its room opened. */
+    syncLives,
     /** The mounts working in a chat. */
     mountsOf: (chatId: string): string[] => [...chats].flatMap(([k, id]) => (id === chatId ? [k] : [])),
     /** A host push to a mount, before it goes out. A live event isn't told here (`observeLive`). */
@@ -759,8 +777,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     },
     /** A message to an open session, with what the agent missed. */
     liveSend(k: string, sessionId: unknown, text: unknown, delta: unknown, ref: LiveRef | undefined, run: (delta: unknown, text: unknown) => LiveSendResult): LiveSendResult {
+      const room = roomOf(k); // first: opening it lets in the sessions it had
       const l = typeof sessionId === "string" ? lives.get(sessionId) : undefined;
-      const room = l && roomOf(k);
       if (!l?.agent || room?.incarnation !== l.incarnation || typeof text !== "string" || !text.trim()) return ref?.staged?.[0] ? { error: stagedGone(ref.staged[0].label) } : run(delta, text);
       const { agent } = l;
       const sent = images.expand(k, l.chatId, ref?.staged, agent, text);
@@ -808,11 +826,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const l: Live = { chatId: room.chatId, incarnation: room.incarnation, key: newId(), project: "", rows: [], turns: 0, batches: [], reopened: true, ...(typeof cliId === "string" ? { cli: cliId } : {}) };
       starting.push(l);
       try {
-        const res = run(undefined);
-        if (!("error" in res) && !lives.has(res.sessionId)) {
-          linkLive(res.sessionId, Object.assign(l, { agent: res.agent, project: res.scratch ? "" : res.projectPath }), room);
-        }
-        return res;
+        return run(undefined);
       } finally {
         unstart(l);
       }

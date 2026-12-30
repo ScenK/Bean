@@ -355,7 +355,7 @@ export function ChatSession({
   // fall to scratch. Open sessions keep their pin.
   useEffect(() => {
     const st = projectStateRef.current;
-    if (projectsStatus !== "loaded" || st.status !== "established" || st.path === "" || chatProject(st.path) || openLives().length > 0) return;
+    if (projectsStatus !== "loaded" || st.status !== "established" || st.path === "" || chatProject(st.path) || pinnedPath() !== undefined) return;
     setProjectState({ status: "unset" });
     addLocalStatus(`${st.path} isn't configured anymore — pick another`, "info");
   }, [projectsStatus, projects, projectState]);
@@ -570,8 +570,8 @@ export function ChatSession({
     for (const l of gone) { inflightRef.current.delete(l.agent); handBack(l); }
     const left = was?.live?.filter((x) => !m.live?.some((l) => l.sessionId === x.sessionId)).map((x) => x.sessionId);
     for (const [agent, id] of stoppingRef.current) if (left?.includes(id)) stoppingRef.current.delete(agent);
-    const p = m.project;
-    if (!p || openingRef.current.size > 0) return; // a start the core may still refuse decides nothing
+    const p = m.project; // neither a start the core may still refuse nor a session this window just ended decides it
+    if (!p || openingRef.current.size > 0 || (p.pinned && m.live?.length && m.live.every((l) => overRef.current.has(l.sessionId)))) return;
     if (!p.pinned) { suggestProject(p.path); return; }
     if (projectStateRef.current.status !== "established" || projectStateRef.current.path !== p.path) establishProject(p.path);
     if (adopted.length && p.path && !projects.some((x) => x.path === p.path)) loadProjectsCatalog();
@@ -824,10 +824,11 @@ export function ChatSession({
     setAgentEffort(resolved.effort);
   };
 
-  // Every open session runs in the chat's one project (#1453): it is locked until End all.
-  // false = refused (a session opened meanwhile pins the project): the inline picker then sends nothing.
+  // Every open session, and an active plan, runs in the chat's one project (#1453): it is locked until End all, or the plan is over.
+  // false = refused (one opened meanwhile pins the project): the inline picker then sends nothing.
+  const pinnedPath = (): string | undefined => openLives()[0]?.projectPath ?? (roomMetaRef.current?.project?.pinned ? roomMetaRef.current.project.path : undefined);
   const pickProject = (path: string): boolean => {
-    if (openLives().length > 0) return false;
+    if (pinnedPath() !== undefined) return false;
     const agent = modeRef.current;
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
     // Even re-picking the shown project is a choice: an agent switch mustn't replace it. Sessions that
@@ -1384,7 +1385,7 @@ export function ChatSession({
   };
   // The inline picker's Use Scratch on a failed catalog: this chat's launches go to scratch.
   const useScratch = (): boolean => {
-    if (openLives().length > 0) return false;
+    if (pinnedPath() !== undefined) return false;
     scratchOverrideRef.current = true;
     establishProject("");
     return true;
@@ -1467,10 +1468,9 @@ export function ChatSession({
     const agent = offerAgent(clis);
     if (!item || !agent || !claimCard(id)) return;
     // Scratch is "" in the window's project state (main maps it back); core sends its real path.
-    // The card showed this same launch, resolved before anything ends: open sessions = their pinned
-    // project. An offer start isn't remembered.
+    // The card showed this same launch, resolved before anything ends (a pinned project holds). An offer start isn't remembered.
     const launch = offerLaunch(item.offer.projectPath, agent, picksRef.current, projects, runModels);
-    const projectPath = openLives()[0]?.projectPath ?? launch.projectPath;
+    const projectPath = pinnedPath() ?? launch.projectPath;
     endSession(agent); // an older offer's Start replaces that agent's session; siblings stay
     setMode(agent);
     // The card showed this project and you confirmed it: an explicit pick.
@@ -2388,11 +2388,11 @@ export function ChatSession({
         live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, continuing: live.continuing, stopping: live.stopping } : undefined}
         offerLaunch={(offerPath) => {
           const agent = offerAgent(clis);
-          // Sessions already open pin the chat's project: the offer starts there (startOffer).
-          return agent ? { ...offerLaunch(offerPath, agent, picks, projects, runModels), ...(openNow[0] ? { projectPath: openNow[0].projectPath } : {}) } : { projectPath: offerPath };
+          // A pinned project: the offer starts there (startOffer).
+          return agent ? { ...offerLaunch(offerPath, agent, picks, projects, runModels), ...(pinnedPath() !== undefined ? { projectPath: pinnedPath()! } : {}) } : { projectPath: offerPath };
         }}
         onPickAgent={switchMode}
-        onPickProject={pickProject}
+        onPickProject={pickProject} projectPinned={roomMeta?.project?.pinned}
         projectState={projectState}
         projectsStatus={projectsStatus}
         onRetryProjects={loadProjectsCatalog}

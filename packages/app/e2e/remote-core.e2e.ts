@@ -59,7 +59,9 @@ const rooms: ChatRoomStore = new ChatRoomStore({
   push: (_m, change) => sendTo(conn, change), roomDeleted: (_m, e) => void sendTo(conn, { type: "roomDeleted", ...e }),
 });
 const off = new Set<string>();
+const sessions = new Map<string, { chatId: string; agent: "claude" | "codex" }>();
 const adapters = createRoomAdapters({
+  livesIn: (id) => [...sessions].flatMap(([sessionId, s]) => (s.chatId === id ? [{ sessionId, agent: s.agent, project: "", turns: 0, started: false }] : [])),
   rooms, beanName: () => persona.name, isIncognito: (k) => off.has(k), setIncognito: (k, on) => void (on ? off.add(k) : off.delete(k)),
   threads: { bind: () => {}, offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: () => {} } as never,
   runner: { refuse: () => undefined, cancelTask: () => {}, run: (k, req) => reply(k, req.message) },
@@ -76,7 +78,14 @@ let pushSeq = 0, orphaned = 0, pinged = false;
 /** What the core did in a chat: its room hears it first, then the shell. */
 const observe = (kind: "live" | "delegate", mountId: string, payload: object): object => {
   const e = { ...payload, mountId, seq: ++pushSeq };
-  if (kind === "live") adapters.observeLive(adapters.chatOf(mountId), e as never);
+  if (kind === "live") {
+    const s = e as unknown as { type: string; sessionId: string; agent: "claude" | "codex" };
+    const chatId = adapters.chatOf(mountId);
+    if (s.type === "started") sessions.set(s.sessionId, { chatId, agent: s.agent });
+    if (s.type === "ended") sessions.delete(s.sessionId);
+    if (s.type === "started") adapters.syncLives(chatId);
+    adapters.observeLive(chatId, e as never);
+  }
   else adapters.observe(mountId, kind, e);
   return { type: "push", mountId, seq: pushSeq, kind, payload: e };
 };

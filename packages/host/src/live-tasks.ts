@@ -10,6 +10,7 @@ import {
 import type { BoundAckResult, BoundLiveState, BoundRenderEvent, ChatQuote, CliModels, CliName, HandoffItem, LiveCli, LiveReceipt, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, LiveUpdate, ResumableRun } from "@bean/core";
 import type { ChatTurnEnd, ChatTurnStart } from "./chat-work.js";
 import type { RoomMeta } from "./contract.js";
+import type { OpenSession } from "./room-adapters.js";
 import type { ClientId } from "./shell-ops.js";
 
 // Desktop live agent sessions: Claude Code / Codex / opencode / agy streaming into the chat window —
@@ -262,6 +263,8 @@ interface Session {
   /** liveStart's requestId, echoed on `started`. */
   requestId?: string;
   /** Unset while startup awaits its checks — a stop then means "never spawn". */
+  /** The project check let it start there: only then does its chat hear the project. */
+  allowed?: true;
   handle?: LiveSessionHandle;
   stopping: boolean;
   /** Its running turn was told to stop, and hasn't ended yet. */
@@ -559,6 +562,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     const agent = s.agent;
     recordRun(deps.dir, sessionId, projectPath, process.pid);
     chatProjects.set(s.chatId, projectPath);
+    s.allowed = true;
     emit(sessionId, s, {
       type: "started", projectPath, handedOver,
       ...(isScratch(s) ? { scratch: true as const } : {}),
@@ -866,11 +870,20 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const mine = inChat(chatId);
       const steers = b && steeredOf(b, mine.filter(([, s]) => !s.stopping && (s.mountId !== "" || sameBinding(s.bound, b))));
       return mine.map(([sessionId, s]) => ({
-        agent: s.agent, sessionId, project: isScratch(s) ? "" : s.projectPath, turns: s.turns,
+        agent: s.agent, sessionId, ...(s.allowed ? { project: isScratch(s) ? "" : s.projectPath } : {}), turns: s.turns,
         state: s.stopping || s.interrupting ? "stopping" : !s.handle ? "starting" : s.busy || s.queued ? "busy" : "open", // never `unread`: it could hold Stop up (#725)
         ...(s.model ? { model: s.model } : {}), ...(s.effort ? { effort: s.effort } : {}), ...(steers?.sessionId === sessionId ? { steersDiscord: true as const } : {}),
       }));
     },
+
+    /** The chat's sessions for its room's transcript (room-adapters.ts `syncLives`). */
+    openIn: (chatId: string): OpenSession[] => inChat(chatId).map(([sessionId, s]) => {
+      const cli = s.cliId ?? s.resumeId;
+      return {
+        sessionId, agent: s.agent, project: isScratch(s) ? "" : s.projectPath, turns: s.turns, started: s.allowed === true,
+        ...(cli ? { cli } : {}), ...(s.cliId ? { receipt: receiptOf(s.agent, s.cliId) } : s.resumeId ? { reopened: true as const } : {}),
+      };
+    }),
 
     /** A window left the chat: the sessions it held go with it — a linked chat's are detached. */
     stopMount(mountId: string): void {

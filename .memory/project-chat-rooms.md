@@ -157,10 +157,11 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
 - **Accepted at the cutover:** End while a start is unresolved hands the words back but their row stays in the chat.
 
 **Agent sessions in the room (#1943).** `RoomMeta.live` / `project` / `botHeld` are read from the live registry and the bot's status at each
-`publish()`, never stored: whoever changes one calls `livesChanged(chatId)`. `project.path` is the configured path, never the canonical one; `pinned` = a session holds it.
+`publish()`, never stored: whoever changes one calls `livesChanged(chatId)`. `project.path` is the configured path, never the canonical one; `pinned` = a session or an active plan holds it, and the picker is locked. A session's `project` is absent until the project check let it start.
 
 - **A live event reaches its room once**, by `chatId`, before any window (`observeLive`). It is dropped unless the room still has the incarnation the
-  session started in. Plans still go by mount: `host.ts` turns the chat into its mounts for `plans.observe` until #1948.
+  session was admitted in: `syncLives` ties each registry session (`openIn`) to the open room as it registers, before the project check, or, started from
+  Discord with no room open, to the first room that opens. Never tie one on an event: it could be late. Plans still go by mount: `host.ts` turns the chat into its mounts for `plans.observe` until #1948.
 - **`activity` counts registry sessions, and holds the room.** A closed room's row takes them too (`activityOf`). The sidebar marks a chat this window
   has open by the window's own state, any other by its row (`activityMarks`): `activity.working` stays on while a plan waits (#1948).
 - `botHeld.ended` stays until a session opens in the chat or the link goes. The synced listing no longer drives the pill.

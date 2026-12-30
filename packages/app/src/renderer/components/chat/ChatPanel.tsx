@@ -16,7 +16,7 @@ import { DelegateCard } from "./DelegateCard.js";
 import { PlanRail } from "./PlanCard.js";
 import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
-import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
+import { AgentPill, PLAN_PROJECT_LOCKED, PROJECT_LOCKED } from "./AgentPill.js";
 import { OFF_RECORD_TODO } from "@bean/core/sprout-trigger";
 import { effortLabel } from "@bean/core/models";
 import { isTextDocument, readTextDocument } from "@bean/core/text-document";
@@ -247,6 +247,7 @@ export function ChatPanel({
   offerLaunch,
   onPickAgent,
   onPickProject,
+  projectPinned,
   projectState,
   projectsStatus,
   onRetryProjects,
@@ -440,6 +441,8 @@ export function ChatPanel({
   onPickAgent: (agent: AgentId) => void;
   /** false = refused (an open session pins the project). */
   onPickProject: (path: string) => boolean;
+  /** The core holds the chat to its project (`RoomMeta.project`): a session or a plan runs there. */
+  projectPinned?: boolean;
   /** The chat's live destination and its catalog's load (#1511): the strip and the inline picker. */
   projectState: ProjectState;
   projectsStatus: ProjectsStatus;
@@ -547,6 +550,7 @@ export function ChatPanel({
   const placeName = (path: string): string => projects.find((p) => p.path === path)?.name ?? (path || "scratch");
   const modelName = (id: string): string => runModels.find((m) => m.id === id)?.label ?? id;
   // The chip names the running session's actual model/effort, else the next start's.
+  const projectLocked = roster.length > 0 ? PROJECT_LOCKED : projectPinned ? PLAN_PROJECT_LOCKED : undefined;
   const chipModel = live ? live.model : agentModel || undefined;
   const chipEffort = live ? live.effort : agentEffort;
   // The `/` and `@` menus: the `/word` or `@word` before the caret ("" = closed), whether it sits
@@ -1943,7 +1947,7 @@ export function ChatPanel({
             <div class="bean-dest-strip">
               <span>→ {routeAgents.length > 1 ? `${routeAgents.map((a) => AGENT_NAMES[a]).join(" · ")} · this message only`
                 : `${AGENT_NAMES[routeAgent]}${route.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : ""}`} in </span>
-              {roster.length > 0 ? <span title={PROJECT_LOCKED}>{placeName(roster[0]!.projectPath)}</span>
+              {projectLocked ? <span title={projectLocked}>{placeName(roster[0]?.projectPath ?? agentProject)}</span>
                 : projectsStatus === "loaded" && projects.length === 0
                   ? <span title="No projects configured — agents run in Bean's scratch folder (add projects in Projects)">Scratch</span>
                   : (
@@ -2073,7 +2077,7 @@ export function ChatPanel({
               model={chipModel}
               effort={chipEffort}
               live={live}
-              projectLocked={roster.length > 0}
+              projectLocked={projectLocked}
               onPickAgent={onPickAgent}
               onPickProject={onPickProject}
               onPickModel={onPickModel}

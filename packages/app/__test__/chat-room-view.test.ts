@@ -766,6 +766,32 @@ describe("a chat window on the core's rooms", () => {
       expect(bean.liveStop!.mock.calls.at(-1)![0]).toBe("s2");
     });
 
+    it("a running plan holds the project too: the picker says so and changes nothing", async () => {
+      bean.listProjects!.mockResolvedValue([{ name: "api", path: "/srv/api" }, { name: "web", path: "/srv/web" }]);
+      rooms[CHAT]!.meta = meta({ project: pinned });
+      await open();
+      await click(shown().querySelector(".bean-agent-seg"));
+      await click([...root.querySelectorAll(".bean-chip-menu-row")].find((b) => b.textContent!.includes("Claude Code")));
+      const seg = (): Element => shown().querySelector(".bean-agent-seg--project")!;
+      expect(seg().getAttribute("title")).toBe("Project: api · Stop the plan to change project");
+      await click(seg());
+      const web = (): HTMLButtonElement => [...root.querySelectorAll<HTMLButtonElement>(".bean-chip-menu-row")].find((b) => b.textContent === "web")!;
+      expect(web().disabled).toBe(true);
+      await set({ project: { ...pinned, pinned: false } });
+      expect(web().disabled).toBe(false);
+      await click(web());
+      expect(seg().textContent).toContain("web");
+    });
+
+    it("one the core may still refuse shows once it has its project, and leaves none behind", async () => {
+      const { project: _, ...unchecked } = claude;
+      rooms[CHAT]!.meta = meta({ live: [{ ...unchecked, state: "starting", turns: 0 }] });
+      await open();
+      expect(pill()).toBeNull();
+      await set({ live: [claude], project: pinned });
+      expect(pill()!.textContent).toMatch(/Claude Code.*api/);
+    });
+
     it("says who the Discord bot runs, and offers to go on with it once the bot let go", async () => {
       rooms[CHAT]!.meta = meta({ botHeld: { agent: "claude" } });
       await open();

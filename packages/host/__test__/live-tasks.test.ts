@@ -1416,10 +1416,12 @@ describe("sessions belong to the chat (#1943)", () => {
       onChange: (c) => { seen.push(`${c}:${h.live.liveOf(c).map((l) => l.state).join()}`); },
     });
     const starting = h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go", model: "opus" });
-    expect(h.live.liveOf("chat-1")).toEqual([{ agent: "claude", sessionId: "s1", project: "/proj", state: "starting", turns: 0, model: "opus" }]);
+    expect(h.live.liveOf("chat-1")).toEqual([{ agent: "claude", sessionId: "s1", state: "starting", turns: 0, model: "opus" }]); // no project before the check
+    expect(h.live.openIn("chat-1")).toMatchObject([{ sessionId: "s1", started: false }]);
     expect(h.live.liveOf("chat-2")).toEqual([]);
     allow(true);
     expect(await starting).toMatchObject({ sessionId: "s1" });
+    expect(h.live.liveOf("chat-1")).toMatchObject([{ project: "/proj" }]);
     h.cbs[0]!.onConsumed?.(1);
     h.cbs[0]!.onTurnComplete({ result: "done" });
     expect(h.live.liveOf("chat-1")).toMatchObject([{ state: "open", turns: 1 }]);

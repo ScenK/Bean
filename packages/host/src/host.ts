@@ -268,7 +268,7 @@ export async function createHost(deps: HostDeps) {
   });
   const roomShell = deps.chatRooms;
   const chatRooms: ChatRoomStore = new ChatRoomStore({
-    dbFile: db, leaseHolder: lease.holderId, opened: (room) => roomIngest?.opened(room), saved: (room) => { roomIngest?.changed(room); roomAdapters?.saved(room.chatId); }, effects: (room, effects) => roomAdapters?.effects(room, effects), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    dbFile: db, leaseHolder: lease.holderId, opened: (room) => { roomIngest?.opened(room); roomAdapters?.syncLives(room.chatId); }, saved: (room) => { roomIngest?.changed(room); roomAdapters?.saved(room.chatId); }, effects: (room, effects) => roomAdapters?.effects(room, effects), talked: (id, typed) => episodes?.talked(id, typed), homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     push: (mountId, m) => {
       const sent = attachments.room(mountId, m);
       if (sent === undefined) roomShell?.push(mountId, m);
@@ -411,7 +411,7 @@ export async function createHost(deps: HostDeps) {
     onTurnBegin: chatWork.begin,
     onTurnEnd: chatWork.end,
     onTurnSession: chatWork.session,
-    onChange: (chatId) => chatRooms.livesChanged(chatId),
+    onChange: (chatId) => { roomAdapters?.syncLives(chatId); chatRooms.livesChanged(chatId); },
     titleOf: (chatId) => {
       const room = chatRooms.peek(chatId);
       return room?.ephemeral ? undefined : chatId === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : room?.title ?? getDesktopChat(db, chatId)?.title;
@@ -937,7 +937,7 @@ export async function createHost(deps: HostDeps) {
   });
   // Before anything can start in a chat (#1886).
   const roomCalls = roomAdapters = createRoomAdapters({
-    rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); delegateTasks.forgetChat(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), redeliver: () => void routines.deliverDispatches(),
     runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
     // Tracked, so a core update waits for one that started.

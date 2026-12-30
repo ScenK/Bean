@@ -29,7 +29,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const unsaved = new Set<string>();
   const mountOf = new Map<string, string>(); // a session, run or plan → the chat that started it
   /** The sessions that run, as the host's registry answers its rooms (`liveOf`). */
-  const lives = new Map<string, { chatId: string; view: NonNullable<RoomMeta["live"]>[number] }>();
+  const lives = new Map<string, { chatId: string; view: NonNullable<RoomMeta["live"]>[number]; reopened?: string }>();
   const botHeld = new Map<string, LiveCli>(); // a thread's conversation → the session the bot runs there
   let last = "";
   const rooms: ChatRoomStore = new ChatRoomStore({
@@ -49,6 +49,9 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     }
   };
   const adapters = createRoomAdapters({
+    livesIn: (id) => [...lives.values()].filter((l) => l.chatId === id).map(({ view, reopened }) => ({
+      sessionId: view.sessionId, agent: view.agent, project: view.project ?? "", turns: view.turns, started: false, ...(reopened ? { cli: reopened, reopened: true as const } : {}),
+    })),
     redeliver: deliver, rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k),
     setIncognito: (k, on) => { if (on) { off.add(k); unsaved.add(k); } else off.delete(k); },
     threads: { bind: () => {}, offRecord: (k: string) => unsaved.has(k), logOf: () => bean.logOf?.(), holdersOf: () => [], logged: () => {} } as never,
@@ -93,6 +96,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     if (e.type === "started" && lives.has(e.sessionId)) return;
     const chatId = adapters.chatOf(k);
     if (e.type === "started") lives.set(e.sessionId, { chatId, view: { agent: e.agent, sessionId: e.sessionId, project: e.scratch ? "" : e.projectPath ?? "", state: "open", turns: 0 } });
+    if (e.type === "started") adapters.syncLives(chatId);
     const view = lives.get(e.sessionId)?.view;
     if (view && e.type === "turn") { view.turns++; view.state = "open"; }
     else if (view && (e.type === "turn-start" || e.type === "output" || e.type === "text")) view.state = "busy";
@@ -131,7 +135,16 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       if (l && !r?.error) l.view.state = "busy";
       return r;
     }),
-    liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => fake("liveResume", s, k)) as never, k, "sessionId"); },
+    liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => {
+      const r = fake("liveResume", s, k);
+      if (r?.sessionId && !lives.has(r.sessionId)) {
+        const chatId = adapters.chatOf(k);
+        lives.set(r.sessionId, { chatId, reopened: s, view: { agent: r.agent, sessionId: r.sessionId, project: r.scratch ? "" : r.projectPath, state: "open", turns: 0 } });
+        adapters.syncLives(chatId);
+        adapters.observeLive(chatId, { type: "started", sessionId: r.sessionId, agent: r.agent, projectPath: r.projectPath, handedOver: 0, waiting: true, ...(r.scratch ? { scratch: true } : {}) } as never);
+      }
+      return r;
+    }) as never, k, "sessionId"); },
     liveInterrupt: async (s: string, ...rest: unknown[]) => {
       const l = lives.get(s);
       if (l) l.view.state = "stopping";
@@ -182,6 +195,8 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     bind,
     /** The bot runs `cli`'s session in that thread; undefined = it let go. */
     botHolds: (conversationId: string, cli: LiveCli | undefined): void => { if (cli) botHeld.set(conversationId, cli); else botHeld.delete(conversationId); publish(); },
+    /** The core's own live event, which no window heard. */
+    live,
     /** By call: what becomes of an answer on its way back to the window (late, or lost). The room has it already. */
     wire,
     /** A push only this window gets again: a remote core's replay. */

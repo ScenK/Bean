@@ -6,7 +6,7 @@ import { claimSchedulerLease, ownsSchedulerLease, stageImages } from "@bean/core
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatRoomStore } from "../src/chat-rooms.js";
 import type { RoomStageImage, StagedRef } from "../src/contract.js";
-import { createRoomAdapters, type LiveRef } from "../src/room-adapters.js";
+import { createRoomAdapters, type LiveRef, type OpenSession } from "../src/room-adapters.js";
 import { buildRoomImageHandler, PRIVATE_IMAGE_REFUSED, STAGED_IMAGES_MAX, stagedGone } from "../src/room-images.js";
 
 // Staged agent images on a real room store (#1942).
@@ -23,16 +23,23 @@ const [CHANGED, OTHER] = [/This chat changed/, /different one/];
 let rooms: ChatRoomStore;
 let adapters: ReturnType<typeof createRoomAdapters>;
 let off: Set<string>;
+let open: OpenSession[];
+const start1 = (): void => {
+  open = [{ sessionId: "s1", agent: "claude", project: "/p", turns: 0, started: false }];
+  adapters.syncLives(C);
+  adapters.observeLive(C, { type: "started", sessionId: "s1", agent: "claude", projectPath: "/p" } as never);
+};
 let handle: ReturnType<typeof buildRoomImageHandler>;
 beforeEach(() => {
   const dbFile = join(mkdtempSync(join(tmpdir(), "bean-room-images-")), "bean.db");
   ownsSchedulerLease(dbFile, "me"); // makes the tables
   claimSchedulerLease(dbFile, "me", "me", Date.now(), 90_000);
   off = new Set();
+  open = [];
   written = undefined;
   rooms = new ChatRoomStore({ dbFile, leaseHolder: () => "me", unmade: (id) => adapters.images.unmade(id), closed: (id) => adapters.images.closed(id) });
   adapters = createRoomAdapters({
-    rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k), setIncognito: (k, on) => { if (on) off.add(k); else off.delete(k); },
+    rooms, livesIn: (id) => (id === C ? open : []), beanName: () => "Bean", isIncognito: (k) => off.has(k), setIncognito: (k, on) => { if (on) off.add(k); else off.delete(k); },
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn() } as never,
   });
   handle = buildRoomImageHandler(adapters.images, (_c, m) => m as string);
@@ -158,7 +165,7 @@ it("a reload keeps a cold chat's images and a saved chat's room for the window t
   const a = await stage();
   expect(adapters.leaveView("m1")).toBe(true);
   const at = await start("m1", { staged: [ref(a)] });
-  adapters.observeLive(C, { type: "started", sessionId: "s1", agent: "claude", projectPath: "/p" } as never);
+  start1();
   adapters.observeLive(C, { type: "ended", sessionId: "s1" } as never);
   const b = await stage("m1", C, at);
   expect(adapters.leaveView("m1")).toBe(true);
@@ -202,13 +209,17 @@ it("a start gets a path line only for the images it names and its agent may read
 
 it("a message to an open or a reopened session does the same, and one with an image that is gone never goes out", async () => {
   const at = await start();
-  adapters.observeLive(C, { type: "started", sessionId: "s1", agent: "claude", projectPath: "/p" } as never);
+  start1();
   const a = await stage("m1", C, at);
   const run = vi.fn((_d: unknown, _t: unknown) => ({ caughtUp: 0, truncated: false }));
   const say = (session: string, staged: StagedRef[]) => adapters.liveSend("m1", session, "see [Image #1]", undefined, { userRowId: randomUUID(), row: { text: "see [Image #1]" }, staged }, run as never);
   say("s1", [ref(a)]);
   expect(run.mock.lastCall![1]).toBe(`see [Image #1]\n\n[Image #1]: ${pathOf("m1", ref(a))}`);
-  adapters.liveResume("m1", "cli-1", undefined, () => ({ sessionId: "s2", agent: "claude", projectPath: "/p" }) as never);
+  adapters.liveResume("m1", "cli-1", undefined, () => {
+    open.push({ sessionId: "s2", agent: "claude", project: "/p", turns: 0, started: false });
+    adapters.syncLives(C);
+    return { sessionId: "s2", agent: "claude", projectPath: "/p" } as never;
+  });
   say("s2", [ref(a)]);
   expect(run.mock.lastCall![1]).toContain(pathOf("m1", ref(a)));
   for (const [session, x] of [["s1", { id: randomUUID(), label: 4 }], ["s1", { ...ref(a), label: 4 }], ["nope", { ...ref(a), label: 4 }]] as const) expect(say(session, [x])).toEqual({ error: stagedGone(4) });

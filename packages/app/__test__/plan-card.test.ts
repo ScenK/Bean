@@ -489,7 +489,7 @@ describe("plan notifications", () => {
       const root = document.createElement("div");
       act(() => render(h(AgentPill, {
         mode: "claude", liveAgents: ["claude"], projects: [], agentProject: projectPath,
-        runModels: [], live: { projectPath }, projectLocked: true,
+        runModels: [], live: { projectPath }, projectLocked: "End all",
         onPickAgent: noop, onPickProject: noop, onPickModel: noop, onPickEffort: noop,
       }), root));
       return root.querySelector(".bean-agent-seg--project .bean-agent-seg-text")?.textContent ?? "";
