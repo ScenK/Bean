@@ -454,7 +454,7 @@ const CHAT_WINDOW_OPS = new Set([
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
   "planGraduate", "chatStageImage",
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
-  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard",
+  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat

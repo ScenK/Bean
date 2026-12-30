@@ -19,6 +19,7 @@ import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { HOME_THREAD_ID } from "./chat-thread.js";
 import type { ChatDraft } from "./chat-session-types.js";
 import { forgetRoomMount, mountOfRoom } from "./room-view.js";
+import { takeKeptDraft, type KeptDraft } from "./staged-images.js";
 import { goneText } from "./RoomNotices.js";
 import { markRead, patchThreads, unreadRoom } from "./room-list.js";
 import { FindBar } from "./FindBar.js";
@@ -93,7 +94,10 @@ function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
  * event's mount id (or to the shown chat), along with the one-time pulled data. */
 export function ChatWindow() {
   const sessions = useRef(new Map<string, ChatSessionApi>()).current;
-  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; prompt?: ChatPrompt; incognito?: true; spinOff?: SpinOff; handover?: { draft?: ChatDraft; notice: string } }>>(() => [{ mountId: crypto.randomUUID() }]);
+  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; prompt?: ChatPrompt; incognito?: true; spinOff?: SpinOff; handover?: { draft?: ChatDraft; notice: string }; kept?: KeptDraft }>>(() => {
+    const kept = takeKeptDraft(); // from before a reload
+    return [{ mountId: kept?.mountId ?? crypto.randomUUID(), ...(kept ? { kept } : {}) }];
+  });
   const [shown, setShownState] = useState(() => mounts[0]!.mountId);
   const shownRef = useRef(shown);
   const setShown = (id: string): void => { shownRef.current = id; setShownState(id); };
@@ -742,7 +746,7 @@ export function ChatWindow() {
           onRenameGroup={renameGroup}
         />
       ) : null}
-      {mounts.map(({ mountId, restoreId, prompt, incognito, spinOff: spun, handover }) => (
+      {mounts.map(({ mountId, restoreId, prompt, incognito, spinOff: spun, handover, kept }) => (
         <ChatSession
           key={mountId}
           mountId={mountId}
@@ -751,6 +755,7 @@ export function ChatWindow() {
           startIncognito={incognito === true}
           spinOff={spun}
           handover={handover}
+          kept={kept}
           onSpinOff={(s) => spinOff(mountId, s)}
           onFirstSave={() => {
             const home = spinsRef.current.get(mountId);

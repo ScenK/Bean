@@ -19,6 +19,7 @@ import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from 
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import type { buildMemoryHandlers } from "./memory.js";
+import { PRIVATE_IMAGE_REFUSED } from "./room-images.js";
 import type { LiveRef, RoomAdapters } from "./room-adapters.js";
 import { HOST_CLIENT, scopedChat, type ClientId, type HostPush } from "./shell-ops.js";
 
@@ -119,8 +120,6 @@ const NO_CHAT = "mount:";
 type Settled = Parameters<NonNullable<DelegateStartOpts["onEnd"]>>[0];
 /** A run on the grant's session that settled in a chat (#1132): what Bean's turn on it may follow up. */
 interface SettledRun { chat: string; generation: number; failure?: string; epoch: number }
-
-export const PRIVATE_IMAGE_REFUSED = "Images can't be sent to agents in an off-the-record chat — turn off private mode or ask Bean instead.";
 
 /** Every chat (mount) in a client: attach/release, Bean's turn and its Stop, the incognito latch,
  * and the per-chat starts of delegates and live sessions. Every call names its client and mount id
@@ -278,7 +277,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.delegateTasks.cancelMount(id);
     deps.plans?.release(id);
     deps.deskLink?.release(id);
-    dropStaged(id);
   };
   const letGo = (id: string): void => {
     deps.rooms.release(id);
@@ -288,7 +286,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const leaveView = (id: string, c: string): void => {
     stopWork(id);
     letGo(id);
-    if (!inUse(c)) dropChat(c);
+    if (inUse(c)) return;
+    dropChat(c);
+    dropStaged(id);
   };
   /** The last window left an off-the-record chat: nothing of it stays (its room goes with its last viewer). */
   const endPrivate = (id: string, c: string): void => {
@@ -296,6 +296,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     stopWork(id);
     letGo(id);
     dropChat(c);
+    dropStaged(id);
   };
   const release = (client: ClientId, mountId: unknown): void => {
     if (typeof mountId !== "string" || mounts.holder(mountId) !== client) return;
@@ -323,9 +324,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     const run = (d: unknown): ReturnType<typeof deps.liveTasks.resume> => deps.liveTasks.resume(o, sessionId, d);
     return deps.rooms.liveResume(o.mountId, sessionId, delta, run);
   };
-  // Agent-mode images: a paste or browser drag has no file on disk, so it's written to a private
-  // temp dir (one per run, a subdir per chat — mount ids are UUIDs) and the agent reads it by path.
-  // stageImages checks mime + size. A chat's subdir goes with its release; the whole dir at quit.
+  // The old way to stage an agent's image, by window (`chatStageImage`): no window calls it since `roomStageImage` (room-images.ts).
   let stageDir: Promise<string> | undefined;
   let stageRoot: string | undefined;
   const dropStaged = (k: string): void => {
@@ -452,7 +451,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     release,
     /** A chat window is gone: release every chat it still had attached. */
     releaseClient: (client: ClientId): void => { for (const id of mounts.ofClient(client)) release(client, id); },
-    /** The chat window's page reloaded. A core-owned chat only loses its view: its turn, runs, sessions and waiting cards
+    /** The chat window's page reloaded. A core-owned chat, or a new one with images staged for it, only loses its view: its turn, runs, sessions and waiting cards
      * stay with the mount, which the new page asks for again (room-view.ts). Any other chat is released. */
     reloadClient: (client: ClientId): void => {
       for (const id of mounts.ofClient(client)) {
@@ -606,7 +605,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = liveOwner(client, mountId);
       steer(o?.mountId);
       if (!o) return { error: NOT_LIVE };
-      const run = (d: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(o, sessionId, text, d);
+      const run = (d: unknown, t: unknown): ReturnType<typeof deps.liveTasks.send> => deps.liveTasks.send(o, sessionId, t, d);
       return deps.rooms.liveSend(o.mountId, sessionId, text, delta, ref, run);
     },
     /** `end` = the user pressed End, maybe before the session had an id: the chat's delegate task is over too. Without it a window

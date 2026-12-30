@@ -43,18 +43,26 @@
   through → `UPLOAD_FALLBACK_NOTICE`. Dormant until the tenant gets the `1.3.0` manifest
   (`supportsFiles: true`).
 - **Agent mode (#628): images are `[Image #N]` labels, never bytes.** The CLIs read an image from
-  an absolute path in the prompt. A Finder drop maps the label to the file's own path; a paste or
-  browser drag is written by core `stageImages()` (via `IPC.chatStageImage`, mount-checked) to a
-  private per-run `os.tmpdir()/bean-images-*` dir (0700, files 0600). The label map lives in
-  `ChatSession` (chat-scoped, never cleared, numbers never reused); only the text sent to the agent
-  (`withImagePaths`: deliver / queued / liveStart `ask`) gets the `[Image #N]: /path` lines — the
-  ChatItem, `typed` and the liveStart `label` stay label-only, so no path reaches `bean.db`. A
+  an absolute path in the prompt. Every paste and drop (a Finder one too) goes as bytes, one per `roomStageImage`, and core
+  `stageImages()` writes it to `os.tmpdir()/bean-images-*/<chatId>` (0700, files 0600). The window's label map
+  (`staged-images.ts`, chat-scoped, never cleared) holds an opaque id per `[Image #N]`, never a path. A send names the images
+  its own words hold as `staged: [{ id, label, agent? }]` (never a quote's or a skill body's) and the core (`room-images.ts` `expand`) adds the
+  `[Image #N]: /path` lines to the agent's text only — the ChatItem, `typed` and the run-log label stay label-only, so no
+  path reaches `bean.db`. An id the core doesn't have (it restarted) refuses the send by name, never goes out as plain text. A
   Bean-bound send holding mapped labels is refused inline; Bean-mode image turns hand over as
   `[image attached — not handed over]`. Previews (#951): a label map entry may carry the image's data URL
-  (`preview`; a Finder file is labeled at once, then read in the renderer just for it — a failed read leaves no thumbnail). The
+  (`preview`). The
   composer chips and sent-bubble thumbnails derive from the labels in the text, in the Bean-mode
   markup — renderer memory only, never on `ChatItem.images` (that drives `[image attached]`), so a
   restored chat shows bare labels.
+- **Staged files live as long as the chat's room (#1942), not its window.** They go when the room closes, the chat goes off the record or
+  the host quits, never in `leaveView`. A chat with no room yet has a *cold reservation*: its id is held by the one window that staged there,
+  passes to the room that window's first message makes, comes back if that message is refused (`unmade`), and goes with the window.
+  A page reload keeps both (`holdsDraft`, `room.staged`); the draft's text and ids wait in sessionStorage. A cold chat that goes off the record sends
+  `{ do: "invalidate", stickyPrivate: true }`: dropped at once and never staged for again (a room says it itself, `goPrivate`). Numbers and
+  the per-chat budget are taken before the write; after it everything is checked again and a late file is deleted. Dropping replaces the `Stage` object, which is how a
+  running write knows. A draft that moves to another chat stages its images again there from the previews: an id is only good in its own chat.
+  `chatStageImage` is unused and goes with #1952.
 - **PDFs (#731, desktop Bean mode only) are pinned per chat, not per turn.** Drop/paste/avatar drop
   (`DroppedImage` carries PDFs too) → composer chip; `ChatSession`'s `pdfRef` holds the bytes and
   every Bean turn sends `documents` (one still staged skips outcome turns: they draw no chip) (core re-sends them as one framed message before history). Bytes

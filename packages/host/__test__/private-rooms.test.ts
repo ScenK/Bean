@@ -1,6 +1,6 @@
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getDesktopChat, HOME_THREAD_ID, saveDesktopChat, searchDesktopChats } from "@bean/core";
@@ -348,4 +348,39 @@ test("a reloaded window keeps its room's mount, to view again; any other chat, o
   const M4 = "a0000000-0000-4000-8000-000000000005"; // a released id is never attached again
   host.handlers.chat.attach(LOCAL, M4);
   expect(() => view(B, LOCAL, M4)).toThrow(/isn't here any more/);
+});
+
+test("staged images go with the chat: abandoned, its room closed, off the record, or the host quits (#1942)", async () => {
+  vi.stubEnv("TMPDIR", dir);
+  const stage = async (chatId: string, mountId: string, incarnation?: string): Promise<string> => {
+    const r = await rooms().stageImage(LOCAL, { do: "stage", chatId, mountId, clientMsgId: crypto.randomUUID(), image: { data: PNG, mimeType: "image/png" }, ...(incarnation ? { incarnation } : {}) });
+    if (!("id" in r)) throw new Error(JSON.stringify(r));
+    return join(dir, readdirSync(dir).find((d) => d.startsWith("bean-images-"))!, chatId);
+  };
+  const window = (): string => { const k = crypto.randomUUID(); host.handlers.chat.attach(LOCAL, k); return k; }; // a released one is never taken back
+  const w1 = window();
+  const cold = await stage(B, w1);
+  host.handlers.chat.reloadClient(LOCAL);
+  expect(existsSync(cold)).toBe(true);
+  host.handlers.chat.release(LOCAL, w1);
+  expect(existsSync(cold)).toBe(false);
+
+  const [w2, w3] = [window(), window()];
+  await say("hello", {}, LOCAL, w2);
+  const kept = await stage(A, w2, view(A, LOCAL, w2).incarnation);
+  view(A, LOCAL, w3);
+  host.handlers.chat.release(LOCAL, w2);
+  expect(existsSync(kept)).toBe(true); // the chat is still open in the other window
+  host.handlers.chat.release(LOCAL, w3);
+  expect(host.chatRooms!.peek(A)).toBeUndefined();
+  expect(existsSync(kept)).toBe(false);
+
+  const w4 = window();
+  await stage(A, w4, view(A, LOCAL, w4).incarnation);
+  await intent(on);
+  expect(existsSync(kept)).toBe(false);
+  const last = await stage(B, window());
+  for (const fn of quit.splice(0)) fn();
+  expect(existsSync(dirname(last))).toBe(false);
+  vi.unstubAllEnvs();
 });

@@ -62,6 +62,7 @@ import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { buildRoomImageHandler } from "./room-images.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
@@ -273,7 +274,8 @@ export async function createHost(deps: HostDeps) {
       return sent ?? true;
     },
     roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell?.roomDeleted(mountId, e); },
-    shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); chatClosed?.(id, gone); },
+    shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, unmade: (id) => roomAdapters?.images.unmade(id),
+    closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); roomAdapters?.images.closed(id); chatClosed?.(id, gone); },
     unfrozen: (id) => roomAdapters?.turns.wake(id), grantOf: (id) => grantOf?.(id),
     listChanged: (e) => {
       roomShell?.listChanged(e);
@@ -1026,6 +1028,7 @@ export async function createHost(deps: HostDeps) {
   chatClosed = sessions.chatClosed;
   grantOf = sessions.grantCardOf;
   deps.onQuit(sessions.dropAllStaged);
+  deps.onQuit(roomCalls.images.dropAll);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
 
@@ -1079,6 +1082,7 @@ export async function createHost(deps: HostDeps) {
       ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view }),
       ...buildRoomTurnHandlers(chatRooms, roomCalls.turns, { key: sessions.key, mountIn: sessions.mountIn }),
       card: buildRoomCardHandler(roomCalls.cards, sessions.key),
+      stageImage: buildRoomImageHandler(roomCalls.images, sessions.key),
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
         cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react, mainLogOn: () => mainLog() !== undefined,

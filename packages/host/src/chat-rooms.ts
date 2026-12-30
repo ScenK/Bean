@@ -59,6 +59,8 @@ export interface ChatRoomDeps {
   homeName?: () => string;
   /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
   opened?: (room: ChatRoom) => void;
+  /** A new chat's first message was refused: its room is about to close as if it never was. */
+  unmade?: (chatId: string) => void;
   /** A chat's room closed; `gone` = the chat itself is over (deleted, or an off-the-record one that was left). */
   closed?: (chatId: string, gone: boolean) => void;
   /** A chat's saved row changed. */
@@ -112,6 +114,8 @@ export class ChatRoom {
   /** Bean's running turn and the attached document, as clients see them (#1921). Whoever sets one calls `publish`. */
   turn: RoomMeta["turn"];
   document: RoomDocument | undefined;
+  /** A window that works here holds images staged for its agents (room-images.ts), also while its page reloads. */
+  staged = false;
   dirty = false;
   /** Why the last save failed; the next change, `flush` or eviction tries again. */
   saveError: string | undefined;
@@ -236,7 +240,7 @@ export class ChatRoom {
 
   /** Whether letting the room go would lose something besides unsaved text. */
   get held(): boolean {
-    return this.busy || this.state.queue.length > 0 || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
+    return this.busy || this.staged || this.state.queue.length > 0 || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
   }
 
   /** A turn is running, or a message waits for one. */
@@ -658,6 +662,7 @@ export class ChatRoomStore {
 
   /** A new chat whose first message was refused never was: its room goes, and the row it may have saved. */
   discard(room: ChatRoom): void {
+    this.deps.unmade?.(room.chatId);
     room.close();
     if (room.ephemeral) return;
     if (room.stored && this.owned()) deleteDesktopChat(this.deps.dbFile, room.chatId);

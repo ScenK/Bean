@@ -1,3 +1,4 @@
+import type { DraftImage, KeptDraft } from "./staged-images.js";
 import type { AvailableModel, CliName, DesktopChatListing, ImageAttachment, LiveCli, TaskContext } from "@bean/core";
 import type { BoundDelivery, DelegateEvent, LiveEvent, PlanStateEvent, RoomDeleted, RoomPush } from "@bean/host";
 import type { ChatDrop } from "../../../channels.js";
@@ -23,7 +24,7 @@ export interface ChatPrompt { prompt: string; label: string; noteSlug?: string; 
 export interface SpinOff { quote: ChatQuote; name: string; gather: Promise<TaskContext> }
 
 /** What was typed or attached and not sent. */
-export interface ChatDraft { text: string; images?: ImageAttachment[]; quote?: ChatQuote; pdf?: PinnedPdf }
+export interface ChatDraft { text: string; images?: ImageAttachment[]; quote?: ChatQuote; pdf?: PinnedPdf; /** What its `[Image #N]` stand for. */ staged?: DraftImage[] }
 
 /** What the window shell (ChatWindow) routes to a mounted chat: the preload's `on*` bridges can't
  * unsubscribe, so the shell registers them once and calls the chat an event is tagged with (or the
@@ -88,6 +89,8 @@ export interface ChatSessionProps {
   restoreId?: string;
   /** A new chat that takes over from one that is gone (#1890): its draft, and what became of it. */
   handover?: { draft?: ChatDraft; notice: string };
+  /** The unsent draft this new chat had before its page reloaded. */
+  kept?: KeptDraft;
   /** A new chat that starts off the record (Home's incognito control opens one). */
   startIncognito?: boolean;
   /** A pushed prompt (runInChat) this new chat starts with. */

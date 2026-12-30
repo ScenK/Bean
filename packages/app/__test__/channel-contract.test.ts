@@ -26,14 +26,14 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143, #1942: 144); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "liveEvent", "planState", "cliAvailabilityChanged",
       "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
       "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(143);
+    expect(core).toHaveLength(144);
     // The rooms took these over (#1891, #1928).
     for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito",
       "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
@@ -81,12 +81,24 @@ describe("service contract (#807)", () => {
     }
   });
 
+  it("a send to an agent names staged images by id, never by path (#1942)", () => {
+    const id = "a0000000-0000-4000-8000-000000000001";
+    for (const [staged, ok] of [[[{ id, label: 1, agent: "claude" }, { id, label: 2 }], true], [[{ id: "/a.png", label: 1 }], false], [[{ id, label: 1, path: "/a.png" }], false], [[{ id, label: 1, agent: "bean" }], false]] as const) {
+      const send = ["s", "hi", "m", undefined, { staged }];
+      const start = [{ agent: "claude", projectPath: "/p", ask: "hi", staged }, "m"];
+      expect([contractRefusal(IPC.liveSend, send, []) === undefined, argsOk(REMOTE_OPS.liveSend!.args, send)]).toEqual([ok, ok]);
+      expect([contractRefusal(IPC.liveStart, start, []) === undefined, argsOk(REMOTE_OPS.liveStart!.args, start)]).toEqual([ok, ok]);
+    }
+  });
+
   it("core-owned rooms (#1890): ops and pushes are guarded the same on both sides", () => {
     const key = { chatId: "a0000000-0000-4000-8000-000000000001", incarnation: "a0000000-0000-4000-8000-000000000002" };
     const cursor = { ...key, rev: 3 };
     const intent = { ...cursor, clientMsgId: key.incarnation, intent: { type: "setIncognito", on: true } };
     const send = { chatId: key.chatId, mountId: "m", clientMsgId: key.incarnation, message: "hi", source: "typed" };
     const card = { chatId: key.chatId, mountId: "m", clientMsgId: key.chatId, cardId: "c", do: "confirm", asNew: true, includeImages: false };
+    const at = { chatId: key.chatId, mountId: "m", clientMsgId: key.incarnation };
+    const stage = { ...at, do: "stage", image: { data: "aGk=", mimeType: "image/png" } };
     for (const [name, args, ok] of [
       ["roomSubscribe", [key.chatId, { mountId: "m" }], true], ["roomSubscribe", [key.chatId, { mountId: "m", sinceRev: 3 }], false], ["roomSubscribe", ["home", { mountId: "m" }], false],
       ["roomLoadOlder", [cursor, "i1", 50], true], ["roomLoadOlder", [cursor, "i1", 0], false],
@@ -97,6 +109,9 @@ describe("service contract (#807)", () => {
       ["roomStop", [{ chatId: key.chatId, turnId: "t" }], true], ["roomStop", [{ chatId: key.chatId, taskId: "t" }], true], ["roomStop", [{ chatId: key.chatId }], false],
       ["roomQueue", [{ chatId: key.chatId, id: "q", do: "resend" }], true], ["roomQueue", [{ chatId: key.chatId, id: "q", do: "run" }], false],
       ["roomDocument", [{ chatId: key.chatId, mountId: "m", pin: null }], true], ["roomDocument", [{ chatId: key.chatId, mountId: "m", pin: { data: "", filename: "a.pdf" } }], true], ["roomDocument", [{ chatId: key.chatId, mountId: "m" }], false],
+      ["roomStageImage", [stage], true], ["roomStageImage", [{ ...stage, incarnation: key.incarnation, minLabel: 3, create: { incognito: true } }], true], ["roomStageImage", [{ ...stage, minLabel: 0 }], false],
+      ["roomStageImage", [{ ...stage, image: "x" }], false], ["roomStageImage", [{ ...stage, path: "/x" }], false], ["roomStageImage", [{ ...stage, stickyPrivate: true }], false],
+      ["roomStageImage", [{ ...at, do: "invalidate", stickyPrivate: true }], true], ["roomStageImage", [{ ...at, do: "invalidate", stickyPrivate: false }], false], ["roomStageImage", [{ ...at, chatId: "home", do: "invalidate" }], false],
       ["roomCard", [{ ...card, local: { skillName: "audit", rest: "" }, create: {} }], true], ["roomCard", [{ ...card, local: { skillName: "audit" } }], false], ["roomCard", [{ ...card, create: { title: "x" } }], false],
       ["roomCard", [card], true], ["roomCard", [{ ...card, edits: { kind: "send", pick: "o" } }], true], ["roomCard", [{ ...card, edits: { kind: "send" } }], false], ["roomCard", [{ ...card, do: "claim" }], false], ["roomCard", [{ ...card, actedBy: "mac" }], false],
       ["homeMarkSeen", ["p1"], true], ["homeMarkSeen", [1], false],

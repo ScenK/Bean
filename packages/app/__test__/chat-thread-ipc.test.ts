@@ -128,7 +128,7 @@ type BrainDeps = ChatHandlerDeps & MemoryHandlerDeps & { onChatTurn: (mountId: s
 // Every dep a test doesn't give is a no-op: registration only stores handlers.
 const noRooms = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => { // no chat here has a room: every call just runs
   const run = args.at(-1);
-  return typeof run === "function" ? run(args[name === "liveSend" ? 3 : name === "liveResume" ? 2 : 1]) : undefined;
+  return typeof run === "function" ? run(args[name === "liveSend" ? 3 : name === "liveResume" ? 2 : 1], args[2]) : undefined;
 } }) as Parameters<typeof createChatSessions>[0]["rooms"];
 const fallback = <T extends object>(given: Partial<T>): T =>
   new Proxy(given, { get: (t, k) => (k in t ? t[k as keyof typeof t] : vi.fn()) }) as T;

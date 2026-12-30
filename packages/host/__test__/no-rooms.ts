@@ -10,7 +10,7 @@ export const noRooms = (over: Partial<RoomAdapters> = {}): RoomAdapters => {
     planControl: last, planGraduate: last,
     planStart: (_k: string, run: () => unknown) => run(),
     liveStart: (_k: string, req: unknown, run: (r: unknown) => unknown) => run(req),
-    liveSend: (_k: string, _s: unknown, _t: unknown, delta: unknown, _r: unknown, run: (d: unknown) => unknown) => run(delta),
+    liveSend: (_k: string, _s: unknown, _t: unknown, delta: unknown, _r: unknown, run: (d: unknown, t: unknown) => unknown) => run(delta, _t),
     liveResume: (_k: string, _s: unknown, delta: unknown, run: (d: unknown) => unknown) => run(delta),
     ...over,
   } as unknown as RoomAdapters;

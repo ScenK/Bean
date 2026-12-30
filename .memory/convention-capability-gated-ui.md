@@ -45,5 +45,4 @@ Chat confirm cards (#1540): Note/Skill/Send/RoutineDraft take one tap (`saving`/
 offered again, and a restore maps an in-flight card to `unknown` too. Any other rejection was never run, so
 the card goes back to `pending`. A card's action runs only on `support(op) === "yes"`: `"no"` disables it with
 `unsupportedCopy`, `"unknown"` with "Waiting for the core…" (test fixtures stub `coreStatus` + `handshake`). PlanCard gates Open on `listNotes` and Save as Sprout on
-`planGraduate` separately. A shell file path (dropped image/PDF) only reaches the core when `pathOpen`: on a
-remote shell images are staged as bytes (`chatStageImage`) and PDFs carry no path.
+`planGraduate` separately. A dropped PDF's path only reaches the core when `pathOpen`; images always go as bytes (`roomStageImage`).

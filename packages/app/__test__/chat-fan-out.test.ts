@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
 import { ASK_LIMIT } from "@bean/core/handoff";
-import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, refusalText, retryWarning, settleLeg, stampLive, withTargets, type DeliveryState } from "../src/renderer/components/chat/fan-out.js";
+import { allRefused, fanBlocker, fanFrame, liveBlocker, projectFan, refusalText, retryWarning, settleLeg, stampLive, withTargets, type DeliveryState } from "../src/renderer/components/chat/fan-out.js";
+import { stagedRefs } from "../src/renderer/components/chat/staged-images.js";
 import { AGENT_NAMES } from "../src/renderer/shared/AgentAvatar.js";
 import type { ChatItem, UserItem } from "../src/renderer/shared/chat-types.js";
 
@@ -126,18 +127,9 @@ describe("fan-out legs (#1512)", () => {
     expect(fanFrame("go", "claude", ["bean", "claude", "codex"])).toBe(`go\n\n(Also sent to ${AGENT_NAMES.bean}, Codex — each replies separately.)`);
   });
 
-  it("legText expands only the user's own labels the receiving agent may read: its own or this send's staged (#1513)", () => {
-    const labels = new Map([
-      [1, { path: "/a.png", agent: "claude" as const }],
-      [2, { path: "/b.png", agent: "agy" as const }],
-      [3, { path: "/c.png", agent: "codex" as const }],
-      [4, { path: "/d.png", agent: "claude" as const }],
-    ]);
-    const own = "see [Image #1] [Image #2] [Image #4]";
-    const composed = `Replying to X:\n> [Image #3]\n\n${own}`;
-    // #1 is Claude's: never Codex's. #3 is only quoted. #4 was staged for this send: everyone's.
-    expect(legText(composed, own, labels, "claude", [4])).toBe(`${composed}\n\n[Image #1]: /a.png\n[Image #4]: /d.png`);
-    expect(legText(composed, own, labels, "codex", [4])).toBe(`${composed}\n\n[Image #4]: /d.png`);
-    expect(legText("plain", "plain", labels, "claude")).toBe("plain");
+  it("a leg names only the user's own labels, and says whose each one is unless this send staged it for everyone (#1513)", () => {
+    const labels = new Map([1, 2, 3, 4].map((n) => [n, { id: `i${n}`, agent: n === 2 ? "agy" as const : "claude" as const }]));
+    // #3 is only quoted; #4 was staged for this send.
+    expect(stagedRefs("see [Image #1] [Image #2] [Image #4]", labels, [4])).toEqual([{ id: "i1", label: 1, agent: "claude" }, { id: "i2", label: 2, agent: "agy" }, { id: "i4", label: 4 }]);
   });
 });

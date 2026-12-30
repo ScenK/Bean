@@ -23,7 +23,7 @@ import { isTextDocument, readTextDocument } from "@bean/core/text-document";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, DOC_NO_PATH, baseName, docFileGuard, formatSize, hasFolder, isDocument, hasPending, userTargets, imageFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote, selectedIn } from "./quote.js";
 import {
-  HANDOFF_ITEMS, LIVE_AGENTS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
+  HANDOFF_ITEMS, LIVE_AGENTS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
 } from "./agent-mode.js";
 import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -181,8 +181,6 @@ export function ChatPanel({
   onAttachPdf,
   onRemovePdf,
   imageLabels,
-  onImageLabel,
-  onImagePreview,
   onStageImage,
   onConfirm,
   onCancel,
@@ -323,15 +321,10 @@ export function ChatPanel({
   pdf?: { filename: string; size: number; path: string; sent: boolean };
   onAttachPdf: (pdf: PinnedPdf) => void;
   onRemovePdf: () => void;
-  /** Agent mode's `[Image #N]` → file map (chat-scoped, read-only here). */
+  /** Agent mode's `[Image #N]` → staged image map (chat-scoped, read-only here). */
   imageLabels: ImageLabels;
-  /** Maps `path` to a fresh `[Image #N]` for `agent`; `composer` = the text it lands in (numbering);
-   * `preview` = its data URL for the chip and bubble thumbnail (renderer memory only). */
-  onImageLabel: (path: string, composer: string, agent: LiveCli, preview?: string) => string;
-  /** Sets label `n`'s preview once a Finder file's read lands (it is labeled before the read). */
-  onImagePreview: (n: number, preview: string) => void;
-  /** Writes a pasted/dragged image to a private temp file; its path. */
-  onStageImage: (img: ImageAttachment) => Promise<string>;
+  /** Gives the core an image for `agent`; its `[Image #N]`. `composer` = the text it lands in (numbering). Throws why not, for the user. */
+  onStageImage: (img: ImageAttachment, composer: string, agent: LiveCli) => Promise<string>;
   onConfirm: (id: string, editedPrompt: string, run: RouteSuggestion) => void;
   onCancel: (id: string) => void;
   /** A card's tap, which the core runs (#1924). */
@@ -529,8 +522,6 @@ export function ChatPanel({
   // Agent mode (#951): the composer's `[Image #N]` labels that have a preview — the chip strip
   // follows the text, re-read on every composer change (resizeInput runs on each one).
   const [labelChips, setLabelChips] = useState<Array<{ n: number; preview: string }>>([]);
-  // A preview landing after its label was sent: re-render so the bubble picks it up.
-  const [, setPreviewTick] = useState(0);
   // Seeds (#1159): Home only, hidden completely when the dial is off (or the core can't list them).
   const seeds = useSeeds();
   const showSeeds = !!home && seeds.enabled;
@@ -633,27 +624,25 @@ export function ChatPanel({
     setSlashText(next);
     setSlashMid(!!next && el.selectionStart > next.length);
   };
-  // Agent mode (#628): an image is an `[Image #N]` label in the composer, mapped to a file the agent
-  // reads by path. Inserted at the cursor as it is when the label is ready.
-  const insertImageLabel = (path: string, agent: LiveCli, preview?: string): string | undefined => {
+  // Agent mode (#628): an image is an `[Image #N]` label in the composer, for a file the core gives the agent
+  // by path. Inserted at the cursor as it is when the label is ready.
+  const insertImageLabel = (label: string): void => {
     const el = inputRef.current;
-    if (!el) return undefined;
-    const label = onImageLabel(path, el.value, agent, preview);
+    if (!el) return;
     const next = insertDroppedPath(el.value, label, el.selectionStart, el.selectionEnd);
     el.value = next.value;
     el.focus();
     el.setSelectionRange(next.cursor, next.cursor);
     resizeInput();
-    return label;
   };
   // The agent-mode cap counts the labels still in the composer, plus stages in flight.
   const labelsInComposer = (): number => mappedImageLabels(inputRef.current?.value ?? "", imageLabels).length + reservedSlotsRef.current;
-  const stageIntoLabel = (img: { attachment: ImageAttachment; dataUrl: string }, agent: LiveCli): void => {
+  const stageIntoLabel = (img: ImageAttachment, agent: LiveCli): void => {
     reservedSlotsRef.current += 1;
     setImageReadsInFlight((n) => n + 1);
-    void onStageImage(img.attachment)
-      .then((path) => insertImageLabel(path, agent, img.dataUrl))
-      .catch(() => setImageError("Couldn't attach that image."))
+    void onStageImage(img, inputRef.current?.value ?? "", agent)
+      .then(insertImageLabel)
+      .catch((err: Error) => setImageError(err.message))
       .finally(() => {
         reservedSlotsRef.current -= 1;
         setImageReadsInFlight((n) => n - 1);
@@ -668,7 +657,7 @@ export function ChatPanel({
     setImageError(null);
     for (const img of carried) {
       if (labelsInComposer() >= MAX_IMAGES_PER_MESSAGE) { setImageError(`At most ${MAX_IMAGES_PER_MESSAGE} images per message.`); break; }
-      stageIntoLabel(img, mode);
+      stageIntoLabel(img.attachment, mode);
     }
   }, [mode, pendingImages.length]);
 
@@ -717,25 +706,11 @@ export function ChatPanel({
     for (const src of sources) {
       const problem = imageFileGuard(src.type, src.size, agent ? labelsInComposer() : pendingImages.length + reservedSlotsRef.current);
       if (problem) { setImageError(problem); continue; }
-      // A Finder file is labeled with its own path at once — nothing is copied. It is read only for
-      // the chip's preview, which lands later; a failed read leaves the label with no thumbnail.
-      // A paste or a browser drag has no path, so it is staged first.
-      if (agent && src.path && localPaths) {
-        const n = imageLabelNumbers(insertImageLabel(src.path, agent) ?? "")[0];
-        if (n !== undefined) {
-          void src.read().then((img) => {
-            onImagePreview(n, img.dataUrl);
-            resizeInput();
-            setPreviewTick((t) => t + 1);
-          }, () => {});
-        }
-        continue;
-      }
       reservedSlotsRef.current += 1;
       setImageReadsInFlight((n) => n + 1);
       void src.read()
         .then((img) => {
-          if (agent) stageIntoLabel(img, agent);
+          if (agent) stageIntoLabel(img.attachment, agent);
           else setPendingImages((prev) => [...prev, img]);
         })
         .catch(() => setImageError("Couldn't read that image."))

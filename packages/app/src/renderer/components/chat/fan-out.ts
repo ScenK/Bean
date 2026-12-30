@@ -2,7 +2,7 @@ import type { LiveCli } from "@bean/core";
 import { ASK_LIMIT } from "@bean/core/handoff";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { userTargets, withTargets, type AgentId, type ChatItem } from "../../shared/chat-types.js";
-import { imageLabel, isLiveAgent, mappedImageLabels, type ImageLabels } from "./agent-mode.js";
+import { isLiveAgent } from "./agent-mode.js";
 
 export { stampLive, withTargets } from "@bean/core/chat-transcript";
 
@@ -40,16 +40,6 @@ const names = (agents: readonly AgentId[]): string => agents.map((a) => AGENT_NA
 /** One leg's text: the ask, then who else got it (Bean too, #1513). */
 export const fanFrame = (ask: string, agent: LiveCli, all: readonly AgentId[]): string =>
   `${ask}\n\n(Also sent to ${names(all.filter((a) => a !== agent))} — each replies separately.)`;
-
-/** A fan-out leg's text for `agent` (#1513): `composed` (the framed ask, quote, skill prompt), then the
- * paths of only the `[Image #N]` labels the user's own words (`own`) name that `agent` may read — its
- * own, or one staged for this send (`staged`). A quote's or a skill body's labels, or another agent's,
- * never expand. */
-export function legText(composed: string, own: string, labels: ImageLabels, agent: LiveCli, staged: readonly number[] = []): string {
-  const mine: ImageLabels = new Map([...labels].filter(([n, l]) => l.agent === agent || staged.includes(n)));
-  const lines = mappedImageLabels(own, mine).map((n) => `${imageLabel(n)}: ${mine.get(n)!.path}`);
-  return lines.length ? `${composed}\n\n${lines.join("\n")}` : composed;
-}
 
 /** A skill a multi-`@` send names, as the pre-flight checks it (#1513). */
 export type FanSkill = { kind: "unknown"; slug: string } | { kind: "ambiguous"; slug: string; names: string[] }

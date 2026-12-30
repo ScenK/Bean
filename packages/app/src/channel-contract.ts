@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -193,6 +193,7 @@ export const CHANNEL_CONTRACT = {
   roomStop: core(roomStopGuard),
   roomQueue: core(roomQueueGuard),
   roomDocument: core(roomDocumentGuard),
+  roomStageImage: core(roomStageImageGuard),
   roomCard: core(roomCardGuard),
   homeMarkSeen: core(homeMarkSeenGuard),
   roomChanged: core(roomPushGuard),

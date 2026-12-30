@@ -6,7 +6,7 @@ import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease
 import type { BoundView } from "../../host/dist/chat.js";
 import { CAPABILITIES } from "../../host/dist/contract.js";
 import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
-import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom } from "@bean/host";
+import { buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom } from "@bean/host";
 
 /** A local core with its handshake in: what the confirm cards need before they can run (#1540). */
 export const LOCAL_CORE = {
@@ -35,6 +35,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     push: (_m, change) => { listeners.onRoomChanged?.(change); return true; },
     listChanged: (e) => listeners.onRoomListChanged?.(e),
     roomDeleted: (_m, e) => listeners.onRoomDeleted?.(e),
+    unmade: (id) => adapters.images.unmade(id), closed: (id) => adapters.images.closed(id),
   });
   /** Sprout ends their chats still have to take, as the host's dispatch rows. */
   const ends = new Map<string, SproutEnd>();
@@ -67,6 +68,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     },
   });
   const card = buildRoomCardHandler(adapters.cards, (_c, m) => m as string);
+  const stageImage = buildRoomImageHandler(adapters.images, (_c, m) => m as string);
   const fake = (name: string, ...args: unknown[]): any => (bean[name] ?? (async () => undefined))(...args);
   const given = (args: unknown[]): unknown[] => { while (args.length && args.at(-1) === undefined) args.pop(); return args; };
   const publish = (): void => { for (const id of rooms.activeIds()) rooms.peek(id)?.publish(); };
@@ -113,12 +115,13 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       if (res?.sessionId) live(k, { type: "started", sessionId: res.sessionId, agent, projectPath, handedOver: res.handedOver ?? 0 }); // as the host does, whether or not a test says so
       return res;
     }), k, "sessionId"); },
-    liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d) => fake("liveSend", ...given([s, text, k, d]))),
+    liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d, t) => fake("liveSend", ...given([s, t, k, d]))),
     liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => fake("liveResume", s, k)) as never, k, "sessionId"); },
     planStart: (plan: unknown, k: string, cardId?: string) => { last = k; return own(adapters.planStart(k, () => fake("planStart", ...given([plan, k, cardId])), { plan, ...(cardId ? { cardId } : {}) }), k, "planId"); },
     planControl: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planControl", id, ...rest)),
     planReassign: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planReassign", id, ...rest)),
     planGraduate: (id: string, name: string, k: string) => adapters.planGraduate(k, id, name, () => fake("planGraduate", id, name, k)),
+    roomStageImage: async (req: any) => { await bean.roomStageImage?.(req); return stageImage(1, req); },
     roomCard: async (req: any) => { await bean.roomCard?.(req); return card(1, req); },
     deskContinueLink: async (req: any, k: string) => { const r = await fake("deskContinueLink", req, k); if (r && !("failed" in r)) adapters.linked(k, r, req.title); return r; },
     deskContinueRelink: async (k: string) => { const r = await fake("deskContinueRelink", k); if (r) adapters.linked(k, r); return r; },

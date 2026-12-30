@@ -1,3 +1,4 @@
+import type { DraftImage } from "./staged-images.js";
 import type { ImageAttachment, LiveCli } from "@bean/core";
 import type { BoundDelivery, BoundView, LiveReceipt } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
@@ -72,12 +73,12 @@ export function noteImageWarnings(agent: LiveCli, failed: number, over: number):
 /** Everything typed or attached in a chat that is gone, as one draft: the messages still queued, then the composer. */
 export function leftDraft(
   typed: string, staged: ImageAttachment[], quoted: ChatQuote | undefined, unsent: PinnedPdf | undefined,
-  queued: readonly Pick<ChatDraft, "text" | "images" | "quote">[],
+  queued: readonly Pick<ChatDraft, "text" | "images" | "quote">[], labelled: DraftImage[] = [],
 ): ChatDraft | undefined {
   const text = [...queued.map((m) => m.text), typed].filter(Boolean).join("\n\n");
   const images = [...queued.flatMap((m) => m.images ?? []), ...staged].slice(0, MAX_IMAGES_PER_MESSAGE);
   const quote = quoted ?? queued.find((m) => m.quote)?.quote;
-  return text || images.length || quote || unsent ? { text, ...(images.length ? { images } : {}), ...(quote ? { quote } : {}), ...(unsent ? { pdf: unsent } : {}) } : undefined;
+  return text || images.length || quote || unsent ? { text, ...(images.length ? { images } : {}), ...(quote ? { quote } : {}), ...(unsent ? { pdf: unsent } : {}), ...(labelled.length ? { staged: labelled } : {}) } : undefined;
 }
 
 /** One line for what waits behind + New task chat; `waits` with nothing typed or attached = a card. */

@@ -145,6 +145,7 @@ describe("a chat window on the core's rooms", () => {
         return { mode: "snapshot", chatId, incarnation: INC, rev: r.rev, meta: r.meta, items: r.items, totalCount: r.items.length, hasMoreBefore: false };
       }),
       roomIntent: vi.fn(async (r: { rev: number }) => ({ accepted: true, rev: r.rev })),
+      roomStageImage: vi.fn(async () => ({ ok: true })),
       roomSend: vi.fn(async (r: Sent) => ran(r.chatId)), roomQueue: vi.fn(async () => ({ ok: true })), roomStop: vi.fn(async () => ({ ok: true })),
       homeMarkSeen: vi.fn(async () => ({ pending: 0 })),
       hideChat: vi.fn(), allowChatClose: vi.fn(), claimChatClose: vi.fn(async () => true),

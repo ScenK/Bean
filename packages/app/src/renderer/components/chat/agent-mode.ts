@@ -241,10 +241,10 @@ export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: st
 export const LABEL_LIMIT = 2000;
 
 // Agent-mode images (#628): the transcript, the saved thread and `typed` hold only `[Image #N]`
-// labels; the chat-scoped label map (N → staged/dropped file path) is applied only to the text
-// sent to the agent, so no path is ever stored. `preview` (#951) is the image's data URL for the
+// labels; the chat-scoped label map (N → the id of the core's file) goes along with a send, and the core adds
+// the paths to the agent's text (#1942), so no path is ever here. `preview` (#951) is the image's data URL for the
 // composer chip and the sent bubble — renderer memory only, never on a ChatItem, so it is never saved.
-export interface LabeledImage { path: string; agent: LiveCli; preview?: string }
+export interface LabeledImage { id: string; agent: LiveCli; preview?: string }
 export type ImageLabels = ReadonlyMap<number, LabeledImage>;
 export const imageLabel = (n: number): string => `[Image #${n}]`;
 
@@ -276,13 +276,6 @@ export function nextImageNumber(items: readonly ChatItem[], composer: string, la
     ...imageLabelNumbers(composer), ...labels.keys(),
   ];
   return Math.max(0, ...seen) + 1;
-}
-
-/** What the agent gets: the label-only text, a blank line, then `[Image #N]: /abs/path` for each
- * mapped label still in it. Unknown or hand-typed labels stay plain text. */
-export function withImagePaths(text: string, labels: ImageLabels): string {
-  const lines = mappedImageLabels(text, labels).map((n) => `${imageLabel(n)}: ${labels.get(n)!.path}`);
-  return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
 }
 
 // Core's live steps, with this window's ids and clock by default.

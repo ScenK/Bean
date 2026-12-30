@@ -59,8 +59,7 @@
 - **Chat history, model preferences, mount-owned cards and staging are remote (#1539):** the 7 `chatThread*` sidebar
   ops go through `sessions.history(client)` (chat window only, local IPC too). A pending send or sprout-draft card (`roomCard` since #1924) belongs to the chat (mount key) whose turn built it, is
   claimed before any `await` (a double tap posts/saves once), given back on failure only while that chat is still
-  attached, and dropped with its release. `chatStageImage` writes under `<stageDir>/<mountId>/` (mount ids are UUIDs),
-  removed on release, a write that finishes after a release is deleted, the whole dir at quit. `propose_routine` reaches
+  attached, and dropped with its release. Images for agents are staged by chat (`roomStageImage`, one per call so it fits a frame: project-image-support). `propose_routine` reaches
   a remote shell only if it announced the `routineDrafts` feature (`canSaveDrafts`). `setModelMemory` bounds key/value
   and checks a `desktop:live:project:*` folder like `saveProjects`. All 11 chat ops are in `CHAT_WINDOW_OPS`.
 - **Persona, memories and notes are remote (#1541) — every non-push core channel is now (125 then; the count is held by

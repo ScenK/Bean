@@ -344,6 +344,16 @@ export type RoomStop = { chatId: string } & ({ turnId: string } | { taskId: stri
 export interface RoomQueue { chatId: string; id: string; do: "cancel" | "resend" }
 export interface RoomDocumentRequest { chatId: string; mountId: string; pin: PdfAttachment | null }
 export type RoomDone = { ok: true } | { refused: string };
+/** An image for the chat's live agents (#1942), one per call. A chat with a room names its `incarnation`; one that has none yet
+ * says with `create` whether it is off the record. `minLabel` = the lowest number the window has free: a core that restarted
+ * doesn't know the ones used before. `invalidate` drops what the chat staged; `stickyPrivate` = it went off the record, so it never stages again. */
+export type RoomStageImage = { chatId: string; incarnation?: string; mountId: string; clientMsgId: string } & (
+  | { do: "stage"; image: ImageAttachment; minLabel?: number; create?: RoomSend["create"] }
+  | { do: "invalidate"; stickyPrivate?: true });
+/** `id` = what a send names the image by (`StagedRef`), `label` = its number in `[Image #N]`. `refused` = why, for the user. */
+export type RoomStageImageReply = { ok: true; id: string; label: number } | { ok: true } | { refused: string };
+/** A staged image a send's own words name. `agent` = the only one that may read it; absent = every one it goes to. */
+export interface StagedRef { id: string; label: number; agent?: LiveCli }
 export type RoomDocumentReply = { ok: true; document?: RoomDocument } | { refused: string };
 /** The chat is gone for this viewer; `device` = where that was done, when known. */
 export interface RoomDeleted extends RoomKey { reason: "private" | "deleted"; device?: string }
@@ -365,7 +375,11 @@ export const cardRefFields = { chatId: opt(uuidGuard), cardId: opt(roomIdGuard) 
 export const cardRefGuard: Guard = exact(cardRefFields);
 /** A new chat's first message (#1891): off the record, now or once. */
 export const offRecordFields = { incognito: opt(bool), notSaved: opt(bool) };
+/** `[Image #N]` is read back with at most nine digits. */
+export const IMAGE_LABEL_MAX = 999_999_999;
+const imageLabelGuard: Guard = (v) => nat(v) && (v as number) >= 1 && (v as number) <= IMAGE_LABEL_MAX;
 export const liveRefFields = {
+  staged: opt(arr(exact({ id: uuidGuard, label: imageLabelGuard, agent: opt((v) => isLiveCli(v)) }))),
   ...cardRefFields, ...offRecordFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
 };
 export const liveRefGuard: Guard = exact({ ...liveRefFields, relayed: opt(str) });
@@ -438,6 +452,11 @@ export const roomCardGuard: Guard = exact({
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
 export const roomQueueGuard: Guard = exact({ chatId: uuidGuard, id: roomIdGuard, do: oneOf("cancel", "resend") });
 export const roomDocumentGuard: Guard = exact({ chatId: uuidGuard, mountId: str, pin: nullable(exact({ data: str, filename: str })) });
+const roomStageFields = { chatId: uuidGuard, incarnation: opt(uuidGuard), mountId: str, clientMsgId: uuidGuard };
+export const roomStageImageGuard: Guard = either(
+  exact({ do: oneOf("stage"), ...roomStageFields, image: exact({ data: str, mimeType: str }), minLabel: opt(imageLabelGuard), create: opt(roomCreateGuard) }),
+  exact({ do: oneOf("invalidate"), ...roomStageFields, stickyPrivate: opt(oneOf(true)) }),
+);
 /** `liveStop`'s last argument: the user pressed End, so the chat's delegate grant ends too (#1925). */
 export const liveEndGuard: Guard = opt(oneOf(true));
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */

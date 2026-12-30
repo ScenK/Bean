@@ -5,8 +5,9 @@ import { act } from "preact/test-utils";
 import { HOME_THREAD_ID, type ChatTurn, type LiveCli } from "@bean/core";
 import {
   AGENT_FINAL_CHARS, TAIL_LINES, agentStates, alsoWorking, stopWho, applyLiveEvent, consumeLive, canContinueLive, chatHeader, chatTurns, liveModelKey, liveProjectKey, offerAgent, offerLaunch,
-  turnFooter, validModel, validProject, projectGate, projectPickerOptions, projectPathOf, type ProjectState, handoffItems, lastExchange, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
+  turnFooter, validModel, validProject, projectGate, projectPickerOptions, projectPathOf, type ProjectState, handoffItems, lastExchange, nextImageNumber, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
 } from "../src/renderer/components/chat/agent-mode.js";
+import { stagedRefs } from "../src/renderer/components/chat/staged-images.js";
 import { continueCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
 import { routeOf, mentionInsert, mentionMenu, mentionPick, mentionTokenAnywhere, parseMentions } from "../src/renderer/components/chat/mentions.js";
 import { buildHandoff, HANDOFF_CAPS } from "@bean/core/handoff";
@@ -475,12 +476,11 @@ describe("per-agent picks helpers (#612)", () => {
 });
 
 describe("agent-mode image labels", () => {
-  const labels = new Map([[1, { path: "/a.png", agent: "claude" as const }], [3, { path: "/c.png", agent: "claude" as const }]]);
+  const labels = new Map([[1, { id: "a", agent: "claude" as const }], [3, { id: "c", agent: "claude" as const }]]);
 
-  it("the agent text appends each mapped label still present once, in number order; unknown labels stay text", () => {
-    expect(withImagePaths("see [Image #3] and [Image #1], again [Image #3], [Image #2]", labels))
-      .toBe("see [Image #3] and [Image #1], again [Image #3], [Image #2]\n\n[Image #1]: /a.png\n[Image #3]: /c.png");
-    expect(withImagePaths("no images", labels)).toBe("no images");
+  it("a send names each mapped label its words hold once, in number order; unknown labels stay text", () => {
+    expect(stagedRefs("see [Image #3] and [Image #1], again [Image #3], [Image #2]", labels)).toEqual([{ id: "a", label: 1 }, { id: "c", label: 3 }]);
+    expect(stagedRefs("no images", labels)).toEqual([]);
     expect(mappedImageLabels("[Image #2] [Image #3]", labels)).toEqual([3]);
   });
 
@@ -1747,6 +1747,9 @@ describe("ChatWindow agent mode", () => {
   describe("images (#628)", () => {
     const png = (): File => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "shot.png", { type: "image/png" });
     const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    /** `text` as an agent gets it: with the path the core gave each of `labels`. */
+    const withPaths = (text: string, ...labels: number[]): RegExp =>
+      new RegExp(`^${[`${text}\n`, ...labels.map((n) => `[Image #${n}]: `)].map((x) => x.replace(/[[\]?]/g, "\\$&")).join("\n").replace(/: (?=\n|$)/g, ": /\\S+/bean-images-[^/]+/[0-9a-f-]{36}/[0-9a-f-]{36}\\.png")}$`);
     const drop = async (file: File): Promise<void> => {
       const ev = new Event("drop", { bubbles: true, cancelable: true });
       Object.defineProperty(ev, "dataTransfer", { value: { files: [file] } });
@@ -1754,33 +1757,33 @@ describe("ChatWindow agent mode", () => {
       await flush();
     };
     const mount = async (): Promise<void> => {
-      bean.chatStageImage = vi.fn(async () => "/tmp/bean-images-x/staged.png");
+      bean.roomStageImage = vi.fn(async () => {});
       bean.getPathForFile = vi.fn(() => "");
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
     };
 
-    it("a Finder drop labels the file's own path, a browser drag stages it; the agent gets the paths, the transcript only labels", async () => {
+    it("a Finder drop and a browser drag are both staged; the agent gets the paths, the window only labels", async () => {
       await mount();
       await send("@claude");
       bean.getPathForFile!.mockReturnValueOnce("/Users/me/finder.png");
       await drop(png());
-      expect(bean.chatStageImage).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
       await drop(png());
       await vi.waitFor(() => expect(composer().value).toBe("[Image #1] [Image #2] "));
-      expect(bean.chatStageImage).toHaveBeenCalledWith(expect.any(String), "image/png", false, expect.any(String));
+      expect(bean.roomStageImage).toHaveBeenCalledWith(expect.objectContaining({ do: "stage", image: { data: expect.any(String), mimeType: "image/png" }, create: {} }));
       await send(`compare ${composer().value}`);
       const req = bean.liveStart!.mock.calls[0]![0];
-      expect(req.ask).toBe("compare [Image #1] [Image #2]\n\n[Image #1]: /Users/me/finder.png\n[Image #2]: /tmp/bean-images-x/staged.png");
+      expect(req.ask).toMatch(withPaths("compare [Image #1] [Image #2]", 1, 2));
       expect(req.label).toBe("compare [Image #1] [Image #2]");
       await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
       // A label deleted before sending isn't sent; numbers keep increasing.
       await drop(png());
       await vi.waitFor(() => expect(composer().value).toBe("[Image #3] "));
       await send("and [Image #1] only");
-      expect(bean.liveSend).toHaveBeenLastCalledWith("s1", "and [Image #1] only\n\n[Image #1]: /Users/me/finder.png", expect.any(String));
+      expect(bean.liveSend).toHaveBeenLastCalledWith("s1", expect.stringMatching(withPaths("and [Image #1] only", 1)), expect.any(String));
       expect(root.textContent).not.toContain("/Users/me/finder.png");
-      expect(root.textContent).not.toContain("/tmp/bean-images-x");
+      expect(root.textContent).not.toContain("bean-images-");
       // Back in Bean mode a mapped label is refused inline; the text stays put.
       await send("@bean");
       await send("what about [Image #1]");
@@ -1798,7 +1801,7 @@ describe("ChatWindow agent mode", () => {
         bean.getPathForFile!.mockReturnValueOnce("C:\\Users\\me\\shot.png");
         await drop(png());
         await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
-        expect(bean.chatStageImage).toHaveBeenCalledWith(expect.any(String), "image/png", false, expect.any(String));
+        expect(bean.roomStageImage).toHaveBeenCalledTimes(1);
         // A Windows file dropped on the avatar arrives as its path — `C:` isn't a URL scheme.
         composer().value = "";
         await act(async () => { listeners.onComponentDroppedUrl!("C:\\Users\\me\\report.docx"); });
@@ -1825,8 +1828,8 @@ describe("ChatWindow agent mode", () => {
       // The quote rides; its label is quoted text, not the user's own words: no path line.
       const codex = bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === "codex")!;
       expect(codex.ask).toContain("> look at [Image #1]");
-      expect(codex.ask).not.toContain("/Users/me/finder.png");
-      expect(bean.liveSend).toHaveBeenCalledWith(expect.anything(), expect.not.stringContaining("/Users/me/finder.png"), expect.anything());
+      expect(codex.ask).not.toContain(".png");
+      expect(bean.liveSend).toHaveBeenCalledWith(expect.anything(), expect.not.stringContaining(".png"), expect.anything());
     });
 
     it("an agent's [Image #N] label expands only for that agent, never a sibling (#1513)", async () => {
@@ -1839,12 +1842,12 @@ describe("ChatWindow agent mode", () => {
       await send("compare [Image #1] @claude @codex");
       expect(composer().value).toBe("");
       const ask = (agent: string): string => bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === agent)!.ask;
-      expect(ask("claude")).toContain("[Image #1]: /Users/me/finder.png");
+      expect(ask("claude")).toMatch(/\n\[Image #1\]: \/\S+\.png$/);
       expect(ask("codex")).toMatch(/^compare \[Image #1\]/);
-      expect(ask("codex")).not.toContain("/Users/me/finder.png");
+      expect(ask("codex")).not.toContain(".png");
       // Neither recipient owns it: plain text for both.
       await send("again [Image #1] @agy @opencode");
-      expect(ask("agy")).not.toContain("/Users/me/finder.png");
+      expect(ask("agy")).not.toContain(".png");
     });
 
     it("@claude <ask> carries pending Bean images as labels, and the hand-off marks earlier Bean image turns", async () => {
@@ -1865,7 +1868,7 @@ describe("ChatWindow agent mode", () => {
       await send("@claude fix it");
       await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalled());
       const req = bean.liveStart!.mock.calls[0]![0];
-      expect(req.ask).toBe("fix it [Image #1]\n\n[Image #1]: /tmp/bean-images-x/staged.png");
+      expect(req.ask).toMatch(withPaths("fix it [Image #1]", 1));
       expect(req.history[0].text).toBe(`what is this\n${IMAGE_NOT_HANDED}`);
     });
 
@@ -1896,7 +1899,7 @@ describe("ChatWindow agent mode", () => {
       expect(chips()).toEqual([]);
       await act(async () => { (thumb.parentElement as HTMLButtonElement).click(); });
       expect(root.querySelector(".bean-image-preview")).not.toBeNull();
-      expect(bean.liveStart!.mock.calls[0]![0].ask).toBe("look [Image #2]\n\n[Image #2]: /tmp/bean-images-x/staged.png");
+      expect(bean.liveStart!.mock.calls[0]![0].ask).toMatch(withPaths("look [Image #2]", 2));
       // Bean's history, the saved thread and the next agent's handoff keep the label only — no bytes,
       // no attachment marker.
       await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
@@ -1915,19 +1918,65 @@ describe("ChatWindow agent mode", () => {
       expect(JSON.stringify(handoff)).not.toMatch(/data:image|\[image attached/);
     });
 
-    it("#951: a Finder file that can't be read is still labeled, with no chip", async () => {
+    it("an image that can't be read or that the core refuses gets no label, and says why", async () => {
       await mount();
       await send("@claude");
-      bean.getPathForFile!.mockReturnValueOnce("/Users/me/gone.png");
-      const failRead = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
+      const failRead = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (this: FileReader) {
         setTimeout(() => this.onerror?.(new ProgressEvent("error") as ProgressEvent<FileReader>), 0);
       });
-      try {
-        await drop(png());
-        await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
-      } finally { failRead.mockRestore(); }
-      expect(root.querySelector(".bean-chat-pending-image")).toBeNull();
-      expect(root.textContent).not.toContain("Couldn't read that image.");
+      await drop(png());
+      await vi.waitFor(() => expect(root.textContent).toContain("Couldn't read that image."));
+      failRead.mockRestore();
+      await act(async () => { (root.querySelector(".bean-chat-incognito") as HTMLButtonElement).click(); });
+      await flush();
+      expect(bean.roomStageImage).toHaveBeenLastCalledWith(expect.objectContaining({ do: "invalidate", stickyPrivate: true }));
+      await drop(png());
+      await vi.waitFor(() => expect(root.textContent).toContain("Images can't be sent to agents in an off-the-record chat"));
+      expect(composer().value).toBe("");
+    });
+
+    it("a draft with a staged image is back after a reload, and still sends it (#1942)", async () => {
+      await mount();
+      await send("@claude");
+      await drop(png());
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+      const { chatId, mountId } = (bean.roomStageImage!.mock.calls[0] as [{ chatId: string; mountId: string }])[0];
+      window.dispatchEvent(new Event("pagehide"));
+      expect(sessionStorage.getItem("bean.chat.stagedDrafts")).not.toContain("data:");
+      bean.chatRelease = vi.fn();
+      const release = chats.adapters.release;
+      chats.adapters.release = () => {}; // a reloaded page lets go of nothing
+      await act(async () => { render(null, root); });
+      chats.adapters.release = release;
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      expect(composer().value).toBe("[Image #1] ");
+      await drop(png()); // a chip: the page is back on Bean
+      await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+      await send("@claude see [Image #1]");
+      await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalled());
+      expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ chatId });
+      expect(bean.liveStart!.mock.calls[0]![1]).toBe(mountId);
+      expect(bean.liveStart!.mock.calls[0]![0].ask).toMatch(/\n\[Image #1\]: \S+\.png\n\[Image #2\]: \S+\.png$/);
+    });
+
+    it("a draft whose chat is gone takes its images along to the new chat (#1942)", async () => {
+      await mount();
+      await send("@claude hi");
+      await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+      await live({ type: "turn", result: "hello" });
+      await drop(png());
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+      const gone = chats.room().chatId;
+      await act(async () => { chats.rooms.deleted(gone); });
+      await flush();
+      await vi.waitFor(() => expect(composer().value).toMatch(/\[Image #\d+\]/));
+      const label = /\[Image #(\d+)\]/.exec(composer().value)![1];
+      expect(chats.adapters.images.holdsDraft((bean.roomStageImage!.mock.lastCall as [{ mountId: string; chatId: string }])[0].mountId)).toBe(true);
+      expect((bean.roomStageImage!.mock.lastCall as [{ chatId: string }])[0].chatId).not.toBe(gone);
+      await send(`@claude ${composer().value}`);
+      await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalledTimes(2));
+      expect(bean.liveStart!.mock.calls[1]![0].ask).toMatch(new RegExp(`\\n\\[Image #${label}\\]: \\S+\\.png$`));
     });
 
     describe("PDFs (#732)", () => {
@@ -2169,14 +2218,14 @@ describe("ChatWindow agent mode", () => {
         it("a file dropped while a mixed send stages its images holds that send (#1513)", async () => {
           bean.availableClis!.mockResolvedValue(["claude", "codex"]);
           await mountLocal();
-          let staged!: (p: string) => void;
-          bean.chatStageImage = vi.fn(() => new Promise<string>((r) => { staged = r; }));
+          let staged!: () => void;
+          bean.roomStageImage = vi.fn(() => new Promise<void>((r) => { staged = r; }));
           await drop(png());
           await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
           await send("@bean @claude look");
           bean.getPathForFile!.mockReturnValueOnce("/Users/me/late.md");
           await pin("late.md");
-          await act(async () => { staged("/tmp/bean-images-x/staged.png"); });
+          await act(async () => { staged(); });
           await flush();
           expect(bean.chat).not.toHaveBeenCalled();
           expect(bean.liveStart).not.toHaveBeenCalled();
@@ -2269,28 +2318,28 @@ describe("ChatWindow agent mode", () => {
         await pinned("/Users/me/r.pdf");
         await send("@bean @claude look");
         await vi.waitFor(() => expect(bean.chat).toHaveBeenCalled());
-        expect(bean.chatStageImage).toHaveBeenCalledTimes(1);
+        expect(bean.roomStageImage).toHaveBeenCalledTimes(1);
         const req = bean.chat!.mock.calls[0]![0] as { message: string; images?: unknown[]; documents?: unknown[]; coRecipients?: string[] };
         expect(req).toMatchObject({ message: "look", coRecipients: ["claude"], documents: [{ filename: "r.pdf" }] });
         expect(req.images).toHaveLength(1);
         const ask = (bean.liveStart!.mock.calls[0]![0] as { ask: string }).ask;
         expect(ask).toMatch(/^\/Users\/me\/r\.pdf look \[Image #1\]/);
-        expect(ask).toContain("[Image #1]: /tmp/bean-images-x/staged.png");
+        expect(ask).toMatch(/\n\[Image #1\]: \/\S+\.png$/);
         expect(root.querySelectorAll(".bean-bubble--user")).toHaveLength(1);
       });
 
       it("the draft stays, read-only, until the images are staged; only then is it sent and cleared (#1513)", async () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         await mount();
-        let staged!: (p: string) => void;
-        bean.chatStageImage = vi.fn(() => new Promise<string>((r) => { staged = r; }));
+        let staged!: () => void;
+        bean.roomStageImage = vi.fn(() => new Promise<void>((r) => { staged = r; }));
         await drop(png());
         await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
         await send("@bean @claude look");
         expect(composer().value).toBe("@bean @claude look");
         expect(composer().readOnly).toBe(true);
         expect(bean.chat).not.toHaveBeenCalled();
-        await act(async () => { staged("/tmp/bean-images-x/staged.png"); });
+        await act(async () => { staged(); });
         await flush();
         expect(composer().value).toBe("");
         expect(composer().readOnly).toBe(false);
@@ -2301,11 +2350,11 @@ describe("ChatWindow agent mode", () => {
       it("a held multi-@ send never names the thread: the next send that goes does (#1513)", async () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         await mount();
-        bean.chatStageImage = vi.fn(async () => { throw new Error("disk"); });
+        bean.roomStageImage = vi.fn(async () => { throw new Error("disk"); });
         await drop(png());
         await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
         await send("@bean @claude secret draft");
-        await vi.waitFor(() => expect(root.textContent).toContain("nothing was sent"));
+        await vi.waitFor(() => expect(root.textContent).toContain("Nothing was sent"));
         composer().value = "";
         await act(async () => { (root.querySelector('.bean-chat-pending-image button') as HTMLButtonElement | null)?.click(); });
         await send("plain hello");
@@ -2362,12 +2411,12 @@ describe("ChatWindow agent mode", () => {
       it("a failed staging sends nothing to anyone and keeps the draft (#1513)", async () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         await mount();
-        bean.chatStageImage = vi.fn(async () => { throw new Error("disk"); });
+        bean.roomStageImage = vi.fn(async () => { throw new Error("disk"); });
         await drop(png());
         await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
         await send("@bean @claude look");
         await vi.waitFor(() => expect(composer().value).toBe("@bean @claude look"));
-        expect(root.textContent).toContain("nothing was sent");
+        expect(root.textContent).toContain("Nothing was sent");
         expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull();
         expect(bean.chat).not.toHaveBeenCalled();
         expect(bean.liveStart).not.toHaveBeenCalled();
