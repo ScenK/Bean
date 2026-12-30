@@ -18,10 +18,13 @@ import { sproutFailureAsk } from "./prompt.js";
 import { RUN_ONCE_UNKNOWN, type SproutRunPlan } from "./sprout-trigger.js";
 import { documentMarker } from "./text-document.js";
 import { withImageLinks, withoutImageLinks } from "./agent-image-links.js";
+import { isLiveAgent } from "./chat-transcript-live.js";
 import { isReportFile, validAgentImages, validQuote, validReactions } from "./chat-transcript-validators.js";
 import type { RunKey } from "./work-view.js";
 
 export * from "./chat-transcript-cards.js";
+export * from "./chat-transcript-live.js";
+export * from "./chat-transcript-reducer.js";
 export * from "./chat-transcript-validators.js";
 
 /** Home's thread id (#976): one fixed, UUID-shaped SHA-256 of "bean:home" (a test pins it), so every shell of
@@ -316,13 +319,12 @@ const validReactionFields = (target: unknown, reactions: unknown): { target?: st
     ...(r ? { reactions: r } : {}),
   };
 };
-const isLiveCli = (a: unknown): a is LiveCli => a === "claude" || a === "codex" || a === "opencode" || a === "agy";
 const ITEM_ID_MAX = 200;
 const isItemId = (x: unknown): x is string => typeof x === "string" && x.length <= ITEM_ID_MAX;
 /** A live agent's reply's catch-up cursor (#1452): ids only, bounded; anything malformed is dropped. */
 const validCursor = (agent: unknown, c: unknown): { cursor?: AgentCursor } => {
   const o = c as { session?: unknown; anchor?: unknown; seen?: unknown } | null | undefined;
-  if (!isLiveCli(agent) || typeof o !== "object" || o === null) return {};
+  if (!isLiveAgent(agent) || typeof o !== "object" || o === null) return {};
   if (o.anchor !== undefined && !isItemId(o.anchor)) return {};
   if (o.session !== undefined && !(typeof o.session === "string" && o.session.length > 0 && o.session.length <= ITEM_ID_MAX)) return {};
   if (o.seen !== undefined && !(Array.isArray(o.seen) && o.seen.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK && o.seen.every(isItemId))) return {};
@@ -334,7 +336,7 @@ const validSeed = (s: unknown): s is { seedId: string; seedVersion: number } => 
     && Number.isSafeInteger(o.seedVersion) && (o.seedVersion as number) > 0;
 };
 
-const isAgentId = (a: unknown): a is AgentId => a === "bean" || isLiveCli(a);
+const isAgentId = (a: unknown): a is AgentId => a === "bean" || isLiveAgent(a);
 // A confirmed session stamp (#1452): `project` "" = Scratch.
 const validStamp = (l: unknown): LiveStamp | undefined => {
   const o = l as { session?: unknown; project?: unknown } | null | undefined;
@@ -352,20 +354,20 @@ function validRouting(it: UserItem): Pick<UserItem, "to" | "live" | "targets" | 
     if (!Array.isArray(t) || t.length === 0 || t.length > MAX_TARGETS || !t.every(isAgentId) || new Set(t).size !== t.length) return undefined;
     if (it.to !== undefined && !t.includes(it.to)) return undefined;
     targets = [...t];
-  } else targets = isLiveCli(it.to) ? [it.to] : ["bean"];
+  } else targets = isLiveAgent(it.to) ? [it.to] : ["bean"];
   const lives: PerLive<LiveStamp> = {};
   if (it.lives !== undefined) {
     const o = it.lives as unknown;
     if (typeof o !== "object" || o === null || Array.isArray(o)) return undefined;
     for (const [cli, l] of Object.entries(o)) {
       const stamp = validStamp(l);
-      if (!isLiveCli(cli) || !targets.includes(cli) || !stamp) return undefined;
+      if (!isLiveAgent(cli) || !targets.includes(cli) || !stamp) return undefined;
       lives[cli] = stamp;
     }
   }
   const only = targets.length === 1 ? targets[0]! : undefined;
   if (only === undefined) return { targets, ...(Object.keys(lives).length ? { lives } : {}) };
-  if (!isLiveCli(only)) return {}; // Bean: no `to` ("bean" is dropped, as ever), no session
+  if (!isLiveAgent(only)) return {}; // Bean: no `to` ("bean" is dropped, as ever), no session
   const live = lives[only] ?? (it.targets === undefined ? validStamp(it.live) : undefined);
   return { to: only, ...(live ? { live } : {}) };
 }
@@ -631,6 +633,15 @@ export function restoredPdf(items: readonly ChatItem[]): string | undefined {
 export const withBootstrapSummary = (items: ChatItem[], brief: string, nextId: NextId): ChatItem[] =>
   !brief.trim() || items.some((it) => it.kind === "summary") ? items : [{ kind: "summary", id: nextId(), text: brief }, ...items];
 
+/** A reply's new summary (covering the request's first `covers` turns) as a hidden item right after
+ * the last item it covers; unchanged when there is none or that item is gone. */
+export function placeSummary(items: ChatItem[], owners: readonly string[], summary: { text: string; covers: number } | undefined, nextId: NextId): ChatItem[] {
+  const owner = summary && Number.isInteger(summary.covers) && summary.covers > 0 ? owners[summary.covers - 1] : undefined;
+  const at = owner === undefined ? -1 : items.findIndex((it) => it.id === owner);
+  if (at < 0 || !summary?.text) return items;
+  return [...items.slice(0, at + 1), { kind: "summary", id: nextId(), text: summary.text }, ...items.slice(at + 1)];
+}
+
 /** The Discord thread this chat continues in, if it was continued (the chat is then read-only). */
 export const continuedTo = (items: readonly ChatItem[]): Extract<ChatItem, { kind: "continued" }> | undefined =>
   items.find((it): it is Extract<ChatItem, { kind: "continued" }> => it.kind === "continued");
@@ -685,15 +696,16 @@ export function applySproutEnd(items: ChatItem[], end: SproutEnd): { items: Chat
 
 /** A restored chat's running sprout cards against main's record of its runs: an ended run settles
  * (and loops back, oldest first), one still running stays, and one main has no record of (pruned,
- * or another core's) can't say how it went. */
+ * or another core's) can't say how it went. `ends[i]` = the end `loopbacks[i]` tells; `ids` = only these items were restored. */
 export function settleRestoredSprouts(
-  items: ChatItem[], outcomes: ReadonlyArray<Partial<SproutEnd> & { jobId: string }> | undefined,
-): { items: ChatItem[]; loopbacks: ReturnType<typeof sproutLoopback>[]; changed: boolean } {
+  items: ChatItem[], outcomes: ReadonlyArray<Partial<SproutEnd> & { jobId: string }> | undefined, ids?: ReadonlySet<string>,
+): { items: ChatItem[]; loopbacks: ReturnType<typeof sproutLoopback>[]; ends: SproutEnd[]; changed: boolean } {
   let next = items;
   const loopbacks: ReturnType<typeof sproutLoopback>[] = [];
+  const ends: SproutEnd[] = [];
   let changed = false;
   for (const it of items) {
-    if (!awaitsEnd(it)) continue;
+    if (!awaitsEnd(it) || ids?.has(it.id) === false) continue;
     const o = outcomes?.find((x) => x.jobId === it.jobId);
     if (o && o.status === undefined) continue;
     changed = true;
@@ -701,11 +713,12 @@ export function settleRestoredSprouts(
       next = next.map((x) => (x.id === it.id ? { ...it, state: "done" as const, result: SPROUT_UNKNOWN } : x));
       continue;
     }
-    const r = applySproutEnd(next, { ...o, status: o.status!, text: o.text ?? "" });
+    const end = { ...o, status: o.status!, text: o.text ?? "" };
+    const r = applySproutEnd(next, end);
     next = r.items;
-    if (r.loopback) loopbacks.push(r.loopback);
+    if (r.loopback) { loopbacks.push(r.loopback); ends.push(end); }
   }
-  return { items: next, loopbacks, changed };
+  return { items: next, loopbacks, ends, changed };
 }
 
 /** How long a quiet spell must be for the chat to mark where it resumed (#977). */

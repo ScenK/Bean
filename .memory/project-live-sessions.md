@@ -297,7 +297,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
 - **Pickup split + "Not read yet" (#746)**: the host forwards `onConsumed(n)` as a `consumed`
   LiveEvent. Live user rows carry `pending: { [agent]: <LiveState.key> }` (key, not session id — an old
   session's late `ended`/`consumed` must not clear the next session's rows). `consumeLive` (pure,
-  agent-mode.ts) clears the oldest `n` rows of the current key and, when the session's open bubble
+  core chat-transcript-live.ts) clears the oldest `n` rows of the current key and, when the session's open bubble
   sits above the newest cleared row, closes it (no footer; dropped if empty) and reopens Working at
   the end — so the final `turn` lands on the newest bubble and split bubbles keep `text: ""`
   (chatTurns keeps one answer). Refused `deliver`, failed start/resume, `endSession` and the
@@ -471,7 +471,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `scratchPath`). The chatops channel tool and its tests are untouched. The renderer shows an
   `offer` item (`LiveOfferCard`); Start = `startOffer` → the same `startSession` handoff as
   `@claude <ask>` with the model's instruction as the ask, engine = `offerAgent(clis)` (claude
-  first), claimed once via `offersClaimedRef`; an unknown project path (core's scratch) maps to
+  first), claimed once via `claimCard`; an unknown project path (core's scratch) maps to
   `""`. Wording edits: re-run `converse-live-offer.live.test.ts`.
 - Continue live (#479): a desktop `DelegateReceipt` carries `sessionId` + `agent` only when the CLI
   is live-capable with its id shape (`isLiveSessionId`). The card's button (`canContinueLive`:

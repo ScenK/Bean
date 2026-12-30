@@ -1,8 +1,10 @@
 import type { LiveCli } from "@bean/core";
 import { ASK_LIMIT } from "@bean/core/handoff";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import { userTargets, type AgentId, type ChatItem, type LiveStamp, type PerLive, type UserItem } from "../../shared/chat-types.js";
+import { userTargets, withTargets, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { imageLabel, isLiveAgent, mappedImageLabels, type ImageLabels } from "./agent-mode.js";
+
+export { stampLive, withTargets } from "@bean/core/chat-transcript";
 
 // Multi-`@` fan-out (#1512): one shared user row, one delivery ("leg") per live agent. Pure, so the
 // acceptance rules test without a DOM; ChatSession owns the refs and the IPC.
@@ -84,30 +86,6 @@ export function liveBlocker(input: { to: readonly LiveCli[]; exiting: (a: LiveCl
   if (stopping.length) return `${names(stopping)} ${stopping.length === 1 ? "is" : "are"} still stopping — send that again in a moment.`;
   const long = input.to.map((a) => input.askFor(a)?.length ?? 0).find((n) => n > ASK_LIMIT);
   return long ? `That message is too long to send (${long} of ${ASK_LIMIT} characters).` : undefined;
-}
-
-/** A user row readdressed to `targets` in its canonical form (one live agent = `to`/`live`, Bean alone =
- * neither, more = `targets`/`lives`), keeping each kept agent's session stamp; `stamp` adds one for `add`. */
-export function withTargets(it: UserItem, targets: readonly AgentId[], add?: { agent: LiveCli; stamp?: LiveStamp }): UserItem {
-  const { to: _t, live: _l, targets: _ts, lives: _ls, ...rest } = it;
-  const lives: PerLive<LiveStamp> = {};
-  for (const a of targets.filter(isLiveAgent)) {
-    const s = a === add?.agent && add.stamp ? add.stamp : it.lives?.[a] ?? (it.to === a ? it.live : undefined);
-    if (s) lives[a] = s;
-  }
-  if (targets.length === 1) {
-    const only = targets[0]!;
-    if (!isLiveAgent(only)) return rest;
-    return { ...rest, to: only, ...(lives[only] ? { live: lives[only] } : {}) };
-  }
-  return { ...rest, targets: [...targets], ...(Object.keys(lives).length ? { lives } : {}) };
-}
-
-/** `cli`'s confirmed session on a row it was sent to (a row not — yet — addressed to it is unchanged). */
-export function stampLive(it: UserItem, cli: LiveCli, stamp: LiveStamp): UserItem {
-  const to = userTargets(it);
-  if (!to.includes(cli)) return it;
-  return to.length > 1 ? { ...it, lives: { ...it.lives, [cli]: stamp } } : { ...it, live: stamp };
 }
 
 /** What the shared transcript (Bean's history, handoffs, the save) sees of a fan-out row: Bean (its own
