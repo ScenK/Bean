@@ -462,7 +462,7 @@ test("with rooms on, an open one survives the list's prune and is saved before t
   for (const id of [open, old]) saveDesktopChat(db, { id, title: id, itemsJson: "[]" }, new Date("2020-01-01"));
   const quit: (() => void)[] = [];
   const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: true,
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn() },
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: () => true, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -477,4 +477,45 @@ test("with rooms on, an open one survives the list's prune and is saved before t
     for (const fn of quit) fn();
   }
   expect(getDesktopChat(db, open)?.itemsJson).toContain("half");
+});
+
+test("rooms on: a chat window reads its chat's room, and sidebar changes are told (#1885)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const db = join(dir, "bean.db");
+  const [A, B, mount] = ["b0000000-0000-4000-8000-000000000001", "b0000000-0000-4000-8000-000000000002", "a0000000-0000-4000-8000-000000000001"];
+  for (const id of [A, B]) saveDesktopChat(db, { id, title: id, itemsJson: "[]" });
+  const quit: (() => void)[] = [];
+  const push = vi.fn();
+  const listChanged = vi.fn();
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push, listChanged },
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const rooms = host.handlers.rooms!;
+    expect(() => rooms.subscribe(1, A, { mountId: mount })).toThrow(/unknown chat session/);
+    host.handlers.chat.attach(1, mount);
+    expect(rooms.subscribe(1, A, { mountId: mount })).toMatchObject({ mode: "snapshot", items: [] });
+    expect(listChanged).not.toHaveBeenCalled();
+    const room = host.chatRooms!.peek(A)!;
+    room.setLive(true);
+    expect(push).toHaveBeenCalledWith(mount, expect.objectContaining({ type: "room", chatId: A, rev: 1 }));
+    room.setLive(false);
+    listChanged.mockClear();
+    const history = host.handlers.chat.history(1);
+    history.rename(A, "Renamed");
+    history.star(B, true);
+    history.group([B], "g");
+    history.delete(B);
+    expect(room.meta.title).toBe("Renamed");
+    expect(listChanged.mock.calls.map(([e]) => e)).toMatchObject([
+      { kind: "upsert", row: { id: A, title: "Renamed" } }, { kind: "upsert", row: { id: B, starred: true } }, { kind: "refresh" }, { kind: "delete", id: B },
+    ]);
+    host.handlers.chat.release(1, mount);
+    expect(host.chatRooms!.peek(A)).toBeUndefined();
+  } finally {
+    for (const fn of quit) fn();
+  }
 });

@@ -5,20 +5,18 @@ import type { CloseTurn } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { agentQuoted, quoteBlock } from "./quote.js";
 import { newId, userLiveFor, userTargets, type AgentCursor, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
-import { cardRecord, COORDINATION_WORDS, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
-import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
 import * as core from "@bean/core/chat-transcript";
-import { boundRow, deltaCandidate, isLiveAgent, LIVE_AGENTS } from "@bean/core/chat-transcript";
+import { boundRow, cardItemRecord, deltaCandidate, isLiveAgent, LIVE_AGENTS } from "@bean/core/chat-transcript";
 import { activePlan } from "./chat-cards.js";
-import { IMAGE_PLACEHOLDER, isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
+import { IMAGE_PLACEHOLDER, isOutcomeTurn } from "./chat-thread.js";
 
 // Agent mode's pure pieces — the shared history mapper and the live-event reducer —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
 
-export { commitCursor, cursorOf, commitTurn, isLiveAgent, LIVE_AGENTS, TAIL_LINES, turnFooter } from "@bean/core/chat-transcript";
+export { cardItemRecord, commitCursor, cursorOf, commitTurn, isLiveAgent, LIVE_AGENTS, sproutOutcome, TAIL_LINES, turnFooter } from "@bean/core/chat-transcript";
 
 /** The opening handoff's item cap — for the placeholder's count. */
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
@@ -365,58 +363,6 @@ export function keyedTurns(items: ChatItem[], bound = false): KeyedTurn[] {
       return [{ key: it.kind === "user" || it.kind === "reply" ? it.id : `${it.id}:${t.content}`, role: t.role, content: t.content, ...(display ? { display } : {}) }];
     });
   });
-}
-
-/** A sprout/todo card's `done`, split by how it ended (its settled outcome line). */
-function doneState(result: string | undefined, started: boolean): CardRecordState {
-  if (result === SPROUT_UNKNOWN) return "unknown";
-  return started ? runEndState(result ?? "") : "didn't start";
-}
-
-/** How a settled sprout/todo card ended — its history record and its header status share it. */
-export function sproutOutcome(it: Extract<ChatItem, { kind: "sprout" | "todo" }>): CardRecordState {
-  if (it.kind === "todo") return doneState(it.result, true);
-  return it.result === SPROUT_UNKNOWN || it.result === RUN_ONCE_UNKNOWN ? "unknown"
-    : it.plan.action === "check" ? (it.failed ? "failed" : "checked")
-    : doneState(it.result, it.jobId !== undefined);
-}
-
-const planRecordState = (s: NonNullable<Extract<ChatItem, { kind: "plan" }>["run"]>["state"] | undefined): CardRecordState =>
-  s === "done" ? "finished" : s === "failed" ? "failed" : s === "stopped" || s === "interrupted" ? "interrupted" : "running";
-
-/** A confirm card as its one-line history record (#941), from the item's current state; any other
- * item → undefined. Only catalog names ride (sprout, skill) — never note/todo/send text, a delegate
- * instruction, a path or a result. */
-export function cardItemRecord(it: ChatItem): string | undefined {
-  switch (it.kind) {
-    case "proposal":
-      return cardRecord("run", it.state === "confirmed" ? "started" : it.state, it.run.skillName);
-    case "delegate":
-      return cardRecord("delegate", it.state === "done" ? "finished" : it.state, it.proposal.skillName);
-    case "note":
-      return cardRecord("note", it.state === "saving" ? "sending" : it.state); // core's record has no "saving"
-    case "skill":
-      return cardRecord("skill", it.state === "saving" ? "sending" : it.state, it.skill.name);
-    case "offer":
-      return cardRecord("live session", it.state);
-    case "plan":
-      // Never a step's instruction, command or the project path — only how far the plan got.
-      return cardRecord("plan", it.state !== "started" ? it.state : planRecordState(it.run?.state));
-    case "send":
-      return cardRecord("send", it.state);
-    case "coordination": // never the signal or group: a chat linked later shows this line to its thread
-      return cardRecord(it.card.kind === "signal" ? "signal" : "group pause",
-        it.state === "done" ? COORDINATION_WORDS[it.card.action].done.toLowerCase() as CardRecordState : it.state);
-    case "routine":
-      // A draft that can't be saved never waits on a tap: the brain must read it as failed.
-      return cardRecord("sprout draft", it.card.problem ? "failed" : it.state, it.card.name);
-    case "todo":
-      return cardRecord("todo", it.state === "done" ? sproutOutcome(it) : it.state, it.todo.routine);
-    case "sprout":
-      return cardRecord("sprout", it.state !== "done" ? it.state : sproutOutcome(it), it.plan.routine);
-    default:
-      return undefined;
-  }
 }
 
 /** What the renderer offers main for the opening turn's handoff (main keeps the tail). Bean-mode

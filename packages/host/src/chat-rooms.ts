@@ -1,16 +1,29 @@
 import { randomUUID } from "node:crypto";
 import {
-  conversationKeys, createDesktopChat, DEFAULT_PERSONA, getDesktopChat, HOME_THREAD_ID, hydrateTranscript, normalizeForSave, ownsSchedulerLease,
-  reduceTranscript, updateDesktopChat, withSchedulerLease,
+  activePlan, conversationKeys, createDesktopChat, DEFAULT_PERSONA, desktopChatListing, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  holdsWork, HOME_THREAD_ID, hydrateTranscript, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, updateDesktopChat, withSchedulerLease,
   type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
+import {
+  argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
+  type RoomActivity, type RoomCursor, type RoomDelta, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed,
+} from "./contract.js";
+import { MAX_FRAME_BYTES } from "./remote.js";
+import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow } from "./room-wire.js";
+import type { ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
-// Host-internal: nothing here is reachable over IPC or SSH. Off until the cutover (HostDeps.chatRooms).
+// Clients read a room through `buildRoomHandlers` (#1885) and never change one: `apply` is host-internal. Off until the cutover (HostDeps.chatRooms).
 // See .memory/project-chat-rooms.md.
 
 /** How long streamed output may wait for its save. */
 export const THREAD_SAVE_MS = 1000;
+/** How long streamed output gathers before it goes out as one rev, each row with its whole text. */
+export const ROOM_PUSH_MS = 100;
+/** The revs a room keeps for a client that fell behind. */
+export const ROOM_RING = 256;
+// What the ring may add up to: a catch-up over it wouldn't fit its answer's frame, so those revs are no use.
+const RING_MAX_BYTES = MAX_FRAME_BYTES - 1024;
 
 /** An async operation a room is waiting on, answered once through `ChatRoomStore.settle`. */
 export interface RoomOp { chatId: string; incarnation: string; opId: string }
@@ -24,9 +37,16 @@ export interface ChatRoomDeps {
   /** This process's id in the scheduler lease: the owner epoch every write is checked against. */
   leaseHolder: () => string;
   now?: () => Date;
+  /** Sends one viewer its room's change; false = it can't be reached now (it is caught up with a later one). */
+  push?: (mountId: string, m: RoomPush) => boolean;
+  listChanged?: (e: RoomListChange) => void;
+  /** Home's name in the sidebar. */
+  homeName?: () => string;
 }
 
-interface RoomInit { title: string; noteSlug: string | null; state: TranscriptState; stored: boolean; unreadable: boolean; readOnly: boolean }
+/** What a room tells its store. */
+interface RoomEvents { closed: () => void; gone: () => void; listed: () => void }
+interface RoomInit { title: string; updatedAt?: string; noteSlug: string | null; state: TranscriptState; stored: boolean; unreadable: boolean; readOnly: boolean }
 
 /** Streamed output and loaded pictures: saved together, at most THREAD_SAVE_MS late. Everything else is saved at once. */
 function coalesced(a: TranscriptAction): boolean {
@@ -44,7 +64,7 @@ function repeatsId(state: TranscriptState, next: TranscriptState): boolean {
  * after it (`startOp`) and comes back as another. */
 export class ChatRoom {
   readonly incarnation = randomUUID();
-  /** Goes up by one with each transition that changed something. */
+  /** Goes up by one with each change clients can see. Streamed output shares one per ROOM_PUSH_MS. */
   rev = 0;
   state: TranscriptState;
   title: string;
@@ -63,9 +83,20 @@ export class ChatRoom {
   private savedKeys: Set<string>;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly ops = new Set<string>();
+  private liveOpen = false;
+  private pushTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What clients were last told. */
+  private shown: { items: TranscriptState["items"]; meta: string; listed: string };
+  /** The last rev that changed a row, and the last whose rows are saved. */
+  private rowsRev = 0;
+  private savedRev = 0;
+  private readonly ring: { delta: RoomDelta; bytes: number }[] = [];
+  /** Viewers (mount ids) and the rev each was sent last. */
+  private readonly viewers = new Map<string, number>();
 
-  constructor(readonly chatId: string, init: RoomInit, private readonly deps: ChatRoomDeps, private readonly onClosed: () => void) {
+  constructor(readonly chatId: string, init: RoomInit, private readonly deps: ChatRoomDeps, private readonly events: RoomEvents) {
     this.title = init.title;
+    this.updatedAt = init.updatedAt;
     this.noteSlug = init.noteSlug;
     this.state = init.state;
     this.stored = init.stored;
@@ -75,6 +106,7 @@ export class ChatRoom {
     const saved = normalizeForSave(init.state.items);
     this.savedJson = JSON.stringify(saved);
     this.savedKeys = conversationKeys(saved);
+    this.shown = { items: this.state.items, meta: JSON.stringify(this.meta), listed: this.listed };
   }
 
   apply(action: TranscriptAction): RoomApply {
@@ -88,12 +120,12 @@ export class ChatRoom {
     if (state === this.state || resent || repeatsId(this.state, state)) return { ok: true, changed: false, effects: [] };
     const itemsChanged = state.items !== this.state.items; // the queue is never saved
     this.state = state;
-    this.rev++;
-    if (itemsChanged) {
-      this.dirty = true;
-      if (coalesced(action)) this.timer ??= setTimeout(() => this.flush(), THREAD_SAVE_MS);
-      else this.flush();
-    }
+    if (itemsChanged) this.dirty = true;
+    if (itemsChanged && coalesced(action)) {
+      this.timer ??= setTimeout(() => this.flush(), THREAD_SAVE_MS);
+      this.pushTimer ??= setTimeout(() => this.publish(), ROOM_PUSH_MS);
+    } else if (itemsChanged) this.flush();
+    else this.publish();
     return { ok: true, changed: true, effects };
   }
 
@@ -101,10 +133,11 @@ export class ChatRoom {
   startOp(): RoomOp {
     const opId = randomUUID();
     this.ops.add(opId);
+    this.publish();
     return { chatId: this.chatId, incarnation: this.incarnation, opId };
   }
 
-  /** Takes an op back, once. */
+  /** Takes an op back, once. The caller publishes. */
   endOp(op: RoomOp): boolean {
     return op.incarnation === this.incarnation && this.ops.delete(op.opId);
   }
@@ -114,8 +147,132 @@ export class ChatRoom {
     return this.ops.size > 0 || this.state.queue.length > 0;
   }
 
+  /** Whether letting the room go would lose something besides unsaved text. */
+  get held(): boolean {
+    return this.busy || this.liveOpen || this.viewers.size > 0 || holdsWork(this.state.items);
+  }
+
+  /** An agent session opened or ended in this chat. */
+  setLive(on: boolean): void {
+    this.liveOpen = on;
+    this.publish();
+  }
+
+  /** The chat was renamed. */
+  retitle(title: string): void {
+    this.title = title;
+    this.publish();
+  }
+
+  get cursor(): RoomCursor {
+    return { chatId: this.chatId, incarnation: this.incarnation, rev: this.rev };
+  }
+
+  get activity(): RoomActivity {
+    const { items } = this.state;
+    return {
+      working: this.busy || items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true))
+        || hasActiveDelegates([...items], 0) || hasRunningSprouts(items) || activePlan(items) !== undefined,
+      live: this.liveOpen, awaiting: hasPendingCard(items),
+    };
+  }
+
+  // `incognito` / `notSaved` come with off-the-record rooms (#1889), `binding` with linked ones (#1887).
+  get meta(): RoomMeta {
+    const newest = newestConversationalId(this.state.items);
+    return {
+      title: this.title, noteSlug: this.noteSlug, incognito: false, notSaved: false, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
+      ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
+      ...(newest !== undefined ? { newestConversationalId: newest } : {}),
+    };
+  }
+
+  /** What of this room its sidebar row shows. */
+  private get listed(): string {
+    return JSON.stringify([this.title, this.updatedAt, this.activity, newestConversationalId(this.state.items)]);
+  }
+
+  /** Tells clients what changed since the last time, as one rev; nothing visible = nothing sent. */
+  publish(): void {
+    clearTimeout(this.pushTimer);
+    this.pushTimer = undefined;
+    if (this.closed) return;
+    const ops = rowChanges(this.shown.items, this.state.items);
+    const rev = this.rev + 1;
+    if (ops.length > 0) this.rowsRev = rev;
+    if (!this.dirty) this.savedRev = this.rowsRev;
+    const meta = this.meta;
+    const metaJson = JSON.stringify(meta);
+    if (metaJson !== this.shown.meta) ops.push({ op: "meta", meta });
+    const { listed } = this;
+    const relisted = listed !== this.shown.listed;
+    this.shown = { items: this.state.items, meta: metaJson, listed };
+    if (ops.length > 0) {
+      this.rev = rev;
+      const delta: RoomDelta = { ...this.cursor, ops };
+      this.ring.push({ delta, bytes: Buffer.byteLength(JSON.stringify({ type: "room", ...delta }), "utf8") });
+      let bytes = this.ring.reduce((sum, r) => sum + r.bytes, 0);
+      while (this.ring.length > ROOM_RING || bytes > RING_MAX_BYTES) bytes -= this.ring.shift()!.bytes;
+      for (const mountId of this.viewers.keys()) this.send(mountId);
+    }
+    if (relisted) this.events.listed();
+  }
+
+  /** The revs after `rev`, or undefined when they aren't all kept (or `rev` never was). */
+  private since(rev: number): { delta: RoomDelta; bytes: number }[] | undefined {
+    const behind = this.rev - rev;
+    return behind < 0 || behind > this.ring.length ? undefined : this.ring.slice(this.ring.length - behind);
+  }
+
+  /** Brings a viewer up to date: every rev it lacks in order, or a reset when they are gone or too big for a frame. */
+  private send(mountId: string): void {
+    const missed = this.since(this.viewers.get(mountId)!);
+    const pushes: RoomPush[] = missed ? missed.map(({ delta }) => ({ type: "room", ...delta })) : [{ type: "room", ...this.cursor, reset: true }];
+    for (const m of pushes) {
+      if (!this.deps.push?.(mountId, m)) return;
+      this.viewers.set(mountId, m.rev);
+    }
+  }
+
+  /** What `mountId` lacks (when it says what it holds and that is still kept) or the whole room, and every change from
+   * then on. With `tailLimit`, only the newest rows. */
+  subscribe({ mountId, sinceIncarnation, sinceRev, tailLimit }: RoomSubscribe): RoomSubscribed {
+    this.publish();
+    this.viewers.set(mountId, this.rev);
+    const missed = sinceRev !== undefined && sinceIncarnation === this.incarnation ? this.since(sinceRev) : undefined;
+    if (missed && (tailLimit === undefined || missed.reduce((sum, r) => sum + r.bytes, 0) <= ROOM_PAGE_BYTES)) {
+      return { ...this.cursor, mode: "delta", deltas: missed.map((r) => r.delta) };
+    }
+    const { items } = this.state;
+    const rows = tailLimit === undefined ? { items: items.map(wireRow), hasMoreBefore: false } : pageBefore(items, items.length, tailLimit);
+    return { ...this.cursor, mode: "snapshot", meta: this.meta, totalCount: countRows(items), ...rows };
+  }
+
+  /** The rows before `beforeItemId`; `snapshotRequired` when the client's view is too old to add them to. */
+  loadOlder(cursor: RoomCursor, beforeItemId: string, limit: number): RoomPage {
+    this.publish();
+    const { items } = this.state;
+    const end = items.findIndex((it) => it.id === pageAnchor(beforeItemId));
+    if (cursor.incarnation !== this.incarnation || !this.since(cursor.rev) || end < 0) return { mode: "snapshotRequired", cursor: this.cursor };
+    return { mode: "page", cursor: this.cursor, ...pageBefore(items, end, limit) };
+  }
+
+  unsubscribe(mountId: string): boolean {
+    return this.viewers.delete(mountId);
+  }
+
+  viewerIds(): string[] {
+    return [...this.viewers.keys()];
+  }
+
   /** Saves what isn't saved yet. True = nothing is left unsaved (also when the row is gone: the room closes instead). */
   flush(): boolean {
+    const saved = this.save();
+    this.publish();
+    return saved;
+  }
+
+  private save(): boolean {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.dirty || this.closed) return true;
@@ -137,6 +294,7 @@ export class ChatRoom {
         }
         if (!write.value.updated) { // deleted, or gone off the record: never brought back
           this.close();
+          this.events.gone();
           return true;
         }
         this.stored = true;
@@ -155,14 +313,17 @@ export class ChatRoom {
     }
   }
 
-  /** Ends this incarnation: later actions and answers are refused, nothing more is written. */
+  /** Ends this incarnation: later actions and answers are refused, nothing more is written, and viewers must subscribe again. */
   close(): void {
     if (this.closed) return;
     clearTimeout(this.timer);
+    clearTimeout(this.pushTimer);
     this.closed = true;
     this.dirty = false;
     this.ops.clear();
-    this.onClosed();
+    this.events.closed();
+    for (const mountId of this.viewers.keys()) this.deps.push?.(mountId, { type: "room", ...this.cursor, reset: true });
+    this.viewers.clear();
   }
 }
 
@@ -188,7 +349,7 @@ export class ChatRoomStore {
     if (!row && chatId !== HOME_THREAD_ID) return undefined;
     const saved = row ? hydrateTranscript(row.itemsJson, randomUUID) : { ok: true as const, items: [] };
     return this.add(chatId, {
-      title: row?.title ?? DEFAULT_PERSONA.name, noteSlug: row?.noteSlug ?? null, stored: row !== undefined,
+      title: row?.title ?? DEFAULT_PERSONA.name, ...(row ? { updatedAt: row.updatedAt } : {}), noteSlug: row?.noteSlug ?? null, stored: row !== undefined,
       state: { items: saved.ok ? saved.items : [], queue: [] }, unreadable: !saved.ok, readOnly: !owned,
     });
   }
@@ -203,11 +364,71 @@ export class ChatRoomStore {
   }
 
   private add(chatId: string, init: RoomInit): ChatRoom {
-    const room: ChatRoom = new ChatRoom(chatId, init, this.deps, () => {
-      if (this.rooms.get(chatId) === room) this.rooms.delete(chatId);
+    const room: ChatRoom = new ChatRoom(chatId, init, this.deps, {
+      closed: () => { if (this.rooms.get(chatId) === room) this.rooms.delete(chatId); },
+      gone: () => this.deps.listChanged?.({ kind: "delete", id: chatId }),
+      listed: () => this.listed(chatId),
     });
     this.rooms.set(chatId, room);
     return room;
+  }
+
+  /** The chat's sidebar row changed. One with no saved row yet has none. */
+  listed(chatId: string): void {
+    if (!this.deps.listChanged) return;
+    try {
+      const row = desktopChatListing(this.deps.dbFile, chatId);
+      if (!row) return;
+      const room = this.rooms.get(chatId);
+      const newest = room && newestConversationalId(room.state.items);
+      this.deps.listChanged({ kind: "upsert", row: {
+        ...row, ...(chatId === HOME_THREAD_ID ? { home: true as const, title: this.deps.homeName?.() ?? row.title } : {}),
+        activity: room?.activity ?? { working: false, live: false, awaiting: false }, ...(newest !== undefined ? { newestConversationalId: newest } : {}),
+      } });
+    } catch (err) {
+      console.error("bean: chat row read failed", chatId, err);
+      this.deps.listChanged({ kind: "refresh" });
+    }
+  }
+
+  /** Several chats' rows changed at once (groups). */
+  relisted(): void {
+    this.deps.listChanged?.({ kind: "refresh" });
+  }
+
+  /** The chat was renamed in the sidebar. */
+  renamed(chatId: string, title: string): void {
+    const room = this.rooms.get(chatId);
+    if (room) room.retitle(title);
+    else this.listed(chatId);
+  }
+
+  /** The chat's row was deleted: its room ends with it. */
+  deleted(chatId: string): void {
+    this.rooms.get(chatId)?.close();
+    this.deps.listChanged?.({ kind: "delete", id: chatId });
+  }
+
+  /** An open room; never opens one. */
+  peek(chatId: string): ChatRoom | undefined {
+    return this.rooms.get(chatId);
+  }
+
+  subscribe(chatId: string, opts: RoomSubscribe): RoomSubscribed {
+    const room = this.open(chatId);
+    if (!room) throw new Error("That chat isn't here any more.");
+    return room.subscribe(opts);
+  }
+
+  /** Stops a viewer's changes, and lets the room go when nothing else holds it. */
+  unsubscribe({ chatId, incarnation }: RoomKey, mountId: string): void {
+    const room = this.rooms.get(chatId);
+    if (room?.incarnation === incarnation && room.unsubscribe(mountId)) this.evict(chatId);
+  }
+
+  /** A chat window's chat is gone: it views nothing any more. */
+  releaseMount(mountId: string): void {
+    for (const room of [...this.rooms.values()]) this.unsubscribe(room.cursor, mountId);
   }
 
   /** The answer to async work: applied once, and only to the room (this very opening of it) that started it. No
@@ -215,14 +436,16 @@ export class ChatRoomStore {
   settle(op: RoomOp, action?: TranscriptAction): RoomApply {
     const room = this.rooms.get(op.chatId);
     if (!room?.endOp(op)) return { ok: false, refused: "stale" };
-    return action ? room.apply(action) : { ok: true, changed: false, effects: [] };
+    const applied: RoomApply = action ? room.apply(action) : { ok: true, changed: false, effects: [] };
+    room.publish(); // the op ended, whatever the action did
+    return applied;
   }
 
-  /** Lets a room go. False = it stays: work is under way, or it holds text that couldn't be saved. */
+  /** Lets a room go. False = it stays: work is under way, a card waits, someone views it, or it holds text that couldn't be saved. */
   evict(chatId: string): boolean {
     const room = this.rooms.get(chatId);
     if (!room) return true;
-    if (room.busy || !room.flush()) return false;
+    if (room.held || !room.flush()) return false;
     room.close();
     return true;
   }
@@ -235,14 +458,47 @@ export class ChatRoomStore {
   /** This process lost the scheduler lease, for good: every room, open now or later, is read-only and keeps what it shows. */
   leaseLost(): void {
     this.lost = true;
-    for (const room of this.rooms.values()) room.readOnly = true;
+    for (const room of this.rooms.values()) {
+      room.readOnly = true;
+      room.publish();
+    }
   }
 
   /** The host quits: last saves, while the lease is still held. */
   closeAll(): void {
     for (const room of [...this.rooms.values()]) {
+      for (const mountId of room.viewerIds()) room.unsubscribe(mountId); // a reset now would only open it again
       room.flush();
       room.close();
     }
   }
+}
+
+export interface RoomHandlerDeps {
+  /** The chat (mount) `client` may act for; throws for any other, and unless `client` is the chat window. */
+  key: (client: ClientId, mountId: unknown) => string;
+  /** The client a chat is attached to now. */
+  holder: (mountId: string) => ClientId | undefined;
+}
+
+/** What a client may ask of rooms (#1885): read them, never change one. Registered as channels and remote ops from #1890. */
+export function buildRoomHandlers(rooms: ChatRoomStore, deps: RoomHandlerDeps) {
+  const check = (ok: boolean): void => { if (!ok) throw new Error("malformed room request"); };
+  return {
+    subscribe: (client: ClientId, chatId: string, opts: RoomSubscribe): RoomSubscribed => {
+      check(argsOk([uuidGuard, roomSubscribeGuard], [chatId, opts]));
+      return rooms.subscribe(chatId, { ...opts, mountId: deps.key(client, opts.mountId) });
+    },
+    /** Only for a client that views the room; to any other it is as good as gone. */
+    loadOlder: (client: ClientId, cursor: RoomCursor, beforeItemId: string, limit: number): RoomPage => {
+      check(argsOk([roomCursorGuard, roomIdGuard, roomLimitGuard], [cursor, beforeItemId, limit]));
+      const room = rooms.peek(cursor.chatId);
+      return room?.viewerIds().some((m) => deps.holder(m) === client) ? room.loadOlder(cursor, beforeItemId, limit) : { mode: "snapshotRequired", cursor };
+    },
+    unsubscribe: (client: ClientId, key: RoomKey, mountId: string): { ok: true } => {
+      check(roomKeyGuard(key));
+      rooms.unsubscribe(key, deps.key(client, mountId));
+      return { ok: true };
+    },
+  };
 }

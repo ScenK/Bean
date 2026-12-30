@@ -12,6 +12,7 @@ import {
   deleteDesktopChat,
   getDesktopChat,
   groupDesktopChats,
+  desktopChatListing,
   listDesktopChats,
   renameDesktopChat,
   renameDesktopChatGroup,
@@ -85,6 +86,8 @@ test("lists each thread's live agents once, ignoring Bean and unparseable rows",
   saveDesktopChat(file, { id: A, title: "a", itemsJson: JSON.stringify(items) }, day(2));
   saveDesktopChat(file, { id: B, title: "b", itemsJson: "not json" }, day(1));
   expect(listDesktopChats(file, day(3)).map((c) => [c.id, [...c.agents].sort()])).toEqual([[A, ["claude", "codex"]], [B, []]]);
+  expect(desktopChatListing(file, A)).toEqual(listDesktopChats(file, day(3))[0]);
+  expect(desktopChatListing(file, "a0000000-0000-4000-8000-0000000000ff")).toBeUndefined();
 });
 
 test("listing prunes only threads untouched for more than 90 days, and never delegate_runs", () => {

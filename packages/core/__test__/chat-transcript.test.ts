@@ -676,3 +676,32 @@ describe("hydrateTranscript (#1884)", () => {
 
   it("an empty chat isn't corrupt", () => expect(hydrate([])).toEqual([]));
 });
+
+it("every kind a client may not know has a short plain fallback; the ones it draws, and the hidden summary, have none (#1885)", () => {
+  const drawn = new Set(["user", "reply", "working", "status", "summary"]);
+  const kinds = new Set<string>();
+  for (const it of ITEMS as ChatItem[]) {
+    kinds.add(it.kind);
+    const text = core.fallbackTextOf(it);
+    if (drawn.has(it.kind)) expect(text).toBeUndefined();
+    else {
+      expect(text, it.kind).toMatch(/\S/);
+      expect(text!.length).toBeLessThanOrEqual(core.FALLBACK_TEXT_MAX);
+    }
+  }
+  expect(kinds.size).toBe(22);
+  const long = core.fallbackTextOf({ kind: "post", id: "p", postId: "p", sprout: "s", at: "2026-12-01T10:00:00.000Z", text: "x".repeat(5000) })!;
+  expect(long).toHaveLength(core.FALLBACK_TEXT_MAX);
+  expect(core.fallbackTextOf({ kind: "note", id: "n", note: { title: "secret", body: "secret" }, state: "saving" })).toBe("[card: note — sending]");
+});
+
+it("the newest message and time skip a reply still streaming and rows without one", () => {
+  const items: ChatItem[] = [
+    { kind: "user", id: "u", text: "hi", source: "typed", at: "2026-12-01T10:00:00+02:00" },
+    { kind: "reply", id: "r", text: "", display: "half", streaming: true },
+    { kind: "status", id: "s", text: "x", tone: "info" },
+  ];
+  expect(core.newestConversationalId(items)).toBe("u");
+  expect(core.newestAt(items)).toBe("2026-12-01T08:00:00.000Z");
+  expect(core.newestAt(items.slice(1))).toBeUndefined();
+});

@@ -1,5 +1,7 @@
 // Node-free, part of `@bean/core/chat-transcript`: how the transcript's cards, plans and delegate runs move, as
 // pure steps over its items. Nothing here mints an id itself: the caller passes `nextId`.
+import { cardRecord, COORDINATION_WORDS, runEndState, type CardRecordState } from "./card-record.js";
+import { SPROUT_UNKNOWN } from "./chat-transcript.js";
 import type { ChatItem, NextId, PlanRunState, QueuedMessage } from "./chat-transcript.js";
 import type { ProposedDelegate, TurnSource } from "./converse.js";
 import { followUpRefusedText } from "./delegate-grant.js";
@@ -8,6 +10,7 @@ import type { CliName } from "./launcher.js";
 import type { LiveCli } from "./live-session.js";
 import { isPlanStateOver } from "./plan-progress.js";
 import { delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, type DelegateOutcome } from "./prompt.js";
+import { RUN_ONCE_UNKNOWN } from "./sprout-trigger.js";
 
 /** The started CLI session, for the delegate card's Copy chip: `label` is `claude · 3f2a…`,
  * `command` is `cd '<projectPath>' && claude --resume <id>`. Never put into chat text.
@@ -339,4 +342,76 @@ export function attachDelegateTaskId(
     if (result.loopback) loopbacks.push(result.loopback);
   }
   return { items: next, loopbacks };
+}
+
+/** A sprout/todo card's `done`, split by how it ended (its settled outcome line). */
+function doneState(result: string | undefined, started: boolean): CardRecordState {
+  if (result === SPROUT_UNKNOWN) return "unknown";
+  return started ? runEndState(result ?? "") : "didn't start";
+}
+
+/** How a settled sprout/todo card ended — its history record and its header status share it. */
+export function sproutOutcome(it: Extract<ChatItem, { kind: "sprout" | "todo" }>): CardRecordState {
+  if (it.kind === "todo") return doneState(it.result, true);
+  return it.result === SPROUT_UNKNOWN || it.result === RUN_ONCE_UNKNOWN ? "unknown"
+    : it.plan.action === "check" ? (it.failed ? "failed" : "checked")
+    : doneState(it.result, it.jobId !== undefined);
+}
+
+const planRecordState = (s: NonNullable<PlanItem["run"]>["state"] | undefined): CardRecordState =>
+  s === "done" ? "finished" : s === "failed" ? "failed" : s === "stopped" || s === "interrupted" ? "interrupted" : "running";
+
+/** A confirm card as its one-line history record (#941), from the item's current state; any other
+ * item → undefined. Only catalog names ride (sprout, skill) — never note/todo/send text, a delegate
+ * instruction, a path or a result. */
+export function cardItemRecord(it: ChatItem): string | undefined {
+  switch (it.kind) {
+    case "proposal":
+      return cardRecord("run", it.state === "confirmed" ? "started" : it.state, it.run.skillName);
+    case "delegate":
+      return cardRecord("delegate", it.state === "done" ? "finished" : it.state, it.proposal.skillName);
+    case "note":
+      return cardRecord("note", it.state === "saving" ? "sending" : it.state); // core's record has no "saving"
+    case "skill":
+      return cardRecord("skill", it.state === "saving" ? "sending" : it.state, it.skill.name);
+    case "offer":
+      return cardRecord("live session", it.state);
+    case "plan":
+      // Never a step's instruction, command or the project path — only how far the plan got.
+      return cardRecord("plan", it.state !== "started" ? it.state : planRecordState(it.run?.state));
+    case "send":
+      return cardRecord("send", it.state);
+    case "coordination": // never the signal or group: a chat linked later shows this line to its thread
+      return cardRecord(it.card.kind === "signal" ? "signal" : "group pause",
+        it.state === "done" ? COORDINATION_WORDS[it.card.action].done.toLowerCase() as CardRecordState : it.state);
+    case "routine":
+      // A draft that can't be saved never waits on a tap: the brain must read it as failed.
+      return cardRecord("sprout draft", it.card.problem ? "failed" : it.state, it.card.name);
+    case "todo":
+      return cardRecord("todo", it.state === "done" ? sproutOutcome(it) : it.state, it.todo.routine);
+    case "sprout":
+      return cardRecord("sprout", it.state !== "done" ? it.state : sproutOutcome(it), it.plan.routine);
+    default:
+      return undefined;
+  }
+}
+
+/** The most of a row's `fallbackText`. */
+export const FALLBACK_TEXT_MAX = 500;
+
+/** What a client that doesn't know this kind of row shows instead (#1885): one plain text, code-built for a card. Undefined
+ * for the kinds every client draws, and for a `summary`, which is never shown. */
+export function fallbackTextOf(it: ChatItem): string | undefined {
+  const text = ((): string | undefined => {
+    switch (it.kind) {
+      case "user": case "reply": case "working": case "status": case "summary": return undefined;
+      case "post": case "dm": return it.text;
+      case "memory": return `Remembered: ${it.saved.map((m) => m.text).join("; ")}`;
+      case "forgot": return `Forgot — ${it.text}`;
+      case "continued": return `Continued in Discord — ${it.title}`;
+      case "task-link": return `Opened as its own chat — ${it.title}`;
+      default: return cardItemRecord(it);
+    }
+  })();
+  return text !== undefined && text.length > FALLBACK_TEXT_MAX ? `${text.slice(0, FALLBACK_TEXT_MAX - 1)}…` : text;
 }

@@ -317,3 +317,22 @@ describe("shellClientId", () => {
     expect(readFileSync(file, "utf8").trim()).toBe(fresh);
   });
 });
+
+it("a room's push goes straight to the shell holding the chat, unnumbered and never replayed (#1885)", () => {
+  const { sessions, attachments, inbox } = setup();
+  const m = { type: "room" as const, chatId: L, incarnation: R2, rev: 1, ops: [] };
+  sessions.attach(LOCAL, L);
+  expect(attachments.room(L, m)).toBeUndefined(); // the local window's
+  const a = inbox();
+  const { generation, clientId } = ok(attachments.attach(SHELL_A, a.send));
+  sessions.attach(clientId, R);
+  expect(attachments.room(R, m)).toBe(true);
+  expect(a.msgs).toEqual([m]);
+  attachments.attach(SHELL_B, inbox().send); // displaces it
+  expect(attachments.room(R, m)).toBe(false);
+  const back = inbox();
+  const again = ok(attachments.attach(SHELL_A, back.send));
+  expect(again.generation).not.toBe(generation);
+  attachments.resume(again.generation, {});
+  expect(back.msgs).toEqual([]);
+});

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, test } from "vitest";
+import * as contract from "../src/contract.js";
 import { argsOk, buildHandshake, checkHandshake, CONTRACT_VERSION, contractRange, guard, negotiateContract, WORK_TEXT_MAX, workActionGuard } from "../src/contract.js";
 import { coreSupportsOp, LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "../src/legacy-ops.js";
 import { REMOTE_OPS } from "../src/remote.js";
@@ -151,4 +152,30 @@ describe("additive v9 handshake fields (#1531)", () => {
     expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, "g1", "m1"])).toBe(true);
     expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, 1, "m1"])).toBe(false);
   });
+});
+
+test("room requests: ids are UUIDs, a since comes whole, limits are bounded, nothing extra", () => {
+  const key = { chatId: "a0000000-0000-4000-8000-000000000001", incarnation: "a0000000-0000-4000-8000-000000000002" };
+  const cursor = { ...key, rev: 3 };
+  expect([key, { ...key, rev: 1 }, { ...key, chatId: "home" }].map(contract.roomKeyGuard)).toEqual([true, false, false]);
+  expect([cursor, { ...cursor, rev: -1 }, { ...cursor, rev: 1.5 }].map(contract.roomCursorGuard)).toEqual([true, false, false]);
+  const m = { mountId: "m" };
+  expect([m, { ...m, sinceIncarnation: key.incarnation, sinceRev: 0, tailLimit: 500 }].every(contract.roomSubscribeGuard)).toBe(true);
+  expect([{}, { ...m, sinceRev: 0 }, { ...m, sinceIncarnation: key.incarnation }, { ...m, tailLimit: 0 }, { ...m, tailLimit: 501 }, { ...m, x: 1 }].some(contract.roomSubscribeGuard)).toBe(false);
+  const intent = (i: unknown): boolean => contract.roomIntentGuard({ ...cursor, clientMsgId: key.chatId, intent: i });
+  const good = [
+    { type: "setNote", noteSlug: null }, { type: "setIncognito", on: true }, { type: "react", target: "r", reaction: "heart" }, { type: "cardDismiss", cardId: "c" },
+    { type: "cardEdit", cardId: "c", edits: { kind: "note", title: "t", body: "b" } }, { type: "cardEdit", cardId: "c", edits: { kind: "delegate", prompt: "p", projectPath: "/p", cli: "codex" } },
+    { type: "retryDismiss", rowId: "r" }, { type: "delegateRetry", cardId: "c", newCardId: "d" }, { type: "planCancel", cardId: "c" }, { type: "memoryUndo", rowId: "r" },
+    { type: "forgotUndo", rowId: "r" }, { type: "continuedPointer", surface: "discord", conversationId: "1", title: "t", partial: false },
+  ];
+  expect(good.map(intent)).toEqual(good.map(() => true));
+  const bad = [
+    { type: "reply", text: "forged" }, { type: "react", target: "r", reaction: "shush" }, { type: "cardDismiss", cardId: "" }, { type: "cardDismiss", cardId: "c", state: "saved" },
+    { type: "cardEdit", cardId: "c", edits: { kind: "delegate", prompt: "p", projectPath: "/p", cli: "bash" } }, { type: "cardEdit", cardId: "c", edits: { kind: "note", title: "t", body: "b", slug: "x" } },
+  ];
+  expect(bad.some(intent)).toBe(false);
+  expect(contract.roomIntentGuard({ ...cursor, intent: good[0] })).toBe(false);
+  expect(contract.homeMarkSeenGuard("post-1") && contract.homeSeenGuard({ pending: 0 }) && contract.roomDeletedGuard({ ...key, reason: "private" })).toBe(true);
+  expect(contract.roomDeletedGuard({ ...key, reason: "gone" }) || contract.homeMarkSeenGuard(7)).toBe(false);
 });

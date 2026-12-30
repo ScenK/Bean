@@ -1,4 +1,5 @@
-import { contractText, isLiveCli, type ContractRange } from "@bean/core";
+import { CLI_NAMES, contractText, isLiveCli, validReactions, type CliName, type ContractRange, type DesktopChatListing, type ReactionName } from "@bean/core";
+import type { BoundView } from "./chat.js";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
 // machine can do, and the runtime guards every adapter runs a payload through before a handler sees it.
@@ -245,6 +246,120 @@ export const workActionGuard: Guard = either(
  * older peer's `shape()` passes the unlisted field through, so no `CONTRACT_VERSION` bump. */
 export const coRecipientsGuard: Guard = (v) =>
   Array.isArray(v) && v.length <= 4 && new Set(v).size === v.length && v.every(isLiveCli);
+
+// Core-owned chat rooms (#1885): what a client sees of one. Off until the cutover (#1891); no channel or remote op yet (#1890).
+/** One opening of a chat's room: a reopened room gets a new `incarnation`, and nothing of the old one applies to it. */
+export interface RoomKey { chatId: string; incarnation: string }
+export interface RoomCursor extends RoomKey { rev: number }
+/** `working` = something runs; `live` = an agent session is open; `awaiting` = its latest card waits for an answer. */
+export interface RoomActivity { working: boolean; live: boolean; awaiting: boolean }
+export interface RoomMeta {
+  title: string; noteSlug: string | null; incognito: boolean;
+  /** Went off the record once: never saved again, even with that off. */
+  notSaved: boolean;
+  unreadable: boolean; readOnly: boolean;
+  /** Something isn't saved yet; `savedRev` = the last rev whose rows are. */
+  dirty: boolean; saveError?: string; savedRev: number;
+  binding?: BoundView; activity: RoomActivity; newestConversationalId?: string;
+}
+/** One transcript row: its kind's allowlisted fields (room-wire.ts). `fallbackText` = what a client that doesn't know the
+ * kind shows. A `summary` row has none and is never drawn: it only carries the model history's context. */
+export interface WireRow { id: string; kind: string; fallbackText?: string; [field: string]: unknown }
+/** `put` without `afterId` replaces the row where it is; with it, the row goes right after that one (null = first), leaving
+ * its old place. A client holding only the tail ignores a put or remove whose place is above what it holds. */
+export type RoomChange = { op: "put"; row: WireRow; afterId?: string | null } | { op: "remove"; id: string } | { op: "meta"; meta: RoomMeta };
+/** What took the room from `rev - 1` to `rev`. */
+export interface RoomDelta extends RoomCursor { ops: RoomChange[] }
+/** `sinceIncarnation` + `sinceRev` go together: what the client already holds. No `tailLimit` = the whole room. */
+export interface RoomSubscribe { mountId: string; sinceIncarnation?: string; sinceRev?: number; tailLimit?: number }
+/** `newestAtBefore` = the newest time among the rows before the page (its first divider needs it). */
+export interface RoomRows { items: WireRow[]; hasMoreBefore: boolean; newestAtBefore?: string }
+/** A push can overtake the request, so `deltas` may start with revs the client has by now: it skips those. */
+export type RoomSubscribed = RoomCursor & (({ mode: "snapshot"; meta: RoomMeta; totalCount: number } & RoomRows) | { mode: "delta"; deltas: RoomDelta[] });
+/** A page is as of `cursor`, which every push sent before it has already brought the client to. */
+export type RoomPage = ({ mode: "page"; cursor: RoomCursor } & RoomRows) | { mode: "snapshotRequired"; cursor: RoomCursor };
+/** `roomChanged`. `reset` = the client can't follow from what it holds: subscribe again. So does a client that sees a rev
+ * other than its own + 1. */
+export type RoomPush = ({ type: "room" } & RoomDelta) | ({ type: "room"; reset: true } & RoomCursor);
+/** `roomListChanged` (event kind `threads`): a sidebar row changed. No `newestConversationalId` = not known, keep yours. */
+export type RoomListChange =
+  | { kind: "upsert"; row: DesktopChatListing & { activity: RoomActivity; newestConversationalId?: string } }
+  | { kind: "delete"; id: string } | { kind: "refresh" };
+/** What the user changed on a card before its tap. */
+export type CardEdit =
+  | { kind: "note"; title: string; body: string } | { kind: "skill"; name: string; body: string } | { kind: "send"; pick: string }
+  | { kind: "delegate"; prompt: string; projectPath: string; cli?: CliName; model?: string; effort?: string };
+/** The user's own changes to a room (handled from #1889). */
+export type RoomIntent =
+  | { type: "setNote"; noteSlug: string | null } | { type: "setIncognito"; on: boolean }
+  | { type: "react"; target: string; reaction: ReactionName; removed?: boolean }
+  | { type: "cardDismiss"; cardId: string } | { type: "cardEdit"; cardId: string; edits: CardEdit }
+  | { type: "retryDismiss"; rowId: string } | { type: "delegateRetry"; cardId: string; newCardId: string } | { type: "planCancel"; cardId: string }
+  | { type: "memoryUndo"; rowId: string } | { type: "forgotUndo"; rowId: string }
+  | { type: "continuedPointer"; surface: "discord"; conversationId: string; title: string; partial: boolean };
+export type RoomIntentRequest = RoomCursor & { clientMsgId: string; intent: RoomIntent };
+/** The chat is gone for this viewer; `device` = where that was done. */
+export interface RoomDeleted extends RoomKey { reason: "private" | "deleted"; device?: string }
+
+export const ROOM_PAGE_MAX = 500;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const uuidGuard: Guard = (v) => typeof v === "string" && UUID.test(v);
+const nat: Guard = (v) => Number.isSafeInteger(v) && (v as number) >= 0;
+export const roomLimitGuard: Guard = (v) => nat(v) && (v as number) >= 1 && (v as number) <= ROOM_PAGE_MAX;
+/** A row, card or conversation id. */
+export const roomIdGuard: Guard = (v) => typeof v === "string" && v.length > 0 && v.length <= 200;
+const { exact, nullable } = guard;
+const roomKey = { chatId: uuidGuard, incarnation: uuidGuard };
+const roomCursor = { ...roomKey, rev: nat };
+export const roomKeyGuard: Guard = exact(roomKey);
+export const roomCursorGuard: Guard = exact(roomCursor);
+export const roomSubscribeGuard: Guard = (v) => exact({ mountId: str, sinceIncarnation: opt(uuidGuard), sinceRev: opt(nat), tailLimit: opt(roomLimitGuard) })(v)
+  && ((v as RoomSubscribe).sinceIncarnation === undefined) === ((v as RoomSubscribe).sinceRev === undefined);
+const activityGuard = shape({ working: bool, live: bool, awaiting: bool });
+// Answers and pushes take unknown extra fields: a newer core may add some.
+export const roomMetaGuard: Guard = shape({
+  title: str, noteSlug: nullable(str), incognito: bool, notSaved: bool, unreadable: bool, readOnly: bool, dirty: bool, saveError: opt(str), savedRev: nat,
+  binding: opt(shape({ surface: oneOf("discord"), conversationId: str, title: str, generation: str, cursor: num, delivery: anObj, project: opt(str) })),
+  activity: activityGuard, newestConversationalId: opt(str),
+});
+const wireRowGuard = shape({ id: str, kind: str, fallbackText: opt(str) });
+const roomChangeGuard = either(
+  shape({ op: oneOf("put"), row: wireRowGuard, afterId: opt(nullable(str)) }), shape({ op: oneOf("remove"), id: str }), shape({ op: oneOf("meta"), meta: roomMetaGuard }),
+);
+const roomDelta = { ...roomCursor, ops: arr(roomChangeGuard) };
+const roomRows = { items: arr(wireRowGuard), hasMoreBefore: bool, newestAtBefore: opt(str) };
+export const roomSubscribedGuard: Guard = either(
+  shape({ ...roomCursor, mode: oneOf("snapshot"), meta: roomMetaGuard, totalCount: nat, ...roomRows }),
+  shape({ ...roomCursor, mode: oneOf("delta"), deltas: arr(shape(roomDelta)) }),
+);
+export const roomPageGuard: Guard = either(
+  shape({ mode: oneOf("page"), cursor: shape(roomCursor), ...roomRows }), shape({ mode: oneOf("snapshotRequired"), cursor: shape(roomCursor) }),
+);
+export const roomPushGuard: Guard = either(
+  shape({ type: oneOf("room"), ...roomDelta }), shape({ type: oneOf("room"), ...roomCursor, reset: oneOf(true) }),
+);
+export const roomListChangeGuard: Guard = either(
+  shape({ kind: oneOf("upsert"), row: shape({
+    id: uuidGuard, title: str, updatedAt: str, agents: arr(str), starred: bool, groupName: nullable(str), activity: activityGuard, newestConversationalId: opt(str),
+  }) }),
+  shape({ kind: oneOf("delete"), id: uuidGuard }), shape({ kind: oneOf("refresh") }),
+);
+const cardEditGuard = either(
+  exact({ kind: oneOf("note"), title: str, body: str }), exact({ kind: oneOf("skill"), name: str, body: str }), exact({ kind: oneOf("send"), pick: roomIdGuard }),
+  exact({ kind: oneOf("delegate"), prompt: str, projectPath: str, cli: opt(oneOf(...CLI_NAMES)), model: opt(str), effort: opt(str) }),
+);
+export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGuard, intent: either(
+  exact({ type: oneOf("setNote"), noteSlug: nullable(str) }), exact({ type: oneOf("setIncognito"), on: bool }),
+  exact({ type: oneOf("react"), target: roomIdGuard, reaction: (v) => validReactions([v]) !== undefined, removed: opt(bool) }),
+  exact({ type: oneOf("cardDismiss", "planCancel"), cardId: roomIdGuard }), exact({ type: oneOf("cardEdit"), cardId: roomIdGuard, edits: cardEditGuard }),
+  exact({ type: oneOf("retryDismiss", "memoryUndo", "forgotUndo"), rowId: roomIdGuard }),
+  exact({ type: oneOf("delegateRetry"), cardId: roomIdGuard, newCardId: roomIdGuard }),
+  exact({ type: oneOf("continuedPointer"), surface: oneOf("discord"), conversationId: roomIdGuard, title: str, partial: bool }),
+) });
+/** `homeMarkSeen(upToPostId)` → `{ pending }`. */
+export const homeMarkSeenGuard: Guard = roomIdGuard;
+export const homeSeenGuard: Guard = shape({ pending: nat });
+export const roomDeletedGuard: Guard = shape({ ...roomKey, reason: oneOf("private", "deleted"), device: opt(str) });
 
 /** A call's arguments against its guards: no extras; a missing trailing one is `undefined`. */
 export const argsOk = (guards: readonly Guard[], args: readonly unknown[]): boolean =>

@@ -135,23 +135,28 @@ export function listDesktopChats(file: string, now: Date = new Date(), activeIds
     db.prepare(`UPDATE works SET thread_id = NULL WHERE thread_id IN (${expired})`).run(...params);
     db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(...params);
   });
-  // Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
-  return db
-    .prepare(
-      `SELECT id, title, updated_at AS updatedAt, starred, group_name AS groupName,
-         (SELECT group_concat(agent) FROM (SELECT DISTINCT json_extract(j.value, '$.agent') AS agent
-            FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
-            WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents,
-         (SELECT coalesce(c.title, '') FROM conversation_bindings b LEFT JOIN chatops_conversations c
-            ON c.conversation_id = b.conversation_id AND c.surface = b.surface
-            WHERE b.desktop_id = desktop_chats.id AND b.ended IS NULL) AS linkedTo,
-         EXISTS (SELECT 1 FROM works WHERE thread_id = desktop_chats.id) AS work
-       FROM desktop_chats ORDER BY updated_at DESC, id`,
-    )
-    .all()
-    .map((r) => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, agents: typeof r.agents === "string" ? r.agents.split(",") : [], starred: r.starred === 1,
-      groupName: typeof r.groupName === "string" ? r.groupName : null, ...(typeof r.linkedTo === "string" ? { linkedTo: r.linkedTo } : {}), ...(r.work === 1 ? { work: true } : {}) }) as DesktopChatListing);
+  return db.prepare(`${LISTING} ORDER BY updated_at DESC, id`).all().map(listing);
 }
+
+/** One thread as listDesktopChats lists it (no prune); undefined when it's gone. */
+export function desktopChatListing(file: string, id: string): DesktopChatListing | undefined {
+  const row = openDb(file).prepare(`${LISTING} WHERE id = ?`).get(id);
+  return row && listing(row);
+}
+
+// Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
+const LISTING = `SELECT id, title, updated_at AS updatedAt, starred, group_name AS groupName,
+  (SELECT group_concat(agent) FROM (SELECT DISTINCT json_extract(j.value, '$.agent') AS agent
+     FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
+     WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents,
+  (SELECT coalesce(c.title, '') FROM conversation_bindings b LEFT JOIN chatops_conversations c
+     ON c.conversation_id = b.conversation_id AND c.surface = b.surface
+     WHERE b.desktop_id = desktop_chats.id AND b.ended IS NULL) AS linkedTo,
+  EXISTS (SELECT 1 FROM works WHERE thread_id = desktop_chats.id) AS work
+FROM desktop_chats`;
+const listing = (r: Record<string, unknown>): DesktopChatListing =>
+  ({ id: r.id, title: r.title, updatedAt: r.updatedAt, agents: typeof r.agents === "string" ? r.agents.split(",") : [], starred: r.starred === 1,
+    groupName: typeof r.groupName === "string" ? r.groupName : null, ...(typeof r.linkedTo === "string" ? { linkedTo: r.linkedTo } : {}), ...(r.work === 1 ? { work: true } : {}) }) as DesktopChatListing;
 
 /** A thread whose shown messages contain a search query (#1352). */
 export interface DesktopChatHit {

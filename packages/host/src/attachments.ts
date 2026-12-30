@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import type { ShellFeature } from "./contract.js";
+import type { RoomPush, ShellFeature } from "./contract.js";
 import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
@@ -25,8 +25,9 @@ export const REPLAY_LIMIT = 256;
  * machine idle (OS input) at least this long. */
 export const IDLE_TAKEOVER_S = 15 * 60;
 
-/** A core-wide event's kind: `chatops` = a bot's state, `synced` = a synced chat's sidebar row. */
-export type AttachmentEventKind = "chatops" | "synced";
+/** A core-wide event's kind: `chatops` = a bot's state, `synced` = a synced chat's sidebar row,
+ * `threads` = a desktop chat's (`RoomListChange`, #1885). */
+export type AttachmentEventKind = "chatops" | "synced" | "threads";
 
 /** A host → shell message on the attachment. `seq` counts per chat (mount) from 1. */
 export type AttachmentMessage =
@@ -34,6 +35,8 @@ export type AttachmentMessage =
   // A core-wide state change (#1330: a bot started/stopped; #1331: a synced chat's row changed): not
   // per chat, so no seq or replay — the shell re-reads the state on every attach.
   | { type: "event"; kind: AttachmentEventKind; payload: unknown }
+  // A core-owned chat room's change (#1885): it has its own rev, so no seq or replay — the shell subscribes again on attach.
+  | RoomPush
   // Another attach took this core over; the shell shows "Take back" and doesn't reconnect on its own.
   | { type: "revoked" };
 
@@ -215,6 +218,14 @@ export function createAttachments(deps: AttachmentsDeps) {
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
     event: (kind: AttachmentEventKind, payload: unknown): void => { current?.conn?.send({ type: "event", kind, payload }); },
+    /** A chat room's push to the shell holding `mountId`: false = it isn't connected now; undefined = no remote shell's chat. */
+    room: (mountId: string, m: RoomPush): boolean | undefined => {
+      const clientId = deps.holder(mountId);
+      const shell = clientId === undefined ? undefined : shellOf(clientId);
+      if (!shell) return undefined;
+      shell.conn?.send(m);
+      return shell.conn !== undefined;
+    },
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
      * goes to `local` unchanged. */
     push: (local: HostPush): HostPush => (mountId, kind, payload) => {

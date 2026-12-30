@@ -58,7 +58,7 @@ import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
-import { ChatRoomStore } from "./chat-rooms.js";
+import { buildRoomHandlers, ChatRoomStore, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, UPDATING, type CoreLatch } from "./core-update.js";
@@ -88,7 +88,11 @@ export interface HostDeps {
   headless?: { onLeaseLost: () => void };
   /** Internal (#1884): opens the core-owned chat rooms. No shell sets it until the cutover (#1891): the renderer is the
    * one writer of saved chats until then. */
-  chatRooms?: true;
+  chatRooms?: {
+    /** A local window's room change, and any chat's sidebar row change; a remote shell gets both over its attachment. */
+    push: (mountId: string, m: Parameters<NonNullable<ChatRoomDeps["push"]>>[1]) => void;
+    listChanged: NonNullable<ChatRoomDeps["listChanged"]>;
+  };
 }
 
 export const DREAM_FIRST_CHECK_MS = 10 * 60_000;
@@ -234,7 +238,21 @@ export async function createHost(deps: HostDeps) {
       deps.headless?.onLeaseLost();
     },
   });
-  if (deps.chatRooms) chatRooms = new ChatRoomStore({ dbFile: db, leaseHolder: lease.holderId });
+  const roomShell = deps.chatRooms;
+  if (roomShell) {
+    chatRooms = new ChatRoomStore({
+      dbFile: db, leaseHolder: lease.holderId, homeName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+      push: (mountId, m) => {
+        const sent = attachments.room(mountId, m);
+        if (sent === undefined) roomShell.push(mountId, m);
+        return sent ?? true;
+      },
+      listChanged: (e) => {
+        roomShell.listChanged(e);
+        attachments.event("threads", e);
+      },
+    });
+  }
   // The rooms' last saves need the lease, on every way out (the update relaunch stops it without the quit hooks).
   const schedulerLease = { ...lease, stop: () => { chatRooms?.closeAll(); lease.stop(); } };
   deps.onQuit(() => schedulerLease.stop());
@@ -786,9 +804,14 @@ export async function createHost(deps: HostDeps) {
   });
   // Desktop chat history: per-chat thread pins and incognito latches.
   const threads = buildChatThreadHandlers({
-    dbFile: db, saveDesktopChat, getDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, searchDesktopChats,
+    dbFile: db, saveDesktopChat, getDesktopChat, searchDesktopChats,
+    // Each tells the other viewers' sidebars (#1885).
+    starDesktopChat: (file, id, starred) => { const at = starDesktopChat(file, id, starred); if (at !== undefined) chatRooms?.listed(id); return at; },
+    renameDesktopChat: (file, id, title) => { const name = renameDesktopChat(file, id, title); if (name !== undefined) chatRooms?.renamed(id, name); return name; },
+    groupDesktopChats: (file, ids, name) => { const moved = groupDesktopChats(file, ids, name); if (moved.length > 0) chatRooms?.relisted(); return moved; },
+    renameDesktopChatGroup: (file, from, to) => { const moved = renameDesktopChatGroup(file, from, to); if (moved.length > 0) chatRooms?.relisted(); return moved; },
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
-    deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); },
+    deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); chatRooms?.deleted(id); },
     listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms?.activeIds()); liveTasks.sweepBound(); return list; }, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
     mainLog,
     mirror: homeMirror,
@@ -891,7 +914,7 @@ export async function createHost(deps: HostDeps) {
       },
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
-    onRelease: (k) => { chatWork.release(k); deps.onChatRelease?.(k); },
+    onRelease: (k) => { chatWork.release(k); chatRooms?.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
     track,
     // Lease holder only, like a bot's tap: the holder's start closes any other host's open dispatch.
@@ -976,6 +999,8 @@ export async function createHost(deps: HostDeps) {
   const handlers = {
     chat: sessions,
     threads,
+    /** Core-owned chat rooms, as clients read them; absent until the cutover (#1891). */
+    rooms: chatRooms && buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder }),
     memory,
     notes: buildNotesHandlers({ loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote, loadNoteHistory, saveNoteImage, loadNoteImage, dbFile: db }),
     // A rename re-labels the avatar's bubble now, not at its next recount (#1001).
