@@ -95,12 +95,7 @@ export const IPC = {
   // The service contract (channel-contract.ts): contract version, core version, platform, capabilities.
   handshake: "bean:handshake",
   launch: "bean:launch",
-  delegateStart: "bean:delegate-start",
-  delegateCancel: "bean:delegate-cancel",
-  delegateRevoke: "bean:delegate-revoke",
   delegateEvent: "bean:delegate-event",
-  chatSproutRun: "bean:chat-sprout-run",
-  chatTodoDispatch: "bean:chat-todo-dispatch",
   liveStart: "bean:live-start",
   liveSend: "bean:live-send",
   liveStop: "bean:live-stop",
@@ -134,9 +129,7 @@ export const IPC = {
   cliAvailabilityChanged: "bean:cli-availability-changed",
   getModelMemory: "bean:get-model-memory",
   setModelMemory: "bean:set-model-memory",
-  chat: "bean:chat",
   // chat window → main: Stop / Esc Esc for Bean's own running turn (that mount + turnId only).
-  chatStop: "bean:chat-stop",
   chatStageImage: "bean:chat-stage-image",
   listSkills: "bean:list-skills",
   listProjects: "bean:list-projects",
@@ -287,11 +280,7 @@ export const IPC = {
   channelProjectsList: "bean:channel-projects-list",
   channelProjectsSet: "bean:channel-projects-set",
   // propose_send card (#688): the proposal id + the picked option id; main holds the body and rows.
-  sendToDestination: "bean:send-to-destination",
-  routineDraftSave: "bean:routine-draft-save",
   // A signal / group-pause card (#1673): its id confirms, `{ cancel: id }` cancels; the host keeps the change.
-  chatBoardConfirm: "bean:chat-board-confirm",
-  chatGroupPauseConfirm: "bean:chat-group-pause-confirm",
   skillProposalsList: "bean:skill-proposals-list",
   skillProposalsApprove: "bean:skill-proposals-approve",
   skillProposalsReject: "bean:skill-proposals-reject",

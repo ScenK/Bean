@@ -41,7 +41,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **A run can beat its own start's answer:** early delegate events are kept until the card knows its id; a sprout end stays owed until then (#1927).
 
 **Bean's turns, run by the core (#1921)** in `room-turns.ts`: `roomSend` / `roomStop` / `roomQueue` / `roomDocument`. The desktop uses them since #1923
-(`bean-sends.ts`); the old `chat` and `chatStop` go in #1928 and share `begin` / `end` / `lost` in `room-adapters.ts`, so don't fork how a turn is put in its room.
+(`bean-sends.ts`), and it is the only way in since #1928.
 
 - **Admission is one synchronous step**, card claim, dedupe entry and `AbortController` included. An `await` in `send` before `sent.set` would let a repeat run
   twice, so the linked note is read inside the turn (`beanTurn`'s `own`), from `room.noteSlug`.
@@ -55,7 +55,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
 **Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
-(`roomSend.cardId`) and offers and plans, which still have calls of their own. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops go in #1928 and share `cardEnds`.
+(`roomSend.cardId`) and offers and plans, which still have calls of their own. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
@@ -130,7 +130,7 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 - **`chatThreadDelete`** asks `blocksDelete`: a chat with work under way is refused (`running`), one open somewhere asks first (`openOn`; `force` = the user
   said yes).
 - A reload that unsubscribes a private chat discards it. `openOn` names a shell by its `attach.device` ("a Mac"); one that sent none is "another device".
-- **A new chat's privacy rides its first request** (`incognito`, `notSaved` on `chat`, `liveStart`, `delegateStart`; `offRecord` on `chatStageImage`), since it has no
+- **A new chat's privacy rides its first request** (`incognito`, `notSaved` in `create` of `roomSend` / `roomCard`, and on `liveStart`; `offRecord` on `chatStageImage`), since it has no
   room to tell yet. `notSaved` = 🕶 was on and is off again: still never saved. A room that exists is told by `roomIntent`.
 
 **The desktop chat on a room (#1890):** `room-view.ts` holds the view, `ChatSession.tsx` draws it. App tests get a core from `__test__/room-bean.ts`,

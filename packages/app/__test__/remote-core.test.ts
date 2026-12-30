@@ -11,6 +11,7 @@ import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, ORP
 const SHELL_A = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const SHELL_B = "4a2d3c5b-6e7f-4a81-9bac-1d2e3f4a5b6c";
 const MOUNT = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a";
+const SAID = { chatId: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", mountId: MOUNT, clientMsgId: "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c" };
 
 // `ssh <host> bean-core attach`, minus ssh: the child's stdio is `bean-core attach`'s.
 function bridge(path: string): SshChild & { closed: Promise<void> } {
@@ -59,14 +60,16 @@ describe("remote core over the attach bridge (#811)", () => {
       chat: {
         attach: (c: number, m: string) => { mounts.set(m, c); },
         release: (_c: number, m: string) => { released.push(m); mounts.delete(m); },
-        chat: async (c: number, m: string, req: { message: string }) => {
-          if (mounts.get(m) !== c) throw new Error("not your chat");
-          push(m, "delegate", { taskId: "t1", type: "started", mountId: m });
-          return { reply: `echo: ${req.message}` };
+      },
+      rooms: {
+        send: (c: number, req: { mountId: string }) => {
+          if (mounts.get(req.mountId) !== c) throw new Error("not your chat");
+          push(req.mountId, "delegate", { taskId: "t1", type: "started", mountId: req.mountId });
+          return { state: "running" };
         },
-        sproutRun: async (c: number, m: string) => {
-          if (mounts.get(m) !== c) throw new Error("not your chat");
-          return { jobId: "job-1" };
+        card: async (c: number, req: { mountId: string }) => {
+          if (mounts.get(req.mountId) !== c) throw new Error("not your chat");
+          return { accepted: true };
         },
       },
       getModel: () => "gpt-test",
@@ -103,7 +106,7 @@ describe("remote core over the attach bridge (#811)", () => {
     await until(() => a.state() === "attached");
     expect(a.core.handshake()).toMatchObject({ core: "1.0.0", platform: "linux" });
     await a.core.call("chatAttach", [MOUNT]);
-    expect(await a.core.call("chat", [{ history: [], message: "hi" }, MOUNT])).toEqual({ reply: "echo: hi" });
+    expect(await a.core.call("roomSend", [{ ...SAID, message: "hi", source: "typed" }])).toEqual({ state: "running" });
     await until(() => a.pushes.length === 1);
     expect(a.pushes[0]).toMatchObject({ mountId: MOUNT, kind: "delegate", payload: { taskId: "t1", type: "started" } });
     await expect(a.core.call("chatOpenPath", ["/etc/hosts", MOUNT])).rejects.toThrow(/not allowed/);
@@ -165,7 +168,7 @@ describe("remote core over the attach bridge (#811)", () => {
     a.core.connect();
     await until(() => a.state() === "attached");
     await a.core.call("chatAttach", [MOUNT]);
-    expect(await a.core.call("chatSproutRun", ["digest", "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", MOUNT])).toEqual({ jobId: "job-1" });
+    expect(await a.core.call("roomCard", [{ ...SAID, cardId: "c", do: "confirm" }])).toEqual({ accepted: true });
     a.children[0]!.kill();
     await until(() => a.state() === "reconnecting");
     push(MOUNT, "delegate", { mountId: MOUNT, taskId: "t1", type: "done", result: "ok" });
@@ -298,7 +301,6 @@ function scripted() {
   return { kids, spawn, attached };
 }
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
-const START = { projectPath: "/p", prompt: "do it", instruction: "do it" };
 const started = (seq: number, taskId: string) =>
   ({ type: "push", mountId: MOUNT, seq, kind: "delegate", payload: { taskId, type: "started", projectPath: "/p", instruction: "do it", mountId: MOUNT } });
 
@@ -307,7 +309,7 @@ describe("a start whose reply a drop lost (#811 review)", () => {
     label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
   });
 
-  it("other in-flight calls fail at once, a delegate or sprout start too (its room tells, #1926); a start the core never ran fails after the grace", async () => {
+  it("other in-flight calls fail at once, a card's tap too (its room tells, #1926); a start the core never ran fails after the grace", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     try {
       const { kids, spawn, attached } = scripted();
@@ -316,16 +318,13 @@ describe("a start whose reply a drop lost (#811 review)", () => {
       kids[0]!.send(attached);
       await vi.advanceTimersByTimeAsync(5);
       const start = core.call("liveStart", [{ agent: "codex", projectPath: "/p", ask: "go", requestId: "req-1" }, MOUNT]);
-      const sprout = core.call("chatSproutRun", ["digest", SHELL_B, MOUNT]);
-      sprout.catch(() => {});
-      const delegate = core.call("delegateStart", [START, MOUNT]);
-      delegate.catch(() => {});
+      const card = core.call("roomCard", [{ ...SAID, cardId: "c", do: "confirm" }]);
+      card.catch(() => {});
       const model = core.call("getModel", []);
       start.catch(() => {});
       kids[0]!.exit();
       await expect(model).rejects.toThrow(/Lost the connection/);
-      await expect(delegate).rejects.toThrow(/Lost the connection/);
-      await expect(sprout).rejects.toThrow(/Lost the connection/); // its card is the room's (#1927)
+      await expect(card).rejects.toThrow(/Lost the connection/);
       await vi.advanceTimersByTimeAsync(5);
       kids[1]!.send(attached);
       await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
@@ -448,7 +447,7 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     const call = vi.fn(async () => undefined);
     const { handles, mounts } = setup(call);
     const other = { sender: { id: 9 } };
-    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.delegateStart, [START, MOUNT]], [IPC.liveStop, ["s", MOUNT]], [IPC.planReassign, ["p", "fix", "codex", 2, MOUNT]],
+    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.liveStop, ["s", MOUNT]], [IPC.planReassign, ["p", "fix", "codex", 2, MOUNT]],
       [IPC.roomSend, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, message: "hi", source: "typed" }]], [IPC.roomStop, [{ chatId: MOUNT, turnId: "t" }]],
       [IPC.roomQueue, [{ chatId: MOUNT, id: "t", do: "cancel" }]], [IPC.roomDocument, [{ chatId: MOUNT, mountId: MOUNT, pin: null }]], [IPC.roomCard, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, cardId: "c", do: "confirm" }]]] as const) {
       await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args))).rejects.toThrow(/only for the chat window/);
@@ -460,14 +459,14 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     expect(call).toHaveBeenCalledWith("getModel", []);
   });
 
-  it("refuses the 11 chat-only ops of #1539 (history sidebar, mount-owned cards, staging) from any other window", async () => {
+  it("refuses the 9 chat-only ops of #1539 (history sidebar, saving a plan, staging) from any other window", async () => {
     const call = vi.fn(async () => undefined);
     const { handles } = setup(call);
     const other = { sender: { id: 9 } };
     const cases = [
       [IPC.chatThreadList, []], [IPC.chatThreadSearch, ["q"]], [IPC.chatThreadDelete, ["t"]], [IPC.chatThreadStar, ["t", true]],
       [IPC.chatThreadRename, ["t", "x"]], [IPC.chatThreadGroup, [["t"], null]], [IPC.chatThreadGroupRename, ["a", "b"]],
-      [IPC.sendToDestination, ["p", "0", MOUNT]], [IPC.routineDraftSave, ["d", MOUNT]], [IPC.planGraduate, ["p", "n", MOUNT]],
+      [IPC.planGraduate, ["p", "n", MOUNT]],
       [IPC.chatStageImage, ["aGk=", "image/png", false, MOUNT]],
     ] as const;
     for (const [ch, args] of cases) {
@@ -589,7 +588,7 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     const [T1, T2] = ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"] as const;
     const e = { sender: { id: 7 } };
     for (const m of ["m1", "m2"]) await handles.get(IPC.chatAttach)!(e, m);
-    void handles.get(IPC.delegateStart)!(e, { ...START, chatId: T1 }, "m1");
+    void handles.get(IPC.roomSend)!(e, { ...SAID, chatId: T1, mountId: "m1", message: "hi", source: "typed" });
     void handles.get(IPC.roomSubscribe)!(e, T2, { mountId: "m2" });
     expect([remote.holds(T1), remote.holds(T2), remote.holds("other")]).toEqual([true, true, false]);
     await handles.get(IPC.chatRelease)!(e, "m1");

@@ -6,12 +6,10 @@ import { noRooms } from "./no-rooms.js";
 
 const CLIENT = 1;
 const A = "a0000000-0000-4000-8000-000000000001";
-const B = "a0000000-0000-4000-8000-000000000002";
 const THREAD = "c0000000-0000-4000-8000-000000000001";
-const OTHER = "c0000000-0000-4000-8000-000000000002";
 
 // Real chat sessions + thread pins (#921); the sprout trigger, history rows and push are fakes.
-function setup(room?: { ephemeral: boolean; incognito: boolean }) {
+function setup() {
   const saved = new Map<string, string>();
   const threads = buildChatThreadHandlers({
     blocksDelete: () => undefined,
@@ -21,7 +19,6 @@ function setup(room?: { ephemeral: boolean; incognito: boolean }) {
     starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
     renameDesktopChatGroup: () => [], listDesktopChats: () => [],
   });
-  const incognito = new Set<string>();
   const push = vi.fn();
   const sproutRun = vi.fn(async (_name: string, _origin: { channel?: string; keepBrief?: boolean }) =>
     ({ status: "started" as const, done: new Promise<TriggerOutcome>(() => {}), jobId: "job-1" }));
@@ -29,10 +26,10 @@ function setup(room?: { ephemeral: boolean; incognito: boolean }) {
     ({ jobId: "job-1", outcome: "next" as const }));
   const deliverSprout = vi.fn(() => false);
   const sessions = createChatSessions({
-    rooms: noRooms({ deliverSprout, peek: () => room }),
+    rooms: noRooms({ deliverSprout }),
     isChatClient: (c) => c === CLIENT,
     chat: (async () => ({ reply: "ok" })) as never,
-    memory: { open: vi.fn(), release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: vi.fn() } as never,
+    memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn() } as never,
     threads,
     delegateTasks: { start: vi.fn(), cancelMount: vi.fn() },
     liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
@@ -41,7 +38,7 @@ function setup(room?: { ephemeral: boolean; incognito: boolean }) {
     todoDispatch,
     sproutWork: () => ({ open: { work: "w1" }, asks: true as const }),
   });
-  return { sessions, threads, incognito, push, deliverSprout, sproutRun, todoDispatch };
+  return { sessions, push, deliverSprout, sproutRun, todoDispatch };
 }
 
 const ended = (over: Partial<Dispatch> = {}): Dispatch => ({
@@ -50,35 +47,16 @@ const ended = (over: Partial<Dispatch> = {}): Dispatch => ({
 });
 
 describe("a desktop chat's sprout run (#921)", () => {
-  it("answers at admission with the job id; its thread is the origin; off the record keeps no brief", async () => {
+  it("answers at admission with the job id; its chat is the origin", async () => {
     const t = setup();
     t.sessions.attach(CLIENT, A);
-    expect(await t.sessions.sproutRun(CLIENT, A, "digest", THREAD)).toEqual({ jobId: "job-1" });
+    expect(await t.sessions.runSprout(A, THREAD, "digest", true, false)).toEqual({ jobId: "job-1" });
     expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: true });
-    t.incognito.add(A);
-    await t.sessions.sproutRun(CLIENT, A, "digest", THREAD);
+    expect(t.sessions.threadsOf(A)).toEqual([THREAD]);
+    await t.sessions.runSprout(A, THREAD, "digest", false, false);
     expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: false });
     t.sproutRun.mockResolvedValueOnce({ status: "refused", reason: "already running" } as never);
-    expect(await t.sessions.sproutRun(CLIENT, A, "digest", THREAD)).toEqual({ reason: "already running" });
-  });
-
-  it("a window that never entered the private chat keeps no brief either", async () => {
-    const t = setup({ ephemeral: true, incognito: true });
-    t.sessions.attach(CLIENT, A);
-    await t.sessions.sproutRun(CLIENT, A, "digest", THREAD);
-    expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: false });
-  });
-
-  it("refuses a thread another chat holds, and a chat that isn't attached", async () => {
-    const t = setup();
-    t.sessions.attach(CLIENT, A);
-    t.sessions.attach(CLIENT, B);
-    await t.sessions.sproutRun(CLIENT, A, "digest", THREAD);
-    await expect(t.sessions.sproutRun(CLIENT, B, "digest", THREAD)).rejects.toThrow(/different chat thread/);
-    t.threads.bind(B, OTHER);
-    await expect(t.sessions.sproutRun(CLIENT, B, "digest", THREAD)).rejects.toThrow(/different chat thread/);
-    await expect(t.sessions.sproutRun(CLIENT, "a0000000-0000-4000-8000-00000000000f", "digest", THREAD)).rejects.toThrow();
-    expect(t.sproutRun).toHaveBeenCalledTimes(1);
+    expect(await t.sessions.runSprout(A, THREAD, "digest", true, false)).toEqual({ reason: "already running" });
   });
 
   it("its result goes to its chat with no window open, and is delivered only when that took it (#1927)", async () => {
@@ -92,17 +70,11 @@ describe("a desktop chat's sprout run (#921)", () => {
 });
 
 describe("a desktop todo card's Run now / Queue (#923)", () => {
-  it("hands the task over with this chat's thread as origin; off the record it refuses (#1927)", async () => {
+  it("hands the task over with this chat as origin", async () => {
     const t = setup();
     t.sessions.attach(CLIENT, A);
-    expect(await t.sessions.todoDispatch(CLIENT, A, "nightly", "fix it", "run", THREAD)).toEqual({ jobId: "job-1", outcome: "next" });
+    expect(await t.sessions.handTodo(A, THREAD, { routine: "nightly", text: "fix it" }, "run")).toEqual({ jobId: "job-1", outcome: "next" });
     expect(t.todoDispatch).toHaveBeenCalledWith({ routine: "nightly", text: "fix it" }, "run", { channel: THREAD });
-    await expect(t.sessions.todoDispatch(CLIENT, A, "nightly", "fix it", "later", THREAD)).rejects.toThrow(/run or queue/);
-    await expect(t.sessions.todoDispatch(CLIENT, B, "nightly", "fix it", "queue", THREAD)).rejects.toThrow();
-    t.incognito.add(A);
-    for (const mode of ["run", "queue"]) {
-      expect(await t.sessions.todoDispatch(CLIENT, A, "nightly", "fix it", mode, THREAD)).toEqual({ reason: "This chat is off the record, so it can't queue tasks. Ask in a new chat." });
-    }
     expect(t.todoDispatch).toHaveBeenCalledTimes(1);
   });
 });
@@ -113,11 +85,11 @@ describe("a held sprout or task from a desktop chat (#1673)", () => {
     t.sessions.attach(CLIENT, A);
     const blocked = { text: "deploy = busy", canForce: true };
     t.sproutRun.mockResolvedValueOnce({ status: "refused", reason: "it's on hold", blocked } as never);
-    expect(await t.sessions.sproutRun(CLIENT, A, "digest", THREAD)).toEqual({ reason: "it's on hold", blocked });
+    expect(await t.sessions.runSprout(A, THREAD, "digest", true, false)).toEqual({ reason: "it's on hold", blocked });
     expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: true });
-    await t.sessions.sproutRun(CLIENT, A, "digest", THREAD, true);
+    await t.sessions.runSprout(A, THREAD, "digest", true, true);
     expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: true }, true);
-    await t.sessions.todoDispatch(CLIENT, A, "nightly", "fix it", "run", THREAD, true);
+    await t.sessions.handTodo(A, THREAD, { routine: "nightly", text: "fix it" }, "run", true);
     expect(t.todoDispatch).toHaveBeenLastCalledWith({ routine: "nightly", text: "fix it" }, "run", { channel: THREAD }, true);
   });
 });

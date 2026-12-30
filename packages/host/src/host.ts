@@ -1229,7 +1229,6 @@ export async function createHost(deps: HostDeps) {
     getModel: runtime.getModel,
     availableClis: enabledClis,
     detectedClis,
-    cancelDelegate: delegateTasks.cancel,
     dismissTask: taskStatus.dismiss,
     /** Today's pending Home posts (#961): a remote shell's bubble and dot poll this. */
     homePending,

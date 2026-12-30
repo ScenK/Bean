@@ -115,7 +115,6 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     }), k, "sessionId"); },
     liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d) => fake("liveSend", ...given([s, text, k, d]))),
     liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => fake("liveResume", s, k)) as never, k, "sessionId"); },
-    delegateStart: (req: any, k: string) => { last = k; return own(adapters.delegate(k, req, () => fake("delegateStart", req, k)), k); },
     planStart: (plan: unknown, k: string, cardId?: string) => { last = k; return own(adapters.planStart(k, () => fake("planStart", ...given([plan, k, cardId])), { plan, ...(cardId ? { cardId } : {}) }), k, "planId"); },
     planControl: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planControl", id, ...rest)),
     planReassign: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planReassign", id, ...rest)),

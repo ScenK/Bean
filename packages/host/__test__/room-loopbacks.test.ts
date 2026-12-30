@@ -23,6 +23,8 @@ let rooms: ChatRoomStore;
 let adapters: RoomAdapters;
 let runs: Run[];
 let latch: string | undefined;
+/** What a confirmed card does. */
+let act: () => Promise<unknown>;
 let outcomes: SproutOutcome[];
 const talked = vi.fn();
 
@@ -51,6 +53,7 @@ const boot = (): void => {
     redeliver: () => void sweep(),
     rooms: mine, threads, isIncognito: () => false, setIncognito: vi.fn(), beanName: () => "Bean",
     runner: { run: (k, req) => new Promise((resolve) => { runs.push({ k, req, resolve }); }), refuse: () => latch, cancelTask: vi.fn() },
+    cards: { delegateRefusal: async () => undefined, delegate: () => act(), sproutRun: () => act() } as never,
   });
   rooms = mine;
   adapters = made;
@@ -74,18 +77,23 @@ const answer = async (r: Partial<ConverseResult> = {}): Promise<void> => { runs.
 const items = (): readonly ChatItem[] => rooms.open(A)!.state.items;
 const told = () => runs.filter((r) => r.req.source === "loopback").map((r) => r.req.turnId);
 const saved = (): ChatItem[] => JSON.parse(getDesktopChat(file, A)!.itemsJson) as ChatItem[];
+const tap = async (cardId: string, does: typeof act): Promise<void> => {
+  act = does;
+  expect(await adapters.cards.confirm(1, () => M, { chatId: A, mountId: M, clientMsgId: crypto.randomUUID(), cardId, do: "confirm" })).toMatchObject({ accepted: true });
+  await Promise.resolve();
+};
 /** A chat whose delegate runs as `taskId`. */
 const delegate = async (taskId = "k1"): Promise<void> => {
   say("hello");
   await answer({ proposedDelegate: PROPOSAL });
   const cardId = items().findLast((it) => it.kind === "delegate")!.id;
-  await adapters.delegate(M, { projectPath: "/p", prompt: "fix it", instruction: "fix", chatId: A, cardId }, async () => taskId);
+  await tap(cardId, async () => taskId);
 };
 const done = (taskId = "k1"): void => adapters.observe(M, "delegate", { taskId, type: "done", result: "fixed" });
 const sprout = async (jobId = "j1"): Promise<void> => {
   say("run it");
   await answer({ sproutRun: { action: "run", routine: "nightly" } as never });
-  await adapters.sproutRun(M, { chatId: A, cardId: items().findLast((it) => it.kind === "sprout")!.id }, async () => ({ jobId }));
+  await tap(items().findLast((it) => it.kind === "sprout")!.id, async () => ({ jobId }));
 };
 const end = (jobId = "j1"): SproutEnd => ({ jobId, status: "ok", text: "All good" });
 const deliver = (e: SproutEnd): boolean => adapters.deliverSprout(A, e, "nightly");
@@ -107,10 +115,6 @@ test("an outcome goes before the messages that wait, also after a failed turn, a
   expect(runs.at(-1)!.req.message).toBe("two");
   await answer({ error: "500" });
   expect(told()).toEqual(["outcome:k1"]);
-  // The window's own copy (an older one still sends it) runs nothing.
-  const run = vi.fn();
-  expect(await adapters.chat(M, { history: [], message: "x", chatId: A, source: "loopback", settledTask: "k1", turnId: "t" }, run)).toMatchObject({ loopback: { claimed: false } });
-  expect(run).not.toHaveBeenCalled();
 });
 
 test("after a failed turn messages stay unsent, an outcome still goes", async () => {
@@ -221,8 +225,11 @@ test("a run stopped because its chat is over is told to nobody; the user's own S
   });
   const start = async (): Promise<string> => {
     const cardId = crypto.randomUUID();
-    const req = { projectPath: "/p", prompt: "fix it", instruction: "fix", mountId: M, chatId: A };
-    return adapters.delegate(M, { ...req, cardId }, () => tasks.start(req));
+    rooms.open(A)!.apply({ type: "delegate", step: "propose", id: cardId, proposal: PROPOSAL });
+    let taskId = "";
+    await tap(cardId, async () => (taskId = await tasks.start({ projectPath: "/p", prompt: "fix it", instruction: "fix", mountId: M, chatId: A })));
+    await tick();
+    return taskId;
   };
   const cancelled = () => items().filter((it) => it.kind === "delegate" && it.state === "cancelled").length;
   await start();
@@ -395,7 +402,7 @@ test("a deleted or unreadable chat ends its result, said once; one moved to Disc
 test("an off-the-record chat has no save to wait for: its result is delivered once its turn is in", async () => {
   adapters.turns.send(1, M, { chatId: A, mountId: M, clientMsgId: crypto.randomUUID(), message: "run it", source: "typed", create: { incognito: true } });
   await answer({ sproutRun: { action: "run", routine: "nightly" } as never });
-  await adapters.sproutRun(M, { chatId: A, cardId: items().findLast((it) => it.kind === "sprout")!.id }, async () => ({ jobId: "j1" }));
+  await tap(items().findLast((it) => it.kind === "sprout")!.id, async () => ({ jobId: "j1" }));
   ran();
   await sweep();
   await tick();

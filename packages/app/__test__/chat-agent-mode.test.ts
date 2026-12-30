@@ -1109,8 +1109,7 @@ describe("ChatWindow agent mode", () => {
     expect(btn().disabled).toBe(false);
   });
 
-  it("End on a core that has roomCard but not the End flag stops the session and the grant in two calls (#1925)", async () => {
-    bean.delegateRevoke = vi.fn();
+  it("End on a core that has roomCard but not the End flag still stops the session (#1925)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("@claude go");
@@ -1120,7 +1119,6 @@ describe("ChatWindow agent mode", () => {
       await flush();
       await click("End");
       expect(bean.liveStop!.mock.calls).toEqual([["s1", expect.any(String)]]);
-      expect(bean.delegateRevoke).toHaveBeenCalledExactlyOnceWith(expect.any(String));
     } finally {
       await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
     }

@@ -27,7 +27,7 @@ export function TodoCard({
   outcome?: CardRecordState;
   /** With `done`: what it did, in the Dashboard. */
   open?: DashboardTarget;
-  /** This core takes a run past a hold (`chatBoardConfirm` supported). */
+  /** This core takes a run past a hold (`roomCard` supported). */
   canForce: boolean;
   /** Why no task can go to the sprout from here: the chat is off the record, or this core can't confirm cards. */
   blocked?: string;
