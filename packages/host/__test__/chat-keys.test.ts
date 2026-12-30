@@ -111,6 +111,21 @@ it("a window leaving stops its own work and nothing else: another one goes on wi
   expect(drafts.save).toHaveBeenCalledWith("d1", A, expect.any(Function));
 });
 
+it("a window whose own id is another chat's reaches nothing that chat holds, and takes nothing with it", async () => {
+  settle(await confirmed({ sendCard: SEND }, { incognito: true }));
+  sessions.attach(ME, A); // the client picks a mount's id
+  const roomless = await say(A, { proposedDelegate: FOLLOW }, { chatId: undefined });
+  expect(offered).toBeUndefined();
+  expect(roomless.continuedDelegate).toBeUndefined();
+  await sessions.sendToDestination(ME, A, "s1", "0");
+  expect(sends.send).not.toHaveBeenCalledWith("s1", "0", A, expect.anything());
+  sessions.revokeGrant(ME, A);
+  sessions.release(ME, A);
+  expect(sends.release).not.toHaveBeenCalledWith(A);
+  await say(M1);
+  expect(offered).toBeDefined();
+});
+
 it("a user turn in any window ends the chat's chain of follow-ups", async () => {
   settle(await confirmed({ sendCard: SEND }));
   sessions.release(ME, M1);

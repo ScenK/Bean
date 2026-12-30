@@ -108,6 +108,9 @@ const CAN_CONTINUE = new Set(["typed", "skill"]);
 /** A follow-up naming another task than the session's is a new task: a normal card, not a refusal. */
 const OTHER_TASK = new Set<GrantMismatch>(["project", "cli", "model", "skill", "browser"]);
 
+/** Marks what a mount in no chat holds. Chat ids are UUIDs, so none starts with it. */
+const NO_CHAT = "mount:";
+
 type Settled = Parameters<NonNullable<DelegateStartOpts["onEnd"]>>[0];
 /** A run on the grant's session that settled in a chat (#1132): what Bean's turn on it may follow up. */
 interface SettledRun { chat: string; generation: number; failure?: string; epoch: number }
@@ -134,10 +137,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   // Bean's running turn per chat (mount key), so Stop / Esc Esc and a release can abort it.
   const beanTurns = new Map<string, { turnId: unknown; ctl: AbortController }>();
   // What a chat holds (below) goes by its own id, not by the window (mount) in it: another window finds it, and it stays
-  // while the chat's room is open. A mount in no chat goes by its own id.
-  const chatOf = (k: string): string => deps.rooms.chatOf(k) ?? deps.threads.pinnedOf(k) ?? k;
+  // while the chat's room is open. A mount in no chat goes by its own id, prefixed: the client picks that id, and one
+  // that is another chat's must not reach what that chat holds.
+  const ownKey = (k: string): string => `${NO_CHAT}${k}`;
+  const chatOf = (k: string): string => deps.rooms.chatOf(k) ?? deps.threads.pinnedOf(k) ?? ownKey(k);
   /** The chat has a room or a window. */
-  const inUse = (c: string): boolean => deps.rooms.inUse(c) || mounts.holder(c) !== undefined || deps.threads.holderOf(c) !== undefined;
+  const inUse = (c: string): boolean => (c.startsWith(NO_CHAT) ? mounts.holder(c.slice(NO_CHAT.length)) !== undefined
+    : deps.rooms.inUse(c) || deps.threads.holderOf(c) !== undefined);
   // Sprout runs started here (#921): their thread → the chat that started it.
   const sproutThreads = new Map<string, string>();
   // Each chat's task grant (epic #1111, core delegate-grant.ts): a confirmed delegate card that
@@ -193,7 +199,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     for (const [thread, by] of sproutThreads) if (by === c) sproutThreads.delete(thread);
   };
   /** `chatId` only for a real chat: a mount in none has no work to go on. */
-  const where = (k: string, c: string): { mountId: string; chatId?: string } => ({ mountId: k, ...(c === k ? {} : { chatId: c }) });
+  const where = (k: string, c: string): { mountId: string; chatId?: string } => ({ mountId: k, ...(c.startsWith(NO_CHAT) ? {} : { chatId: c }) });
   /** A `continue` proposal: started at once when it matches the grant offered with the turn (and no
    * run or live session holds that session), else back to a normal card with the reason. An automatic
    * follow-up (`follow`, #1132) also re-checks the chain and spends its budget in the same step; a
@@ -273,7 +279,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     const leave = deps.rooms.endsWith(mountId) ? endPrivate : leaveView;
     mounts.release(client, mountId);
     leave(mountId, c);
-    if (c !== mountId) dropChat(mountId); // what it held before it was in a chat
+    if (c !== ownKey(mountId)) dropChat(ownKey(mountId)); // what it held before it was in a chat
   };
   // The user acted in this chat themselves: a running plan pauses (#1455).
   const steer = (k: string | undefined): void => { if (k !== undefined) deps.plans?.steer(k); };
@@ -397,7 +403,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (mounts.attach(client, mountId)) deps.memory.open(mountId as string);
       else console.error("chat attach refused");
     },
-    /** The chat a mount works in or views; a mount in none is its own. */
+    /** The chat a mount works in or views; for a mount in none, a key that is no chat's id. */
     chatOf,
     /** The chat went off the record: what its cards allowed or waited for goes. */
     dropAllowed,

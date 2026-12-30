@@ -35,14 +35,14 @@ describe("chat cards, staging and history (#1539)", () => {
     expect(() => sessions.routineDraftSave(CHAT, "c0000000-0000-4000-8000-000000000003", "d1")).toThrow(/unknown chat session/);
     await sessions.sendToDestination(CHAT, A, "p1", "0");
     await sessions.routineDraftSave(CHAT, A, "d1");
-    expect(sends.send).toHaveBeenCalledWith("p1", "0", A, expect.any(Function));
-    expect(routineDrafts.save).toHaveBeenCalledWith("d1", A, expect.any(Function));
+    expect(sends.send).toHaveBeenCalledWith("p1", "0", `mount:${A}`, expect.any(Function));
+    expect(routineDrafts.save).toHaveBeenCalledWith("d1", `mount:${A}`, expect.any(Function));
     const live = (sends.send.mock.calls[0] as unknown[])[3] as () => boolean;
     expect(live()).toBe(true);
     sessions.release(CHAT, A);
     expect(live()).toBe(false);
-    expect(sends.release).toHaveBeenCalledWith(A);
-    expect(routineDrafts.release).toHaveBeenCalledWith(A);
+    expect(sends.release).toHaveBeenCalledWith(`mount:${A}`);
+    expect(routineDrafts.release).toHaveBeenCalledWith(`mount:${A}`);
   });
 
   it("a signal or group card is answered only by its own chat; `{ cancel }` drops it, a release drops them all (#1673)", async () => {
@@ -50,12 +50,12 @@ describe("chat cards, staging and history (#1539)", () => {
     await expect(sessions.coordinationAnswer(OTHER, A, "signal", "c1")).rejects.toThrow(/chat window/);
     await expect(sessions.coordinationAnswer(CHAT, A, "signal", { cancel: 3 })).rejects.toThrow(/malformed/);
     expect(await sessions.coordinationAnswer(CHAT, A, "signal", "c1")).toEqual({ done: true });
-    expect(coordination.confirm).toHaveBeenCalledWith("c1", "signal", A);
+    expect(coordination.confirm).toHaveBeenCalledWith("c1", "signal", `mount:${A}`);
     await sessions.coordinationAnswer(CHAT, B, "group", { cancel: "c2" });
-    expect(coordination.cancel).toHaveBeenCalledWith("c2", "group", B);
+    expect(coordination.cancel).toHaveBeenCalledWith("c2", "group", `mount:${B}`);
     expect(coordination.confirm).toHaveBeenCalledTimes(1);
     sessions.release(CHAT, A);
-    expect(coordination.release).toHaveBeenCalledWith(A);
+    expect(coordination.release).toHaveBeenCalledWith(`mount:${A}`);
   });
 
   it("the history sidebar is the chat window's only", async () => {
