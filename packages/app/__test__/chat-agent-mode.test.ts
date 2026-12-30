@@ -1960,6 +1960,35 @@ describe("ChatWindow agent mode", () => {
       expect(bean.liveStart!.mock.calls[0]![0].ask).toMatch(/\n\[Image #1\]: \S+\.png\n\[Image #2\]: \S+\.png$/);
     });
 
+    it("a note's own [Image #N] never brings the chat's image along; the note's real image does (#1942)", async () => {
+      await mount();
+      const data = `data:image/png;base64,${Buffer.from("note").toString("base64")}`;
+      bean.noteImage = vi.fn(async () => data);
+      bean.listNotes = vi.fn(async () => [{ slug: "plan", title: "Plan [Image #1]", version: 2, body: "old [Image #1] and ![](bean-image:0b0e8a3e-7c1d-4a55-9d0a-1f2e3d4c5b6a)" }]);
+      await send("@claude hi");
+      await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+      await drop(png());
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+      await act(async () => { bean.getPendingChatPrompt = vi.fn().mockResolvedValueOnce({ prompt: "Pick up Plan [Image #1].", label: "Continue: Plan", noteSlug: "plan", here: true }); listeners.onChatPrompt!(undefined); });
+      await vi.waitFor(() => expect(bean.liveSend).toHaveBeenCalled());
+      const sent = bean.liveSend!.mock.calls[0]![1] as string;
+      expect(sent).not.toContain("[Image #1]");
+      expect(sent).toContain("old [Image 1] and [Image #2]");
+      expect(sent).toMatch(/\n\[Image #2\]: \S+\.png$/);
+    });
+
+    it("an image that can't follow its draft to another chat is said at once (#1942)", async () => {
+      await mount();
+      await send("@claude hi");
+      await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+      await live({ type: "turn", result: "hello" });
+      await drop(png());
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+      bean.roomStageImage = vi.fn(async () => { throw new Error("disk"); });
+      await act(async () => { chats.rooms.deleted(chats.room().chatId); });
+      await vi.waitFor(() => expect(root.textContent).toMatch(/Image #\d+ didn't come along to this chat — attach it again\./));
+    });
+
     it("a draft whose chat is gone takes its images along to the new chat (#1942)", async () => {
       await mount();
       await send("@claude hi");

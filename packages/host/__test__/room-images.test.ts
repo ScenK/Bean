@@ -88,6 +88,25 @@ it("the same request again gets the first answer; other bytes under its id are r
   expect(readdirSync(dirname(pathOf("m1", ref(a))))).toHaveLength(1);
 });
 
+it("dropping images twice under one request leaves what was staged in between", async () => {
+  await stage();
+  const again = { clientMsgId: randomUUID(), stickyPrivate: undefined };
+  expect(await invalidate("m1", again)).toEqual({ ok: true });
+  const b = await stage();
+  expect(await invalidate("m1", again)).toEqual({ ok: true });
+  expect(existsSync(pathOf("m1", ref(b)))).toBe(true);
+});
+
+it("a disk error is logged, and the window isn't told the path", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(stageImages).mockRejectedValueOnce(Object.assign(new Error("ENOSPC: no space left, open '/tmp/x/1.png'"), { code: "ENOSPC" }));
+  const r = await stage();
+  expect(r).toEqual({ refused: expect.stringContaining("Couldn't attach that image") });
+  expect(JSON.stringify(r)).not.toContain("/tmp");
+  expect(log).toHaveBeenCalled();
+  log.mockRestore();
+});
+
 it("what a chat may hold is reserved before the write, and given back when it fails", async () => {
   expect(await stage("m1", C, { image: { ...PNG, mimeType: "image/gif" } })).toEqual({ refused: expect.stringContaining("PNG, JPEG and WebP") });
   const all = await Promise.all(Array.from({ length: STAGED_IMAGES_MAX + 2 }, () => stage()));
@@ -199,5 +218,9 @@ it("a message to an open or a reopened session does the same, and one with an im
 });
 
 it("a malformed request is refused before anything", async () => {
+  // The same folder on a Mac's disk, so another window could drop this chat's files.
+  const a = await stage();
+  await expect(invalidate("m2", { chatId: C.toUpperCase() })).rejects.toThrow(/malformed/);
+  expect(existsSync(pathOf("m1", ref(a)))).toBe(true);
   await expect(handle(1, { do: "stage", chatId: "../x", mountId: "m1", clientMsgId: C, image: PNG })).rejects.toThrow(/malformed/);
 });

@@ -106,7 +106,10 @@ export function createRoomImages(deps: RoomImagesDeps) {
       undo();
       if (isPrivate()) return { refused: PRIVATE_IMAGE_REFUSED };
       if (stages.get(chatId) !== s) return { refused: CHANGED };
-      return { refused: `Couldn't attach that image: ${err instanceof Error ? err.message : String(err)}` };
+      // A disk error's text holds the path, which a window never learns.
+      const own = err instanceof Error && !("code" in err);
+      if (!own) console.error("bean: staging an image failed", chatId, err);
+      return { refused: `Couldn't attach that image: ${own ? err.message : "Bean couldn't save it — its log says why."}` };
     }
     // The chat may have ended, gone off the record or lost this window while it was written.
     if (isPrivate() || stages.get(chatId) !== s || !s.holders.has(k)) {
@@ -120,7 +123,7 @@ export function createRoomImages(deps: RoomImagesDeps) {
   };
 
   return {
-    /** Stages one image, or drops what the chat staged (`invalidate`). The same `clientMsgId` again gets the first answer. */
+    /** Stages one image, or drops what the chat staged (`invalidate`). The same `clientMsgId` again gets the first answer and does nothing more. */
     request(client: ClientId, k: string, req: RoomStageImage): Promise<RoomStageImageReply> {
       let room: ChatRoom | undefined;
       let s: Stage;
@@ -132,19 +135,22 @@ export function createRoomImages(deps: RoomImagesDeps) {
       } catch (err) {
         return Promise.resolve({ refused: err instanceof Error ? err.message : String(err) });
       }
+      const key = `${client}:${req.clientMsgId}`;
+      const hash = hashOf(saidBy(req));
+      const before = s.asked.get(key);
+      if (before) return before.hash === hash ? before.reply : Promise.resolve({ refused: "That image was already sent as another one." });
       if (req.do === "invalidate") {
-        if (req.stickyPrivate) latch(req.chatId, s);
-        else drop(req.chatId, fresh(s));
-        return Promise.resolve({ ok: true });
+        const next = fresh(s);
+        if (req.stickyPrivate) next.private = true;
+        drop(req.chatId, next);
+        const reply = Promise.resolve({ ok: true as const });
+        next.asked.set(key, { hash, reply });
+        return reply;
       }
       if (!room && (req.create?.incognito || req.create?.notSaved)) {
         latch(req.chatId, s);
         return Promise.resolve({ refused: PRIVATE_IMAGE_REFUSED });
       }
-      const key = `${client}:${req.clientMsgId}`;
-      const hash = hashOf(saidBy(req));
-      const before = s.asked.get(key);
-      if (before) return before.hash === hash ? before.reply : Promise.resolve({ refused: "That image was already sent as another one." });
       const reply = write(k, req, room, s).then((r) => {
         if ("refused" in r) s.asked.delete(key); // never kept, so it can be tried again
         return r;

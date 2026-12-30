@@ -46,7 +46,7 @@
   an absolute path in the prompt. Every paste and drop (a Finder one too) goes as bytes, one per `roomStageImage`, and core
   `stageImages()` writes it to `os.tmpdir()/bean-images-*/<chatId>` (0700, files 0600). The window's label map
   (`staged-images.ts`, chat-scoped, never cleared) holds an opaque id per `[Image #N]`, never a path. A send names the images
-  its own words hold as `staged: [{ id, label, agent? }]` (never a quote's or a skill body's) and the core (`room-images.ts` `expand`) adds the
+  its own words hold as `staged: [{ id, label, agent? }]` (never a quote's or a skill body's; an added note's own labels are made plain first, `plainImageLabels`) and the core (`room-images.ts` `expand`) adds the
   `[Image #N]: /path` lines to the agent's text only — the ChatItem, `typed` and the run-log label stay label-only, so no
   path reaches `bean.db`. An id the core doesn't have (it restarted) refuses the send by name, never goes out as plain text. A
   Bean-bound send holding mapped labels is refused inline; Bean-mode image turns hand over as
@@ -62,6 +62,7 @@
   `{ do: "invalidate", stickyPrivate: true }`: dropped at once and never staged for again (a room says it itself, `goPrivate`). Numbers and
   the per-chat budget are taken before the write; after it everything is checked again and a late file is deleted. Dropping replaces the `Stage` object, which is how a
   running write knows. A draft that moves to another chat stages its images again there from the previews: an id is only good in its own chat.
+  A staging chat id must be lowercase: it names a folder, and macOS takes both spellings for one.
   `chatStageImage` is unused and goes with #1952.
 - **PDFs (#731, desktop Bean mode only) are pinned per chat, not per turn.** Drop/paste/avatar drop
   (`DroppedImage` carries PDFs too) → composer chip; `ChatSession`'s `pdfRef` holds the bytes and

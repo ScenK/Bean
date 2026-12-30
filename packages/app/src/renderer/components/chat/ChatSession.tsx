@@ -14,7 +14,7 @@ import {
   agentStates, linkExcerpt, resumableReceipt, stopWho,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   projectGate, projectPathOf, SENT, type ProjectState, type ProjectsStatus, type SendVerdict,
-  LABEL_LIMIT, imageLabelNumbers,
+  LABEL_LIMIT, imageLabelNumbers, plainImageLabels,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import { beanOnlyDraft, routeOf } from "./mentions.js";
@@ -699,14 +699,14 @@ export function ChatSession({
         linkedNoteRef.current = linked;
         setLinkedNote(linked);
       }
-      // An agent never sees linkedNote (that rides Bean turns), so the note goes in the ask, its
-      // image refs staged into `[Image #N]` labels it can open (#950). Staging awaits, so an End or a
-      // switch meanwhile is seen: the note follows the chat to whoever has it now.
+      // An agent never sees linkedNote (that rides Bean turns), so the note goes in the ask, its image refs staged into labels
+      // it can open (#950). Staging awaits, so an End or a switch meanwhile is seen: the note follows the chat to whoever has it.
       for (let agent = modeRef.current; isLiveAgent(agent); agent = modeRef.current) {
-        const staged = linked && await noteForAgent(agent, linked, p.prompt);
+        const ask = plainImageLabels(p.prompt);
+        const staged = linked && await noteForAgent(agent, linked, ask);
         if (modeRef.current !== agent) continue;
         staged?.warn();
-        sendToAgent(agent, staged ? `${p.prompt}\n\n${staged.data}` : p.prompt, `▶ ${p.label}`);
+        sendToAgent(agent, staged ? `${ask}\n\n${staged.data}` : ask, `▶ ${p.label}`);
         return;
       }
       if (beanBusy()) return;
@@ -1418,11 +1418,11 @@ export function ChatSession({
   // swapped for labels; the rest keep their refs, with one status line each for failed and over-cap.
   // `warn` posts them, called only once the note is really going to that agent.
   const noteForAgent = async (agent: LiveCli, note: LinkedNote, ask: string): Promise<{ data: string; warn: () => void }> => {
-    const { text, failed, over } = await labelNoteImages(note.body, MAX_IMAGES_PER_MESSAGE, async (id) => {
+    const { text, failed, over } = await labelNoteImages(plainImageLabels(note.body), MAX_IMAGES_PER_MESSAGE, async (id) => {
       const img = dataUrlToAttachment((await window.bean.noteImage(id).catch(() => undefined)) ?? "");
-      return img && await images.stage(img, `${ask}\n${note.body}`, agent).catch(() => undefined);
+      return img && await images.stage(img, ask, agent).catch(() => undefined);
     });
-    return { data: linkedNoteData({ ...note, body: text }), warn: () => noteImageWarnings(agent, failed, over).forEach((w) => addLocalStatus(w.text, w.tone)) };
+    return { data: linkedNoteData({ ...note, title: plainImageLabels(note.title), body: text }), warn: () => noteImageWarnings(agent, failed, over).forEach((w) => addLocalStatus(w.text, w.tone)) };
   };
 
   const withLabels = (text: string, labels: readonly string[]): string => labels.reduce((t, label) => insertDroppedPath(t, label, t.length, t.length).value, text);

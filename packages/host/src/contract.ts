@@ -452,7 +452,9 @@ export const roomCardGuard: Guard = exact({
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
 export const roomQueueGuard: Guard = exact({ chatId: uuidGuard, id: roomIdGuard, do: oneOf("cancel", "resend") });
 export const roomDocumentGuard: Guard = exact({ chatId: uuidGuard, mountId: str, pin: nullable(exact({ data: str, filename: str })) });
-const roomStageFields = { chatId: uuidGuard, incarnation: opt(uuidGuard), mountId: str, clientMsgId: uuidGuard };
+// The chat's id names a folder, and a Mac's disk takes two spellings for one: only the one every window makes.
+const folderIdGuard: Guard = (v) => uuidGuard(v) && v === (v as string).toLowerCase();
+const roomStageFields = { chatId: folderIdGuard, incarnation: opt(uuidGuard), mountId: str, clientMsgId: uuidGuard };
 export const roomStageImageGuard: Guard = either(
   exact({ do: oneOf("stage"), ...roomStageFields, image: exact({ data: str, mimeType: str }), minLabel: opt(imageLabelGuard), create: opt(roomCreateGuard) }),
   exact({ do: oneOf("invalidate"), ...roomStageFields, stickyPrivate: opt(oneOf(true)) }),

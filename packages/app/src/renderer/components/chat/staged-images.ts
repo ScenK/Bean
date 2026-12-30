@@ -75,6 +75,7 @@ export function useStagedImages(deps: StagedImagesDeps) {
         const n = nextImageNumber(on.current.items(), text, labels);
         labels.set(n, image);
         now.set(label, imageLabel(n));
+        on.current.say(`Image #${n} didn't come along to this chat — attach it again.`);
       }
       return text.replace(/\[Image #(\d{1,9})\]/g, (was, n: string) => now.get(Number(n)) ?? was);
     },

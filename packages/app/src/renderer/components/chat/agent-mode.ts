@@ -252,6 +252,9 @@ export const imageLabel = (n: number): string => `[Image #${n}]`;
 export const imageLabelNumbers = (text: string): number[] =>
   [...text.matchAll(/\[Image #(\d{1,9})\]/g)].map((m) => Number(m[1]));
 
+/** Text the user didn't write (a note), with its own `[Image #N]`s made plain: here one could name an image of this chat. */
+export const plainImageLabels = (text: string): string => text.replace(/\[Image #(\d+)\]/g, "[Image $1]");
+
 /** The labels in `text` that the map knows, once each, in number order. */
 export const mappedImageLabels = (text: string, labels: ImageLabels): number[] =>
   [...new Set(imageLabelNumbers(text))].filter((n) => labels.has(n)).sort((a, b) => a - b);
