@@ -275,7 +275,6 @@ shell.on("data", (d: Buffer) => {
       : m.op === "skillProposalsList" ? { pending: [{ id: "p1", routine: "retro", skill: "remote-skill", baseHash: "h", body: "Do it twice.", rationale: "It kept stopping early.", evidence: [], createdAt: ago, current: "Do it.", stale: false }], applied: [] }
       : m.op === "skillProposalsApprove" || m.op === "destinationsName" ? { ok: true }
       : m.op === "destinationsList" && (core().discord || core().dests) ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
-      : m.op === "liveBoundAttach" ? { sessions: [] }
       : m.op === "chatThreadList" ? listDesktopChats(dbFile)
       : m.op === "roomLoadOlder" ? handlers.loadOlder(1, m.args[0], m.args[1], m.args[2])
       : m.op === "roomUnsubscribe" ? handlers.unsubscribe(1, m.args[0], m.args[1])

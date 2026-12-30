@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, roomAgentSendGuard, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -372,6 +372,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   roomDocument: op((h, c, req) => h.rooms.document(c, req), roomDocumentGuard),
   roomStageImage: op((h, c, req) => h.rooms.stageImage(c, req), roomStageImageGuard),
   roomLive: op((h, c, req) => h.rooms.live(c, req), roomLiveGuard),
+  roomAgentSend: op((h, c, req) => h.rooms.agentSend(c, req), roomAgentSendGuard),
   homeMarkSeen: op((h, _c, upToPostId) => h.homeMarkSeen(upToPostId), homeMarkSeenGuard),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
   translate: op((h, _c, text) => h.translate(text), str),

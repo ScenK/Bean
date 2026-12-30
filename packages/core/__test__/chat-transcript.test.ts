@@ -616,7 +616,7 @@ describe("hydrateTranscript (#1884)", () => {
     delegate: { pending: "expired", starting: "interrupted", running: "interrupted", done: LEFT_ALONE, failed: LEFT_ALONE, cancelled: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE, interrupted: LEFT_ALONE },
     note: { pending: "expired", saving: "unknown", saved: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
     skill: { pending: "expired", saving: "unknown", saved: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
-    offer: { pending: "expired", started: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
+    offer: { pending: "expired", starting: "expired", started: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
     todo: { pending: "expired", sending: "done", queued: LEFT_ALONE, running: "done", done: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
     sprout: { pending: "expired", sending: "done", scheduled: LEFT_ALONE, running: "done", done: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },
     send: { pending: "expired", sending: "unknown", sent: LEFT_ALONE, unknown: LEFT_ALONE, dismissed: LEFT_ALONE, expired: LEFT_ALONE },

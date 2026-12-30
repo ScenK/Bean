@@ -275,7 +275,7 @@ export class ChatRoom {
 
   private projectIn(lives: NonNullable<RoomMeta["live"]>): RoomMeta["project"] {
     const holds = lives.find((l) => l.state !== "stopping" && l.project !== undefined)?.project ?? activePlan(this.state.items)?.plan.projectPath;
-    const path = holds ?? this.deps.projectOf?.(this.chatId);
+    const path = holds ?? (this.chatId === HOME_THREAD_ID ? undefined : this.deps.projectOf?.(this.chatId)); // Home asks again each time
     return path === undefined ? undefined : { ...(this.deps.projectView?.(path) ?? { path, name: path }), pinned: holds !== undefined };
   }
 

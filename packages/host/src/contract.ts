@@ -342,9 +342,10 @@ export interface RoomSend {
 export type RoomSendReply = (RoomCursor & { state: "running" | "queued" }) | { refused: string; actedBy?: DeviceKind };
 /** A confirm card's tap (#1924), for every card the core runs itself. `edits` = what the card's own fields said; `asNew` and
  * `includeImages` are a note's. `local` = a `/skill` card only the window has yet (#1925): the core makes it, from its own copy of
- * the skill. Only that one may start a chat, with `create`. `do`: `queue` is a todo's, `force` runs a held sprout or todo once anyway. */
+ * the skill. Only that one may start a chat, with `create`. `do`: `queue` is a todo's, `force` runs a held sprout or todo once anyway.
+ * `incarnation` = the room the window has; an offer's tap must name it. */
 export interface RoomCard {
-  chatId: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm" | "queue" | "force"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
+  chatId: string; incarnation?: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm" | "queue" | "force"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
   local?: { skillName: string; rest: string }; create?: RoomSend["create"];
 }
 /** `accepted` = the card is claimed; what came of it is a room change. A refusal names no cursor when the caller can't see
@@ -374,6 +375,20 @@ export type RoomLive = RoomKey & { mountId: string; clientMsgId: string } & Room
 export type LiveRefusalCode = "cap" | "project" | "gone";
 /** What changed is in the room (`RoomMeta.live`). */
 export type RoomLiveReply = RoomDone & { code?: LiveRefusalCode };
+/** A message to live agents, and with `bean` to Bean too (#1945): one row, `clientMsgId`, whoever gets it. A chat with a room names its
+ * `incarnation`; a new one's first message says `create`. `picks` = what an agent that isn't open starts with (`fresh`: not its last session here).
+ * `skill` = the `/skill` typed: the core composes it, and `message` is only what was typed. `noteSlug` = the note added to it, body and images.
+ * `retry` = a leg that didn't get there, once more; the core still has what was asked. */
+export type RoomAgentSend = { chatId: string; mountId: string; clientMsgId: string } & (
+  | { incarnation?: string; message: string; display?: string; to: LiveCli[]; bean?: boolean; projectPath?: string; picks?: Partial<Record<LiveCli, AgentLaunchPick>>;
+      quote?: ChatQuote; skill?: { name: string; rest: string }; noteSlug?: string | null; images?: ImageAttachment[]; staged?: StagedRef[]; documentId?: string;
+      bindingGeneration?: string; create?: RoomSend["create"]; retry?: undefined }
+  | { incarnation: string; retry: { rowId: string; agent: LiveCli | "bean" } });
+export interface AgentLaunchPick { model?: string; effort?: string; fresh?: true }
+/** `starting` = a new session, `queued` = it is on another turn. `reason` = why it was refused, or that nobody knows whether it got there. */
+export interface RoomLeg { agent: LiveCli | "bean"; state: "starting" | "sent" | "queued" | "refused"; reason?: string }
+/** `refused` = nobody got it, so nothing of it is in the chat. */
+export type RoomAgentSendReply = (RoomCursor & { legs: RoomLeg[] }) | { refused: string; code?: LiveRefusalCode | "private"; actedBy?: DeviceKind };
 /** A staged image a send's own words name. `agent` = the only one that may read it; absent = every one it goes to. */
 export interface StagedRef { id: string; label: number; agent?: LiveCli }
 export type RoomDocumentReply = { ok: true; document?: RoomDocument } | { refused: string };
@@ -400,8 +415,9 @@ export const offRecordFields = { incognito: opt(bool), notSaved: opt(bool) };
 /** `[Image #N]` is read back with at most nine digits. */
 export const IMAGE_LABEL_MAX = 999_999_999;
 const imageLabelGuard: Guard = (v) => nat(v) && (v as number) >= 1 && (v as number) <= IMAGE_LABEL_MAX;
+const stagedGuard: Guard = arr(exact({ id: uuidGuard, label: imageLabelGuard, agent: opt((v) => isLiveCli(v)) }));
 export const liveRefFields = {
-  staged: opt(arr(exact({ id: uuidGuard, label: imageLabelGuard, agent: opt((v) => isLiveCli(v)) }))),
+  staged: opt(stagedGuard),
   ...cardRefFields, ...offRecordFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
 };
 export const liveRefGuard: Guard = exact({ ...liveRefFields, relayed: opt(str) });
@@ -455,6 +471,7 @@ export const roomListChangeGuard: Guard = either(
 const cardEditGuard = either(
   exact({ kind: oneOf("note"), title: str, body: str }), exact({ kind: oneOf("skill"), name: str, body: str }), exact({ kind: oneOf("send"), pick: roomIdGuard }),
   exact({ kind: oneOf("delegate"), prompt: str, projectPath: str, cli: opt(oneOf(...CLI_NAMES)), model: opt(str), effort: opt(str) }),
+  exact({ kind: oneOf("offer"), cli: isLiveCli, projectPath: str, model: opt(str), effort: opt(str) }),
 );
 export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGuard, intent: either(
   exact({ type: oneOf("setNote"), noteSlug: nullable(str) }), exact({ type: oneOf("setIncognito"), on: bool }),
@@ -474,7 +491,7 @@ export const roomSendGuard: Guard = exact({
   create: opt(roomCreateGuard),
 });
 export const roomCardGuard: Guard = exact({
-  chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm", "queue", "force"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
+  chatId: uuidGuard, incarnation: opt(uuidGuard), mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm", "queue", "force"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
   local: opt(exact({ skillName: str, rest: str })), create: opt(roomCreateGuard),
 });
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
@@ -503,3 +520,13 @@ export const roomDeletedGuard: Guard = shape({ ...roomKey, reason: oneOf("privat
 /** A call's arguments against its guards: no extras; a missing trailing one is `undefined`. */
 export const argsOk = (guards: readonly Guard[], args: readonly unknown[]): boolean =>
   args.length <= guards.length && guards.every((g, i) => g(args[i]));
+const pickGuard = opt(exact({ model: opt(str), effort: opt(str), fresh: opt(oneOf(true)) }));
+const agentSendFields = { chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard };
+export const roomAgentSendGuard: Guard = either(
+  exact({
+    ...agentSendFields, incarnation: opt(uuidGuard), message: str, display: opt(str), to: (v) => coRecipientsGuard(v) && (v as unknown[]).length > 0, bean: opt(bool), projectPath: opt(str),
+    picks: opt(exact({ claude: pickGuard, codex: pickGuard, opencode: pickGuard, agy: pickGuard })), quote: opt(quoteGuard), skill: opt(exact({ name: str, rest: str })), noteSlug: opt(nullable(str)),
+    images: opt(arr(shape({ data: str, mimeType: str }))), staged: opt(stagedGuard), documentId: opt(roomIdGuard), bindingGeneration: opt(str), create: opt(roomCreateGuard),
+  }),
+  exact({ ...agentSendFields, incarnation: uuidGuard, retry: exact({ rowId: roomIdGuard, agent: (v) => v === "bean" || isLiveCli(v) }) }),
+);

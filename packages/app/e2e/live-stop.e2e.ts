@@ -10,6 +10,7 @@ import { startStubOpenAI } from "./fixtures/stub-openai.js";
 // the stream-json interrupt with claude's `error_during_execution` result.
 const FAKE_CLAUDE = `#!/bin/sh
 pwd -P > "$HOME/claude-cwd.txt"
+printf '%s\\n' "$@" > "$HOME/claude-argv.txt"
 log="$HOME/claude-stdin.txt"
 id=11111111-1111-4111-8111-111111111111
 up=
@@ -35,11 +36,15 @@ const PLAN = { steps: [
 ] };
 
 test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a single Esc does nothing", async () => {
+  test.setTimeout(90_000); // several real child processes and two launches: 30 s can't hold them under load (#1474)
   const home = await makeBeanHome({ disabledClis: ["opencode", "codex", "agy"], autoMemory: false });
   const bin = join(home.homeDir, "fake-bin");
   await mkdir(bin, { recursive: true });
   await writeFile(join(bin, "claude"), FAKE_CLAUDE, "utf8");
   await chmod(join(bin, "claude"), 0o755);
+  await writeFile(join(home.homeDir, ".bean", "clis.json"), JSON.stringify([{ provider: "claude", models: [
+    { id: "sonnet", efforts: ["low", "medium", "high"], defaultEffort: "medium" }, { id: "opus", efforts: ["low", "medium", "high", "max"], defaultEffort: "high" },
+  ] }]), "utf8");
   const stub = await startStubOpenAI();
   const env = {
     HOME: home.homeDir,
@@ -70,10 +75,21 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await composer.press("Enter");
     await expect(chat.locator(".bean-project-picker")).toContainText("Pick a project for Claude Code:");
     await expect(composer).toHaveValue("@claude first");
+    // Talk to it first, for its chip: the model and effort picked there start it (#612).
+    await composer.fill("@claude");
+    await composer.press("Enter");
+    const chip = chat.locator(".bean-chat:not([hidden]) .bean-agent-chip");
+    await chip.locator(".bean-agent-seg--model").click();
+    await chat.locator(".bean-chip-menu-row", { hasText: "opus" }).first().click();
+    await chat.locator(".bean-effort-btn", { hasText: "max" }).click();
+    await composer.fill("first");
+    await composer.press("Enter");
     expect(await readFile(join(home.homeDir, "claude-cwd.txt"), "utf8").catch(() => "")).toBe("");
     await chat.locator(".bean-project-option", { hasText: "demo" }).click();
     await expect(chat.getByText("Working on turn 1")).toBeVisible({ timeout: 15_000 });
     expect((await readFile(join(home.homeDir, "claude-cwd.txt"), "utf8")).trim()).toBe(await realpath(home.projectPath));
+    const argv = (await readFile(join(home.homeDir, "claude-argv.txt"), "utf8")).split("\n");
+    expect([argv[argv.indexOf("--model") + 1], argv[argv.indexOf("--effort") + 1]]).toEqual(["opus", "max"]);
     await expect(stop).toBeVisible();
     await stop.click();
     await expect(footers).toHaveCount(1);
@@ -81,6 +97,13 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     expect(await interrupts()).toBe(1);
     await expect(banner).toBeVisible();
     await expect(banner.getByRole("button", { name: "End" })).toBeVisible();
+
+    // A reload talks to the same agent, on the same picks (#1945).
+    await expect(chip).toContainText("Claude Code · demo · opus · max");
+    await chat.reload();
+    await chat.locator(".bean-chat-sidebar-row", { hasText: "first" }).locator(".bean-chat-sidebar-open").click();
+    await expect(chip).toContainText("Claude Code · demo · opus · max");
+    await expect(banner).toBeVisible();
 
     // Turn 2 — Esc Esc in the composer, on the same process.
     await composer.fill("second");

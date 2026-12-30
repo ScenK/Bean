@@ -292,8 +292,8 @@ describe("createLiveTasks", () => {
     gate = false;
     // Still awaiting its check, yet it already holds the pin.
     const refusal = "This chat's agents are working in another project — end them all to switch projects.";
-    expect(await h.live.start(A, { agent: "codex", projectPath: "/other", ask: "b" })).toEqual({ error: refusal });
-    expect(await h.live.start(A, { agent: "codex", projectPath: "", ask: "b" })).toEqual({ error: refusal }); // scratch resolves first
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/other", ask: "b" })).toEqual({ error: refusal, code: "project" });
+    expect(await h.live.start(A, { agent: "codex", projectPath: "", ask: "b" })).toEqual({ error: refusal, code: "project" }); // scratch resolves first
     allow(true);
     expect(await first).toMatchObject({ sessionId: "s1" });
     expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "b" })).toMatchObject({ sessionId: expect.any(String) });
@@ -325,18 +325,18 @@ describe("createLiveTasks", () => {
     const tenth = h.live.start(chat(LIVE_SESSION_CAP - 1), { agent: "codex", projectPath: "/proj", ask: "a" });
     expect(h.live.canStart(chat(99), "codex")).toBe(false);
     // The cap is global: a chat's second CLI counts against it too.
-    expect(await h.live.start(chat(0), { agent: "claude", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP });
-    expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP });
+    expect(await h.live.start(chat(0), { agent: "claude", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP, code: "cap" });
+    expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP, code: "cap" });
     expect(h.live.resume(chat(99), "sess-r")).toEqual({ error: CAP, code: "cap" });
     expect(await tenth).toMatchObject({ sessionId: `s${LIVE_SESSION_CAP}` });
     // A stopping one still counts until its process exits.
     h.live.stop(chat(0), "s1");
-    expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP });
+    expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP, code: "cap" });
     h.cbs[0]!.onExit();
     // Named oldest first; an off-the-record chat never by its title.
     expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toMatchObject({ sessionId: expect.any(String) });
     expect(await h.live.start(chat(98), { agent: "codex", projectPath: "/proj", ask: "a" }))
-      .toEqual({ error: "10 agent sessions are already open. End one first: Release notes (Codex), an off-the-record chat + 8 more." });
+      .toEqual({ error: "10 agent sessions are already open. End one first: Release notes (Codex), an off-the-record chat + 8 more.", code: "cap" });
     // Events name their chat; a released chat's session stops; another chat can't drive it.
     expect(h.events.find(({ e }) => e.sessionId === "s2")!.e.mountId).toBe("m1");
     expect(h.live.send(chat(2), "s2", "hi")).toEqual({ error: "That agent session has ended." });
@@ -924,7 +924,7 @@ describe("review round 1 (#1451)", () => {
     await h.live.start(A, { agent: "claude", projectPath: proj, ask: "a" });
     expect(h.live.resume(A, id)).toMatchObject({ projectPath: `${proj}/` }); // same directory, reported as recorded
     expect(h.reqs[1]).toMatchObject({ projectPath: proj }); // spawns in the resolved directory
-    expect(await h.live.start(A, { agent: "opencode", projectPath: link, ask: "b" })).toEqual({ error: expect.stringMatching(/another project/) });
+    expect(await h.live.start(A, { agent: "opencode", projectPath: link, ask: "b" })).toEqual({ error: expect.stringMatching(/another project/), code: "project" });
   });
 
   it("canonicalPath follows the OS: `..` after a symlink is the link target's parent; an unreadable path stays as given", async () => {
@@ -1051,7 +1051,7 @@ describe("binding-owned sessions (#1582)", () => {
     h.live.stopMount("m1");
     const chat = (i: number) => ({ chatId: `c${i}`, clientId: 1, mountId: `m${i}` });
     for (let i = 1; i < LIVE_SESSION_CAP; i++) await h.live.start(chat(i), { agent: "codex", projectPath: "/proj", ask: "a" });
-    expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP });
+    expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: CAP, code: "cap" });
     expect(record(h.dir, "s1")).toBeDefined();
     h.cbs[0]!.onExit(); // the engine's idle timeout
     expect(record(h.dir, "s1")).toBeUndefined();

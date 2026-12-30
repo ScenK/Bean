@@ -366,12 +366,12 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           return Promise.resolve({ ok: true });
         }
       }
-      // An End takes along the sessions' own starts that still wait for a slot: sent later, they would open again what was ended.
+      // An End takes along the sessions' own starts (a message that opens one too) that still wait for a slot: sent later, they would open again what was ended.
       if (op === "roomLive" && stop.do === "end" && Array.isArray(stop.sessionIds)) {
         const ended = new Set<unknown>(stop.sessionIds);
         for (const q of [...queued]) {
           const ask = isObj(q.args[0]) ? q.args[0] : {};
-          if (!ended.has(q.op === "liveStart" ? ask.requestId : q.op === "roomLive" && ask.do === "resume" ? ask.clientMsgId : undefined)) continue;
+          if (!ended.has(q.op === "liveStart" ? ask.requestId : q.op === "roomAgentSend" || (q.op === "roomLive" && ask.do === "resume") ? ask.clientMsgId : undefined)) continue;
           queued.splice(queued.indexOf(q), 1);
           q.reject(new Error("Stopped before it was sent."));
         }
@@ -472,7 +472,7 @@ const CHAT_WINDOW_OPS = new Set([
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
   "planGraduate", "chatStageImage",
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
-  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive",
+  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat

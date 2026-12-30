@@ -11,6 +11,7 @@ export function LiveOfferCard({
   modelName,
   effortName,
   state,
+  error,
   onStart,
   onDismiss,
 }: {
@@ -21,7 +22,9 @@ export function LiveOfferCard({
   modelName?: string;
   /** The effort level Start launches with, when the model offers one. */
   effortName?: string;
-  state: "pending" | "started" | "dismissed" | "expired";
+  state: "pending" | "starting" | "started" | "dismissed" | "expired";
+  /** Why the last Start didn't. */
+  error?: string;
   onStart: () => void;
   onDismiss: () => void;
 }) {
@@ -37,9 +40,10 @@ export function LiveOfferCard({
         ) : (
           <span>This looks like a job for a coding agent, but none is turned on in Settings.</span>
         )}
-        {done ? cardStatus(state === "started" ? "Started" : state === "dismissed" ? "Not now" : "Expired", state === "started" ? "done" : "idle") : null}
+        {done ? cardStatus(state === "started" ? "Started" : state === "starting" ? "Starting…" : state === "dismissed" ? "Not now" : "Expired", state === "started" ? "done" : "idle") : null}
       </div>
       <div class="bean-offer-ask">{offer.instruction}</div>
+      {error ? <div class="bean-status bean-status--error">{error}</div> : null}
       {done ? null : (
         <div class="bean-card-actions">
           <button type="button" class="bean-btn" disabled={!agent} onClick={onStart}>Start</button>

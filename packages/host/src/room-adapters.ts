@@ -7,7 +7,7 @@ import {
   type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type TranscriptEffect, type WatchCheckResult,
 } from "@bean/core";
 import { threadTitle } from "@bean/core/chat-transcript";
-import { argsOk, uuidGuard, type StagedRef } from "./contract.js";
+import { argsOk, uuidGuard, type RoomSend, type StagedRef } from "./contract.js";
 import type { buildChatThreadHandlers, ReconnectReply } from "./chat.js";
 import type { DeskLinkReply } from "./desk-continue.js";
 import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
@@ -324,9 +324,19 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (delegateOver(e)) owners.delete(e.taskId);
   };
 
+  /** Rows an agent send put in its room before the agents took them (`openRow`), and who hasn't yet. */
+  const ahead = new Map<string, Set<LiveCli>>();
+  /** Of those, the ones for one agent alone: refused, the send's answer says why, and nothing of it stays in the chat. */
+  const alone = new Set<string>();
   const showLive = (room: ChatRoom): void => room.setLive([...lives.values()].some((l) => l.incarnation === room.incarnation));
   /** Row `rowId` goes to `agent` too. False = it did before. */
-  const address = (room: ChatRoom, rowId: string, l: Live, agent: LiveCli, row: NonNullable<LiveRef["row"]>): boolean => {
+  const address = (room: ChatRoom, rowId: string, l: Pick<Live, "key">, agent: LiveCli, row: NonNullable<LiveRef["row"]>): boolean => {
+    const waits = ahead.get(rowId);
+    if (waits?.delete(agent)) {
+      if (waits.size === 0) ahead.delete(rowId);
+      room.apply({ type: "live", step: "pending", row: rowId, agent, key: l.key });
+      return true;
+    }
     const it = room.state.items.find((x) => x.id === rowId);
     if (!it) {
       const bean = room.state.queue.some((m) => m.id === rowId); // Bean's leg came first and waits
@@ -345,10 +355,13 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   /** `agent` never got row `rowId`: it leaves the recipients, or the row goes when it was the only one. */
   const refuse = (room: ChatRoom, rowId: string, agent: LiveCli, why: string): void => {
     const it = room.state.items.find((x) => x.id === rowId);
-    if (it?.kind !== "user") return;
+    const waits = ahead.get(rowId);
+    if (waits?.delete(agent) && waits.size === 0) ahead.delete(rowId);
+    if (it?.kind !== "user" || !userTargets(it).includes(agent)) return; // told already
     const bean = userTargets(it).includes("bean");
     const all = userTargets(it).every((a) => a === agent);
-    room.apply({ type: "live", step: "legRefused", row: rowId, agent, bean, all, note: {
+    if (all && alone.has(rowId)) room.apply({ type: "live", step: "handBack", ids: [rowId] });
+    else room.apply({ type: "live", step: "legRefused", row: rowId, agent, bean, all, note: {
       id: newId(), tone: "error", text: `${LIVE_AGENT_NAMES[agent]} didn't get this: ${why.trim().replace(/(?<![.\s])[.\s]+$/, "") || "no details"}`,
       ...(all ? {} : { deliveryRetry: { rowId, agent } }),
     } });
@@ -575,6 +588,30 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     cards,
     images,
     rejectedReceipts,
+    /** One row for a message to several (#1945), in its room before any agent is asked: so none of them being refused takes it away from
+     * the others. Bean's leg, when there is one, came first. Throws why the chat can't take it. */
+    openRow(k: string, chatId: string, rowId: string, agents: readonly LiveCli[], row: NonNullable<LiveRef["row"]>, create: RoomSend["create"]): ChatRoom {
+      const room = enter(k, chatId, { title: row.display ?? row.text, ...create });
+      if (!room) throw new Error(ROOM_GONE);
+      if (agents.length === 1 && !room.state.items.some((it) => it.id === rowId) && !room.state.queue.some((m) => m.id === rowId)) alone.add(rowId);
+      for (const agent of agents) address(room, rowId, { key: rowId }, agent, row);
+      ahead.set(rowId, new Set(agents));
+      return room;
+    },
+    rowDone: (rowId: string): void => { alone.delete(rowId); },
+    /** `agent` won't get row `rowId`; nothing when that was told already. */
+    refuseLeg: refuse,
+    /** Bean won't, though agents may have. */
+    refuseBean: (room: ChatRoom, rowId: string, why: string): void => status(room, `${deps.beanName()} didn't get this: ${why}`, "error", { deliveryRetry: { rowId, agent: "bean" } }),
+    /** Bean's leg goes once more: its Retry is used. */
+    retriedBean: (room: ChatRoom, rowId: string): void => {
+      for (const s of room.state.items) if (s.kind === "status" && s.deliveryRetry?.rowId === rowId && s.deliveryRetry.agent === "bean") room.apply({ type: "live", step: "legRetry", id: s.id });
+    },
+    /** Nobody knows whether `agent` has row `rowId`: said so, and never sent again by itself. */
+    unknownLeg: (room: ChatRoom, rowId: string, agent: LiveCli, why: string): void => void room.apply({ type: "live", step: "legUnknown", row: rowId, agent, note: {
+      id: newId(), tone: "error", text: `Delivery unknown — ${LIVE_AGENT_NAMES[agent]} may not have this message (${why.replace(/\.$/, "")}). Check its reply before sending it again.`,
+    } }),
+    say: status,
     /** What a change of a room asks for (`ChatRoomDeps.effects`): a run that ended there gets its outcome turn, once. */
     effects: (room: ChatRoom, effects: readonly TranscriptEffect[]): void => {
       for (const e of effects) {
@@ -743,6 +780,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       if (!req || !isLiveCli(agent) || typeof req.ask !== "string" || typeof req.projectPath !== "string") return run(raw);
       const row = req.row ?? { text: req.ask };
       let room: ChatRoom | undefined;
+      let offer: string | undefined;
       const rowId = req.userRowId ?? newId();
       const l: Live = { chatId: "", incarnation: "", key: newId(), agent, project: req.projectPath, rows: [rowId], turns: 0, batches: [] };
       let history: ReturnType<typeof liveHandoff> = [];
@@ -756,6 +794,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         l.incarnation = room.incarnation;
         l.batches = [{ ids: agentDelta(before, agent, undefined, new Set()).ids, consumed: false }];
         if (req.cardId !== undefined && !claimOffer(room, req.cardId)) return { error: "That card was already used." };
+        offer = req.cardId;
         if (!address(room, rowId, l, agent, row)) return { error: `${LIVE_AGENT_NAMES[agent]} already has that message.` };
       } catch (err) {
         return { error: errorText(err) };
@@ -771,6 +810,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const res = await run({ ...req, ask: sent.text, ...(label !== undefined ? { label } : {}), history }).catch((err: unknown) => ({ error: errorText(err) }));
       unstart(l);
       if (!rooms.settle(op).ok) return res;
+      if (offer !== undefined) for (const a of ends.offerStarted(offer, res)) room.apply(a);
       if ("error" in res) {
         refuse(room, rowId, agent, res.error);
         return res;

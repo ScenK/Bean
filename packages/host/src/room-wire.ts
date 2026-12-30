@@ -19,7 +19,7 @@ const WIRE_FIELDS: { readonly [K in Kind]: readonly FieldOf<K>[] } = {
   delegate: ["proposal", "state", "taskId", "tail", "result", "error", "final", "completionUnconfirmed", "agentImages", "continued", "effort", "receipt", "actedBy"],
   note: ["note", "state", "actedBy"],
   skill: ["skill", "state", "actedBy"],
-  offer: ["offer", "state"],
+  offer: ["offer", "state", "error", "actedBy"],
   todo: ["todo", "state", "jobId", "result", "open", "actedBy"],
   sprout: ["plan", "state", "result", "jobId", "failed", "open", "actedBy"],
   send: ["card", "state", "actedBy"],

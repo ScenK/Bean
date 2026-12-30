@@ -1671,7 +1671,7 @@ describe("ChatWindow agent mode", () => {
       ]);
     });
 
-    // The unit twin of the quarantined agent-chip-model.e2e.ts (#612).
+    // The unit twin of live-stop.e2e.ts's chip check (#612).
     it("a relaunch restores the agent's project, model and effort from what the last start saved", async () => {
       const withEfforts = [
         { id: "sonnet", label: "sonnet", availableOn: ["claude"], effortsByCli: { claude: { efforts: ["low", "medium"], defaultEffort: "medium" } } },
@@ -2599,10 +2599,9 @@ describe("ChatWindow agent mode", () => {
     await act(async () => { chats.replay("onLiveEvent", { sessionId: "old", agent: "claude", seq: 1, type: "started", projectPath: "/p", handedOver: 0, waiting: true }); });
     await flush();
     await send("what changed?");
-    expect(bean.liveSend).not.toHaveBeenCalled(); // queued until the reply
     await act(async () => { finish(); });
     await flush();
-    expect(bean.liveSend).toHaveBeenCalledWith("s9", "what changed?", expect.any(String), expect.any(Array));
+    expect(bean.liveSend!.mock.calls).toEqual([["s9", "what changed?", expect.any(String), expect.any(Array)]]);
   });
 
   it("#746/#1452: sibling sessions stay open; each one's consume and end clear only its own rows", async () => {
@@ -2923,7 +2922,8 @@ describe("ChatWindow agent mode", () => {
       expect(root.textContent).toContain("Codex's last session here ran in p — starting a fresh one in q.");
     });
 
-    it("a reopened session from another project is stopped before it runs anything: refused, said so, draft kept", async () => {
+    it("a last session whose run was in another project isn't reopened: a fresh one starts in the chat's, said so", async () => {
+      bean.ranIn = vi.fn(() => "/p");
       bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
       bean.liveResume = vi.fn(() => ({ sessionId: "s9", agent: "claude", projectPath: "/p" }));
       await openThread([
@@ -2932,13 +2932,8 @@ describe("ChatWindow agent mode", () => {
         { kind: "user", id: "c", text: "fix", to: "codex", live: { session: "cx-q", project: "/q" } },
       ]);
       await send("@claude hi");
-      expect(bean.liveResume).toHaveBeenCalledWith("old", expect.any(String));
-      expect(bean.liveStop).toHaveBeenCalledWith("s9", expect.any(String));
-      expect(bean.liveSend).not.toHaveBeenCalled();
-      expect(root.textContent).toContain("Claude Code's last session ran in p, not in this chat's q.");
-      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("hi");
-      await send("hi");
-      expect(bean.liveResume).toHaveBeenCalledTimes(1);
+      expect(bean.liveResume).not.toHaveBeenCalled();
+      expect(root.textContent).toContain("Claude Code's last session here ran in p — starting a fresh one in q.");
       expect(bean.liveStart!.mock.calls.at(-1)![0].projectPath).toBe("/q");
     });
 
@@ -3287,7 +3282,7 @@ describe("ChatWindow agent mode", () => {
         { kind: "reply", id: "b", text: "ok", agent: "codex" },
       ]);
       await send("@codex first");
-      chats.wire.liveSend = (answer) => new Promise((r) => { answerFollowUp = () => r(answer); });
+      chats.wire.roomAgentSend = (answer) => new Promise((r) => { answerFollowUp = () => r(answer); });
       await send("refused follow-up");
       // Session confirmation arrives before the follow-up's liveSend resolves.
       await ev({ sessionId: "s1", agent: "codex", type: "session", receipt: { sessionId: "cx-1", agent: "codex", label: "l" } });

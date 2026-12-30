@@ -4,7 +4,7 @@ import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { userTargets, withTargets, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { isLiveAgent } from "./agent-mode.js";
 
-export { stampLive, withTargets } from "@bean/core/chat-transcript";
+export { fanFrame, stampLive, withTargets } from "@bean/core/chat-transcript";
 
 // Multi-`@` fan-out (#1512): one shared user row, one delivery ("leg") per live agent. Pure, so the
 // acceptance rules test without a DOM; ChatSession owns the refs and the IPC.
@@ -36,10 +36,6 @@ export const allRefused = (legs: Legs): boolean => legs.size > 0 && [...legs.val
 export const accepted = (legs: Legs): LiveCli[] => [...legs].flatMap(([a, l]) => (l.phase === "accepted" ? [a] : []));
 
 const names = (agents: readonly AgentId[]): string => agents.map((a) => AGENT_NAMES[a]).join(", ");
-
-/** One leg's text: the ask, then who else got it (Bean too, #1513). */
-export const fanFrame = (ask: string, agent: LiveCli, all: readonly AgentId[]): string =>
-  `${ask}\n\n(Also sent to ${names(all.filter((a) => a !== agent))} — each replies separately.)`;
 
 /** A skill a multi-`@` send names, as the pre-flight checks it (#1513). */
 export type FanSkill = { kind: "unknown"; slug: string } | { kind: "ambiguous"; slug: string; names: string[] }
@@ -95,10 +91,10 @@ export function refusalText(agent: LiveCli, reason: string): string {
 
 /** Retry's warning, derived from the transcript as it is now: the row's other recipients that have
  * finished a reply since it (a Retry's catch-up shows them to `agent`). "" = none. */
-export function retryWarning(items: readonly ChatItem[], rowId: string, agent: LiveCli): string {
+export function retryWarning(items: readonly ChatItem[], rowId: string, agent: LiveCli | "bean"): string {
   const at = items.findIndex((it) => it.id === rowId);
   const row = items[at];
-  if (!row || row.kind !== "user") return "";
+  if (!row || row.kind !== "user" || agent === "bean") return "";
   const replied = userTargets(row).filter((a): a is LiveCli => isLiveAgent(a) && a !== agent
     && items.slice(at + 1).some((it) => it.kind === "reply" && it.agent === a && !it.streaming));
   return replied.length ? ` — ${AGENT_NAMES[agent]} will see ${names(replied)}'s reply` : "";

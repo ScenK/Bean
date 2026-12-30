@@ -366,17 +366,18 @@ it("roomLive's End goes out though every slot reads are allowed is taken, and dr
   for (let i = 0; i < MAX_IN_FLIGHT + 1; i++) void core.call("getModel", []).catch(() => {});
   const start = (requestId: string, agent: string) => core.call("liveStart", [{ chatId: "A", agent, projectPath: "/p", ask: "go", requestId }, MOUNT]);
   const live = (what: object, clientMsgId = "c1") => core.call("roomLive", [{ chatId: "A", incarnation: "I", mountId: MOUNT, clientMsgId, ...what }]);
-  const ended = [start("k1", "claude"), live({ do: "resume", rowId: "r1" }, "k2")];
-  const kept = [start("k3", "codex"), core.call("roomSend", [{ chatId: "A", mountId: MOUNT, clientMsgId: "m1", message: "hi", source: "typed" }]), live({ do: "resume", rowId: "r2" }, "k4")];
+  const ask = (clientMsgId: string) => core.call("roomAgentSend", [{ chatId: "A", incarnation: "I", mountId: MOUNT, clientMsgId, message: "go", to: ["claude"] }]);
+  const ended = [start("k1", "claude"), live({ do: "resume", rowId: "r1" }, "k2"), ask("k5")];
+  const kept = [start("k3", "codex"), core.call("roomSend", [{ chatId: "A", mountId: MOUNT, clientMsgId: "m1", message: "hi", source: "typed" }]), live({ do: "resume", rowId: "r2" }, "k4"), ask("k6")];
   for (const p of kept) p.catch(() => {});
   const dropped = Promise.all(ended.map((p) => expect(p).rejects.toThrow(/Stopped before it was sent/)));
-  void live({ do: "end", sessionIds: ["s1", "k1", "k2"] }, "e1").catch(() => {});
+  void live({ do: "end", sessionIds: ["s1", "k1", "k2", "k5"] }, "e1").catch(() => {});
   await dropped;
   await tick();
   expect(calls().map((f) => (f.args as { do?: string }[])[0]?.do)).toEqual(["end"]); // sent at once
-  for (let id = 1; id <= 7; id++) kids[0]!.send({ type: "result", id, ok: true, value: "m" });
+  for (let id = 1; id <= 8; id++) kids[0]!.send({ type: "result", id, ok: true, value: "m" });
   await tick();
-  expect(calls().slice(1).map((f) => f.op)).toEqual(["getModel", "getModel", "liveStart", "roomSend", "roomLive"]);
+  expect(calls().slice(1).map((f) => f.op)).toEqual(["getModel", "getModel", "liveStart", "roomSend", "roomLive", "roomAgentSend"]);
   expect(calls()[3]!.args).toMatchObject([{ requestId: "k3" }, MOUNT]);
   core.detach();
 });

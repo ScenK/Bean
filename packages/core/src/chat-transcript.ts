@@ -199,8 +199,8 @@ export type ChatItem =
   // A propose_skill draft awaiting confirmation — skills are never written silently.
   | Acted & { kind: "skill"; id: string; skill: ProposedSkill; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired" }
   // Bean's offer to hand the chat over to a live agent (propose_live_session) — Start runs the
-  // same handoff as /claude; Not now leaves Bean in charge.
-  | { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "started" | "dismissed" | "expired" }
+  // same handoff as /claude; Not now leaves Bean in charge. "starting" = the tap in flight; `error` = why the last one didn't start.
+  | Acted & { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "starting" | "started" | "dismissed" | "expired"; error?: string }
   // A propose_todo draft awaiting confirmation — todos are never queued silently. Run now / Queue
   // (#923) keep the dispatch's `jobId` (through saves): "running" = only this task is running,
   // "queued" = waiting in line; either settles ("done", `result`) when its result comes back.
@@ -239,7 +239,7 @@ export type ChatItem =
       /** A live session's end row (#1583): its bound-log key (`live:<session>:end`), so a pulled copy is deduped. */
       turnKey?: string;
       /** A fan-out leg that didn't land (#1512): Retry resends that row to that agent. Session-scoped, never saved. */
-      deliveryRetry?: { rowId: string; agent: LiveCli };
+      deliveryRetry?: { rowId: string; agent: LiveCli | "bean" };
       /** Continue in Discord's link outcome (#1579): `open` = linked (Open in Discord, saved); `retry` = a thread
        * opened but isn't linked, `check` = unconfirmed — session-scoped, never saved. */
       link?: { action: "open"; conversationId: string } | { action: "retry" | "check" } }
@@ -441,8 +441,11 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "skill": // a save in flight when the chat closed may have landed (#1540)
       return it.state === "pending" ? { ...it, state: "expired" } : it.state === "saving" ? { ...it, state: "unknown" } : it;
     case "proposal":
-    case "offer":
       return it.state === "pending" ? { ...it, state: "expired" } : it;
+    case "offer": {
+      const { error: _e, ...rest } = it;
+      return it.state === "pending" || it.state === "starting" ? { ...rest, state: "expired" } : it;
+    }
     case "plan": {
       // The host's grant died with the old mount: read-only now, and a plan that hadn't ended reads interrupted.
       if (!Array.isArray(it.plan?.steps) || (it.run !== undefined && !Array.isArray(it.run?.steps))) return undefined; // malformed: dropped, never half-drawn

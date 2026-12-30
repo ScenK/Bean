@@ -1663,6 +1663,7 @@ export function ChatPanel({
                   modelName={launch.model ? modelName(launch.model) : undefined}
                   effortName={launch.effort ? effortLabel(launch.effort) : undefined}
                   state={it.state}
+                  error={it.error}
                   onStart={() => onOfferStart(it.id)}
                   onDismiss={() => onOfferDismiss(it.id)}
                 />

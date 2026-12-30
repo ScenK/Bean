@@ -1,6 +1,6 @@
 // Node-free, part of `@bean/core/chat-transcript`: how live agent sessions move the transcript — their streaming
 // bubbles, "Not read yet" marks, catch-up cursors and a row's recipients. Pure: ids and times come from the caller.
-import { userTargets, withoutPending, type AgentCursor, type AgentId, type ChatItem, type LiveStamp, type NextId, type PerLive, type UserItem } from "./chat-transcript.js";
+import { userLiveFor, userTargets, withoutPending, type AgentCursor, type AgentId, type ChatItem, type LiveStamp, type NextId, type PerLive, type UserItem } from "./chat-transcript.js";
 import type { LiveCli } from "./live-session.js";
 
 type ReplyItem = Extract<ChatItem, { kind: "reply" }>;
@@ -194,4 +194,27 @@ export function stampLive(it: UserItem, cli: LiveCli, stamp: LiveStamp): UserIte
   const to = userTargets(it);
   if (!to.includes(cli)) return it;
   return to.length > 1 ? { ...it, lives: { ...it.lives, [cli]: stamp } } : { ...it, live: stamp };
+}
+
+/** Where a live session of `agent` is recorded in the chat: an ended one's status-row receipt, a
+ * message the session confirmed (`live`, saved as soon as its id arrived — success or not), or the
+ * session a completed reply's cursor belongs to. */
+const sessionOf = (it: ChatItem, agent: LiveCli): string | undefined =>
+  it.kind === "status" && it.receipt?.agent === agent ? it.receipt.sessionId
+  : it.kind === "user" ? userLiveFor(it, agent)?.session
+  : it.kind === "reply" && it.agent === agent ? it.cursor?.session : undefined;
+
+/** The session `@agent` picks up again (#1452): the newest live session of that CLI recorded in this
+ * chat, unless refused (`rejected`: the user then gets a fresh start — never an older one). Delegate
+ * receipts never auto-resume. `exiting` = its child is still stopping; `project` = where it ran, when
+ * a message it confirmed says (the caller starts fresh if the chat is on another one). Undefined = start fresh. */
+export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rejected: ReadonlySet<string>):
+  { sessionId: string; exiting: boolean; project?: string } | undefined {
+  const at = items.findLastIndex((it) => sessionOf(it, agent) !== undefined);
+  const it = items[at];
+  const sessionId = it && sessionOf(it, agent);
+  if (!sessionId || rejected.has(sessionId)) return undefined;
+  const stamped = items.find((x): x is UserItem => x.kind === "user" && userLiveFor(x, agent)?.session === sessionId);
+  const project = stamped && userLiveFor(stamped, agent)?.project;
+  return { sessionId, exiting: it.kind === "status" && it.exiting !== undefined, ...(project !== undefined ? { project } : {}) };
 }

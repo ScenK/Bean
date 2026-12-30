@@ -587,7 +587,9 @@ test("rooms on: a chat window reads its chat's room, and sidebar changes are tol
     const rooms = host.handlers.rooms!;
     expect(() => rooms.subscribe(1, A, { mountId: mount })).toThrow(/unknown chat session/);
     host.handlers.chat.attach(1, mount);
+    const takeBack = vi.spyOn(host.handlers.chat, "liveBoundAttach");
     expect(rooms.subscribe(1, A, { mountId: mount })).toMatchObject({ mode: "snapshot", items: [] });
+    expect(takeBack).toHaveBeenCalledWith(1, mount); // a linked chat's sessions left running (#1945)
     expect(listChanged).not.toHaveBeenCalled();
     const room = host.chatRooms!.peek(A)!;
     room.setLive(true);

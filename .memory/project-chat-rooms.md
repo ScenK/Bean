@@ -55,7 +55,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
 **Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
-(`roomSend.cardId`) and offers and plans, which still have calls of their own. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
+(`roomSend.cardId`) and plans, which still have calls of their own. An offer's tap (#1945) names the room's `incarnation` and its `edits`; the window
+still starts offers with `liveStart` + `cardId` until #1946. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
@@ -165,3 +166,18 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
 - **`activity` counts registry sessions, and holds the room.** A closed room's row takes them too (`activityOf`). The sidebar marks a chat this window
   has open by the window's own state, any other by its row (`activityMarks`): `activity.working` stays on while a plan waits (#1948).
 - `botHeld.ended` stays until a session opens in the chat or the link goes. The synced listing no longer drives the pill.
+
+**A message to agents (#1945)** is `roomAgentSend` (`room-agent-send.ts`): one row, whose id is the `clientMsgId`, and a leg per agent (and Bean).
+
+- **All of it is checked before the chat has anything of it**: skill, note, images, size, project, picks. A refused first message makes no room.
+- **The core picks the way per agent**: its open session, else its newest one here (unless the CLI refused it, `rejectedReceipts`, or it ran in another
+  project), else a new one. `starting` in the answer = new.
+- **A window subscribes to a new chat as it sends the first message**, before the checks are done, so that subscribe waits (`made`). Without it the
+  message shows only once the agent has started.
+- **One agent alone, refused, leaves nothing in the chat**: the answer says why and the draft goes back. With others on the row it gets a Retry, whose
+  input is in room memory only (`RETRIES_KEPT`), so after a restart it can only be sent again.
+- **Delivery unknown is a row and stays one**: never retried by itself.
+- **In the window** `agent-sends.ts` shows the agent as opening until the answer, and keeps the chat mounted meanwhile. A message to a reopened session
+  comes back only if the CLI never took the session up. Fan-out, offers and "Let them talk" still use the old calls (#1946, #1947), as does an older core.
+- **Viewing a linked chat takes back the sessions left running under its link** (`subscribe` in `host.ts`); no window calls `liveBoundAttach` any more.
+- Who you talk to is per chat and per device (`keepAddressee`, `localStorage`), never for a private chat; a reload restores an agent only while it runs.

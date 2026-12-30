@@ -6,7 +6,7 @@ import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease
 import type { BoundView } from "../../host/dist/chat.js";
 import { CAPABILITIES } from "../../host/dist/contract.js";
 import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
-import { buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom, type RoomMeta } from "@bean/host";
+import { buildProjectGate, buildRoomAgentSendHandler, buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom, type RoomMeta } from "@bean/host";
 
 /** A local core with its handshake in: what the confirm cards need before they can run (#1540). */
 export const LOCAL_CORE = {
@@ -86,6 +86,11 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   };
   const post = (posts: HomePost[]): void => { rooms.open(HOME_THREAD_ID)!.apply({ type: "homePosts", id: randomUUID(), posts }); };
   // As the host's pull does. An unlink through `roomBean` ends it.
+  const steers = (sessionId: string): void => {
+    const chat = lives.get(sessionId)?.chatId;
+    for (const [id, l] of lives) if (l.chatId === chat) { if (id === sessionId) l.view.steersDiscord = true; else delete l.view.steersDiscord; }
+    publish();
+  };
   const bind = (id: string, binding: BoundView): void => { rooms.open(id)!.setBinding(binding); rooms.peek(id)!.publish(); };
   const seed = (id: string, was: { title?: string; items?: unknown[]; noteSlug?: string | null; posts?: HomePost[]; binding?: BoundView } | undefined): void => {
     if (was?.items) saveDesktopChat(dbFile, { id, title: was.title || "chat", itemsJson: JSON.stringify(was.items), noteSlug: was.noteSlug ?? null });
@@ -114,6 +119,12 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     key: (_c, m) => m as string,
     mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0],
   });
+  const send = (s: string, k: string) => (d: unknown, t: unknown): any => {
+    const r = fake("liveSend", ...given([s, t, k, d]));
+    const l = lives.get(s);
+    if (l && !r?.error) l.view.state = "busy";
+    return r;
+  };
   const calls: Record<string, Fn> = {
     roomSend: async (req: any) => { last = req.mountId; await bean.roomSend?.(req); return turns.send(1, req); },
     roomStop: async (req: any) => { await bean.roomStop?.(req); return turns.stop(1, req); },
@@ -129,12 +140,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       if (l && l.view.turns === 0) l.view.state = "busy";
       return res;
     }), k, "sessionId"); },
-    liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d, t) => {
-      const r = fake("liveSend", ...given([s, t, k, d]));
-      const l = lives.get(s);
-      if (l && !r?.error) l.view.state = "busy";
-      return r;
-    }),
+    liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, send(s, k)),
     liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => {
       const r = fake("liveResume", s, k);
       if (r?.sessionId && !lives.has(r.sessionId)) {
@@ -159,6 +165,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     planGraduate: (id: string, name: string, k: string) => adapters.planGraduate(k, id, name, () => fake("planGraduate", id, name, k)),
     roomStageImage: async (req: any) => { await bean.roomStageImage?.(req); return stageImage(1, req); },
     roomLive: async (req: any) => { await bean.roomLive?.(req); return control(1, req); },
+    roomAgentSend: async (req: any) => { last = req.mountId; await bean.roomAgentSend?.(req); return agentSend(1, req); },
     roomCard: async (req: any) => { await bean.roomCard?.(req); return card(1, req); },
     deskContinueLink: async (req: any, k: string) => { const r = await fake("deskContinueLink", req, k); if (r && !("failed" in r)) adapters.linked(k, r, req.title); return r; },
     deskContinueRelink: async (k: string) => { const r = await fake("deskContinueRelink", k); if (r) adapters.linked(k, r); return r; },
@@ -170,15 +177,38 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       return r;
     },
     chatUnbind: async (generation: string, k: string) => { const r = await fake("chatUnbind", generation, k); if (r && !("failed" in r)) adapters.unlinked(k, r); return r; },
-    roomSubscribe: async (chatId: string, opts: any) => { last = opts.mountId; await fake("roomSubscribe", chatId, opts); if (!rooms.peek(chatId) && !getDesktopChat(dbFile, chatId)) seed(chatId, await fake("savedChat", chatId)); return handlers.subscribe(1, chatId, opts); },
+    roomSubscribe: async (chatId: string, opts: any) => { last = opts.mountId; await fake("roomSubscribe", chatId, opts); if (!rooms.peek(chatId) && !getDesktopChat(dbFile, chatId)) seed(chatId, await fake("savedChat", chatId)); const made = agentSend.made(chatId); if (made) await made; return handlers.subscribe(1, chatId, opts); },
     roomLoadOlder: async (...a: any[]) => handlers.loadOlder(1, a[0], a[1], a[2]),
     roomUnsubscribe: async (key: any, k: string) => handlers.unsubscribe(1, key, k),
     roomIntent: async (req: any) => { await fake("roomIntent", req); return intent(1, req); },
   };
+  const projectView = (path: string): { path: string; name: string } => ({ path, name: path.split("/").at(-1) || "Scratch" });
+  const agentSend = buildRoomAgentSendHandler({
+    rooms, adapters, refuseStart: () => undefined, pickRefusal: () => undefined, projectOf: (id) => bean.ranIn?.(id), beanName: () => "Bean",
+    gate: buildProjectGate({
+      sessionsIn: (id) => [...lives.values()].find((l) => l.chatId === id)?.view.project, planIn: () => undefined,
+      openRefusal: () => undefined, projectView,
+      projectAllowed: async (path) => ((await fake("listProjects")) ?? []).some((p: { path: string }) => p.path === path),
+    }),
+    sessionOf: (id, agent) => { const l = [...lives.values()].find((x) => x.chatId === id && x.view.agent === agent)?.view; return l && { sessionId: l.sessionId, busy: l.state === "busy" }; },
+    skills: async () => (await fake("listSkills")) ?? [], note: async (slug) => ((await fake("listNotes")) ?? []).find((n: { slug: string }) => n.slug === slug),
+    noteImage: async (id) => { const url: string | undefined = await fake("noteImage", id); return url ? { mimeType: url.slice(5, url.indexOf(";")), data: url.slice(url.indexOf(",") + 1) } : undefined; },
+    sessions: {
+      key: (_c: unknown, m: unknown) => m as string,
+      liveStart: (_c: unknown, k: string, req: unknown) => calls.liveStart!(req, k),
+      liveResume: async (_c: unknown, k: string, s: string) => {
+        const r = await calls.liveResume!(s, k, undefined);
+        // The host tells the window before it answers.
+        if (r?.sessionId) raw.onLiveEvent?.({ sessionId: r.sessionId, agent: r.agent, mountId: k, seq: 1, type: "started", projectPath: r.projectPath, handedOver: 0, waiting: true });
+        return r;
+      },
+      liveSend: (_c: unknown, k: string, s: string, text: string, _d: unknown, ref: unknown) => adapters.liveSend(k, s, text, undefined, ref as never, send(s, k)),
+    } as never,
+  });
   // The controls reach the test's fakes of the calls they came from.
   const control = buildRoomLiveHandler({
     rooms, adapters, projectAllowed: async (path) => path !== "/gone", projectOf: (id) => bean.ranIn?.(id),
-    projectView: (path) => ({ path, name: path.split("/").at(-1) || "Scratch" }),
+    projectView,
     isOpen: (id, agent) => [...lives.values()].some((l) => l.chatId === id && l.view.agent === agent),
     sessions: {
       key: (_c: unknown, m: unknown) => m as string,
@@ -187,8 +217,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       liveResume: (_c: unknown, k: string, s: string) => calls.liveResume!(s, k, undefined),
       liveBoundSelect: (_c: unknown, k: string, s: string, gen: string) => {
         const r = fake("liveBoundSelect", s, gen, k);
-        for (const [id, l] of lives) if (l.chatId === adapters.chatOf(k)) { if (id === s) l.view.steersDiscord = true; else delete l.view.steersDiscord; }
-        publish();
+        steers(s);
         return r;
       },
       liveBotSteer: (_c: unknown, k: string, text: string, gen: string) => fake("liveBotSteer", text, k, gen),
@@ -215,6 +244,8 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     bind,
     /** The bot runs `cli`'s session in that thread; undefined = it let go. */
     botHolds: (conversationId: string, cli: LiveCli | undefined): void => { if (cli) botHeld.set(conversationId, cli); else botHeld.delete(conversationId); publish(); },
+    /** The one of a chat's sessions its linked thread talks to. */
+    steers,
     /** The core's own live event, which no window heard. */
     live,
     /** By call: what becomes of an answer on its way back to the window (late, or lost). The room has it already. */

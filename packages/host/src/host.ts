@@ -21,7 +21,7 @@ import {
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
   type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
-  type LiveCli, projectForFolder,
+  type LiveCli, projectForFolder, activePlan,
   type NoteDraft, type SproutRunOnceResult, type WatchCheckResult,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
@@ -63,9 +63,11 @@ import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { buildRoomImageHandler } from "./room-images.js";
+import { buildProjectGate, buildRoomAgentSendHandler, notConfigured } from "./room-agent-send.js";
 import { buildRoomLiveHandler } from "./room-live.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
+import type { RoomSubscribed } from "./contract.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
@@ -938,6 +940,8 @@ export async function createHost(deps: HostDeps) {
     isDesktopRun: (cliId) => "run" in findDelegateRun(db, cliId, undefined, "desktop"),
     deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
   });
+  const planOf = (chatId: string): string | undefined => { const items = chatRooms.peek(chatId)?.state.items; return items && activePlan(items)?.plan.projectPath; };
+  const gate = buildProjectGate({ sessionsIn: liveTasks.pinnedIn, planIn: planOf, openRefusal: liveTasks.openRefusal, projectAllowed, projectView });
   // Before anything can start in a chat (#1886).
   const roomCalls = roomAdapters = createRoomAdapters({
     rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
@@ -950,6 +954,11 @@ export async function createHost(deps: HostDeps) {
       coordination: (id, kind, chatId) => track(coordination.confirm(id, kind, chatId)),
       terminalSkill: async (name) => (await loadSkills()).find((s) => s.name === name && s.target !== "chat" && s.enabled !== false && !s.hidden),
       delegateRefusal: delegateTasks.refusal, delegate: (k, req) => sessions.runDelegate(k, req),
+      offerRefusal: async (chatId, { cli, projectPath, model, effort }) =>
+        liveTasks.pickRefusal(cli, model, effort) ?? gate.taken(chatId, projectPath)?.refused ?? (await gate.allowed(projectPath) ? gate.refusal(chatId, cli, projectPath) : notConfigured(projectPath))?.refused,
+      // In the send's own way of starting, so its row and handoff are the same.
+      offer: async (client, k, chatId, { cli, projectPath, model, effort }, ask) =>
+        sessions.liveStart(client, k, { chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }),
       sproutRun: (k, chatId, name, keepBrief, force) => track(sessions.runSprout(k, chatId, name, keepBrief, force)), todo: (k, chatId, todo, mode, force) => track(sessions.handTodo(k, chatId, todo, mode, force)),
       sproutCheck: (name, force): Promise<WatchCheckResult> => track(handlers.routines.checkNow(name, force)),
       sproutOnce: (name, once): Promise<SproutRunOnceResult> => track(handlers.routines.runOnce(name, once, { surface: "desktop" })),
@@ -1105,20 +1114,40 @@ export async function createHost(deps: HostDeps) {
       return roomCalls.sproutOnce(tapShell(client), ref, run);
     },
   });
+  const ranIn = (id: string): string | undefined => { const d = findRun(id); return "run" in d ? d.run.projectPath : undefined; };
+  const agentSend = buildRoomAgentSendHandler({
+    rooms: chatRooms, adapters: roomCalls, sessions, gate, refuseStart: () => refuseStart(), pickRefusal: liveTasks.pickRefusal,
+    sessionOf: (chatId, agent) => liveTasks.sessionOf({ chatId, clientId: -1, mountId: "" }, agent), projectOf: ranIn,
+    skills: loadSkills, note: async (slug) => (await loadNotes(db)).find((n) => n.slug === slug && !n.archivedAt),
+    noteImage: async (id) => { const img = await loadNoteImage(db, id); return img && { data: Buffer.from(img.bytes).toString("base64"), mimeType: img.mime }; },
+    beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+  });
+  const roomViews = buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view });
   const handlers = {
     chat: sessions,
     threads,
     /** Core-owned chat rooms, as clients read them. */
     rooms: {
-      ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder, view: roomCalls.view }),
+      ...roomViews,
+      /** A window that views a linked chat takes back the sessions left running under its link (#1582). */
+      subscribe: (...[client, chatId, opts]: Parameters<typeof roomViews.subscribe>): RoomSubscribed | Promise<RoomSubscribed> => {
+        const view = (): RoomSubscribed => {
+          const answer = roomViews.subscribe(client, chatId, opts);
+          sessions.liveBoundAttach(client, opts.mountId);
+          return answer;
+        };
+        const made = agentSend.made(chatId);
+        return made ? made.then(view) : view();
+      },
       ...buildRoomTurnHandlers(chatRooms, roomCalls.turns, { key: sessions.key, mountIn: sessions.mountIn }),
       card: buildRoomCardHandler(roomCalls.cards, sessions.key),
       stageImage: buildRoomImageHandler(roomCalls.images, sessions.key),
       live: buildRoomLiveHandler({
         rooms: chatRooms, adapters: roomCalls, sessions, projectAllowed, projectView,
         isOpen: (chatId, agent) => liveTasks.sessionOf({ chatId, clientId: -1, mountId: "" }, agent) !== undefined,
-        projectOf: (id) => { const d = findRun(id); return "run" in d ? d.run.projectPath : undefined; },
+        projectOf: ranIn,
       }),
+      agentSend,
       intent: buildRoomIntents({
         rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeChatGrant,
         cancelChange: (id, kind, chatId) => { coordination.cancel(id, kind, chatId); }, react, mainLogOn: () => mainLog() !== undefined,

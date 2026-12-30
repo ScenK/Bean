@@ -147,26 +147,22 @@ describe("ChatWindow bound chat", () => {
   });
 
   it("#1582: a reopened linked chat takes back its host-held agent session — the banner shows it, and a live event reaches it", async () => {
-    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 2, projectPath: "/proj" }] }));
     await open();
     const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
-    expect(bean.liveBoundAttach).toHaveBeenCalledWith(mountId);
+    await act(async () => { chats.live(mountId, { sessionId: "s9", agent: "claude", type: "started", projectPath: "/proj", handedOver: 0 }); }); // this window wasn't told
+    await flush();
     expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
-    chats.live(mountId, { sessionId: "s9", agent: "claude", type: "started", projectPath: "/proj", handedOver: 0 }); // before this window was here
     await act(async () => { listeners.onLiveEvent!({ sessionId: "s9", agent: "claude", mountId, seq: 9, type: "turn", result: "done while you were away" }); });
     await flush();
     expect(shownChat().textContent).toContain("done while you were away");
   });
 
   it("#1583: with two sessions open, the one Discord doesn't steer says so; Steer from Discord switches both", async () => {
-    bean.liveBoundAttach = vi.fn(async () => ({
-      sessions: [{ sessionId: "s9", cli: "claude", busy: false, turns: 0, projectPath: "/proj" }, { sessionId: "s8", cli: "codex", busy: false, turns: 0, projectPath: "/proj" }],
-      threadAgent: { sessionId: "s9", cli: "claude" },
-    }));
     bean.availableClis = vi.fn(async () => ["claude", "codex"]);
     bean.liveBoundSelect = vi.fn(async () => ({ threadAgent: { sessionId: "s8", cli: "codex" } }));
     await open();
     for (const [sessionId, agent] of [["s9", "claude"], ["s8", "codex"]]) chats.live(bean.chatAttach!.mock.calls.at(-1)![0], { sessionId, agent, type: "started", projectPath: "/proj", handedOver: 0, waiting: true });
+    chats.steers("s9");
     const chip = (name: string) => [...shownChat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes(name))!;
     await vi.waitFor(() => expect(chip("Codex").textContent).toContain("Not in #thread"));
     expect(chip("Claude").textContent).toContain("on this Mac");
@@ -183,13 +179,10 @@ describe("ChatWindow bound chat", () => {
     bean.savedChat = vi.fn(async () => ({ ...thread(), items: [receipt("claude", "cli-a"), receipt("codex", "cli-b")] }));
     bean.availableClis = vi.fn(async () => ["claude", "codex"]);
     bean.listProjects = vi.fn(async () => [{ name: "p", path: "/proj" }]);
-    const open2: Array<{ sessionId: string; cli: string; busy: boolean; turns: number; projectPath: string }> = [];
-    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [...open2], ...(open2[0] ? { threadAgent: { sessionId: open2[0].sessionId, cli: open2[0].cli } } : {}) }));
     bean.liveSend = vi.fn(() => ({ caughtUp: 0, truncated: false }));
     const ids: Record<string, string> = { "cli-a": "s1", "cli-b": "s2" };
     bean.liveResume = vi.fn((cliId: string, mountId: string) => {
       const sessionId = ids[cliId]!, agent = cliId === "cli-a" ? "claude" : "codex";
-      open2.push({ sessionId, cli: agent, busy: false, turns: 0, projectPath: "/proj" });
       // The host's `started` lands before this reply — the renderer doesn't know the session yet.
       listeners.onLiveEvent!({ sessionId, agent, mountId, seq: 1, type: "started", projectPath: "/proj", handedOver: 0, waiting: true });
       return { sessionId, agent, projectPath: "/proj" };
@@ -202,6 +195,7 @@ describe("ChatWindow bound chat", () => {
       await flush();
     }
     expect(bean.liveResume).toHaveBeenCalledTimes(2);
+    chats.steers("s1");
     const chip = (name: string) => [...shownChat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes(name))!;
     await vi.waitFor(() => expect(chip("Codex").textContent).toContain("Not in #thread"));
     expect(chip("Claude").textContent).not.toContain("Not in");
@@ -209,8 +203,8 @@ describe("ChatWindow bound chat", () => {
   });
 
   it("#1582: a reconnect after the core released the chat's mount (grace expired) reopens the thread in a fresh mount and takes its session back", async () => {
-    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 0, projectPath: "/proj" }] }));
     await open();
+    chats.live(bean.chatAttach!.mock.calls.at(-1)![0], { sessionId: "s9", agent: "claude", type: "started", projectPath: "/proj", handedOver: 0 });
     const old = bean.chatAttach!.mock.calls.at(-1)![0];
     bean.roomSubscribe = vi.fn(async (_id: string, { mountId }: { mountId: string }) => {
       if (mountId === old) throw new Error("Error invoking remote method 'bean:room-subscribe': Error: unknown chat session");
@@ -222,7 +216,6 @@ describe("ChatWindow bound chat", () => {
       expect(fresh).not.toBe(old);
       expect(bean.roomSubscribe).toHaveBeenLastCalledWith(ID, expect.objectContaining({ mountId: fresh }));
       await flush();
-      expect(bean.liveBoundAttach).toHaveBeenLastCalledWith(fresh);
       expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
     } finally {
       await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
@@ -230,7 +223,6 @@ describe("ChatWindow bound chat", () => {
   });
 
   it("#1582: a draft holds the expired chat — no remount until Reopen, so nothing unsent is lost", async () => {
-    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [] }));
     await open();
     const old = bean.chatAttach!.mock.calls.at(-1)![0];
     const ta = shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
@@ -248,7 +240,7 @@ describe("ChatWindow bound chat", () => {
       await flush();
       const fresh = bean.chatAttach!.mock.calls.at(-1)![0];
       expect(fresh).not.toBe(old);
-      expect(bean.liveBoundAttach).toHaveBeenLastCalledWith(fresh);
+      expect(bean.roomSubscribe).toHaveBeenLastCalledWith(ID, expect.objectContaining({ mountId: fresh }));
     } finally {
       await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
     }

@@ -64,14 +64,7 @@ export const GONE_FROM_HISTORY = "That chat is no longer in history — it was d
 export const GATHER_TIMEOUT_MS = 60_000;
 export const TASK_TITLE_MAX = 80; // core DESKTOP_CHAT_TITLE_MAX
 
-/** What a note's images that didn't reach an agent get said about them. */
-export function noteImageWarnings(agent: LiveCli, failed: number, over: number): Array<{ text: string; tone: "info" | "error" }> {
-  const s = (n: number): string => (n === 1 ? "" : "s");
-  return [
-    ...(failed ? [{ text: `${failed} image${s(failed)} in this note couldn't be attached for ${AGENT_NAMES[agent]}.`, tone: "error" as const }] : []),
-    ...(over ? [{ text: `${over} more image${s(over)} in this note ${over === 1 ? "wasn't" : "weren't"} handed to ${AGENT_NAMES[agent]}.`, tone: "info" as const }] : []),
-  ];
-}
+export { noteImageWarnings } from "@bean/core/prompt";
 
 /** Everything typed or attached in a chat that is gone, as one draft: the messages still queued, then the composer. */
 export function leftDraft(

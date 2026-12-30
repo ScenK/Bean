@@ -273,7 +273,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `stopClient`) still ends the session (until #1951). Every window shows the sessions from `RoomMeta.live` (`liveOf`: id from the start's first
   moment, state, turns, model, effort) through `live-meta.ts`: ones it didn't start are *adopted* (dropped when the room stops listing them), its own
   end by their `ended` event, which has the reason; an agent whose start or reopen is unanswered is left alone. `adopted` = held elsewhere, so it isn't
-  close work here: `liveBoundAttach` says so (`elsewhere`; it leaves out one whose project check still runs, shown from the room with no project), and a live push for it means this window holds it. **Project pin**: every
+  close work here: only the holder gets live pushes, so a push for it means this window holds it, and `useLivePool` keeps those ids through a reload (session storage). **Project pin**: every
   open (non-stopping) session of a chat runs in one project — compared by `canonicalPath`
   (`realpathSync.native`: `/p/` = `/p`, a symlink = its target; never JS `realpathSync`, which folds
   `..` before following links, or `resolve` — unresolvable stays as given), and every turn spawns in that resolved
@@ -509,7 +509,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   bound → **detached** (`mountId: ""`, `bound` = desktopId + generation; events still go to task status and the chat's room but are
   pushed to no window); else stopped. `chat-sessions` release calls `stopMount` **before**
   `threads.release` (the binding is read through the thread pin). `liveBoundAttach(mountId)` (new op, advertised
-  in `ops`) re-points matching detached sessions to the returning mount and answers the chat's open sessions; the renderer calls it after a bound restore and on `reattached`.
+  in `ops`) re-points matching detached sessions to the returning mount and answers the chat's open sessions; since #1945 the host does it itself when a mount views the chat's room, and only an older app calls it.
   A remote shell back after its grace expired holds mount ids the core released for good (`buildChatMounts`
   never re-attaches one): the bound chat's `reattached` sees `unknown chat session` and reopens its thread in
   a fresh mount — at once only when it's on screen with nothing unsent; otherwise (a draft, a queued message,
@@ -526,9 +526,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   as the reply's / end row's `turnKey`, so `keyedTurns(…, bound)` never sends those finals and a pulled `live:` row it
   holds is dropped. A renderer turn keyed `live:` is stored under that raw key (appendDelta), so a re-send adds nothing.
   Thread agent = the session `roomLive {do: "steerDiscord"}` (→ `liveBoundSelect`: Steer from Discord, generation- and owner-checked) picked, else the
-  chat's oldest open one — in memory, derived on read; `liveBoundAttach` answers `{ sessions, threadAgent }` and the
-  renderer re-asks on every `started`/`ended` in a linked chat, after each accepted Continue live (its `started` beat the
-  reply and was dropped) and after a link (steering the focused session). Discord
+  chat's oldest open one — in memory, derived on read; the renderer reads it
+  from `RoomMeta.live[].steersDiscord` (#1945), and after a link steers the focused session. Discord
   steers it since #1585 (below). Pills: "on this Mac", "Not in #title" + Steer from Discord on the others.
   A reopened linked chat groups its first pulls' rows under "While you were away · N" (`awayBatch`).
 - **Discord steers/stops the host-held thread agent (#1585)**: live-tasks publishes each linked chat's thread
@@ -573,7 +572,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `seq` crosses. Host (`answerBoundStart` → `liveTasks.boundStart`) re-validates CLI enabled, model offered,
   project allowed, skill exists (browser skill ≠ opencode) → `invalid-selection`; one per CLI / one project / cap /
   → `busy`; in the mount holding the desk chat, else detached under the binding (an open desk
-  chat adopts an unrequested `started` through `attachBound`). A resume reopens the binding's last ended session
+  chat adopts it from `RoomMeta.live`). A resume reopens the binding's last ended session
   (`lastEnded`, **in memory** — a host restart forgets it → `no-record`), lazily; a Continue live card's resume
   carries its `sessionId` and reopens exactly that run (`findRun`: desktop row, else a bot-recorded one), never the
   last ended one. Live content goes out only while the binding's owner is still the configured + catalog owner

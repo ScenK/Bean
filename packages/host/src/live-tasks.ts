@@ -59,7 +59,7 @@ export interface LiveStartRequest {
  * same turn (it is framed once); `truncated` = some were cut or left out. */
 export type LiveSendResult = { caughtUp: number; truncated: boolean } | { error: string };
 
-export type LiveStartResult = { sessionId: string; handedOver: number } | { error: string };
+export type LiveStartResult = { sessionId: string; handedOver: number } | { error: string; code?: LiveRefusalCode };
 /** Continue live: the project comes from the recorded run, so the renderer learns it here. */
 /** `model` = the recorded run's model it resumed with (still offered); absent = the CLI's default.
  * `scratch`: it ran in Bean's scratch workspace — the renderer can't tell that path from a removed project. */
@@ -509,6 +509,15 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     return sessions.size >= LIVE_SESSION_CAP ? { error: capReached(), code: "cap" } : undefined;
   };
 
+  /** Why `agent` can't run with these picks, or at all. */
+  const pickRefusal = (agent: LiveCli, model?: string, effort?: string): string | undefined => {
+    const name = LIVE_AGENT_NAMES[agent];
+    if (!deps.enabledClis().includes(agent)) return `${name} isn't installed or is turned off in Settings.`;
+    if (model !== undefined && !cliOffersModel(deps.cliModels(), agent, model)) return `${name} doesn't offer the model "${model.slice(0, 80)}" in clis.json.`;
+    if (effort !== undefined && (!model || !cliOffersEffort(deps.cliModels(), agent, model, effort))) return `${name} doesn't offer effort "${effort.slice(0, 40)}" for that model in clis.json.`;
+    return undefined;
+  };
+
   const stopSession = (s: Session): void => {
     s.stopping = true;
     deps.onChange?.(s.chatId);
@@ -682,6 +691,15 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     hasSession,
     /** Whether this chat could open an `agent` session now (Bean offers a hand-off only then). */
     canStart: (o: LiveOwner, agent: LiveCli): boolean => refusal(o, agent) === undefined,
+    pickRefusal,
+    /** Why chat `chatId` can't open an `agent` session in `projectPath` ("" = scratch) now. */
+    openRefusal: (chatId: string, agent: LiveCli, projectPath: string): { error: string; code?: LiveRefusalCode } | undefined =>
+      refusal({ chatId, clientId: -1, mountId: "" }, agent, canonicalPath(projectPath || deps.scratchPath || "")),
+    /** The project ("" = scratch) the chat's sessions hold it to, from the moment one was let in; one that is ending holds nothing. */
+    pinnedIn: (chatId: string): string | undefined => {
+      const s = inChat(chatId).find(([, x]) => !x.stopping)?.[1];
+      return s && (isScratch(s) ? "" : s.projectPath);
+    },
 
     /** A plan step's start (#1455): `signal` aborted while the project check awaits = never spawned; `pin` =
      * the canonical project its grant was made in — the path resolving anywhere else now is refused. */
@@ -695,17 +713,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if (label === undefined) return { error: "Invalid live session request." };
       if (label.length > LABEL_LIMIT) return { error: `That label is too long (${label.length} of ${LABEL_LIMIT} characters).` };
       const agent = req.agent;
-      if (!deps.enabledClis().includes(agent)) return { error: `${LIVE_AGENT_NAMES[agent]} isn't installed or is turned off in Settings.` };
-      const model = req.model;
-      if (model !== undefined && typeof model !== "string") return { error: "Invalid live session request." };
-      if (model !== undefined && !cliOffersModel(deps.cliModels(), agent, model)) {
-        return { error: `${LIVE_AGENT_NAMES[agent]} doesn't offer the model "${model.slice(0, 80)}" in clis.json.` };
-      }
-      const effort = req.effort;
-      if (effort !== undefined && typeof effort !== "string") return { error: "Invalid live session request." };
-      if (effort !== undefined && (!model || !cliOffersEffort(deps.cliModels(), agent, model, effort))) {
-        return { error: `${LIVE_AGENT_NAMES[agent]} doesn't offer effort "${effort.slice(0, 40)}" for that model in clis.json.` };
-      }
+      const { model, effort } = req;
+      if ((model !== undefined && typeof model !== "string") || (effort !== undefined && typeof effort !== "string")) return { error: "Invalid live session request." };
+      const unoffered = pickRefusal(agent, model, effort);
+      if (unoffered !== undefined) return { error: unoffered };
       const requestId = req.requestId;
       if (requestId !== undefined && (typeof requestId !== "string" || !requestId || requestId.length > REQUEST_ID_LIMIT)) {
         return { error: "Invalid live session request." };
@@ -716,7 +727,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const pin = canonicalPath(projectPath);
       if (plan?.pin !== undefined && pin !== plan.pin) return { error: "That project now resolves to another folder — the plan won't follow it." };
       const refused = refusal(owner, agent, pin);
-      if (refused) return { error: refused.error };
+      if (refused) return refused;
       // Registered before any await, so a window close during startup finds it and cancels the spawn,
       // and a second start in this chat already sees its CLI slot and project pin taken.
       const sessionId = deps.newId();
