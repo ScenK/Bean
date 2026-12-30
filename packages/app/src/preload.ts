@@ -166,7 +166,7 @@ contextBridge.exposeInMainWorld("bean", {
   coreUpdateStatus: (): Promise<CoreUpdateStatus> => ipcRenderer.invoke(IPC.coreUpdateStatus),
   coreUpdateApply: (force: boolean): Promise<RemoteUpdateResult> => ipcRenderer.invoke(IPC.coreUpdateApply, force),
   chatCloseKept: (requestId: number): void => ipcRenderer.send(IPC.chatCloseKept, requestId),
-  chatCloseStopping: (requestId: number): void => ipcRenderer.send(IPC.chatCloseStopping, requestId),
+  chatCloseStopping: (requestId: number): Promise<boolean> => ipcRenderer.invoke(IPC.chatCloseStopping, requestId),
   listNotes: (opts?: { includeArchived?: boolean }): Promise<Note[]> => ipcRenderer.invoke(IPC.listNotes, opts),
   saveNote: (draft: NoteDraft, images?: ImageAttachment[], ref?: RoomRef): Promise<string> => ipcRenderer.invoke(IPC.saveNote, draft, ...withRef(images, [], ref)),
   saveNoteImage: (bytes: Uint8Array): Promise<string> => ipcRenderer.invoke(IPC.saveNoteImage, bytes),
@@ -288,6 +288,7 @@ contextBridge.exposeInMainWorld("bean", {
   hideChat: (requestId: number): void => ipcRenderer.send(IPC.hideChat, requestId),
   claimChatClose: (requestId: number): Promise<boolean> => ipcRenderer.invoke(IPC.claimChatClose, requestId),
   showChatForReview: (requestId: number): void => ipcRenderer.send(IPC.showChatForReview, requestId),
+  claimPendingReview: (): void => ipcRenderer.send(IPC.claimPendingReview),
   chatopsStatus: (): Promise<Record<ChatopsBot, ChatopsState>> => ipcRenderer.invoke(IPC.chatopsStatus),
   destinationsList: (): Promise<DestinationView[]> => ipcRenderer.invoke(IPC.destinationsList),
   destinationsName: (surface: string, conversationId: string, alias: string): Promise<AliasResult> =>

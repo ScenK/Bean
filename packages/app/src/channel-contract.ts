@@ -225,6 +225,7 @@ export const CHANNEL_CONTRACT = {
   hideChat: shell,
   claimChatClose: shell,
   showChatForReview: shell,
+  claimPendingReview: shell,
   chatopsStatus: core(),
   chatopsStart: core(bot),
   chatopsStop: core(bot),

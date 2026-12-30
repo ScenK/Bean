@@ -1052,6 +1052,25 @@ describe("ChatWindow agent mode", () => {
     expect(bean.allowChatClose).not.toHaveBeenCalled();
   });
 
+  it("leaving a local core (#1950): its own chats' work isn't counted twice; a refused stop stops nothing", async () => {
+    bean.showChatForReview = vi.fn();
+    bean.claimPendingReview = vi.fn();
+    bean.chatCloseStopping = vi.fn(async () => false);
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    expect(bean.claimPendingReview).toHaveBeenCalledTimes(1);
+    await send("@claude go");
+    await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+    const host = { items: [{ kind: "live", name: "Claude Code · scratch" }], to: "studio" };
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5, host }); });
+    await flush();
+    expect(root.querySelector(".bean-memory-review-title")?.textContent).toBe("Switching to studio stops 1 agent on this Mac.");
+    await click("Stop & switch");
+    expect(bean.liveStop).not.toHaveBeenCalled();
+    expect(bean.allowChatClose).not.toHaveBeenCalled();
+    expect(root.querySelector(".bean-memory-review")).toBeNull();
+  });
+
   it("a local-core quit closes mid-session without the card (#862)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();

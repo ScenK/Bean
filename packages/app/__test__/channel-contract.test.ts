@@ -43,6 +43,7 @@ describe("service contract (#807)", () => {
     }
     expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
     expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
+    expect(CHANNEL_CONTRACT.claimPendingReview).toEqual({ owner: "shell" }); // #1950
     for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
     // Never config's raw key: getConfig over the wire blanks it.
     expect(REMOTE_OPS.getConfig!.run({ handlers: { getConfig: () => ({ openaiApiKey: "sk-secret" }) } } as never, -1 as never))

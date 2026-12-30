@@ -1,4 +1,5 @@
 import type { DashboardTarget, RunKey } from "@bean/core";
+import type { BusyItem } from "@bean/host";
 
 export type Theme = "hearth" | "graphite";
 
@@ -40,7 +41,9 @@ export type CoreSwitchOutcome = "restarting" | "kept" | "refused" | "failed";
  * any chat has work or unsaved state, closed otherwise. `review` = a core switch or a remote quit: busy
  * work gets the Keep/Stop card. `quit` = a local-core quit: close, no card. */
 export type ChatCloseMode = "tuck" | "review" | "quit";
-export interface ChatCloseRequest { mode: ChatCloseMode; requestId: number }
+/** Leaving the local core: what stops with it, and the core switched to. Counts the chats' own agents, plans, delegates and turns too. */
+export interface ChatCloseHost { items: BusyItem[]; to: string }
+export interface ChatCloseRequest { mode: ChatCloseMode; requestId: number; host?: ChatCloseHost }
 /** The Cores panel's list: the saved remote cores, which one is selected, and whether this machine can
  * run its own core. */
 export interface CoreListing {
@@ -271,6 +274,8 @@ export const IPC = {
   // chat window → main: about to send close-time memory and close — true = committed (chat-close.ts).
   claimChatClose: "bean:claim-chat-close",
   showChatForReview: "bean:show-chat-for-review",
+  // chat window → main: mounted and listening — hand over the core-switch review waiting for it (core-switch.ts).
+  claimPendingReview: "bean:claim-pending-review",
   chatopsStatus: "bean:chatops-status",
   chatopsStart: "bean:chatops-start",
   chatopsStop: "bean:chatops-stop",
@@ -360,6 +365,7 @@ export const IPC = {
   coreTakeOver: "bean:core-take-over",
   // Chat → main: the Keep/Stop card's "Keep working" — a close waiting on it (a core switch, a quit) is off.
   chatCloseKept: "bean:chat-close-kept",
-  // The user chose Stop & close on the Keep/Stop card (#1440): a remote quit's deadline runs from here.
+  // The user chose Stop on the Keep/Stop card (#1440): a remote quit's deadline runs from here. False = stop nothing
+  // (a core switch has newer work to review, or its save failed).
   chatCloseStopping: "bean:chat-close-stopping",
 } as const;

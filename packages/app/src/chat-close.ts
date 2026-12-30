@@ -1,4 +1,4 @@
-import type { ChatCloseMode, ChatCloseRequest } from "./channels.js";
+import type { ChatCloseHost, ChatCloseMode, ChatCloseRequest } from "./channels.js";
 
 const RANK: Record<ChatCloseMode, number> = { tuck: 0, review: 1, quit: 2 };
 
@@ -29,6 +29,9 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
   let claimed = false;
   // The renderer put the Keep/Stop card up for the current request: the user is deciding.
   let reviewing = false;
+  // The page listens for requests (it said so on mount).
+  let mounted = false;
+  let settled: Array<() => void> = [];
   // A core switch or a remote/local quit waiting on this window's close; Keep working calls it off.
   let after: { run: () => void; kept?: () => void } | undefined;
   const answer = (sender: W | null | undefined, requestId: unknown, modes: readonly ChatCloseMode[]): boolean =>
@@ -38,12 +41,27 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     after = undefined;
     k?.();
   };
+  const runSettled = (): void => {
+    const fns = settled;
+    settled = [];
+    for (const fn of fns) fn();
+  };
   return {
     tucked: (): boolean => tucked,
     reviewing: (): boolean => reviewing,
     allowed: (): boolean => allowed,
+    mounted: (): boolean => mounted,
+    mount(sender: W | null | undefined): boolean {
+      if (sender !== win) return false;
+      return mounted = true;
+    },
+    /** Committed to closing: nothing new may wait on it. */
+    closing: (): boolean => claimed || allowed,
+    /** Once, when the window is gone, or a reload undid its committed close. */
+    onSettled: (fn: () => void): void => { settled.push(fn); },
+    answersReview: (sender: W | null | undefined, requestId: unknown): boolean => answer(sender, requestId, ["review"]),
     /** A close of `mode`; `then` waits on the window actually closing (superseding an older wait). */
-    request(mode: ChatCloseMode, then?: { run: () => void; kept?: () => void }): void {
+    request(mode: ChatCloseMode, then?: { run: () => void; kept?: () => void }, host?: ChatCloseHost): void {
       // A weaker close than the one in flight is refused outright (its own wait is off).
       if (active && RANK[active.mode] > RANK[mode]) { then?.kept?.(); return; }
       if (then) {
@@ -51,7 +69,13 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
         after = then;
       }
       if (active && (claimed || active.mode === mode)) return;
-      active = { mode, requestId: ++nextId };
+      active = { mode, requestId: ++nextId, ...(host ? { host } : {}) };
+      reviewing = false;
+      deps.send(active);
+    },
+    /** The same review with a new list, under a new id: what waits on it goes on waiting. */
+    reviewAgain(host: ChatCloseHost): void {
+      active = { mode: "review", requestId: ++nextId, host };
       reviewing = false;
       deps.send(active);
     },
@@ -100,7 +124,10 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
       if (answer(sender, requestId, ["review"])) reviewing = false;
     },
     kept(sender: W | null | undefined, requestId: unknown): void {
-      if (!answer(sender, requestId, ["review"])) return;
+      if (answer(sender, requestId, ["review"])) this.abandon();
+    },
+    /** The outstanding review is off, and so is what waits on it. */
+    abandon(): void {
       active = undefined;
       reviewing = false;
       keptAfter();
@@ -108,10 +135,13 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     /** The renderer reloaded: whatever it was answering is gone with the old page — a switch or quit
      * waiting on it too (a later ordinary close must not carry it out). */
     navigated(): void {
+      const undone = claimed;
       active = undefined;
       claimed = false;
       reviewing = false;
+      mounted = false;
       if (!allowed) keptAfter();
+      if (undone) runSettled();
     },
     /** `closed`: a waiting switch/quit runs only for a close the renderer approved (or a quit). */
     closed(): void {
@@ -121,6 +151,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
         after = undefined;
         run?.();
       } else keptAfter();
+      runSettled();
     },
     /** `render-process-gone`: a crash is never Stop/Switch consent — the waiting switch is kept, the
      * window destroyed (its `closed` cleanup stops the chats' work) and a bubble says so. */

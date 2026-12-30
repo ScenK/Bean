@@ -11,7 +11,7 @@ import { isTerminalToggle, tabShortcut } from "./TerminalPane.js";
 import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { RoomDeleted, RoomListChange, SyncedChatListing } from "@bean/host";
-import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
+import type { ChatCloseHost, ChatCloseRequest, CoreStatus } from "../../../channels.js";
 import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
@@ -66,6 +66,32 @@ export function closeCard(busy: ChatTasks[], host?: string): { title: string; st
   // What isn't counted (delegates, Bean's turns) runs on there (#1926).
   const more = host !== undefined && busy.some((t) => t.live || t.plan || t.terminal);
   return more ? { ...card, title: `${card.title} Bean's other work continues on ${host}.` } : card;
+}
+/** The card for leaving the local core: what stops there, plus this window's `terminals` — the chats' other work is in `host.items` already. */
+export function switchCard({ items, to }: ChatCloseHost, terminals: number): { title: string; stop: string } {
+  const counts = new Map<string, number>();
+  const add = (what: string, n: number): void => { counts.set(what, (counts.get(what) ?? 0) + n); };
+  for (const b of items) {
+    // Plans and starting requests come as one item that says how many ("2 chat plan(s) running").
+    if (b.kind === "plan") add(/waiting/.test(b.name) ? "waiting plan" : "running plan", parseInt(b.name, 10) || 1);
+    else if (b.kind === "request") add("request", parseInt(b.name, 10) || 1);
+    else add(["live", "delegate", "routine", "run", "chat", "message"].includes(b.kind) ? b.kind : "other", 1);
+  }
+  // A sprout started by hand also counts as a starting request until it ends (host.ts `admit`).
+  add("other", Math.max(0, (counts.get("request") ?? 0) - (counts.get("routine") ?? 0)));
+  if (terminals > 0) add("terminal", terminals);
+  const s = (n: number): string => (n === 1 ? "" : "s");
+  const parts = ([
+    ["live", (n) => `agent${s(n)}`], ["delegate", (n) => `delegate${s(n)}`], ["running plan", (n) => `running plan${s(n)}`],
+    ["waiting plan", (n) => `plan${s(n)} waiting for approval`], ["routine", (n) => `sprout${s(n)}`], ["run", (n) => `run${s(n)}`],
+    ["chat", (n) => (n === 1 ? "reply" : "replies")], ["message", (n) => `queued message${s(n)}`], ["other", (n) => `other task${s(n)}`],
+    ["terminal", (n) => `terminal command${s(n)}`],
+  ] satisfies Array<[string, (n: number) => string]>).flatMap(([what, label]) => {
+    const n = counts.get(what);
+    return n ? [`${n} ${label(n)}`] : [];
+  });
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
+  return { title: `Switching to ${to} stops ${list} on this Mac.`, stop: "Stop & switch" };
 }
 function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
   const queued = busy.reduce((n, t) => n + (t.queued ?? 0), 0);
@@ -200,6 +226,7 @@ export function ChatWindow() {
   // listener must exist by the first commit — a passive effect lags it, and a close in that gap is lost.
   useLayoutEffect(() => {
     window.bean.onReviewBeforeClose((req) => { closeReqRef.current = req; void onCloseRef.current(req); });
+    window.bean.claimPendingReview();
   }, []);
 
   // A prompt pushed from outside (Notes' Continue in chat, a Dashboard ask, a Plan run) starts its own
@@ -399,17 +426,20 @@ export function ChatWindow() {
     await finish(requestId);
   };
   // A core switch or a remote quit: one card for every chat's running tasks (the window shown for it).
-  const review = async (requestId: number): Promise<void> => {
+  // Leaving the local core (`host`), main says what stops there; only the terminals are this window's to add.
+  const review = async (requestId: number, host?: ChatCloseHost): Promise<void> => {
     const all = await Promise.all([...sessions.values()].map((s) => s.tasks()));
     if (!current(requestId)) return;
-    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan || t.turn);
-    if (busy.length === 0) { void closeAll(); return; }
+    const busy = host ? all.flatMap((t): ChatTasks[] => (t.terminal ? [{ delegates: 0, terminal: t.terminal }] : []))
+      : all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan || t.turn);
+    if (busy.length === 0 && !host?.items.length) { void closeAll(); return; }
+    setClosing(host?.items.length ? switchCard(host, busy.reduce((n, t) => n + (t.terminal?.length ?? 0), 0))
+      : closeCard(busy, coreStatus.kind === "remote" ? coreStatus.host : undefined));
     window.bean.showChatForReview(requestId);
-    setClosing(closeCard(busy, coreStatus.kind === "remote" ? coreStatus.host : undefined));
   };
-  const onClose = async ({ mode, requestId }: ChatCloseRequest): Promise<void> => {
+  const onClose = async ({ mode, requestId, host }: ChatCloseRequest): Promise<void> => {
     if (mode === "tuck") await tuck(requestId);
-    else if (mode === "review") await review(requestId);
+    else if (mode === "review") await review(requestId, host);
     else await closeAll();
   };
   const onCloseRef = useRef(onClose);
@@ -420,9 +450,10 @@ export function ChatWindow() {
     const req = closeReqRef.current;
     if (!req) return;
     setClosing((c) => c && { ...c, stopping: true });
-    window.bean.chatCloseStopping(req.requestId); // the user chose: a remote quit no longer waits on the card
     (document.activeElement as HTMLElement | null)?.blur();
     try {
+      // The user chose: a remote quit no longer waits on the card, and a core switch saves its pick — or says stop nothing.
+      if ((await window.bean.chatCloseStopping(req.requestId)) === false) return;
       await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
       if (current(req.requestId)) await closeAll();
     } finally {

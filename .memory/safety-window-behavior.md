@@ -49,6 +49,17 @@ live agents, plans and terminals; Bean's turns and saved chats' delegates go on,
 `terminal-pane.e2e.ts` (a core switch to a spare `cores.json` entry, relaunch stubbed, is the
 e2e's reviewed close).
 
+**Leaving a busy local core is always reviewed, chat window or not (#1950, `core-switch.ts`).** With no
+chat window, main opens one *hidden* and stores the review; the page claims it on mount
+(`claimPendingReview`) and only then is the close requested — a request sent earlier is called off by
+the window's own first `did-navigate`. The window is shown by its card, never empty. No claim in 10 s, a
+crash or a close = `kept`, never consent. One switch at a time (a second shares the outcome); one that
+meets an already-claimed tuck waits for that window to go, then looks again. The request's `host.items`
+(`coreUpdate.busy()`) already count the chats' agents, plans, delegates and turns, so the renderer adds
+only terminals. Before anything stops, `chatCloseStopping` / `claimChatClose` ask main, which re-reviews
+newly arrived work and saves `cores.json` (put back if the switch is then called off). Local Cmd+Q
+stays card-free. Covered by `chat-close.test.ts`.
+
 **Cmd+W hides the avatar, it does not destroy it.** The avatar's `close` event is
 intercepted in `main.ts` (`e.preventDefault(); avatar.hide()`) unless `quitting` is set, so
 avatar.html stays loaded for the app's lifetime (see above) and the window keeps its bounds.

@@ -342,9 +342,12 @@ declare global {
       /** Before close-time memory: true = the close is committed (a re-summon can't call it off). */
       claimChatClose(requestId: number): Promise<boolean>;
       showChatForReview(requestId: number): void;
+      /** This page listens now: a core-switch review waiting for it comes through `onReviewBeforeClose`. */
+      claimPendingReview(): void;
       /** The Keep/Stop card's "Keep working": a switch or quit waiting on the close is called off. */
       chatCloseKept(requestId: number): void;
-      chatCloseStopping(requestId: number): void;
+      /** Before anything stops: false = don't (a newer review is coming, or the switch failed). */
+      chatCloseStopping(requestId: number): Promise<boolean>;
       chatopsStatus(): Promise<Record<ChatopsBot, ChatopsState>>;
       /** Settings → ChatOps → Destinations: every conversation the bots have seen. */
       destinationsList(): Promise<DestinationView[]>;

@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatClose } from "../src/chat-close.js";
+import { createCoreSwitch, REVIEW_CLAIM_MS } from "../src/core-switch.js";
 import type { ChatCloseRequest } from "../src/channels.js";
 
 const WIN = 7; // the chat window's webContents id
@@ -222,5 +223,204 @@ describe("chat window close coordinator", () => {
     c.navigated();
     c.onNativeClose();
     expect(sent.map((r) => r.requestId)).toEqual([1, 2]);
+  });
+});
+
+// #1950: leaving a busy local core is always reviewed, chat window or not.
+describe("core switch", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const agent = { kind: "live", name: "Claude Code · bean" };
+  const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  const world = (busy: Array<{ kind: string; name: string }> | undefined = []) => {
+    const w = {
+      busy, selected: "local" as string | null, saves: [] as Array<string | null>, failSave: false, quitting: false,
+      win: undefined as (ReturnType<typeof setup> & { gone: () => void }) | undefined,
+      relaunch: vi.fn(), failed: vi.fn(), front: vi.fn(), opened: 0,
+      /** A chat window, its page mounted unless `loading`. */
+      open(loading = false) {
+        const chat = setup();
+        const gone = (): void => { if (w.win?.c === chat.c) w.win = undefined; chat.c.closed(); };
+        chat.deps.destroy.mockImplementation(gone);
+        chat.deps.close.mockImplementation(() => { if (!chat.c.onNativeClose()) gone(); });
+        w.win = { ...chat, gone };
+        if (!loading) { chat.c.navigated(); sw.claim(WIN); }
+        return w.win;
+      },
+      /** The renderer's Stop & switch: asks, stops, claims, closes. */
+      async stop(chat: ReturnType<typeof setup>) {
+        const { requestId } = chat.last();
+        if (!(await sw.approve(WIN, requestId))) return false;
+        if (!(await sw.approve(WIN, requestId)) || !chat.c.claim(WIN, requestId)) return false;
+        chat.c.allowClose(WIN, requestId);
+        await flush();
+        return true;
+      },
+    };
+    const sw = createCoreSwitch<number>({
+      busy: () => w.busy, label: () => "studio", selected: () => w.selected,
+      select: async (id) => { if (w.failSave) throw new Error("disk full"); w.saves.push(id); w.selected = id; },
+      chat: () => w.win?.c,
+      openForReview: () => {
+        w.opened++;
+        const chat = w.open(true);
+        return { close: () => { if (w.win?.c === chat.c) chat.deps.close(); }, destroy: () => { if (w.win?.c === chat.c) chat.deps.destroy(); } };
+      },
+      front: w.front, restart: w.relaunch, failed: w.failed, quitting: () => w.quitting,
+    });
+    return { w, sw };
+  };
+  /** The auto-opened window loads (its first navigation must not cancel the review) and claims it. */
+  const mountOpened = ({ w, sw }: ReturnType<typeof world>) => {
+    const chat = w.win!;
+    chat.c.navigated();
+    expect(chat.sent).toEqual([]);
+    sw.claim(99); // another window's page
+    expect(chat.sent).toEqual([]);
+    sw.claim(WIN);
+    return chat;
+  };
+
+  it("nothing running and no window: saves and restarts, no card", async () => {
+    const { w, sw } = world();
+    expect(await sw.to("r")).toBe("restarting");
+    expect([w.opened, w.saves]).toEqual([0, ["r"]]);
+    expect(w.relaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it("busy with no window: the review waits for the opened window's page, and Stop & switch saves before it closes", async () => {
+    const x = world([agent]);
+    const out = x.sw.to("r");
+    const chat = mountOpened(x);
+    expect(chat.sent).toEqual([{ mode: "review", requestId: 1, host: { items: [agent], to: "studio" } }]);
+    chat.c.showChatForReview(WIN, 1);
+    expect(x.w.saves).toEqual([]);
+    chat.deps.close.mockImplementationOnce(() => { expect(x.w.saves).toEqual(["r"]); chat.gone(); });
+    expect(await x.w.stop(chat)).toBe(true);
+    expect(await out).toBe("restarting");
+    expect(x.w.relaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it("Keep working closes the window the review opened, unless the user brought it up; an already-open one stays", async () => {
+    for (const [opened, summoned] of [[true, false], [true, true], [false, false]]) {
+      const x = world([agent]);
+      if (!opened) x.w.open();
+      const out = x.sw.to("r");
+      const chat = opened ? mountOpened(x) : x.w.win!;
+      chat.c.showChatForReview(WIN, chat.last().requestId);
+      if (summoned) x.sw.summoned();
+      chat.c.kept(WIN, chat.last().requestId);
+      expect(await out).toBe("kept");
+      expect(chat.last().mode).toBe(opened && !summoned ? "tuck" : "review"); // an ordinary close: saved, or hidden over a draft
+      expect([x.w.saves, x.w.relaunch.mock.calls]).toEqual([[], []]);
+    }
+  });
+
+  it("no claim in time, a crash, a close or a quit before the claim: kept, the window destroyed", async () => {
+    for (const end of ["timeout", "crash", "close", "quit"] as const) {
+      const x = world([agent]);
+      const out = x.sw.to("r");
+      const chat = x.w.win!;
+      if (end === "timeout") vi.advanceTimersByTime(REVIEW_CLAIM_MS);
+      else if (end === "crash") chat.c.renderGone("crashed");
+      else if (end === "close") chat.gone();
+      else { x.w.quitting = true; x.sw.claim(WIN); }
+      expect(await out, end).toBe("kept");
+      expect(x.w.win, end).toBeUndefined();
+      expect([x.w.saves, x.w.relaunch.mock.calls], end).toEqual([[], []]);
+    }
+  });
+
+  it("an open window still loading isn't asked before it listens, and its first navigation calls nothing off", async () => {
+    const x = world();
+    x.w.open(true);
+    const out = x.sw.to("r");
+    const chat = mountOpened(x);
+    expect(x.w.opened).toBe(0);
+    expect(chat.last().host).toEqual({ items: [], to: "studio" });
+    await x.w.stop(chat);
+    expect(await out).toBe("restarting");
+  });
+
+  it("a switch during a committed tuck never rides on it: it looks again once that window is gone", async () => {
+    const x = world([agent]);
+    const old = x.w.open();
+    old.c.onNativeClose();
+    old.c.claim(WIN, 1);
+    const out = x.sw.to("r");
+    old.c.allowClose(WIN, 1);
+    await flush();
+    expect(x.w.relaunch).not.toHaveBeenCalled();
+    expect(old.sent).toHaveLength(1);
+    const chat = mountOpened(x); // a window of its own
+    chat.c.kept(WIN, chat.last().requestId);
+    expect(await out).toBe("kept");
+  });
+
+  it("a second switch while one waits shares its outcome and brings the card forward", async () => {
+    const x = world([agent]);
+    const a = x.sw.to("r");
+    const b = x.sw.to("other");
+    expect(x.w.front).not.toHaveBeenCalled();
+    const chat = mountOpened(x);
+    chat.c.showChatForReview(WIN, 1);
+    expect(x.sw.to("r")).toBe(a);
+    expect(x.w.front).toHaveBeenCalledTimes(1);
+    expect(x.w.opened).toBe(1);
+    chat.c.kept(WIN, 1);
+    expect([await a, await b]).toEqual(["kept", "kept"]);
+  });
+
+  it("work that arrived while deciding is reviewed again before anything is saved; work that ended isn't", async () => {
+    const plans = (n: number) => ({ kind: "plan", name: `${n} chat plan(s) running` });
+    const x = world([agent, plans(2)]);
+    const out = x.sw.to("r");
+    const chat = mountOpened(x);
+    x.w.busy = [agent, plans(1), { kind: "routine", name: "nightly" }];
+    expect(await x.w.stop(chat)).toBe(false);
+    expect(chat.last()).toEqual({ mode: "review", requestId: 2, host: { items: x.w.busy, to: "studio" } });
+    expect(x.w.saves).toEqual([]);
+    x.w.busy = [plans(1)];
+    expect(await x.w.stop(chat)).toBe(true);
+    expect(await out).toBe("restarting");
+  });
+
+  it("a failed save stops nothing: failed, said once, and the next switch asks afresh", async () => {
+    const x = world([agent]);
+    const chat = x.w.open();
+    const out = x.sw.to("r");
+    x.w.failSave = true;
+    expect(await x.w.stop(chat)).toBe(false);
+    expect(await out).toBe("failed");
+    expect(x.w.failed).toHaveBeenCalledTimes(1);
+    expect(chat.deps.close).not.toHaveBeenCalled();
+    expect(x.w.selected).toBe("local");
+    void x.sw.to("r");
+    expect(chat.sent).toHaveLength(2);
+  });
+
+  it("called off after the save (a reload, a crash, a quit): the old selection is put back", async () => {
+    for (const off of ["reload", "crash", "quit"] as const) {
+      const x = world([agent]);
+      const chat = x.w.open();
+      const out = x.sw.to("r");
+      expect(await x.sw.approve(WIN, chat.last().requestId)).toBe(true);
+      if (off === "reload") chat.c.navigated();
+      else if (off === "crash") chat.c.renderGone("crashed");
+      else chat.c.request("quit", { run: vi.fn() });
+      expect(await out, off).toBe("kept");
+      await flush();
+      expect(x.w.saves, off).toEqual(["r", "local"]);
+      expect(x.w.relaunch, off).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a remote core's switch carries no host work, and other closes aren't a switch's to refuse", async () => {
+    const x = world();
+    x.w.busy = undefined;
+    const chat = x.w.open();
+    expect(await x.sw.approve(WIN, 1)).toBe(true);
+    void x.sw.to("local");
+    expect(chat.last()).toEqual({ mode: "review", requestId: 1 });
   });
 });
