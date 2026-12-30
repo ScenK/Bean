@@ -69,22 +69,27 @@ export async function purgeExpiredMemories(file: string, nowMs: number): Promise
 // load+mutate+replace. See .memory/safety-memory-append-vs-replace.md.
 export async function appendMemories(file: string, additions: Memory[]): Promise<void> {
   const db = openDb(file);
-  const insert = db.prepare(
-    "INSERT INTO memories (id, text, project_path, created_at, subject_id, category, source_id, source_title, context, expires_at, evidence, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  );
   db.exec("BEGIN");
   try {
-    for (const m of additions) {
-      insert.run(
-        m.id, m.text, m.projectPath ?? null, m.createdAt, m.subjectId ?? null,
-        sanitizeCategory(m.category), m.sourceId ?? null, m.sourceTitle ?? null, sanitizeContext(m.context),
-        m.expiresAt ?? null, m.evidence ?? null, asMemoryKind(m.kind) ?? null,
-      );
-    }
+    insertMemories(db, additions);
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;
+  }
+}
+
+/** appendMemories' inserts, inside the caller's open transaction. */
+export function insertMemories(db: DatabaseSync, additions: readonly Memory[]): void {
+  const insert = db.prepare(
+    "INSERT INTO memories (id, text, project_path, created_at, subject_id, category, source_id, source_title, context, expires_at, evidence, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const m of additions) {
+    insert.run(
+      m.id, m.text, m.projectPath ?? null, m.createdAt, m.subjectId ?? null,
+      sanitizeCategory(m.category), m.sourceId ?? null, m.sourceTitle ?? null, sanitizeContext(m.context),
+      m.expiresAt ?? null, m.evidence ?? null, asMemoryKind(m.kind) ?? null,
+    );
   }
 }
 

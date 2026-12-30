@@ -30,6 +30,7 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   `turn`, not `ended`. Nothing is delivered between `attach` and `resume(gen, acks)`, which replays past
   the acks once per connection (a repeat is a no-op). Heartbeat acks trim. In memory only, never
   persisted. Requests are never replayed (process starts included).
+- **Chat-room pushes (`room()`, #1885) skip all of that**: no `seq`, no buffer, no wait for `resume`. They carry their own rev; the shell subscribes again on attach.
 - **Catch-up gap:** the host's close transcript holds only Bean `chat()` turns; agent-mode input isn't
   in it (liveStart/liveSend carry no typed-vs-skill provenance).
 - **Loopback dedupe** is in the renderer: `applyDelegateEventToItems` ignores events for a settled task,

@@ -151,12 +151,6 @@ export function openOfDispatch(
   return runId ? { open: { run: { runId } }, asks: asking.length > 0 } : undefined;
 }
 
-/** The origin has the result (a restored desktop chat read it): no sweep hands it off again. */
-export function markDispatchDelivered(file: string, id: string, now: () => Date = () => new Date()): void {
-  openDb(file).prepare("UPDATE sprout_dispatches SET delivered_at = ? WHERE id = ? AND status IS NOT NULL AND delivered_at IS NULL")
-    .run(now().toISOString(), id);
-}
-
 /** The line a closed dispatch posts at its origin: the fixed finish line, then its brief. */
 export function dispatchNotice(d: Pick<Dispatch, "routine" | "status" | "brief">): string {
   const line = sproutFinishText(d.routine, d.status ?? "failed");

@@ -42,33 +42,29 @@ function caller(args: { name: string; enabled: boolean; until?: string }, offere
   };
 }
 
-test("a typed Home turn pauses then resumes a sprout through the host save and tracks both (#1234)", async () => {
+test("a typed Home turn pauses then resumes a sprout through the host save (#1234)", async () => {
   const list = [sprout("parcel", { until: "2099-12-20" })];
   const offered: string[][] = [];
   const results: string[] = [];
   const pause = setup(caller({ name: "parcel", enabled: false }, offered, results), list);
-  const tracked: string[] = [];
-  await pause.handler({ history: [], message: "stop watching parcel", source: "typed" }, undefined, "home", undefined, undefined, undefined, tracked);
+  await pause.handler({ history: [], message: "stop watching parcel", source: "typed" }, undefined, "home");
   expect(pause.saved).toEqual([{ ...sprout("parcel", { until: "2099-12-20" }), enabled: false }]);
   expect(results[0]).toMatch(/^Paused "parcel" — .*a run already going finishes\.$/);
   const resume = setup(caller({ name: "parcel", enabled: true }, offered, results), list);
-  await resume.handler({ history: [], message: "turn parcel back on", source: "typed" }, undefined, "home", undefined, undefined, undefined, tracked);
+  await resume.handler({ history: [], message: "turn parcel back on", source: "typed" }, undefined, "home");
   expect(list[0]?.enabled).toBe(true);
-  expect(tracked).toEqual(["[sprout paused: parcel]", "[sprout resumed: parcel]"]);
 });
 
-test("an idempotent or refused switch tracks nothing and saves nothing (#1234)", async () => {
+test("an idempotent or refused switch saves nothing (#1234)", async () => {
   const list = [sprout("on"), sprout("ended", { enabled: false, until: new Date(Date.now() - 86_400_000).toISOString() })];
   const results: string[] = [];
-  const tracked: string[] = [];
   for (const args of [{ name: "on", enabled: true }, { name: "ended", enabled: true }]) {
     const h = setup(caller(args, [], results), list);
-    await h.handler({ history: [], message: "x", source: "typed" }, undefined, "home", undefined, undefined, undefined, tracked);
+    await h.handler({ history: [], message: "x", source: "typed" }, undefined, "home");
     expect(h.saved).toEqual([]);
   }
   expect(results[0]).toBe('"on" is already on.');
   expect(results[1]).toMatch(/^"ended" ended \w{3} \d+, \d{4} — it needs a later end date/);
-  expect(tracked).toEqual([]);
 });
 
 test("set_sprout_enabled is offered only on typed Home turns — never a loopback, skill prompt or task chat (#1234)", async () => {
@@ -91,22 +87,18 @@ test("set_sprout_enabled is offered only on typed Home turns — never a loopbac
   expect(has()).toBe(false);
 });
 
-test("a typed Home turn extends a sprout through the host's extend and tracks the new day (#1236)", async () => {
+test("a typed Home turn extends a sprout through the host's extend (#1236)", async () => {
   const d = new Date();
   d.setDate(d.getDate() + 10);
   const until = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const list = [sprout("parcel", { enabled: false, until: "2020-01-01" })];
   const results: string[] = [];
-  const tracked: string[] = [];
   const h = setup(caller({ name: "parcel", enabled: true, until }, [], results), [sprout("parcel", { until: "2099-01-01" })]);
-  await h.handler({ history: [], message: "extend parcel by ten days", source: "typed" }, undefined, "home", undefined, undefined, undefined, tracked);
+  await h.handler({ history: [], message: "extend parcel by ten days", source: "typed" }, undefined, "home");
   expect(h.extended).toEqual([["parcel", until]]);
   expect(h.saved).toEqual([]);
   expect(results[0]).toMatch(/^Extended "parcel" to \w+day, /);
-  expect(tracked).toEqual([`[sprout extended: parcel → ${until}]`]);
-  // A refused extension tracks nothing.
   const bad = setup(caller({ name: "parcel", enabled: true, until: "2020-01-01" }, [], results), list.concat(sprout("live")));
-  await bad.handler({ history: [], message: "extend parcel", source: "typed" }, undefined, "home", undefined, undefined, undefined, tracked);
+  await bad.handler({ history: [], message: "extend parcel", source: "typed" }, undefined, "home");
   expect(bad.extended).toEqual([]);
-  expect(tracked).toHaveLength(1);
 });

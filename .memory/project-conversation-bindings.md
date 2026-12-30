@@ -23,9 +23,8 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
   + a tail, ≤ the desk's 8000-char summary cap, **raw**: `compactHistory` wraps it) then `removeBinding`,
   so it's handed out once — only under the owner it was bound for (an owner change leaves a tombstone unread;
   Unlink under an owner change ends and deletes the binding without reading the thread, #1581). The desk stores it as its latest `summary` item (pulled `dm` rows are inert —
-  without it the Discord side of the context is gone). It rides `chatUnbind`, `chatBoundSince`'s
-  `unbound` object (an answer that only says `unbound: true` → the renderer pulls once more under the old
-  generation to claim) and `chatThreadGet`'s `unbound` for a chat closed at the time. Live sessions
+  without it the Discord side of the context is gone). The room takes it in `room-ingest.ts`
+  (#1891), in one commit with the binding's removal: on Unlink, on the thread's `/new` ping, or when the chat next opens. Live sessions
   aren't touched on unlink: a chat holding them keeps them (#1582, see project-live-sessions.md). With none running,
   Unlink hands the chat's last session to the thread's Continue live (a `discord` receipt row, #1587).
 - **Scope:** `chatops_conversations.scope_id` = a Discord thread's parent channel (`scopeOf`), the

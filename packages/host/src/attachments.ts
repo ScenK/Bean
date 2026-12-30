@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import type { ShellFeature } from "./contract.js";
+import { LOCAL_SHELL } from "./chat-rooms.js";
+import type { RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
 import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
@@ -25,8 +26,9 @@ export const REPLAY_LIMIT = 256;
  * machine idle (OS input) at least this long. */
 export const IDLE_TAKEOVER_S = 15 * 60;
 
-/** A core-wide event's kind: `chatops` = a bot's state, `synced` = a synced chat's sidebar row. */
-export type AttachmentEventKind = "chatops" | "synced";
+/** A core-wide event's kind: `chatops` = a bot's state, `synced` = a synced chat's sidebar row,
+ * `threads` = a desktop chat's (`RoomListChange`, #1885). */
+export type AttachmentEventKind = "chatops" | "synced" | "threads";
 
 /** A host → shell message on the attachment. `seq` counts per chat (mount) from 1. */
 export type AttachmentMessage =
@@ -34,8 +36,14 @@ export type AttachmentMessage =
   // A core-wide state change (#1330: a bot started/stopped; #1331: a synced chat's row changed): not
   // per chat, so no seq or replay — the shell re-reads the state on every attach.
   | { type: "event"; kind: AttachmentEventKind; payload: unknown }
+  // A core-owned chat room's change (#1885): it has its own rev, so no seq or replay — the shell subscribes again on attach.
+  | RoomPush
+  // That chat is gone for this shell (#1889). One it misses shows when it subscribes again.
+  | RoomGone
   // Another attach took this core over; the shell shows "Take back" and doesn't reconnect on its own.
   | { type: "revoked" };
+
+type RoomGone = { type: "roomDeleted" } & RoomDeleted;
 
 /** Last seq the shell has applied, per chat. */
 export type Acks = Record<string, number>;
@@ -106,6 +114,8 @@ export function createAttachments(deps: AttachmentsDeps) {
   let nextClientId = -1;
 
   const shellOf = (clientId: ClientId): Shell | undefined => [...shells.values()].find((s) => s.clientId === clientId);
+  /** The install a client is: LOCAL_SHELL for this computer's own windows. */
+  const installOf = (clientId: ClientId): string => [...shells].find(([, s]) => s.clientId === clientId)?.[0] ?? LOCAL_SHELL;
   const live = (gen: unknown): Shell => {
     if (current?.conn === undefined || current.conn.generation !== gen) throw new StaleAttachmentError();
     return current;
@@ -215,6 +225,20 @@ export function createAttachments(deps: AttachmentsDeps) {
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
     event: (kind: AttachmentEventKind, payload: unknown): void => { current?.conn?.send({ type: "event", kind, payload }); },
+    /** A chat room's push to the shell holding `mountId`: false = it isn't connected now; undefined = no remote shell's chat. */
+    room: (mountId: string, m: RoomPush | RoomGone): boolean | undefined => {
+      const clientId = deps.holder(mountId);
+      const shell = clientId === undefined ? undefined : shellOf(clientId);
+      if (!shell) return undefined;
+      shell.conn?.send(m);
+      return shell.conn !== undefined;
+    },
+    /** The install a chat (mount) belongs to: LOCAL_SHELL for this computer's own windows; "" = no client has it. */
+    shellOf: (mountId: string): string => {
+      const clientId = deps.holder(mountId);
+      return clientId === undefined ? "" : installOf(clientId);
+    },
+    installOf,
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
      * goes to `local` unchanged. */
     push: (local: HostPush): HostPush => (mountId, kind, payload) => {
@@ -225,11 +249,10 @@ export function createAttachments(deps: AttachmentsDeps) {
       buffers.set(mountId, b);
       const e = { type: "push" as const, mountId, seq: ++b.seq, kind, payload };
       b.events.push(e);
-      // Bounded: drop the oldest output lines and main-log pings (#1000: a pull reads the log, so
-      // any later ping or a reattach's pull covers a dropped one); everything else waits for an ack.
+      // Bounded: drop the oldest output lines; everything else waits for an ack.
       for (let i = 0; b.events.length > REPLAY_LIMIT && i < b.events.length;) {
         const old = b.events[i]!;
-        if (!isOutputLine(old.payload) && old.kind !== "main") i++;
+        if (!isOutputLine(old.payload)) i++;
         else b.events.splice(i, 1);
       }
       if (shell.conn?.resumed) shell.conn.send(e);

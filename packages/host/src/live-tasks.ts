@@ -7,7 +7,7 @@ import {
   cliOffersModel, cliOffersEffort, resolveWireModel, ASK_LIMIT, HANDOFF_CAPS, LIVE_AGENT_NAMES, buildHandoff, buildDelta,
   liveTurnKey, liveFinalTurn, liveEndTurn,
 } from "@bean/core";
-import type { BoundAckResult, BoundLiveState, BoundRenderEvent, CliModels, CliName, HandoffItem, LiveCli, LiveReceipt, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, LiveUpdate, ResumableRun } from "@bean/core";
+import type { BoundAckResult, BoundLiveState, BoundRenderEvent, ChatQuote, CliModels, CliName, HandoffItem, LiveCli, LiveReceipt, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, LiveUpdate, ResumableRun } from "@bean/core";
 import type { ChatTurnEnd, ChatTurnStart } from "./chat-work.js";
 import type { ClientId } from "./shell-ops.js";
 
@@ -41,6 +41,15 @@ export interface LiveStartRequest {
   /** The shell's id for this request (≤REQUEST_ID_LIMIT), echoed on `started`: a remote shell that
    * lost the reply across a reconnect pairs the start by it, never by agent or project. */
   requestId?: string;
+  // Core-owned rooms only (#1886, room-adapters.ts LiveRef); ignored without them.
+  chatId?: string;
+  /** The hand-off offer it answers. */
+  cardId?: string;
+  /** The user row this start delivers: one row, however many agents it goes to. */
+  userRowId?: string;
+  /** The words as typed, when `ask` says more. */
+  row?: { text: string; display?: string; quote?: ChatQuote; skill?: boolean };
+  spinOff?: { title?: string };
 }
 
 /** A send's outcome. `caughtUp` = chat messages the turn carrying this send frames ahead of it as the

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, test } from "vitest";
+import * as contract from "../src/contract.js";
 import { argsOk, buildHandshake, checkHandshake, CONTRACT_VERSION, contractRange, guard, negotiateContract, WORK_TEXT_MAX, workActionGuard } from "../src/contract.js";
 import { coreSupportsOp, LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "../src/legacy-ops.js";
 import { REMOTE_OPS } from "../src/remote.js";
@@ -6,17 +7,17 @@ import { REMOTE_OPS } from "../src/remote.js";
 describe("handshake (#807)", () => {
   it("round-trips a host's handshake", () => {
     const h = buildHandshake("1.2.3", "darwin", ["pty", "pathOpen"]);
-    expect(h).toEqual({ contract: CONTRACT_VERSION, minContract: 10, maxContract: 10, core: "1.2.3", platform: "darwin", capabilities: ["pty", "pathOpen"] });
+    expect(h).toEqual({ contract: CONTRACT_VERSION, minContract: 11, maxContract: 11, core: "1.2.3", platform: "darwin", capabilities: ["pty", "pathOpen"] });
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
   });
 
   it("reports a contract version mismatch as such, apart from a malformed reply", () => {
-    const newer = { contract: 11, minContract: 11, maxContract: 12, core: "9.0.0", platform: "linux", capabilities: [] };
+    const newer = { contract: 12, minContract: 12, maxContract: 13, core: "9.0.0", platform: "linux", capabilities: [] };
     expect(checkHandshake(newer)).toEqual({
-      ok: false, reason: "version", older: "shell", message: expect.stringMatching(/core speaks v11\.\.12, the shell speaks v10\. .*update the Bean app/),
+      ok: false, reason: "version", older: "shell", message: expect.stringMatching(/core speaks v12\.\.13, the shell speaks v11\. .*update the Bean app/),
     });
-    expect(checkHandshake({ contract: 9, core: "0.9.0", platform: "linux", capabilities: [] })).toEqual({
-      ok: false, reason: "version", older: "core", message: expect.stringMatching(/core speaks v9, .*The core is older/),
+    expect(checkHandshake({ contract: 10, core: "0.9.0", platform: "linux", capabilities: [] })).toEqual({
+      ok: false, reason: "version", older: "core", message: expect.stringMatching(/core speaks v10, .*The core is older/),
     });
     expect(checkHandshake(undefined)).toMatchObject({ ok: false, reason: "malformed" });
     expect(checkHandshake({ ...buildHandshake("1", "darwin", []), capabilities: [7] })).toMatchObject({ ok: false, reason: "malformed" });
@@ -142,13 +143,48 @@ describe("additive v9 handshake fields (#1531)", () => {
     for (const bad of [{ kind: "combine" }, { kind: "combine", into: "w", entryId: "e" }, { kind: "sendBack", entryId: "e" }, { kind: "sendBack", entryId: "e", text: "x", to: "dev" }, { kind: "sendBack", entryId: "e", text: "x".repeat(WORK_TEXT_MAX + 1) }, { kind: "retry" }, { kind: "stop", entryId: "e", all: "yes" }, { kind: "answer", entryId: "e" }, { kind: "answer", entryId: "e", choices: ["0"] }, { kind: "answer", entryId: "e", choices: [0.5] }, { kind: "answer", entryId: "e", choices: Array(11).fill(0) }, { kind: "answer", entryId: "e", choices: [0], note: "x".repeat(WORK_TEXT_MAX + 1) }]) expect(workActionGuard(bad)).toBe(false);
   });
 
-  it("v10 (#1576): a v9 core is refused; chatBoundSince is advertised, never assumed of a legacy core", () => {
-    expect(CONTRACT_VERSION).toBe(10);
-    expect(checkHandshake({ ...buildHandshake("1", "linux", []), contract: 9, minContract: 9, maxContract: 9 })).toMatchObject({ ok: false, reason: "version" });
-    expect(LEGACY_V9_OPS).not.toContain("chatBoundSince");
-    expect(coreSupportsOp(buildHandshake("1", "linux", []), "chatBoundSince")).toBe(false);
-    expect(coreSupportsOp(buildHandshake("1", "linux", [], { ops: ["chatBoundSince"] }), "chatBoundSince")).toBe(true);
-    expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, "g1", "m1"])).toBe(true);
-    expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, 1, "m1"])).toBe(false);
+  it("v11 (#1891): a v10 core is refused, a v11..12 one is spoken to in v11, and no core is asked for the retired ops", () => {
+    expect(CONTRACT_VERSION).toBe(11);
+    const at = (contract: number, min = contract, max = contract) => checkHandshake({ ...base, contract, minContract: min, maxContract: max });
+    expect(at(10)).toMatchObject({ ok: false, reason: "version", older: "core" });
+    expect(at(12, 11, 12)).toMatchObject({ ok: true, handshake: { contract: 11, maxContract: 12 } });
+    for (const op of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito"]) {
+      expect(REMOTE_OPS).not.toHaveProperty(op);
+      expect(coreSupportsOp({ ...base, ops: [op] }, op, new Set(SHELL_REMOTE_OPS))).toBe(false);
+    }
   });
+
+  it("a chat's first request says how private the chat already is (#1891)", () => {
+    for (const op of ["chat", "delegateStart", "liveStart"]) {
+      const req = op === "chat" ? { history: [], message: "hi" } : op === "liveStart" ? { agent: "claude", projectPath: "/p", ask: "go" } : { projectPath: "/p", prompt: "go", instruction: "go" };
+      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, incognito: true, notSaved: true }, "m1"]), op).toBe(true);
+      expect(argsOk(REMOTE_OPS[op]!.args, [{ ...req, notSaved: "yes" }, "m1"]), op).toBe(false);
+    }
+  });
+});
+
+test("room requests: ids are UUIDs, a since comes whole, limits are bounded, nothing extra", () => {
+  const key = { chatId: "a0000000-0000-4000-8000-000000000001", incarnation: "a0000000-0000-4000-8000-000000000002" };
+  const cursor = { ...key, rev: 3 };
+  expect([key, { ...key, rev: 1 }, { ...key, chatId: "home" }].map(contract.roomKeyGuard)).toEqual([true, false, false]);
+  expect([cursor, { ...cursor, rev: -1 }, { ...cursor, rev: 1.5 }].map(contract.roomCursorGuard)).toEqual([true, false, false]);
+  const m = { mountId: "m" };
+  expect([m, { ...m, sinceIncarnation: key.incarnation, sinceRev: 0, tailLimit: 500 }].every(contract.roomSubscribeGuard)).toBe(true);
+  expect([{}, { ...m, sinceRev: 0 }, { ...m, sinceIncarnation: key.incarnation }, { ...m, tailLimit: 0 }, { ...m, tailLimit: 501 }, { ...m, x: 1 }].some(contract.roomSubscribeGuard)).toBe(false);
+  const intent = (i: unknown): boolean => contract.roomIntentGuard({ ...cursor, clientMsgId: key.chatId, intent: i });
+  const good = [
+    { type: "setNote", noteSlug: null }, { type: "setIncognito", on: true }, { type: "react", target: "r", reaction: "heart" }, { type: "cardDismiss", cardId: "c" },
+    { type: "cardEdit", cardId: "c", edits: { kind: "note", title: "t", body: "b" } }, { type: "cardEdit", cardId: "c", edits: { kind: "delegate", prompt: "p", projectPath: "/p", cli: "codex" } },
+    { type: "retryDismiss", rowId: "r" }, { type: "delegateRetry", cardId: "c", newCardId: "d" }, { type: "planCancel", cardId: "c" }, { type: "memoryUndo", rowId: "r" },
+    { type: "forgotUndo", rowId: "r" }, { type: "continuedPointer", surface: "discord", conversationId: "1", title: "t", partial: false },
+  ];
+  expect(good.map(intent)).toEqual(good.map(() => true));
+  const bad = [
+    { type: "reply", text: "forged" }, { type: "react", target: "r", reaction: "shush" }, { type: "cardDismiss", cardId: "" }, { type: "cardDismiss", cardId: "c", state: "saved" },
+    { type: "cardEdit", cardId: "c", edits: { kind: "delegate", prompt: "p", projectPath: "/p", cli: "bash" } }, { type: "cardEdit", cardId: "c", edits: { kind: "note", title: "t", body: "b", slug: "x" } },
+  ];
+  expect(bad.some(intent)).toBe(false);
+  expect(contract.roomIntentGuard({ ...cursor, intent: good[0] })).toBe(false);
+  expect(contract.homeMarkSeenGuard("post-1") && contract.homeSeenGuard({ pending: 0 }) && contract.roomDeletedGuard({ ...key, reason: "private" })).toBe(true);
+  expect(contract.roomDeletedGuard({ ...key, reason: "gone" }) || contract.homeMarkSeenGuard(7)).toBe(false);
 });

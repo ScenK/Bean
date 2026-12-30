@@ -138,6 +138,8 @@ export function buildDeskLinkHandlers(deps: DeskLinkDeps) {
     }
   };
   return {
+    /** A link is on its way: it may still bind this chat. */
+    linking: (mountId: string): boolean => inFlight.has(mountId),
     link: async (mountId: string, incognito: boolean, raw: unknown): Promise<DeskLinkReply> => {
       const req = raw as Partial<DeskContinueLinkRequest> | null;
       if (!req || typeof req.channelId !== "string" || typeof req.title !== "string") return { failed: "Invalid request." };
