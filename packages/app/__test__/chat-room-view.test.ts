@@ -221,6 +221,61 @@ describe("a chat window on the core's rooms", () => {
     }
   });
 
+  it("the header's Error after a lost connection goes once that turn's reply is in the chat, and only then", async () => {
+    await open();
+    const load = bean.roomSubscribe!.getMockImplementation()!;
+    const header = (): string => shown().querySelector(".bean-chat-status")!.textContent!;
+    const status = async (state: string): Promise<void> => {
+      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state }); });
+      await flush();
+    };
+    const user = (id: string, text: string): RoomChange => ({ op: "put", row: { id, kind: "user", text } });
+    const answer = (id: string): RoomChange => ({ op: "put", row: reply(`${id}:reply`, `answer to ${id}`) });
+    /** Sends, and the connection drops once the room has `then`; returns the turn's id. */
+    const lose = async (text: string, then: (id: string) => RoomChange[] = () => []): Promise<string> => {
+      let turn = "";
+      bean.chat = vi.fn(async (req: { message: string; turnId: string }) => {
+        turn = req.turnId;
+        await change(CHAT, [user(turn, req.message), ...then(turn)]);
+        throw new Error("Lost the connection to me@box.");
+      }) as never;
+      await send(text);
+      return turn;
+    };
+    const reconnect = async (missed: RoomChange[] = []): Promise<void> => {
+      bean.roomSubscribe!.mockImplementation(async () => { throw new Error("Lost the connection to me@box."); });
+      await status("reconnecting");
+      const r = rooms[CHAT]!;
+      for (const op of missed) if (op.op === "put") { r.items = [...r.items, op.row]; r.rev++; }
+      bean.roomSubscribe!.mockImplementation(load);
+      await status("attached");
+    };
+    try {
+      const first = await lose("one");
+      expect(header()).toContain("error");
+      await reconnect([answer(first)]);
+      expect(shown().textContent).toContain(`answer to ${first}`);
+      expect(header()).toContain("idle");
+
+      await lose("two", (id) => [answer(id)]); // the reply was here before the call failed
+      expect(header()).toContain("idle");
+
+      const third = await lose("three");
+      await reconnect(); // no reply (yet)
+      expect(header()).toContain("error");
+      await lose("four"); // a newer message: the older turn's reply says nothing of it
+      await change(CHAT, [answer(third)]);
+      expect(header()).toContain("error");
+
+      const fifth = await lose("five");
+      await reconnect();
+      await change(CHAT, [answer(fifth)]); // still running at the reconnect
+      expect(header()).toContain("idle");
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
   it("taking a sent message out of the composer leaves the other words there", () => {
     expect(withoutText("a\nb", "a\nb")).toBe("");
     expect(withoutText("sent\nmine", "sent")).toBe("mine");
