@@ -68,6 +68,14 @@ describe("fan-out legs (#1512)", () => {
     expect(refusalText("codex", "")).toBe("Codex didn't get this: no details");
   });
 
+  it("a refusal with a long run of whitespace is trimmed in linear time (#1910)", () => {
+    const reason = "a" + "\t".repeat(80_000) + "b";
+    const start = performance.now();
+    const text = refusalText("codex", `${reason}.`);
+    expect(performance.now() - start).toBeLessThan(500); // backtracking took seconds
+    expect(text === `Codex didn't get this: ${reason}`).toBe(true);
+  });
+
   it("Retry's warning reads the transcript as it is now: siblings that finished a reply since the row", () => {
     const items: ChatItem[] = [
       { kind: "reply", id: "old", text: "earlier", agent: "claude" },

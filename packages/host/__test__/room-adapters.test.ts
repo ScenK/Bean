@@ -461,6 +461,17 @@ describe("live agents", () => {
     expect(items().at(-1)).toMatchObject({ kind: "status", tone: "error", text: "Claude Code didn't get this: Too many waiting" });
   });
 
+  test("a refusal with a long run of whitespace is trimmed in linear time (#1910)", async () => {
+    await start("claude").res;
+    const reason = "a" + "\t".repeat(80_000) + "b";
+    vi.useRealTimers(); // the fake clock would read 0 ms
+    const began = performance.now();
+    adapters.liveSend(M, "s-claude", "more", undefined, { userRowId: "u2" }, () => ({ error: `${reason}.` }));
+    expect(performance.now() - began).toBeLessThan(500); // backtracking took seconds
+    const last = items().at(-1);
+    expect(last?.kind === "status" && last.text === `Claude Code didn't get this: ${reason}`).toBe(true);
+  });
+
   test("a reply passed on between agents has no user row", async () => {
     await start("claude").res;
     await start("codex", { userRowId: "u2" }).res;
