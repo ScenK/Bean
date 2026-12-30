@@ -6,7 +6,7 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
@@ -257,7 +257,7 @@ contextBridge.exposeInMainWorld("bean", {
   onChatMainChanged: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatMainChanged, (_e, mountId: string) => cb(mountId)),
   chatThreadList: (): Promise<DesktopChatListing[]> => ipcRenderer.invoke(IPC.chatThreadList),
   chatThreadSearch: (query: string): Promise<DesktopChatHit[]> => ipcRenderer.invoke(IPC.chatThreadSearch, query),
-  chatThreadDelete: (id: string): Promise<void> => ipcRenderer.invoke(IPC.chatThreadDelete, id),
+  chatThreadDelete: (id: string, opts?: { force?: boolean }): Promise<ThreadDeleteReply> => ipcRenderer.invoke(IPC.chatThreadDelete, id, ...(opts ? [opts] : [])),
   chatThreadStar: (id: string, starred: boolean): Promise<string | undefined> => ipcRenderer.invoke(IPC.chatThreadStar, id, starred),
   chatThreadRename: (id: string, title: string): Promise<string | undefined> => ipcRenderer.invoke(IPC.chatThreadRename, id, title),
   chatThreadGroup: (ids: string[], name: string | null): Promise<string[]> => ipcRenderer.invoke(IPC.chatThreadGroup, ids, name),

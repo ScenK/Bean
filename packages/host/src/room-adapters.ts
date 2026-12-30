@@ -9,7 +9,7 @@ import {
 import { threadTitle } from "@bean/core/chat-transcript";
 import { argsOk, uuidGuard } from "./contract.js";
 import type { buildChatThreadHandlers } from "./chat.js";
-import type { ChatRoom, ChatRoomStore } from "./chat-rooms.js";
+import { ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
 import type { DelegateStartRequest } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
@@ -35,8 +35,12 @@ export interface LiveRef extends RoomRef {
 
 export interface RoomAdapterDeps {
   rooms: ChatRoomStore;
-  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "bind" | "offRecord" | "logOf">;
+  threads: Pick<ReturnType<typeof buildChatThreadHandlers>, "bind" | "offRecord" | "logOf" | "holderOf">;
   isIncognito: (mountId: string) => boolean;
+  /** Switches a mount's own 🕶: what runs in it follows. On also means its chat is never saved again. */
+  setIncognito: (mountId: string, on: boolean) => void;
+  /** The chat went off the record: nothing of it is remembered. */
+  forget?: (chatId: string) => void;
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -82,19 +86,30 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     const was = chats.get(k);
     if (was !== undefined && was !== room.chatId) throw new Error("This window's chat is a different one.");
     if (!room.ephemeral) threads.bind(k, room.chatId);
+    else if (deps.isIncognito(k) !== room.incognito || !threads.offRecord(k)) {
+      deps.setIncognito(k, true);
+      if (!room.incognito) deps.setIncognito(k, false); // off again, but still never saved
+    }
     chats.set(k, room.chatId);
   };
   /** The room `k` works in, or views. */
   const roomOf = (k: string): ChatRoom | undefined => {
     const id = chats.get(k);
-    if (id !== undefined) return rooms.open(id);
+    if (id !== undefined) {
+      const mine = rooms.open(id);
+      if (mine && !rooms.allows(mine, k)) throw new Error(ROOM_GONE); // off the record on another computer since
+      return mine;
+    }
     const room = rooms.viewedBy(k);
     if (room) bind(k, room);
     return room;
   };
   /** Rooms no window works in any more go once nothing holds them. */
   const sweep = (): void => {
-    const used = new Set(chats.values());
+    const used = new Set([...chats].flatMap(([k, id]) => {
+      const room = rooms.peek(id);
+      return room && !rooms.allows(room, k) ? [] : [id];
+    }));
     for (const id of rooms.activeIds()) if (!used.has(id)) rooms.evict(id);
   };
   /** The room a message goes to, made for a chat's first one (off the record: in memory only). */
@@ -103,9 +118,11 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     if (!argsOk([uuidGuard], [chatId])) throw new Error("chat id must be a UUID");
     const offRecord = first.incognito === true || deps.isIncognito(k) || threads.offRecord(k);
     const open = rooms.open(chatId);
+    if (open && !rooms.allows(open, k)) throw new Error(ROOM_GONE);
     if (open && offRecord && !open.ephemeral) throw new Error("This chat is saved, so it can't take an off-the-record message.");
     const title = threadTitle(first.spinOff?.title ?? first.title);
-    const room = open ?? rooms.create(chatId, { title, ephemeral: offRecord });
+    const room = open ?? rooms.create(chatId, { title, ...(offRecord ? { owner: rooms.shellOf(k) } : {}) });
+    if (!open && offRecord) room.incognito = first.incognito === true || deps.isIncognito(k); // switched off again before its first message
     try {
       bind(k, room);
       if (room.unreadable) throw new Error("This chat's saved messages can't be read.");
@@ -380,6 +397,25 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     claimLoopback,
     /** Whether `k`'s chat is a core-owned room (its memory is written from there, #1888). */
     inRoom: (k: string): boolean => chats.has(k) || rooms.viewedBy(k) !== undefined,
+    /** 🕶 on or off for the chat `k` has open. Returns why not. `linking` = a mount whose chat may be about to join a Discord thread. */
+    setIncognito: (k: string, on: boolean, linking: (mountId: string) => boolean): string | undefined => {
+      const room = rooms.viewedBy(k) ?? roomOf(k);
+      if (!room || !rooms.allows(room, k)) return ROOM_GONE;
+      if (on === room.incognito && !(on && room.saveError !== undefined)) return undefined;
+      const holder = threads.holderOf(room.chatId);
+      const mounts = new Set([...room.viewerIds(), ...[...chats].flatMap(([m, id]) => (id === room.chatId ? [m] : [])), ...(holder === undefined ? [] : [holder]), k]);
+      if (!on) {
+        room.incognito = false;
+        for (const m of mounts) if (rooms.allows(room, m)) deps.setIncognito(m, false);
+        room.publish();
+        return undefined;
+      }
+      if ([...mounts].some(linking)) return "This chat is just being linked to Discord. Try again when that is done.";
+      return rooms.goPrivate(room, k, () => {
+        for (const m of mounts) deps.setIncognito(m, true);
+        deps.forget?.(room.chatId);
+      });
+    },
     /** A chat window's chat is gone. What still runs keeps its own way to the room. */
     release: (k: string): void => {
       chats.delete(k);
@@ -445,11 +481,11 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         id: turnId, working, owners: quoted ? [...from, turnId] : from, ...(doc ? { doc: doc.filename } : {}), attached,
         edit: (req.source ?? "typed") === "typed" && !shared,
       };
-      const { history: _h, summary: _s, delta: _d, gap: _g, ...rest } = req;
+      const { history: _h, summary: _s, delta: _d, gap: _g, incognito: _i, ...rest } = req;
       try {
         const res = await run({
           ...rest, turnId, history: quoted ? [...turns, quoted] : turns, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}),
-          ...(resumesAfterGap(before, time) ? { gap: true } : {}),
+          ...(resumesAfterGap(before, time) ? { gap: true } : {}), ...(room.incognito ? { incognito: true } : {}),
         });
         if (doc && res.error !== undefined && !res.stopped) {
           const why = isTextDocument(doc.filename) ? "it may be too long for this model"

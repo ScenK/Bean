@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import type { RoomPush, ShellFeature } from "./contract.js";
+import { LOCAL_SHELL } from "./chat-rooms.js";
+import type { RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
 import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
@@ -37,8 +38,12 @@ export type AttachmentMessage =
   | { type: "event"; kind: AttachmentEventKind; payload: unknown }
   // A core-owned chat room's change (#1885): it has its own rev, so no seq or replay — the shell subscribes again on attach.
   | RoomPush
+  // That chat is gone for this shell (#1889). One it misses shows when it subscribes again.
+  | RoomGone
   // Another attach took this core over; the shell shows "Take back" and doesn't reconnect on its own.
   | { type: "revoked" };
+
+type RoomGone = { type: "roomDeleted" } & RoomDeleted;
 
 /** Last seq the shell has applied, per chat. */
 export type Acks = Record<string, number>;
@@ -219,12 +224,17 @@ export function createAttachments(deps: AttachmentsDeps) {
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
     event: (kind: AttachmentEventKind, payload: unknown): void => { current?.conn?.send({ type: "event", kind, payload }); },
     /** A chat room's push to the shell holding `mountId`: false = it isn't connected now; undefined = no remote shell's chat. */
-    room: (mountId: string, m: RoomPush): boolean | undefined => {
+    room: (mountId: string, m: RoomPush | RoomGone): boolean | undefined => {
       const clientId = deps.holder(mountId);
       const shell = clientId === undefined ? undefined : shellOf(clientId);
       if (!shell) return undefined;
       shell.conn?.send(m);
       return shell.conn !== undefined;
+    },
+    /** The install a chat (mount) belongs to: LOCAL_SHELL for this computer's own windows; "" = no client has it. */
+    shellOf: (mountId: string): string => {
+      const clientId = deps.holder(mountId);
+      return clientId === undefined ? "" : [...shells].find(([, s]) => s.clientId === clientId)?.[0] ?? LOCAL_SHELL;
     },
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
      * goes to `local` unchanged. */

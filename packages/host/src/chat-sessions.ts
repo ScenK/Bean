@@ -115,6 +115,8 @@ interface SettledRun { k: string; generation: number; failure?: string; epoch: n
 // turns are only covered by their per-turn captures.
 const TRANSCRIPT_TURNS = 100;
 
+export const PRIVATE_IMAGE_REFUSED = "Images can't be sent to agents in an off-the-record chat — turn off private mode or ask Bean instead.";
+
 /** Every chat (mount) in a client: attach/release, Bean's turn and its Stop, the incognito latch,
  * and the per-chat starts of delegates and live sessions. Every call names its client and mount id
  * and is refused unless that client is the chat window and the mount is attached to it. A release
@@ -372,6 +374,15 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     });
     return deps.track ? deps.track(started) : started;
   };
+  /** A chat's own 🕶. On: a plan here stops at its next step and its note isn't written (#1455), its agents' run log
+   * entries lose what was asked (#1840), and its chat is never saved again. */
+  const setPrivate = (k: string, on: boolean): void => {
+    deps.memory.setIncognito(k, on);
+    if (!on || !deps.threads.latch(k)) return;
+    steer(k);
+    deps.delegateTasks.forgetMount?.(k);
+    deps.liveTasks.forgetMount?.(k);
+  };
   const cardOf = (thread: string, cardId: unknown): RoomRef => ({ chatId: thread, ...(typeof cardId === "string" ? { cardId } : {}) });
   return {
     key,
@@ -437,6 +448,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     stageImage: async (client: ClientId, mountId: unknown, data: unknown, mime: unknown): Promise<string | undefined> => {
       const k = key(client, mountId);
       if (typeof data !== "string" || typeof mime !== "string") throw new Error("malformed image");
+      // Nothing of an off-the-record chat goes to disk; an agent reads its images from there (#1889).
+      const isPrivate = (): boolean => deps.rooms !== undefined && deps.memory.isIncognito(k);
+      if (isPrivate()) throw new Error(PRIVATE_IMAGE_REFUSED);
       stageDir ??= mkdtemp(join(tmpdir(), "bean-images-")).then((d) => (stageRoot = d), (err: unknown) => { stageDir = undefined; throw err; });
       const dir = join(await stageDir, k);
       const staged = stageImages([{ data, mimeType: mime }], dir).then(([path]) => path);
@@ -446,6 +460,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (mounts.holder(k) !== client) {
         await rm(dir, { recursive: true, force: true }).catch(() => {});
         throw new Error("unknown chat session");
+      }
+      if (isPrivate()) { // switched on while it was written
+        const file = await staged.catch(() => undefined);
+        if (file) await rm(file, { force: true }).catch(() => {});
+        throw new Error(PRIVATE_IMAGE_REFUSED);
       }
       return staged;
     },
@@ -488,9 +507,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.isChatClient(client)) throw new Error("Chat history is for the chat window.");
       return deps.threads;
     },
-    incognito: (client: ClientId, mountId: unknown, on: unknown): void => {
+    setPrivate,
+    /** Returns why not (only a core-owned room refuses, #1889). */
+    incognito: (client: ClientId, mountId: unknown, on: unknown): string | undefined => {
       const k = tryKey(client, mountId);
-      if (k === undefined) return;
+      if (k === undefined) return undefined;
+      if (deps.rooms?.inRoom(k)) return deps.rooms.setIncognito(k, on === true, (m) => deps.deskLink?.linking(m) === true);
       deps.memory.setIncognito(k, on === true);
       // Off the record: a plan here stops at its next step and its note isn't written (#1455).
       if (on === true) steer(k);
@@ -500,6 +522,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         deps.liveTasks.forgetMount?.(k);
       }
       try { deps.threads.setIncognito(k, on === true); } catch (err) { console.error("chat history delete failed:", err); }
+      return undefined;
     },
     threadSave: (client: ClientId, mountId: unknown, req: unknown, opts?: { keepNote?: boolean }) => deps.threads.save(key(client, mountId), req, opts),
     /** A reaction on one of this chat's messages (#1286): Home vs task chat and its 🕶 decided here, per mount.
@@ -709,7 +732,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = key(client, mountId);
       if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
       if (deps.threads.pinnedOf(k) === HOME_THREAD_ID) return { failed: HOME_CONTINUE_REFUSED };
-      const r = await deps.deskLink.link(k, deps.memory.isIncognito(k), req);
+      // A room that was off the record once has no saved row to link.
+      const r = await deps.deskLink.link(k, deps.memory.isIncognito(k) || (deps.rooms !== undefined && deps.threads.offRecord(k)), req);
       if ("linked" in r) deps.plans?.linked(k);
       return r;
     },

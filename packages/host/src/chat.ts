@@ -14,6 +14,7 @@ import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { ClientId } from "./shell-ops.js";
 import type { SyncedChatEvent } from "./bots.js";
+import type { ThreadDeleteReply } from "./contract.js";
 import { cancelReminderTool, setReminderTool } from "./action-tools.js";
 
 export interface ChatHandlerDeps {
@@ -645,6 +646,8 @@ export interface ChatThreadHandlerDeps {
   getDesktopChat: (file: string, id: string) => DesktopChat | undefined;
   /** `forget` = the chat went off the record: its work goes too (#1792). */
   deleteDesktopChat: (file: string, id: string, forget?: boolean) => void;
+  /** Core-owned rooms (#1889): what stops a delete, `holder` = the open chat (mount) that holds the thread. Absent = any open chat does. */
+  blocksDelete?: (id: string, force: boolean, holder?: string) => Exclude<ThreadDeleteReply, { deleted: true }> | undefined;
   starDesktopChat: (file: string, id: string, starred: boolean) => string | undefined;
   renameDesktopChat: (file: string, id: string, title: string) => string | undefined;
   groupDesktopChats: (file: string, ids: string[], name: string | null) => string[];
@@ -898,19 +901,33 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   const notHome = (id: string, what: string): void => {
     if (isHome(id)) throw new Error(`Home can't be ${what}`);
   };
+  /** 🕶 on: the chat is never saved again. False = it's Home, which can't go off the record. */
+  const latch = (key: string): boolean => {
+    const pinned = threads.get(key);
+    if (pinned !== undefined && isHome(pinned)) return false;
+    unsavable.add(key);
+    written.delete(key);
+    return true;
+  };
   return {
+    latch,
     list: (): DesktopChatListing[] => deps.listDesktopChats(deps.dbFile).map((t) => (isHome(t.id) ? { ...t, title: mainTitle(), home: true } : t)),
     /** Sidebar message search (#1352): threads whose shown text contains the query, Home included. */
     search: (query: unknown): DesktopChatHit[] => {
       if (typeof query !== "string") throw new Error("search query must be a string");
       return deps.searchDesktopChats?.(deps.dbFile, query) ?? [];
     },
-    /** Sidebar delete: never a thread an open chat holds. */
-    delete: (id: unknown): void => {
+    /** Sidebar delete. A chat with work running stays; one open somewhere goes only with `force` (without rooms: never, it throws). */
+    delete: (id: unknown, opts?: { force?: boolean }): ThreadDeleteReply => {
       if (typeof id !== "string" || !THREAD_ID.test(id)) throw new Error("chat thread id must be a UUID");
       notHome(id, "deleted");
-      if (holder(id) !== undefined) throw new Error("an open chat can't be deleted");
+      const held = holder(id);
+      if (deps.blocksDelete) {
+        const blocked = deps.blocksDelete(id, opts?.force === true, held);
+        if (blocked) return blocked;
+      } else if (held !== undefined) throw new Error("an open chat can't be deleted");
       deps.deleteDesktopChat(deps.dbFile, id);
+      return { deleted: true };
     },
     /** Sidebar star: any thread, open or not. The thread's `updatedAt`, or undefined when it's gone. */
     star: (id: unknown, starred: unknown): string | undefined => {
@@ -1007,10 +1024,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     setIncognito: (key: string, on: boolean): void => {
       if (!on) return;
       // Home can't go off the record (the shell opens a separate chat instead); never deleted here.
-      const pinned = threads.get(key);
-      if (pinned !== undefined && isHome(pinned)) return;
-      unsavable.add(key);
-      written.delete(key);
+      if (!latch(key)) return;
       const id = threads.get(key);
       if (id !== undefined) deps.deleteDesktopChat(deps.dbFile, id, true);
     },

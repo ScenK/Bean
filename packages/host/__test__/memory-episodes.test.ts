@@ -13,6 +13,7 @@ import { buildMemoryHandlers, EPISODE_IDLE_MS } from "../src/memory.js";
 
 const A = "a0000000-0000-4000-8000-000000000001";
 const B = "a0000000-0000-4000-8000-000000000002";
+const C = "a0000000-0000-4000-8000-000000000003";
 const [M1, M2] = ["c0000000-0000-4000-8000-000000000001", "c0000000-0000-4000-8000-000000000002"];
 
 let file: string;
@@ -197,7 +198,7 @@ test("a quit reviews what waits, and a hung model holds it only so long", async 
 });
 
 test("off the record, deleted or switched off: nothing is written, then or later", async () => {
-  say(rooms.create(A, { title: "psst", ephemeral: true }), "secret");
+  say(rooms.create(A, { title: "psst", owner: "local" }), "secret");
   await quiet();
   expect(getDesktopChat(file, A)).toBeUndefined();
   model = async (fresh) => { deleteDesktopChat(file, B, true); return fresh; }; // goes off the record mid-review
@@ -206,11 +207,26 @@ test("off the record, deleted or switched off: nothing is written, then or later
   expect(await saved()).toEqual([]);
   rooms.deleted(B);
   autoMemory = false;
-  say(chat(B), "two");
+  say(chat(C), "two");
   await quiet();
   autoMemory = true;
   boot();
   await episodes.recover();
+  expect(asked.map((a) => a.fresh)).toEqual([["one"]]);
+  expect(await saved()).toEqual([]);
+});
+
+test("a chat that goes off the record is never reviewed, even while its saved row can't be deleted (#1889)", async () => {
+  let answer!: (texts: string[]) => void;
+  model = () => new Promise((r) => { answer = r; });
+  say(chat(A), "one");
+  await quiet(); // the review of "one" is with the model
+  say(chat(B), "two");
+  for (const id of [A, B]) episodes.forget(id);
+  answer(["one"]);
+  await quiet();
+  episodes.talked(A, true);
+  await quiet();
   expect(asked.map((a) => a.fresh)).toEqual([["one"]]);
   expect(await saved()).toEqual([]);
 });

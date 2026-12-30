@@ -28,7 +28,8 @@ const make = (): RoomAdapters => {
   let n = 0;
   return createRoomAdapters({
     rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
-    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged } as never,
+    threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holderOf: () => undefined } as never,
+    setIncognito: (_k, on) => { offRecord = on; },
   });
 };
 beforeEach(() => {

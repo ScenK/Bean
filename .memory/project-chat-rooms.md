@@ -39,7 +39,7 @@ renderer's `chatThreadSave` stays the single writer. Never run both on one chat.
 - **Bean's reply row is `<turnId>:reply`**, the key the host logged it by; any other id would put it on the main log a second time.
 - **Loopbacks are claimed once per `chatId:taskId|jobId`** for the host's lifetime (last 1000), not per room: eviction or a reload must not free one.
 - **A run can beat its own start's answer:** early delegate events and sprout ends are kept until the card knows its id.
-- An off-the-record chat's room is `ephemeral`: never in `bean.db`.
+
 **What comes from outside a chat (#1887)** goes in through `room-ingest.ts`: sprout posts, check-ins, reminders and the owner's DMs into Home, a linked
 Discord thread's rows into its chat.
 
@@ -68,3 +68,19 @@ most, `host.rememberOnQuit`), and at boot. The mount-keyed path in `memory.ts` s
 - **A trimmed cursor item means all that is left is new**; a *removed* one (Edit & resend) doesn't, so `cursorForSave` moves the cursor to the item before.
 - With `autoMemory` off an episode still moves the cursor, so switching it on later doesn't review what was said meanwhile.
 - Lost against the legacy path: the "[reminder set …]" / "[seed planted …]" lines aren't in the room, so only the prompt rule keeps those out.
+
+**Off the record (#1889).** `room.owner` = the shell a private chat belongs to (`LOCAL_SHELL`, or the attachment's shell id); set once, never unset,
+so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is in memory only, and `rooms.allows(room, mount)` hides it from every other shell.
+
+- **Any new way into a room by chat id must check `allows`.** `refRoom` (note, skill and sprout-check card refs) can't: those calls name no client.
+- **Converting a saved chat has one order** (`ChatRoomStore.goPrivate`): owner latch, the mounts' own latches and `episodes.forget`, row delete, `roomDeleted`,
+  answer. A failed delete keeps the latch, sets `saveError` and cuts other shells off; asking again retries. After a crash before that retry the row is an ordinary chat again.
+- **A private room goes with its last viewer**, whatever it still holds; a dropped remote shell's mounts stay attached for `DISCONNECT_GRACE_MS`, which is
+  its whole grace. Its id, like a deleted chat's, can't be used again (`gone`), or a late message would save it.
+- **`roomIntent`** (`room-intents.ts`) is the only door for user changes no executor covers. Refusals are `accepted: false` with a sentence for the user; only a
+  malformed request throws. Answers are kept per room, client and `clientMsgId` (256).
+- **`chatThreadDelete`** asks `blocksDelete` when rooms are on; without them it still throws for an open chat.
+- **For #1890:** register `rooms.intent`, `roomDeleted` (attachment message + `HostDeps.chatRooms.roomDeleted`) and the delete dialog. A reload that unsubscribes
+  a private chat discards it. Shells tell no name yet, so `openOn` says "another computer".
+- **For #1891:** `chatIncognito` is what makes a chat private before its first message when that goes to an agent (`chat` has its own flag): give
+  `liveStart` and `delegateStart` one before retiring it.

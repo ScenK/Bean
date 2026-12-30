@@ -537,7 +537,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   // The history sidebar: the host refuses any client but the chat window (same path as over SSH, #1539).
   ipcMain.handle(IPC.chatThreadList, (e) => chats.history(e.sender.id).list());
   ipcMain.handle(IPC.chatThreadSearch, (e, query: unknown) => chats.history(e.sender.id).search(query));
-  ipcMain.handle(IPC.chatThreadDelete, (e, id: unknown) => chats.history(e.sender.id).delete(id));
+  ipcMain.handle(IPC.chatThreadDelete, (e, id: unknown, opts?: { force?: boolean }) => chats.history(e.sender.id).delete(id, opts));
   ipcMain.handle(IPC.chatThreadStar, (e, id: unknown, starred: unknown) => chats.history(e.sender.id).star(id, starred));
   ipcMain.handle(IPC.chatThreadRename, (e, id: unknown, title: unknown) => chats.history(e.sender.id).rename(id, title));
   ipcMain.handle(IPC.chatThreadGroup, (e, ids: unknown, name: unknown) => chats.history(e.sender.id).group(ids, name));

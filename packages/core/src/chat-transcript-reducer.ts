@@ -3,12 +3,12 @@
 // An action that changes nothing (a duplicate, a stale answer) returns the very same state, without effects.
 import {
   addDelegateProposal, adoptContinued, adoptPlan, applyLiveEvent, applyDelegateEventToItems, applyMainPull, applySproutEnd, attachDelegateTaskId, awayBatch, bindingEndedItems, boundLive,
-  commitDelegateStart, commitTurn, consumeLive, continuedDelegateItems, continuedRows, continuedTo, ensureStreaming, expirePending, failedTurnRow, isLiveAgent, markDelegateStarting, newPostItems, pdfAskAgain, planEnded,
+  commitDelegateStart, commitTurn, consumeLive, continuedDelegateItems, continuedRows, continuedTo, editCard, ensureStreaming, expirePending, failedTurnRow, isLiveAgent, markDelegateStarting, newPostItems, pdfAskAgain, planEnded,
   placeContinued, placeSummary, restoredPdf, retryRow, runAgainCardId, runAgainItems, settleRestoredSprouts, stampLive, stoppedTurnRow, userLiveFor, userTargets,
   withBootstrapSummary, withoutPending, withReaction, withReassigned, withTargets,
 } from "./chat-transcript.js";
 import type {
-  BindingEndView, ChatItem, DelegateUpdate, FailedTurn, LiveStamp, LiveUpdate, MainPullView, NextId, PlanItem, PlanUpdate, PostIn, QueuedMessage, QueuedSend, ReactionName, SproutEnd, SproutOutcome, UserItem,
+  BindingEndView, CardEdit, ChatItem, DelegateUpdate, FailedTurn, LiveStamp, LiveUpdate, MainPullView, NextId, PlanItem, PlanUpdate, PostIn, QueuedMessage, QueuedSend, ReactionName, SproutEnd, SproutOutcome, UserItem,
 } from "./chat-transcript.js";
 import type { ProposedDelegate } from "./converse.js";
 import type { CoordinationCard } from "./coordination-cards.js";
@@ -102,6 +102,8 @@ export type TranscriptAction =
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
   | { type: "card"; step: "retry"; id: string; changed?: { card: CoordinationCard; notice: string } }
   | { type: "card"; step: "dismiss"; id: string }
+  /** What the user changed on a waiting card (a delegate's too). */
+  | { type: "card"; step: "edit"; id: string; edits: CardEdit }
   // Delegate runs. `propose` adds a card (`lead` = the line above it when no Bean turn said one); `starting` = Start
   // was pressed, with what the run commits to; then `attachTaskId` (`buffered` = its events that beat the id here) or `startFailed`.
   | { type: "delegate"; step: "propose"; id: string; proposal: ProposedDelegate; lead?: ReplyItem }
@@ -388,6 +390,11 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     // A note offers the images from the chat's latest turn that had any (chatops does the same).
     const images = items.findLast((it): it is UserItem => it.kind === "user" && (it.images?.length ?? 0) > 0)?.images;
     return to([...rows, ...fresh.map((c) => (c.kind === "note" && images ? { ...c, images } : c))]);
+  }
+
+  if (action.step === "edit") {
+    const next = items.map((x) => (x.id === action.id ? editCard(x, action.edits) : x));
+    return next.some((x, i) => x !== items[i]) ? to(next) : same;
   }
 
   const it = items.find((x): x is ConfirmCard => x.id === action.id && isConfirmCard(x));

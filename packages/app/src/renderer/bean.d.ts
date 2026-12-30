@@ -6,7 +6,7 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest, ThreadDeleteReply } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -297,8 +297,9 @@ declare global {
       /** Saved threads, newest first (main prunes past 90 days on each list). */
       chatThreadList(): Promise<DesktopChatListing[]>;
       chatThreadSearch(query: string): Promise<DesktopChatHit[]>;
-      /** Refused for a thread any open chat holds. */
-      chatThreadDelete(id: string): Promise<void>;
+      /** Refused for a thread any open chat holds; a core with core-owned rooms (#1889) answers why it didn't instead
+       * (nothing from an older core = deleted). */
+      chatThreadDelete(id: string, opts?: { force?: boolean }): Promise<ThreadDeleteReply | undefined>;
       /** Sets a thread's star: its resulting `updatedAt`, or undefined when the thread is gone. */
       chatThreadStar(id: string, starred: boolean): Promise<string | undefined>;
       /** Renames a thread (later saves keep it): the stored title, or undefined when the thread is gone. Refused for an empty title. */

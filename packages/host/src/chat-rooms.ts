@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import {
-  activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  activePlan, conversationKeys, createDesktopChat, cursorForSave, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
   holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, updateDesktopChat, withSchedulerLease,
   type ChatItem, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import {
   argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
-  type RoomActivity, type RoomCursor, type RoomDelta, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed,
+  type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ThreadDeleteReply,
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
@@ -26,6 +27,10 @@ export const ROOM_RING = 256;
 // What the ring may add up to: a catch-up over it wouldn't fit its answer's frame, so those revs are no use.
 const RING_MAX_BYTES = MAX_FRAME_BYTES - 1024;
 
+/** The shell id of this computer's own chat windows. */
+export const LOCAL_SHELL = "local";
+export const ROOM_GONE = "That chat isn't here any more.";
+
 /** An async operation a room is waiting on, answered once through `ChatRoomStore.settle`. */
 export interface RoomOp { chatId: string; incarnation: string; opId: string }
 
@@ -42,6 +47,10 @@ export interface ChatRoomDeps {
   /** Sends one viewer its room's change; false = it can't be reached now (it is caught up with a later one). */
   push?: (mountId: string, m: RoomPush) => boolean;
   listChanged?: (e: RoomListChange) => void;
+  /** One viewer's chat is gone: it was deleted, or went off the record on another computer. */
+  roomDeleted?: (mountId: string, e: RoomDeleted) => void;
+  /** The shell a chat window's mount belongs to (LOCAL_SHELL = this computer). Absent = all are local. */
+  shellOf?: (mountId: string) => string;
   /** Home's name in the sidebar. */
   homeName?: () => string;
   /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
@@ -52,7 +61,7 @@ export interface ChatRoomDeps {
 
 /** What a room tells its store. */
 interface RoomEvents { closed: () => void; gone: () => void; listed: () => void }
-interface RoomInit { title: string; updatedAt?: string; noteSlug: string | null; state: TranscriptState; stored: boolean; unreadable: boolean; readOnly: boolean; ephemeral?: true }
+interface RoomInit { title: string; updatedAt?: string; noteSlug: string | null; state: TranscriptState; stored: boolean; unreadable: boolean; readOnly: boolean; owner?: string }
 
 /** Streamed output and loaded pictures: saved together, at most THREAD_SAVE_MS late. Everything else is saved at once. */
 function coalesced(a: TranscriptAction): boolean {
@@ -75,13 +84,15 @@ export class ChatRoom {
   state: TranscriptState;
   title: string;
   updatedAt: string | undefined;
-  readonly noteSlug: string | null;
+  noteSlug: string | null;
   /** The saved row can't be read: shown as such, never changed and never written. */
   readonly unreadable: boolean;
   /** Another process owns this data dir now. What isn't saved stays readable here. */
   readOnly: boolean;
-  /** An off-the-record chat's room: in memory only, never written. */
-  readonly ephemeral: boolean;
+  /** The shell whose off-the-record chat this is: in memory only, never written, and no other shell's to see. Never unset. */
+  owner: string | undefined;
+  /** Off the record now. Switching it off doesn't make the chat saved again. */
+  incognito: boolean;
   dirty = false;
   /** Why the last save failed; the next change, `flush` or eviction tries again. */
   saveError: string | undefined;
@@ -89,6 +100,7 @@ export class ChatRoom {
   stored: boolean;
   private savedJson: string;
   private savedItems: readonly ChatItem[];
+  private savedNote: string | null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly ops = new Set<string>();
   private liveOpen = false;
@@ -111,7 +123,9 @@ export class ChatRoom {
     this.stored = init.stored;
     this.unreadable = init.unreadable;
     this.readOnly = init.readOnly;
-    this.ephemeral = init.ephemeral === true;
+    this.owner = init.owner;
+    this.incognito = init.owner !== undefined;
+    this.savedNote = init.noteSlug;
     // The baseline is what opening shows, recovered cards included: only a real change makes a write.
     const saved = normalizeForSave(init.state.items);
     this.savedJson = JSON.stringify(saved);
@@ -119,7 +133,12 @@ export class ChatRoom {
     this.shown = { items: this.state.items, meta: JSON.stringify(this.meta), listed: this.listed };
   }
 
-  private get refusal(): RoomRefusal | undefined {
+  /** Never saved: off the record, now or once. */
+  get ephemeral(): boolean {
+    return this.owner !== undefined;
+  }
+
+  get refusal(): RoomRefusal | undefined {
     return this.closed ? "closed" : this.unreadable ? "unreadable" : this.readOnly ? "readOnly" : undefined;
   }
 
@@ -210,6 +229,24 @@ export class ChatRoom {
     this.publish();
   }
 
+  /** The note this chat keeps up to date. False = no change. */
+  setNote(noteSlug: string | null): boolean {
+    if (this.refusal || noteSlug === this.noteSlug) return false;
+    this.noteSlug = noteSlug;
+    this.dirty = true;
+    this.flush();
+    return true;
+  }
+
+  /** `owner` takes the chat off the record: from here nothing saves it, a queued save included. */
+  goPrivate(owner: string): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.owner = owner;
+    this.incognito = true;
+    this.dirty = false;
+  }
+
   get cursor(): RoomCursor {
     return { chatId: this.chatId, incarnation: this.incarnation, rev: this.rev };
   }
@@ -223,11 +260,10 @@ export class ChatRoom {
     };
   }
 
-  // A chat turned off the record midway comes with #1889.
   get meta(): RoomMeta {
     const newest = newestConversationalId(this.state.items);
     return {
-      title: this.title, noteSlug: this.noteSlug, incognito: this.ephemeral, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
+      title: this.title, noteSlug: this.noteSlug, incognito: this.incognito, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
       ...(newest !== undefined ? { newestConversationalId: newest } : {}), ...(this.binding ? { binding: this.binding } : {}),
     };
@@ -307,6 +343,14 @@ export class ChatRoom {
     return this.viewers.delete(mountId);
   }
 
+  /** Ends one viewer's view: `gone`, or it must subscribe again. */
+  drop(mountId: string, gone?: Pick<RoomDeleted, "reason" | "device">): void {
+    if (!this.viewers.delete(mountId)) return;
+    const { rev: _r, ...key } = this.cursor;
+    if (gone && this.deps.roomDeleted) this.deps.roomDeleted(mountId, { ...key, ...gone });
+    else this.deps.push?.(mountId, { type: "room", ...this.cursor, reset: true });
+  }
+
   viewerIds(): string[] {
     return [...this.viewers.keys()];
   }
@@ -333,7 +377,7 @@ export class ChatRoom {
     try {
       const items = normalizeForSave(this.state.items);
       const itemsJson = JSON.stringify(items);
-      const changed = itemsJson !== this.savedJson;
+      const changed = itemsJson !== this.savedJson || this.noteSlug !== this.savedNote;
       if (changed || also) {
         const before = this.savedItems;
         const savedKeys = conversationKeys(before);
@@ -360,6 +404,7 @@ export class ChatRoom {
           this.updatedAt = write.value.updatedAt;
           this.savedJson = itemsJson;
           this.savedItems = items;
+          this.savedNote = chat.noteSlug;
           const had = new Set(before.map((it) => it.id));
           if (touch) this.deps.talked?.(this.chatId, items.some((it) => !had.has(it.id) && isTypedItem(it)));
         }
@@ -374,8 +419,9 @@ export class ChatRoom {
     }
   }
 
-  /** Ends this incarnation: later actions and answers are refused, nothing more is written, and viewers must subscribe again. */
-  close(): void {
+  /** Ends this incarnation: later actions and answers are refused, nothing more is written, and viewers must subscribe
+   * again, unless the chat itself is `gone`. */
+  close(gone?: Pick<RoomDeleted, "reason" | "device">): void {
     if (this.closed) return;
     clearTimeout(this.timer);
     clearTimeout(this.pushTimer);
@@ -383,8 +429,7 @@ export class ChatRoom {
     this.dirty = false;
     this.ops.clear();
     this.events.closed();
-    for (const mountId of this.viewers.keys()) this.deps.push?.(mountId, { type: "room", ...this.cursor, reset: true });
-    this.viewers.clear();
+    for (const mountId of this.viewerIds()) this.drop(mountId, gone);
   }
 }
 
@@ -392,6 +437,8 @@ export class ChatRoomStore {
   private readonly rooms = new Map<string, ChatRoom>();
   /** Terminal, like the host's own loss: the lease row can still name this process when its renewals kept failing. */
   private lost = false;
+  /** Deleted chats, and off-the-record ones that were left: a late message can't start one again under its id. */
+  private readonly gone = new Set<string>();
 
   constructor(private readonly deps: ChatRoomDeps) {}
 
@@ -399,12 +446,26 @@ export class ChatRoomStore {
     return !this.lost && ownsSchedulerLease(this.deps.dbFile, this.deps.leaseHolder());
   }
 
+  shellOf(mountId: string): string {
+    return this.deps.shellOf?.(mountId) ?? LOCAL_SHELL;
+  }
+
+  /** Whether `mountId` may see the room: an off-the-record one is its own shell's only. */
+  allows(room: ChatRoom, mountId: string): boolean {
+    return room.owner === undefined || room.owner === this.shellOf(mountId);
+  }
+
+  /** What to call a chat window's computer. shortcut: no shell tells its name yet, so every remote one reads the same; until the attach carries one. */
+  private device(shell: string): string {
+    return shell === LOCAL_SHELL ? hostname().replace(/\.local$/, "") : "another computer";
+  }
+
   /** The chat's room, opened from its saved row if it isn't open. Undefined = no such chat; Home always has one. */
   open(chatId: string): ChatRoom | undefined {
     const owned = this.owned();
     const open = this.rooms.get(chatId);
     // One opened while another process owned the data dir may be out of date by now: read it again.
-    if (open && !(owned && open.readOnly && !open.dirty)) return open;
+    if (open?.ephemeral || (open && !(owned && open.readOnly && !open.dirty))) return open;
     open?.close();
     const row = getDesktopChat(this.deps.dbFile, chatId);
     if (!row && chatId !== HOME_THREAD_ID) return undefined;
@@ -417,12 +478,13 @@ export class ChatRoomStore {
     return room;
   }
 
-  /** A new chat's room; its row is created by its first save. `ephemeral` = off the record: it never has one. */
-  create(chatId: string, chat: { title: string; noteSlug?: string | null; ephemeral?: boolean }): ChatRoom {
+  /** A new chat's room; its row is created by its first save. `owner` = the shell it is off the record on: it never has one. */
+  create(chatId: string, chat: { title: string; noteSlug?: string | null; owner?: string }): ChatRoom {
+    if (this.gone.has(chatId)) throw new Error(ROOM_GONE);
     if (this.rooms.has(chatId) || getDesktopChat(this.deps.dbFile, chatId)) throw new Error("that chat already exists");
     return this.add(chatId, {
       title: chat.title, noteSlug: chat.noteSlug ?? null, stored: false, state: { items: [], queue: [] }, unreadable: false,
-      readOnly: !this.owned(), ...(chat.ephemeral ? { ephemeral: true as const } : {}),
+      readOnly: !this.owned(), ...(chat.owner !== undefined ? { owner: chat.owner } : {}),
     });
   }
 
@@ -436,9 +498,9 @@ export class ChatRoomStore {
     return room;
   }
 
-  /** The chat's sidebar row changed. One with no saved row yet has none. */
+  /** The chat's sidebar row changed. One with no saved row (yet) has none. */
   listed(chatId: string): void {
-    if (!this.deps.listChanged) return;
+    if (!this.deps.listChanged || this.rooms.get(chatId)?.ephemeral) return;
     try {
       const row = desktopChatListing(this.deps.dbFile, chatId);
       if (!row) return;
@@ -468,13 +530,67 @@ export class ChatRoomStore {
 
   /** The chat's row was deleted: its room ends with it. */
   deleted(chatId: string): void {
-    this.rooms.get(chatId)?.close();
+    this.gone.add(chatId);
+    this.rooms.get(chatId)?.close({ reason: "deleted" });
     this.deps.listChanged?.({ kind: "delete", id: chatId });
+  }
+
+  /** What stops a sidebar delete (undefined = nothing): work under way, or, unless `force`d, the windows that have the
+   * chat open (`holder` = one that works in it without viewing it). */
+  blocksDelete(chatId: string, force: boolean, holder?: string): Exclude<ThreadDeleteReply, { deleted: true }> | undefined {
+    const room = this.rooms.get(chatId);
+    if (room?.ephemeral) throw new Error("An off-the-record chat isn't in the history.");
+    if (room?.activity.live) return { running: true, reason: "An agent session is still open in that chat." };
+    if (room?.activity.working) return { running: true, reason: "Something is still running in that chat." };
+    const mounts = [...room?.viewerIds() ?? [], ...(holder === undefined ? [] : [holder])];
+    return force || mounts.length === 0 ? undefined : { openOn: [...new Set(mounts.map((m) => this.device(this.shellOf(m))))] };
+  }
+
+  /** Takes a chat off the record for `by`'s shell. In order: nothing saves it any more; `latch` stops what else would write
+   * about it; its saved row goes; other shells lose it. Returns why not. A failed delete leaves it off the record with
+   * `saveError`, and asking again tries again. */
+  goPrivate(room: ChatRoom, by: string, latch: () => void): string | undefined {
+    if (room.chatId === HOME_THREAD_ID) return "Home can't go off the record.";
+    if (room.refusal) return room.refusal === "unreadable" ? "This chat's saved messages can't be read." : "This chat can't be changed here now.";
+    const binding = getBinding(this.deps.dbFile, room.chatId);
+    if (binding && !binding.ended) return "This chat is linked to a Discord thread. Unlink it first.";
+    const shell = this.shellOf(by);
+    room.goPrivate(shell);
+    let failed: string | undefined;
+    try {
+      latch();
+      this.forget(room);
+      room.saveError = undefined;
+    } catch (err) {
+      failed = room.saveError = `Couldn't delete the saved copy of this chat: ${err instanceof Error ? err.message : String(err)}`;
+      console.error("bean: chat going off the record failed", room.chatId, err);
+    }
+    // Another shell never sees more of it, even while its row couldn't be deleted.
+    for (const m of room.viewerIds()) if (!this.allows(room, m)) room.drop(m, failed === undefined ? { reason: "private", device: this.device(shell) } : undefined);
+    room.publish();
+    return failed;
+  }
+
+  /** Deletes the saved row of a room that went off the record, if it still has one. */
+  private forget(room: ChatRoom): void {
+    if (!room.stored) return;
+    if (!this.owned()) throw new Error("another Bean runs this data directory");
+    deleteDesktopChat(this.deps.dbFile, room.chatId, true);
+    room.stored = false;
+    this.deps.listChanged?.({ kind: "delete", id: room.chatId });
+  }
+
+  /** An off-the-record chat was left: nothing of it stays. */
+  private forgetRoom(room: ChatRoom): void {
+    try { this.forget(room); } catch (err) { console.error("bean: an off-the-record chat's saved row stays", room.chatId, err); }
+    this.gone.add(room.chatId);
+    room.close();
   }
 
   /** A new chat whose first message was refused never was: its room goes, and the row it may have saved. */
   discard(room: ChatRoom): void {
     room.close();
+    if (room.ephemeral) return;
     if (room.stored && this.owned()) deleteDesktopChat(this.deps.dbFile, room.chatId);
     this.deps.listChanged?.({ kind: "delete", id: room.chatId });
   }
@@ -496,7 +612,7 @@ export class ChatRoomStore {
 
   subscribe(chatId: string, opts: RoomSubscribe): RoomSubscribed {
     const room = this.open(chatId);
-    if (!room) throw new Error("That chat isn't here any more.");
+    if (!room || !this.allows(room, opts.mountId)) throw new Error(ROOM_GONE);
     return room.subscribe(opts);
   }
 
@@ -521,10 +637,15 @@ export class ChatRoomStore {
     return applied;
   }
 
-  /** Lets a room go. False = it stays: work is under way, a card waits, someone views it, or it holds text that couldn't be saved. */
+  /** Lets a room go. False = it stays: work is under way, a card waits, someone views it, or it holds text that couldn't be
+   * saved. An off-the-record one nobody views goes whatever it holds. */
   evict(chatId: string): boolean {
     const room = this.rooms.get(chatId);
     if (!room) return true;
+    if (room.ephemeral && room.viewerIds().length === 0) {
+      this.forgetRoom(room);
+      return true;
+    }
     if (room.held || !room.flush()) return false;
     room.close();
     return true;
@@ -548,7 +669,8 @@ export class ChatRoomStore {
   closeAll(): void {
     for (const room of [...this.rooms.values()]) {
       for (const mountId of room.viewerIds()) room.unsubscribe(mountId); // a reset now would only open it again
-      room.flush();
+      if (room.ephemeral) this.forgetRoom(room);
+      else room.flush();
       room.close();
     }
   }

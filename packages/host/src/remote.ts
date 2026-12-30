@@ -336,7 +336,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
   chatThreadList: op((h, c) => h.chat.history(c).list()),
   chatThreadSearch: op((h, c, query) => h.chat.history(c).search(query), str),
-  chatThreadDelete: op((h, c, id) => h.chat.history(c).delete(id), str),
+  chatThreadDelete: op((h, c, id, opts) => h.chat.history(c).delete(id, opts), str, opt(shape({ force: opt(bool) }))),
   chatThreadStar: op((h, c, id, starred) => h.chat.history(c).star(id, starred), str, bool),
   chatThreadRename: op((h, c, id, title) => h.chat.history(c).rename(id, title), str, str),
   chatThreadGroup: op((h, c, ids, name) => h.chat.history(c).group(ids, name), arr(str), nullable(str)),

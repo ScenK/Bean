@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AWAY_PREFIX, pdfAskAgain, reduceTranscript, SPROUT_UNKNOWN, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE,
-  normalizeForSave, type CardOutcome, type ChatItem, type QueuedMessage, type StatusRow, type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  normalizeForSave, type CardEdit, type CardOutcome, type ChatItem, type QueuedMessage, type StatusRow, type TranscriptAction, type TranscriptEffect, type TranscriptState,
   type LiveUpdate, type PlanItem, type PlanUpdate, type UserItem,
 } from "../src/chat-transcript.js";
 import { ITEMS } from "./fixtures/chat-transcript-items.js";
@@ -827,4 +827,12 @@ describe("plans", () => {
     expect(r.items).toEqual([card("started", { planId: "g1", sprout: "nightly" })]);
     unchanged(r.state, action);
   });
+});
+
+it("a card edit changes only a waiting card of its kind", () => {
+  const state = { items: [{ kind: "note" as const, id: "n", note: { title: "t", body: "b" }, state: "pending" as const }, { kind: "note" as const, id: "s", note: { title: "t", body: "b" }, state: "saved" as const }], queue: [] };
+  const edit = (id: string, edits: CardEdit) => reduceTranscript(state, { type: "card", step: "edit", id, edits }).state;
+  expect(edit("n", { kind: "note", title: "T", body: "B" }).items[0]).toMatchObject({ note: { title: "T", body: "B" }, state: "pending" });
+  expect(edit("s", { kind: "note", title: "T", body: "B" })).toBe(state);
+  expect(edit("n", { kind: "send", pick: "x" })).toBe(state);
 });

@@ -1,4 +1,4 @@
-import { CLI_NAMES, contractText, isLiveCli, validReactions, type CliName, type ContractRange, type DesktopChatListing, type ReactionName } from "@bean/core";
+import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ContractRange, type DesktopChatListing, type ReactionName } from "@bean/core";
 import type { BoundView } from "./chat.js";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
@@ -286,11 +286,7 @@ export type RoomPush = ({ type: "room" } & RoomDelta) | ({ type: "room"; reset: 
 export type RoomListChange =
   | { kind: "upsert"; row: DesktopChatListing & { activity: RoomActivity; newestConversationalId?: string } }
   | { kind: "delete"; id: string } | { kind: "refresh" };
-/** What the user changed on a card before its tap. */
-export type CardEdit =
-  | { kind: "note"; title: string; body: string } | { kind: "skill"; name: string; body: string } | { kind: "send"; pick: string }
-  | { kind: "delegate"; prompt: string; projectPath: string; cli?: CliName; model?: string; effort?: string };
-/** The user's own changes to a room (handled from #1889). */
+/** The user's own changes to a room (room-intents.ts). */
 export type RoomIntent =
   | { type: "setNote"; noteSlug: string | null } | { type: "setIncognito"; on: boolean }
   | { type: "react"; target: string; reaction: ReactionName; removed?: boolean }
@@ -299,8 +295,12 @@ export type RoomIntent =
   | { type: "memoryUndo"; rowId: string } | { type: "forgotUndo"; rowId: string }
   | { type: "continuedPointer"; surface: "discord"; conversationId: string; title: string; partial: boolean };
 export type RoomIntentRequest = RoomCursor & { clientMsgId: string; intent: RoomIntent };
-/** The chat is gone for this viewer; `device` = where that was done. */
+/** `reason` = why it wasn't accepted, for the user. */
+export type RoomIntentReply = RoomCursor & { accepted: boolean; reason?: string };
+/** The chat is gone for this viewer; `device` = where that was done, when known. */
 export interface RoomDeleted extends RoomKey { reason: "private" | "deleted"; device?: string }
+/** `chatThreadDelete`'s answer. `openOn` = the computers that have the chat open: ask, then delete with `force`. */
+export type ThreadDeleteReply = { deleted: true } | { openOn: string[] } | { running: true; reason: string };
 
 export const ROOM_PAGE_MAX = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -367,6 +367,7 @@ export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGu
   exact({ type: oneOf("delegateRetry"), cardId: roomIdGuard, newCardId: roomIdGuard }),
   exact({ type: oneOf("continuedPointer"), surface: oneOf("discord"), conversationId: roomIdGuard, title: str, partial: bool }),
 ) });
+export const roomIntentReplyGuard: Guard = shape({ ...roomCursor, accepted: bool, reason: opt(str) });
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */
 export const homeMarkSeenGuard: Guard = roomIdGuard;
 export const homeSeenGuard: Guard = shape({ pending: nat });

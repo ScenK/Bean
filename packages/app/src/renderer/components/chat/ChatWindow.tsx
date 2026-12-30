@@ -640,7 +640,10 @@ export function ChatWindow() {
   }, [shown, syncedShown]);
   const deleteThread = (id: string): void => {
     window.bean.chatThreadDelete(id).then(
-      () => setThreads((prev) => prev.filter((t) => t.id !== id)),
+      (r) => {
+        if (r && !("deleted" in r)) shownApi()?.error(`Couldn't delete that chat: ${"running" in r ? r.reason : `it's open on ${r.openOn.join(", ")}`}`);
+        else setThreads((prev) => prev.filter((t) => t.id !== id));
+      },
       (err: unknown) => shownApi()?.error(`Couldn't delete that chat: ${err instanceof Error ? err.message : String(err)}`),
     );
   };

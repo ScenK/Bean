@@ -46,6 +46,7 @@ import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { createMemoryEpisodes } from "./memory-episodes.js";
+import { buildRoomIntents } from "./room-intents.js";
 import { buildTranslate } from "./translate.js";
 import { buildGatherContext } from "./task-context.js";
 import { startMemoryDigest } from "./memory-digest.js";
@@ -96,6 +97,7 @@ export interface HostDeps {
     /** A local window's room change, and any chat's sidebar row change; a remote shell gets both over its attachment. */
     push: (mountId: string, m: Parameters<NonNullable<ChatRoomDeps["push"]>>[1]) => void;
     listChanged: NonNullable<ChatRoomDeps["listChanged"]>;
+    roomDeleted: NonNullable<ChatRoomDeps["roomDeleted"]>;
   };
 }
 
@@ -260,6 +262,8 @@ export async function createHost(deps: HostDeps) {
         if (sent === undefined) roomShell.push(mountId, m);
         return sent ?? true;
       },
+      roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell.roomDeleted(mountId, e); },
+      shellOf: attachments.shellOf,
       listChanged: (e) => {
         roomShell.listChanged(e);
         attachments.event("threads", e);
@@ -832,6 +836,7 @@ export async function createHost(deps: HostDeps) {
     renameDesktopChatGroup: (file, from, to) => { const moved = renameDesktopChatGroup(file, from, to); if (moved.length > 0) chatRooms?.relisted(); return moved; },
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
     deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); chatRooms?.deleted(id); },
+    ...(chatRooms ? { blocksDelete: chatRooms.blocksDelete.bind(chatRooms) } : {}),
     listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms?.activeIds()); liveTasks.sweepBound(); return list; }, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
     mainLog,
     mirror: homeMirror,
@@ -903,6 +908,7 @@ export async function createHost(deps: HostDeps) {
   // Before anything can start in a chat (#1886).
   roomAdapters = chatRooms && createRoomAdapters({
     rooms: chatRooms, threads, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => episodes?.forget(id),
   });
   const sessions = createChatSessions({
     ...(roomAdapters ? { rooms: roomAdapters } : {}),
@@ -1042,7 +1048,14 @@ export async function createHost(deps: HostDeps) {
     chat: sessions,
     threads,
     /** Core-owned chat rooms, as clients read them; absent until the cutover (#1891). */
-    rooms: chatRooms && buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder }),
+    rooms: chatRooms && {
+      ...buildRoomHandlers(chatRooms, { key: sessions.key, holder: sessions.holder }),
+      intent: buildRoomIntents({
+        rooms: chatRooms, holder: sessions.holder, incognito: sessions.incognito, revokeGrant: sessions.revokeGrant,
+        cancelChange: (id, kind, k) => { coordination.cancel(id, kind, k); }, react, mainLogOn: () => mainLog() !== undefined,
+        deleteMemories: memory.delete, restoreMemory: (row) => memory.append([row]),
+      }),
+    },
     memory,
     /** `ref` = the chat card a save confirms (#1886). */
     notes: { ...notes, save: (draft: NoteDraft, images?: unknown, ref?: RoomRef): Promise<string> => {

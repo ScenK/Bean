@@ -465,7 +465,7 @@ test("with rooms on, an open one survives the list's prune and is saved before t
   for (const id of [open, old]) saveDesktopChat(db, { id, title: id, itemsJson: "[]" }, new Date("2020-01-01"));
   const quit: (() => void)[] = [];
   const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn() },
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: () => true, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -492,7 +492,7 @@ test("rooms on: what a crash left unreviewed is read at boot, chats from before 
   const failed = vi.spyOn(console, "error").mockImplementation(() => {});
   const quit: (() => void)[] = [];
   const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn() },
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: () => true, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -517,7 +517,7 @@ test("rooms on: a chat window reads its chat's room, and sidebar changes are tol
   const push = vi.fn();
   const listChanged = vi.fn();
   const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push, listChanged },
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push, listChanged, roomDeleted: vi.fn() },
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: () => true, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -555,7 +555,7 @@ test("rooms on: a chat's cards and loopbacks work through createHost, and a relo
   const [chatId, first, second] = ["b0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002"];
   const quit: (() => void)[] = [];
   const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn() },
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: () => true, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -588,7 +588,7 @@ test("rooms on: posts go into Home at once, and the badge clears up to what a de
   const quit: (() => void)[] = [];
   const onJobs = vi.fn();
   const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs, chatRooms: { push: vi.fn(), listChanged: vi.fn() },
+    dir, builtinDir: dir, push: vi.fn(), onJobs, chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: () => true, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -626,7 +626,7 @@ test.each([[false, "goes through while Home is open but idle"], [true, "waits fo
     const quit: (() => void)[] = [];
     try {
       const host = await createHost({
-        dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn() },
+        dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), chatRooms: { push: vi.fn(), listChanged: vi.fn(), roomDeleted: vi.fn() },
         notification: { name: "notification", available: () => false, send: vi.fn() },
         isChatClient: () => true, onQuit: (fn) => quit.push(fn),
         bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },

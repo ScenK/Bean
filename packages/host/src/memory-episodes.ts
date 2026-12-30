@@ -20,6 +20,8 @@ export function createMemoryEpisodes({ dbFile, remember, idleMs = episodeIdleMs(
   const waiting = new Map<string, ReturnType<typeof setTimeout>>();
   /** Episodes under way, one at a time per chat. */
   const running = new Map<string, Promise<void>>();
+  /** Chats that went off the record: never reviewed again, even should their saved row still be there. */
+  const forgotten = new Set<string>();
   let quitting = false;
 
   const read = (chatId: string): { items: ChatItem[]; cursor: string } | undefined => {
@@ -28,10 +30,11 @@ export function createMemoryEpisodes({ dbFile, remember, idleMs = episodeIdleMs(
     return saved?.ok ? { items: saved.items, cursor: chat!.cursor } : undefined;
   };
   const review = async (chatId: string): Promise<void> => {
-    const chat = read(chatId);
+    const chat = forgotten.has(chatId) ? undefined : read(chatId);
     const episode = chat && episodeOf(chat.items, chat.cursor);
     if (!episode) return;
     await remember(episode.turns, episode.known, (memories) => {
+      if (forgotten.has(chatId)) return false;
       // The user went on meanwhile, maybe to say "forget that": the next quiet spell reviews it all.
       const now = read(chatId)?.items ?? [];
       if (now.slice(now.findIndex((it) => it.id === episode.through) + 1).some(isTypedItem)) return false;
@@ -55,6 +58,12 @@ export function createMemoryEpisodes({ dbFile, remember, idleMs = episodeIdleMs(
       const timer = setTimeout(() => { waiting.delete(chatId); void run(chatId); }, idleMs);
       timer.unref?.();
       waiting.set(chatId, timer);
+    },
+    /** The chat went off the record: what waits is dropped, and what is being read now saves nothing. */
+    forget: (chatId: string): void => {
+      forgotten.add(chatId);
+      clearTimeout(waiting.get(chatId));
+      waiting.delete(chatId);
     },
     /** Boot: what the last run saved but didn't get to review. */
     recover: async (): Promise<void> => {

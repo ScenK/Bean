@@ -218,7 +218,7 @@ export const CHANNEL_CONTRACT = {
   chatMainChanged: core(str),
   chatThreadList: core(),
   chatThreadSearch: core(str),
-  chatThreadDelete: core(str),
+  chatThreadDelete: core(str, opt(shape({ force: opt(bool) }))),
   chatThreadStar: core(str, bool),
   chatThreadRename: core(str, str),
   chatThreadGroup: core(arr(str), nullable(str)),
