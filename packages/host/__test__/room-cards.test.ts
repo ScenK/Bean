@@ -140,18 +140,31 @@ test("the same request again gets its first answer; other content under its id i
   expect(runner.skill).toHaveBeenCalledTimes(1);
 });
 
-test("a skill run, an offer, a delegate or a todo, and options a card doesn't take, are refused with the card left as it was", async () => {
+test("a skill run, an offer, a plan or a todo, and options a card doesn't take, are refused with the card left as it was", async () => {
   await chat({ ...ALL, proposedRun: { skill: "s" }, proposedTodo: { routine: "r", text: "t" } } as never);
-  room().apply({ type: "card", step: "propose", cards: [{ kind: "offer", id: "offer", agent: "claude", state: "pending" } as never] });
-  for (const kind of ["proposal", "todo", "offer"] as const) expect(tap(req(kind))).toMatchObject({ accepted: false, reason: expect.stringContaining("this way") });
+  room().apply({ type: "card", step: "propose", cards: [{ kind: "offer", id: "offer", agent: "claude", state: "pending" } as never, { kind: "plan", id: "plan", plan: { goal: "g", steps: [] }, state: "pending" } as never] });
+  for (const kind of ["proposal", "todo", "offer", "plan"] as const) expect(tap(req(kind))).toMatchObject({ accepted: false, reason: expect.stringContaining("this way") });
   expect(tap(req("skill", { cardId: "none" }))).toMatchObject({ accepted: false });
   for (const more of [{ asNew: true }, { includeImages: true }, { edits: { kind: "send", pick: "o1" } }] as Partial<RoomCard>[]) expect(tap(req("skill", more))).toMatchObject({ accepted: false, reason: expect.stringContaining("this card takes") });
   expect(tap(req("routine", { edits: { kind: "note", title: "a", body: "b" } }))).toMatchObject({ accepted: false });
   expect(tap(req("send", { edits: { kind: "send", pick: "other" } }))).toMatchObject({ accepted: false });
   expect(() => tap({ ...req("note"), do: "force" } as never)).toThrow(/malformed/);
-  expect(room().state.items.flatMap((it) => ("state" in it ? [it.state] : []))).toEqual(Array(8).fill("pending"));
+  expect(room().state.items.flatMap((it) => ("state" in it ? [it.state] : []))).toEqual(Array(9).fill("pending"));
   await flush();
-  expect(runner.send).not.toHaveBeenCalled();
+  for (const f of Object.values(runner)) expect(f).not.toHaveBeenCalled();
+});
+
+test("a tap on the version of a signal card that was replaced confirms nothing", async () => {
+  await chat(SIGNAL);
+  runner.coordination.mockResolvedValueOnce({ changed: { ...SIGNAL.coordinationCard!, id: "c2", change: "frozen → not set" } });
+  const old = req("coordination", { mountId: M2 });
+  tap(req("coordination"));
+  await flush();
+  expect(tap(old, 2)).toMatchObject({ accepted: false, reason: expect.stringContaining("isn't in this chat") });
+  await flush();
+  expect(runner.coordination).toHaveBeenCalledTimes(1);
+  expect(card("coordination")).toMatchObject({ state: "pending", card: { id: "c2" } });
+  expect(tap(req("coordination", { mountId: M2 }), 2)).toMatchObject({ accepted: true });
 });
 
 test("an off-the-record chat's card is its own device's only", async () => {

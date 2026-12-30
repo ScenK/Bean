@@ -49,7 +49,7 @@ export const cardEnds = (said: Said) => {
     routineFailed: (id: string, why: string): TranscriptAction[] => [offered(id), said(`Couldn't save the sprout: ${why}`, "error")],
     // Its store used the card up, whatever the answer.
     coordinated: (id: string, r: CoordinationAnswer): TranscriptAction[] => ("done" in r ? [settled(id, { kind: "coordination", state: "done" })]
-      : "changed" in r ? [{ type: "card", step: "retry", id, changed: { card: r.changed, notice: COORDINATION_CHANGED } }] : failed(id, r.problem)),
+      : "changed" in r ? [{ type: "card", step: "retry", id, changed: { id: r.changed.id, card: r.changed, notice: COORDINATION_CHANGED } }] : failed(id, r.problem)),
     coordinationFailed: failed,
   };
 };

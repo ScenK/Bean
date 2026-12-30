@@ -39,9 +39,9 @@ export function NoteCard({
 }) {
   const [withImages, setWithImages] = useState(true);
   const done = state !== "pending"; // "saving" too: one tap per card
-  const { value, set, flush, lost } = useCardDraft<NoteText>({ title: note.title, body: note.body }, !done, onEdit);
+  const { value, set, flush, submit, lost } = useCardDraft<NoteText>({ title: note.title, body: note.body }, !done, onEdit);
   const { title, body } = value;
-  const save = (asNew: boolean): void => onSave(value, asNew, !!imageCount && withImages);
+  const save = (asNew: boolean): void => { submit(value); onSave(value, asNew, !!imageCount && withImages); };
   const updating = note.slug !== undefined;
   const version = note.baseVersion ?? linkedVersion;
   const changed = [...(note.removed ?? []).map((l) => ["-", l] as const), ...(note.added ?? []).map((l) => ["+", l] as const)];

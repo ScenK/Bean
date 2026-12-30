@@ -34,7 +34,7 @@ export function SkillCard({
   onDismiss: () => void;
 }) {
   const done = state !== "pending";
-  const { value, set, flush, lost } = useCardDraft<SkillText>({ name: skill.name, body: skill.body }, !done, onEdit);
+  const { value, set, flush, submit, lost } = useCardDraft<SkillText>({ name: skill.name, body: skill.body }, !done, onEdit);
   const { name, body } = value;
 
   const trimmedName = name.trim();
@@ -77,7 +77,7 @@ export function SkillCard({
       {done ? null : blockedLine(blocked)}
       {done ? null : (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" disabled={nameInvalid || blocked !== undefined} onClick={() => { const edited = { name: trimmedName, body }; if (trimmedName !== name) set(edited); onSave(edited); }}>
+          <button type="button" class="bean-btn" disabled={nameInvalid || blocked !== undefined} onClick={() => { const edited = { name: trimmedName, body }; submit(edited); onSave(edited); }}>
             {collides ? "Update skill" : "Save skill"}
           </button>
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Dismiss</button>

@@ -131,7 +131,11 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
           if (await deps.save({ ...draft, enabled: true }, p.prior) === "changed") return giveBack(changed);
         }
       } catch (err) {
-        return giveBack(err instanceof Error ? err.message : String(err)); // nothing was saved: the card can try again
+        const why = err instanceof Error ? err.message : String(err);
+        // The save can fail after its write (a restored sprout's schedule): that card must not be offered again.
+        const after = await deps.loadRoutines().catch(() => undefined);
+        if (after && definitionSnapshot(name, after) !== p.prior) return { ok: false, partial: true, error: `"${name}" was saved, but its schedule may not be right — check Sprouts: ${why}` };
+        return giveBack(why); // nothing was saved: the card can try again
       }
       return { ok: true, name };
     },

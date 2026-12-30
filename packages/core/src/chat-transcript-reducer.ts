@@ -96,12 +96,12 @@ export type TranscriptAction =
   | { type: "bean"; step: "strand"; turn: string; row: StatusRow }
   | { type: "bean"; step: "reaction"; id: string; name: ReactionName; on: boolean }
   // Confirm cards. `propose` adds a turn's cards in order; `claim` holds one to a single tap (a queued todo may be
-  // claimed again, to run past its hold); then `settle`, or `retry` offers it again (`card` = its new version).
+  // claimed again, to run past its hold); then `settle`, or `retry` offers it again (`card` = its new version, on a row `id` of its own, so a tap on the old one can't confirm it).
   | { type: "card"; step: "propose"; cards: readonly ChatItem[] }
   /** `actedBy` = the device of the tap. `edits` go onto the card with it, so what runs is what the card shows. */
   | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind; edits?: CardEdit }
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
-  | { type: "card"; step: "retry"; id: string; changed?: { card: CoordinationCard; notice: string } }
+  | { type: "card"; step: "retry"; id: string; changed?: { id: string; card: CoordinationCard; notice: string } }
   | { type: "card"; step: "dismiss"; id: string }
   /** What the user changed on a waiting card (a delegate's too). */
   | { type: "card"; step: "edit"; id: string; edits: CardEdit }

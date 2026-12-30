@@ -383,7 +383,7 @@ describe("confirm cards", () => {
 
   it("a coordination card that changed meanwhile is offered again as its new version", () => {
     const card = of("coordination") as Extract<ChatItem, { kind: "coordination" }>;
-    const changed = { card: { ...card.card, id: "c2" }, notice: "This changed" };
+    const changed = { id: "k2", card: { ...card.card, id: "c2" }, notice: "This changed" };
     const held = run(stateOf(card), { type: "card", step: "claim", id: "k" });
     expect(run(held.state, { type: "card", step: "retry", id: "k", changed }).items).toEqual([{ ...card, ...changed }]);
   });

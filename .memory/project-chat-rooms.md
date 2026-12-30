@@ -61,6 +61,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
 - **A card is offered again only when surely nothing happened.** A file written in place (a skill, the outbox) or a sprout saved switched off settles
   `unknown`; a note is one transaction, so its failure is always a clean retry.
+- **A coordination card that changed gets a new row id**, so a late tap on the version another device still shows confirms nothing.
 - **`accepted` means claimed, not done**: the outcome is a room change, so a lost answer needs no handling in the window.
 - **A note's images are the room's own bytes**, taken only on `includeImages`; ids stored by a failed try are kept per card in memory, so a retry stores none twice.
 - **What is typed into a waiting note or skill card is kept with it** (`cardEdit`, `card-draft.tsx`), and the tap carries the text again. A card started

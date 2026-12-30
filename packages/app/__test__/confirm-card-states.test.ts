@@ -180,6 +180,31 @@ describe("confirm card taps in the chat (#1540)", () => {
     expect(writeText).toHaveBeenCalledWith("T\n\ntyped here");
   });
 
+  it("text already kept with the card can still be copied when another device starts it with other words; one's own confirm loses none (#1924)", async () => {
+    bean.saveNote = vi.fn(async () => "t");
+    await mount();
+    const note = chats.items().find((it) => it.kind === "note")!;
+    const { body } = noteFields();
+    await type(body, "typed here");
+    await act(async () => { body.dispatchEvent(new FocusEvent("blur")); });
+    await flush();
+    expect(chats.items().find((it) => it.id === note.id)).toMatchObject({ note: { body: "typed here" } }); // echoed back
+    // Another device's words take the fields over; confirming them here gives the old ones up.
+    const edits = { kind: "note" as const, title: "T", body: "theirs" };
+    await act(async () => { chats.room().apply({ type: "card", step: "edit", id: note.id, edits }); });
+    await flush();
+    expect(noteFields().body.value).toBe("theirs");
+    await act(async () => { chats.room().apply({ type: "card", step: "claim", id: note.id, actedBy: "ios", edits }); });
+    await flush();
+    expect(button("Copy my edits")).toBeDefined();
+    await act(async () => { chats.room().apply({ type: "card", step: "retry", id: note.id }); });
+    await flush();
+    await act(async () => { button("Save note")!.click(); });
+    await flush();
+    expect(chats.items().find((it) => it.id === note.id)).toMatchObject({ state: "saved", note: { body: "theirs" } });
+    expect(button("Copy my edits")).toBeUndefined();
+  });
+
   it("a refusal (nothing ran) puts the card back to pending with the error", async () => {
     bean.saveNote = vi.fn(async () => { throw new Error("disk full"); });
     await mount();
