@@ -1293,8 +1293,8 @@ export function ChatSession({
   // chat's work. A saved chat's agents, plan, delegates and turns run on in the core (#1951).
   // A Continue in Discord request awaiting the bot's ack: the chat stays mounted and a close waits
   // for it, so a thread the bot opens always gets its pointer saved here.
-  // Edits in a card that still waits live only here until it is confirmed.
-  const cardEditedRef = useRef(false);
+  // The cards edited here: the edits live only in this window until the card is confirmed.
+  const editedCardsRef = useRef(new Set<string>());
   const continuingRef = useRef<Promise<unknown> | undefined>(undefined);
   // An unsent draft counts too (#1197): kept mounted, it comes back with its text, attachments and
   // agent pick — a saved thread's through its sidebar row, an unsaved chat's only while it holds the
@@ -1302,7 +1302,7 @@ export function ChatSession({
   const hasWork = (): boolean => (!unsavableRef.current && threadRef.current !== undefined && hasDraft()) || (holdsSlot() && waiting())
     || hasPendingCard(localRef.current.map((l) => l.row))
     || bean.unaccepted() || agentSends.pending() || continuingRef.current !== undefined || confirmingRef.current.size > 0
-    || shellRef.current > 0 || spinsRef.current > 0 || (cardEditedRef.current && hasPendingCard(itemsRef.current))
+    || shellRef.current > 0 || spinsRef.current > 0 || itemsRef.current.some((it) => editedCardsRef.current.has(it.id) && "state" in it && it.state === "pending")
     || (unsavableRef.current && (bean.busy() || bean.waiting() || openLives().length > 0 || hasActiveDelegates(itemsRef.current, 0)
       || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined));
   /** Delegates that run, or were just told to. */
@@ -1829,7 +1829,7 @@ export function ChatSession({
         terminalProject={project.threadRef.current}
         onReopen={expired && threadRef.current ? () => onSwitch(threadRef.current!.id, false) : undefined}
         onLinkAction={() => void linkAgain()}
-        onCardInput={() => { cardEditedRef.current = true; }}
+        onCardInput={(id) => { editedCardsRef.current.add(id); }}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}
         initialQuote={spinOff?.quote}
         onOpenTask={onOpenThread}

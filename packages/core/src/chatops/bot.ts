@@ -464,7 +464,7 @@ const MAIN_CONTINUE_NONE = "There's no agent session to continue here.";
 const CONTINUE_REFUSED: Partial<Record<DeskRefusal, string>> = {
   "no-record": "There's no ended live session here to continue.",
   "channel-busy": "A live session is already running here.",
-  "cli-missing": "That session's CLI isn't installed on this Mac any more.",
+  "cli-missing": "That session's CLI isn't installed any more.",
 };
 
 const nameTaken = (name: string): string => `a sprout named "${name}" already exists — ask for a different name.`;
@@ -1561,7 +1561,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     // A resume runs on the CLI frozen from its row; another installed CLI never substitutes.
     const cli = resume?.cli ?? p.proposal.cli ?? liveClis()[0] ?? "claude";
     let refusal = resume ? resumeRefusal(resume, starterId) : undefined;
-    refusal ??= liveClis().includes(cli) ? undefined : { refused: "cli-missing", text: `${cli} isn't installed on this Mac any more.` };
+    refusal ??= liveClis().includes(cli) ? undefined : { refused: "cli-missing", text: `${cli} isn't installed any more.` };
     // A linked thread's session already runs on the host (#1585): never a second, bot-held one over it.
     const hosted = hostHeld(p.conversationId);
     refusal ??= hosted ? { refused: "channel-busy", text: liveBusyLine(hosted.cli) } : undefined;
@@ -1775,7 +1775,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const found = deps.findDelegateRun?.(sessionId) ?? { refusal: NO_RUN_RECORD };
     if ("refusal" in found) return found.refusal;
     const { run } = found;
-    if (!liveClis().includes(run.cli)) return `${run.cli} isn't installed on this Mac any more.`;
+    if (!liveClis().includes(run.cli)) return `${run.cli} isn't installed any more.`;
     await fx.post(CARD_LEAD); // no converse() in this path, so no sentence of the model's (#978)
     await postLiveSessionProposal({
       // No opening turn: the session opens on the channel's first message.

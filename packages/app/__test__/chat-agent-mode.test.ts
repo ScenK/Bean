@@ -929,6 +929,29 @@ describe("ChatWindow agent mode", () => {
       expect(bean.allowChatClose).not.toHaveBeenCalled();
     });
 
+    it("a choice picked on a card hides it, until that card settles: another untouched one doesn't", async () => {
+      bean.hideChat = vi.fn();
+      const audit = { reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } };
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      bean.chat!.mockResolvedValueOnce(audit);
+      await send("audit");
+      await act(async () => { (root.querySelector(".bean-delegate .bean-chip-menu button") as HTMLElement).click(); });
+      await act(async () => { (root.querySelector(".bean-chip-menu-row--no-project") as HTMLElement).click(); });
+      await flush();
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+
+      await click("Dismiss");
+      bean.chat!.mockResolvedValueOnce(audit);
+      await send("audit again");
+      expect(root.querySelector(".bean-delegate .bean-chip-menu")).not.toBeNull();
+      await tuck(2);
+      expect(bean.hideChat).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).toHaveBeenCalledWith(2);
+    });
+
     it("a card still waiting on you closes: the core holds it (#1951)", async () => {
       bean.hideChat = vi.fn();
       await act(async () => { render(h(ChatWindow, {}), root); });

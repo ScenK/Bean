@@ -400,7 +400,7 @@ export function ChatPanel({
   /** The core let this chat go while the shell was away (#1582): reopen its thread in a fresh chat. */
   onReopen?: () => void;
   /** Something was typed or picked in a card. */
-  onCardInput?: () => void;
+  onCardInput?: (id: string) => void;
   /** #1588: the Discord bot still runs this adopted thread's session — the desk steers it there (#1589). */
   botHeld?: LiveCli;
   /** #1589: the bot held it and stopped (exited, or the session ended there) — not reopened here yet. */
@@ -1245,8 +1245,7 @@ export function ChatPanel({
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 10 3 2-3 2" /><path d="M13 15h4" /></svg>
         </button> : null}
       </div>
-      <div class={`bean-chat-scroll${rail ? " bean-chat-scroll--rail" : ""}`} ref={scrollRef} onScroll={onScroll}
-        onInput={(e) => { if ((e.target as Element).closest(".bean-card")) onCardInput?.(); }}>
+      <div class={`bean-chat-scroll${rail ? " bean-chat-scroll--rail" : ""}`} ref={scrollRef} onScroll={onScroll}>
         {items.length === 0 && home ? (
           <PanelEmptyState message={beanName}>
             <div class="bean-panel-empty-text">Sprouts set to post to your chat with {beanName} land here.</div>
@@ -1551,7 +1550,7 @@ export function ChatPanel({
           }
           if (it.kind === "note") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <NoteCard
                   note={it.note}
                   state={it.state}
@@ -1568,7 +1567,7 @@ export function ChatPanel({
           }
           if (it.kind === "skill") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <SkillCard
                   skill={it.skill}
                   skills={skills}
@@ -1601,7 +1600,7 @@ export function ChatPanel({
           }
           if (it.kind === "send") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <SendCard
                   card={it.card}
                   state={it.state}
@@ -1704,6 +1703,7 @@ export function ChatPanel({
                 onCancelTask={() => onDelegateCancelTask(it.id)}
                 onPreview={setPreview}
                 notSaved={notSaved}
+                onEdited={() => onCardInput?.(it.id)}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
                 onContinueLive={!continued && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}
@@ -1713,7 +1713,7 @@ export function ChatPanel({
           if (it.kind === "summary") return null; // model history only (#975); ChatSession filters it out
           if (it.kind !== "proposal") return <UnknownRow key={(it as ChatItem).id} row={it} />; // a newer core's (#1890)
           return (
-            <CardRow key={it.id}>
+            <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
               <ProposalCard
                 run={it.run}
                 state={it.state}
