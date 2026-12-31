@@ -47,12 +47,17 @@ export function isInstalledCore(file: string, root: string = installRoot(), cont
  * apart; one item with several is a counted line ("2 chat plan(s) running"). */
 export interface BusyItem { kind: string; name: string; ids: string[] }
 
+/** What an off-the-record chat's work is called to anyone, its owner included (#1971): only that it runs, and on whose device. */
+const privateItem = (j: TaskJob, deviceOf: (shell: string) => string): BusyItem => ({
+  kind: "chat", name: `(private, on ${j.ownerShellId === undefined ? "another device" : deviceOf(j.ownerShellId)})`, ids: [`private:${j.id.split(":").pop()}@${j.startedAt}`],
+});
+
 /** Busy = any running job on the host (an open live session counts while it waits for input), any
  * sprout holding a scheduler slot (admitted, maybe before its bubble exists), or any live run record
  * (`~/.bean/runs/`, where the bots' runs show up). Work the host already lists isn't listed twice. */
-export function busyWork(jobs: readonly TaskJob[], runs: readonly TrackedRun[], sprouts: readonly string[] = []): BusyItem[] {
+export function busyWork(jobs: readonly TaskJob[], runs: readonly TrackedRun[], sprouts: readonly string[] = [], deviceOf: (shell: string) => string = () => "another device"): BusyItem[] {
   const running = jobs.filter((j) => j.state === "running");
-  const items: BusyItem[] = running.map((j) => ({ kind: j.kind, name: j.name, ids: [`${j.id}@${j.startedAt}`] })); // a job id can be reused
+  const items: BusyItem[] = running.map((j) => (j.private ? privateItem(j, deviceOf) : { kind: j.kind, name: j.name, ids: [`${j.id}@${j.startedAt}`] })); // a job id can be reused
   for (const name of sprouts) if (!running.some((j) => j.routine === name)) items.push({ kind: "routine", name, ids: [`slot:${name}`] });
   for (const r of runs) {
     if (running.some((j) => j.id === r.id || j.id.endsWith(`:${r.id}`))) continue;
@@ -76,6 +81,26 @@ export async function coreUpdateStatus(deps: Pick<CoreUpdateDeps, "currentVersio
   const check = checkForCoreUpdate(deps.currentVersion, release);
   if (check.status === "error") return { ...base, error: check.message };
   return check.status === "available" ? { ...base, latest: check.version } : base;
+}
+
+/** Why `bean-core update` leaves things alone while `by` holds the scheduler lease and serves no socket. */
+export const heldByOther = (by: string): string =>
+  `another Bean runs this data directory (${by}), and it can't be asked to update. bean-core may be standing by for it. Quit that one, then run the update again.`;
+
+/** `bean-core update`'s question to the core that runs. Undefined = none does, so the command may update by itself. No
+ * socket alone doesn't say that: with the scheduler lease held (`holder`) a core is about to listen (asked again for a
+ * few seconds), or another Bean runs and the service here stands by. */
+export async function askRunningCore(deps: {
+  ask: () => Promise<CoreUpdateResult | undefined>; holder: () => string | undefined; tries?: number; waitMs?: number;
+}): Promise<CoreUpdateResult | undefined> {
+  for (let left = deps.tries ?? 5; ; left--) {
+    const r = await deps.ask();
+    if (r) return r;
+    const by = deps.holder();
+    if (by === undefined) return undefined;
+    if (left <= 1) return { status: "error", message: heldByOther(by) };
+    await new Promise((done) => setTimeout(done, deps.waitMs ?? 1_000));
+  }
 }
 
 /** The running host's admission latch: closed, new delegate / live session / chat turn / sprout

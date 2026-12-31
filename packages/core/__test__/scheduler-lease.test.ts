@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDb, openDb } from "../src/db.js";
-import { claimSchedulerLease, DESKTOP_LEASE_LABEL, holdSchedulerLease, INSTALLED_CORE_LEASE_LABEL } from "../src/scheduler-lease.js";
+import { claimSchedulerLease, DESKTOP_LEASE_LABEL, holdSchedulerLease, INSTALLED_CORE_LEASE_LABEL, schedulerLeaseHolder } from "../src/scheduler-lease.js";
 import { createRoutineScheduler } from "../src/routine-scheduler.js";
 import type { Routine, RoutineRunResult, RoutineState } from "../src/index.js";
 
@@ -37,6 +37,22 @@ describe("scheduler lease", () => {
     const lease = holdSchedulerLease({ file, label: "A", onAcquired: () => {}, onBlocked: () => {}, onLost: () => {} });
     expect(claimSchedulerLease(file, "b", "B", Date.now(), TTL)).toMatchObject({ holder: lease.holderId() });
     lease.stop();
+  });
+
+  it("schedulerLeaseHolder: who runs this data directory now, without creating or claiming anything (#1972)", () => {
+    const none = join(dir, "none.db");
+    expect(schedulerLeaseHolder(none, 0)).toBeUndefined();
+    expect(existsSync(none)).toBe(false);
+    claimSchedulerLease(file, "a", "A", 0, TTL);
+    expect(schedulerLeaseHolder(file, 1_000)).toMatchObject({ holder: "a", label: "A" });
+    expect(schedulerLeaseHolder(file, TTL + 1)).toBeUndefined(); // expired
+    const dead = `(pid ${spawnSync(process.execPath, ["-e", ""]).pid} on ${hostname()})`;
+    for (const [label, holder] of [[DESKTOP_LEASE_LABEL, undefined], [INSTALLED_CORE_LEASE_LABEL, undefined], ["bean-core", `bean-core ${dead}`]] as const) {
+      const at = join(dir, `${label}.db`);
+      claimSchedulerLease(at, "x", `${label} ${dead}`, 0, TTL);
+      expect(schedulerLeaseHolder(at, 1_000)?.label).toBe(holder);
+      closeDb(at);
+    }
   });
 
   it("two schedulers on one data directory: exactly one fires a due routine", async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CoreStatus } from "../../../channels.js";
+import { APP_CORE, type CoreStatus } from "../../../channels.js";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { coreTooOld, stripIpcPrefix } from "../../shared/remote-refusal.js";
 
@@ -93,6 +93,16 @@ function RemoteCoreUpdate({ status }: { status: Extract<CoreStatus, { kind: "rem
       setP(predates(err) ? { phase: "predates" } : { phase: "error", message: errorText(err) });
     }
   };
+
+  // Bean's Mac app (#1977): nothing here updates it.
+  if (status.app) {
+    return (
+      <div class="bean-about-update bean-about-core">
+        <div class="bean-about-version">Core on {status.host}{version ? ` · v${version}` : ""}</div>
+        <div class="bean-about-update-msg">{APP_CORE}</div>
+      </div>
+    );
+  }
 
   const command = (cmd: string) => <code class="bean-cores-command">{cmd}</code>;
   const again = <button class="bean-btn bean-btn--ghost" onClick={check} disabled={!attached}>Check again</button>;

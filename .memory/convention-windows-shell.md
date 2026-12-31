@@ -15,6 +15,7 @@ macOS-only call is guarded by `IS_MAC` in `main.ts` (or `process.platform === "d
   one-click banner and its error dialog stay visible; `--updated` skips "Bean is running"), and only
   after `spawn` fires calls `stopCore()` + `app.exit(0)` — no `app.relaunch()`, NSIS relaunches Bean.
   `userData/updates` is swept at startup since the running installer can't delete itself.
+- Settings → Other devices (#1977) is Mac-only (`IS_MAC`): only a Mac's own core can take devices, and Windows has none.
 - Renderer shortcuts: use `renderer/shared/mod-key.ts` (`modKey(e)`, `MOD_KEY`, `MOD_LABEL`), never a
   bare `e.metaKey`, for anything reachable on a remote core. It reads the *shell's* OS from
   `navigator.platform`; the core's OS is `useCapabilities().platform`. The terminal pane keeps Cmd —

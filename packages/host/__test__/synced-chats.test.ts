@@ -103,8 +103,8 @@ describe("buildSyncedChatHandlers", () => {
     const { h } = handlers({ deskTurn });
     await expect(h.send("discord", "d1", "x".repeat(MAX_DESK_TEXT + 1))).resolves.toEqual({ refused: "too-long" });
     expect(deskTurn).not.toHaveBeenCalled();
-    await expect(h.send("discord", "d1", "hi")).resolves.toEqual({ refused: "queue-full" });
-    expect(deskTurn).toHaveBeenCalledWith("discord", "d1", "hi");
+    await expect(h.send("discord", "d1", "hi", "ipad")).resolves.toEqual({ refused: "queue-full" });
+    expect(deskTurn).toHaveBeenCalledWith("discord", "d1", "hi", "ipad");
     await expect(h.send("discord", "d1", "hi")).resolves.toEqual({ failed: "discord bot is not running" });
   });
 

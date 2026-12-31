@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { openDb } from "./db.js";
+import { openDb, transaction } from "./db.js";
 import type { CliName } from "./launcher.js";
 import { isLiveCli, type LiveCli } from "./live-session.js";
 
 /** One delegate session as recorded in bean.db's `delegate_runs` table, so the user
- * can reopen the CLI's own session by hand later. Append-only, except eraseInstructions (see .memory/project-delegate-session-receipts.md). */
+ * can reopen the CLI's own session by hand later. Append-only, except takeDelegateRuns (see .memory/project-delegate-session-receipts.md). */
 export interface DelegateRunRow {
   surface: "desktop" | "discord" | "teams" | "routine";
   cli: CliName;
@@ -76,19 +76,34 @@ export function recordDelegateSession(file: string, row: DelegateRunRow, now: ()
   }
 }
 
-/** The chat of these sessions went off the record (#1840): their rows stay (Continue live needs them)
- * without what was asked — every row of a session, a copy handed to Discord too. */
-export function eraseInstructions(db: DatabaseSync, sessionIds: readonly string[]): void {
-  if (sessionIds.length === 0) return;
-  db.prepare("UPDATE delegate_runs SET instruction = '' WHERE session_id IN (SELECT value FROM json_each(?))").run(JSON.stringify(sessionIds));
+/** Chat `chatId` went off the record (#1840, #1971): its sessions' desktop rows leave the run log and are returned without
+ * what was asked, so the host can still continue them from memory. A session that is not only this chat's (another chat names
+ * it, or a bot or sprout has a row of it and could resume it) keeps its rows, without what was asked. Runs in the caller's transaction. */
+export function takeDelegateRuns(db: DatabaseSync, chatId: string, sessionIds: readonly string[]): DelegateRunRow[] {
+  if (sessionIds.length === 0) return [];
+  const ids = JSON.stringify(sessionIds);
+  const taken = db.prepare(
+    `DELETE FROM delegate_runs WHERE surface = 'desktop' AND session_id IN (SELECT value FROM json_each(?1))
+       AND NOT EXISTS (SELECT 1 FROM desktop_chats WHERE id <> ?2 AND instr(items_json, '"' || delegate_runs.session_id || '"') > 0)
+       AND NOT EXISTS (SELECT 1 FROM work_entries e JOIN works w ON w.id = e.work_id
+         WHERE w.thread_id <> ?2 AND json_extract(e.payload, '$.sessionId') = delegate_runs.session_id)
+       AND NOT EXISTS (SELECT 1 FROM delegate_runs o WHERE o.session_id = delegate_runs.session_id AND o.surface <> 'desktop')
+     RETURNING id, cli, session_id, project_path, model`,
+  ).all(ids, chatId) as { id: number; cli: CliName; session_id: string; project_path: string; model: string | null }[];
+  db.prepare("UPDATE delegate_runs SET instruction = '' WHERE session_id IN (SELECT value FROM json_each(?))").run(ids);
+  return taken.sort((a, b) => a.id - b.id).map((r) => ({
+    surface: "desktop", cli: r.cli, sessionId: r.session_id, projectPath: r.project_path, instruction: "", ...(r.model ? { model: r.model } : {}),
+  }));
 }
 
-/** eraseInstructions for a running host: never throws, a failure is logged without the rows' values. */
-export function eraseDelegateInstructions(file: string, sessionIds: readonly string[]): void {
+/** takeDelegateRuns for a running host: never throws, a failure is logged without the rows' values. */
+export function takeChatRuns(file: string, chatId: string, sessionIds: readonly string[]): DelegateRunRow[] {
   try {
-    eraseInstructions(openDb(file), sessionIds);
+    const db = openDb(file);
+    return transaction(db, () => takeDelegateRuns(db, chatId, sessionIds));
   } catch (err) {
-    console.error("bean: couldn't erase an off-the-record chat's delegate instructions:", err instanceof Error ? err.name : "error");
+    console.error("bean: couldn't erase an off-the-record chat's delegate runs:", err instanceof Error ? err.name : "error");
+    return [];
   }
 }
 
@@ -123,16 +138,21 @@ export function findDelegateRun(
   const row = openDb(file)
     .prepare("SELECT surface, cli, session_id, project_path, instruction, model FROM delegate_runs WHERE session_id = ? ORDER BY id DESC LIMIT 1")
     .get(sessionId) as { surface: DelegateRunRow["surface"]; cli: CliName; session_id: string; project_path: string; instruction: string; model: string | null } | undefined;
+  return resumableRun(row && {
+    surface: row.surface, cli: row.cli, sessionId: row.session_id, projectPath: row.project_path, instruction: row.instruction,
+    ...(row.model ? { model: row.model } : {}),
+  }, exists, surface);
+}
+
+/** Whether a recorded run (undefined = none) can continue live, as findDelegateRun says. */
+export function resumableRun(row: DelegateRunRow | undefined, exists: (path: string) => boolean = existsSync, surface?: "desktop"): ResumableRun {
   if (!row) return { refusal: "I have no record of that run." };
-  const cli = row.cli;
+  const { cli } = row;
   if (!isLiveCli(cli)) return { refusal: `${cli} runs can't continue live.` };
-  if (!isLiveSessionId(cli, row.session_id)) return { refusal: BAD_SESSION_ID };
+  if (!isLiveSessionId(cli, row.sessionId)) return { refusal: BAD_SESSION_ID };
   if (surface === "desktop") {
     if (row.surface !== "desktop") return { refusal: "I have no record of that run." };
   } else if (row.surface === "desktop") return { refusal: "That run started in Bean's desktop chat — continue it there." };
-  if (!exists(row.project_path)) return { refusal: "That project folder no longer exists." };
-  return { run: {
-    surface: row.surface, cli, sessionId: row.session_id, projectPath: row.project_path, instruction: row.instruction,
-    ...(row.model ? { model: row.model } : {}),
-  } };
+  if (!exists(row.projectPath)) return { refusal: "That project folder no longer exists." };
+  return { run: { ...row, cli } };
 }

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { buildHandshake, createHost, HOME_JOB_ID, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
+import { buildHandshake, createHost, HOME_JOB_ID, homeJob, listenRemote, LOCAL_SHELL, shellClientId, visibleJobs, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
@@ -12,16 +12,17 @@ import { createMainLog, teeConsole } from "./main-log.js";
 import { app, globalShortcut, ipcMain, dialog, BrowserWindow, nativeTheme, Notification, Tray, Menu, nativeImage, shell, powerSaveBlocker, powerMonitor, screen, webContents } from "electron";
 import type { MenuItemConstructorOptions } from "electron";
 import {
-  beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, listSkillProposals,
+  beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, schedulerLeaseHolder, listSkillProposals,
   scratchDir, outboxDir, claimOutbox, ackOutbox, loadPersonaNameSync, personaFile,
 } from "@bean/core";
 import type { Transport } from "@bean/core";
 import { createAvatarWindow, loadAvatarWindow, createComponentWindow } from "./windows.js";
 import { registerIpc, registerShellIpc, buildDroppedUrlStore, buildTargetDelivery, buildChatPromptStore, buildInterruptedRunStore, notificationOpens, buildPendingUpdateStore, type ChatPromptPayload, type ComponentPayload } from "./ipc.js";
-import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
+import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome, deviceName } from "./channels.js";
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
-import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
+import { createDeviceAttention } from "./device-attention.js";
+import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
 import { createRemoteJobs, type RemoteJobs } from "./remote-jobs.js";
 import { createRemoteTray, type RemoteBotRow, type RemoteTray } from "./remote-tray.js";
 import { coreSupportsOp, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
@@ -32,7 +33,8 @@ import {
 } from "./notification-permission-store.js";
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
 import { createChatClose, type ChatClose } from "./chat-close.js";
-import { createCoreSwitch } from "./core-switch.js";
+import { createCoreSwitch, withDevices } from "./core-switch.js";
+import { createDeviceAccess, macRemoteHandshake, phoneAttachFile, type DeviceAccessControl } from "./phone-attach.js";
 import { createPush, hostPush, roomPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createDelegateNotices, createPlanNotices, type NoticeChat } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
@@ -222,7 +224,7 @@ app.whenReady().then(async () => {
   let remoteJobs: RemoteJobs | undefined;
   // A remote core's tray rows (#1542): the menu is built synchronously, so it reads this cache.
   let remoteTray: RemoteTray | undefined;
-  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
+  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.visibleFor(LOCAL_SHELL) ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
   const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
   const isReportClient = (clientId: number): boolean => (["routines", "dashboard"] as const).some((k) => componentWindows.get(k)?.webContents.id === clientId);
   const push = createPush({
@@ -501,6 +503,13 @@ app.whenReady().then(async () => {
   // Chat terminals' shells and their jobs.
   onQuitTeardown(() => killAllTerminals());
   const componentWindows = new Map<ComponentKind, BrowserWindow>();
+  const idleSeconds = (): number | undefined => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } };
+  // What the person here looks at (#1975): the local core is told, a remote one gets it with a heartbeat.
+  const attention = createDeviceAttention({
+    isChatClient, isReportClient, power: powerMonitor,
+    send: (shown) => { if (remote) remote.heartbeat(); else host?.attachments.localAttention({ ...shown, idleS: idleSeconds() }); },
+    ...(localCore ? { refreshMs: HEARTBEAT_MS } : {}),
+  });
   // Each chat window's close requests (chat-close.ts), answered only by its own renderer.
   const chatCloses = new WeakMap<BrowserWindow, ChatClose<number>>();
   const chatClose = (): ChatClose<number> | undefined => {
@@ -543,7 +552,14 @@ app.whenReady().then(async () => {
     return coreSave;
   };
   const coreSwitch = createCoreSwitch<number>({
-    busy: () => host?.coreUpdate.busy(),
+    busy: () => {
+      if (!host) return undefined;
+      const { attachments, chatRooms } = host;
+      const name = (shell: string): string => deviceName(attachments.deviceOf(shell));
+      return withDevices(host.coreUpdate.busy(), attachments.seen().map((d) => ({ id: d.id, name: deviceName(d.device), connected: d.connected })),
+        chatRooms.remotePrivates().map((p) => ({ ...p, name: name(p.owner), work: chatRooms.device(p.owner) })));
+    },
+    fence: (on) => host?.fenceRemote(on ? "Bean on that Mac is switching to another core." : undefined),
     label: (id) => { const c = coreChoice.cores.find((x) => x.id === id); return c ? coreLabel(c) : "This Mac"; },
     selected: () => coreChoice.selected,
     select: async (id) => {
@@ -611,6 +627,7 @@ app.whenReady().then(async () => {
     const anchor = avatar.isDestroyed() ? undefined : avatar.getBounds();
     const win = createComponentWindow(kind, anchor, hidden);
     trackComponentWindow(componentWindows, kind, win);
+    if (kind === "chat" || kind === "routines" || kind === "dashboard") attention.watch(win);
     if (kind === "chat") {
       // Captured now: the webContents is destroyed by the time `closed` fires.
       const clientId = win.webContents.id;
@@ -641,7 +658,7 @@ app.whenReady().then(async () => {
       });
       // A dead renderer can't answer a close: destroyed, its cleanup below.
       win.webContents.on("render-process-gone", (_e, d) => {
-        offRecord = host ? host.chatRooms.hasPrivate() : remoteIpc?.hasPrivate() ?? false;
+        offRecord = host ? host.chatRooms.hasPrivate(LOCAL_SHELL) : remoteIpc?.hasPrivate() ?? false;
         close.renderGone(d.reason);
       });
       // A reload (Cmd+R) keeps this webContents but drops the page without its unmount releases: free
@@ -787,12 +804,15 @@ app.whenReady().then(async () => {
   };
   // A chat plan's finish, unasked pause or expiry (#1456, #1948) or a chat delegate run's end (#1561): raised here from
   // the plan's own moves, a remote chat's sidebar row, or the `delegate` push; fixed wording, not while the chat
-  // is open in the focused chat window; a click shows that chat, open in a window or not.
-  // shortcut: "focused" = open in that window, not the chat it shows; ask the renderer if a hidden chat ever needs it.
+  // is the one the focused chat window shows; a click shows that chat, open in a window or not.
   const chatOf = (mountId: string): string | undefined => (host ? host.chatOf(mountId) : remoteIpc?.threadOf(mountId));
   const chatNoticeDeps = {
-    focused: ({ chatId }: NoticeChat) => componentWindows.get("chat")?.isFocused() === true
-      && (chatId === undefined || (host ? host.chatOpen(chatId) : remoteIpc?.holds(chatId) === true)),
+    focused: ({ chatId, mountId }: NoticeChat) => {
+      const { foreground, activeChatId } = attention.current();
+      if (!foreground || componentWindows.get("chat")?.isFocused() !== true) return false;
+      const chat = chatId ?? (mountId === undefined ? undefined : chatOf(mountId));
+      return chat === undefined || activeChatId === chat;
+    },
     show: ({ chatId, mountId }: NoticeChat, body: string) => {
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: personaTitle(), body });
@@ -820,6 +840,8 @@ app.whenReady().then(async () => {
 
   // The update relaunch's teardown of the local core's processes; nothing without one.
   let stopCore = (): void => {};
+  /** Other devices' way in to this Mac's own core (#1977). */
+  let deviceAccess: DeviceAccessControl | undefined;
   const shellOps = createShellOps();
   try {
     if (localCore) {
@@ -827,6 +849,7 @@ app.whenReady().then(async () => {
       // releases every chat it held), before-quit, and the update relaunch below. Created after the
       // host (it needs projectAllowed); a chat released before then has no terminals.
       let terminalTasks: TerminalTasks | undefined;
+      onQuitTeardown(() => deviceAccess?.stop()); // before the host's own steps: it gives the lease up there
       // The Electron-free host: chats, delegates, live sessions, routines + scheduler, memory (@bean/host).
       const h = host = await createHost({
         dir,
@@ -836,18 +859,19 @@ app.whenReady().then(async () => {
           hostPush(push)(mountId, kind, payload);
         },
         chatRooms: roomPush(push),
-        onPlan: (chatId, e) => {
+        onPlan: (chatId, e, hidden) => {
           keepAwake.setPlan(chatId, e.state === "running" || e.active !== undefined);
-          planNotices.moved(chatId, e);
+          if (!hidden) planNotices.moved(chatId, e);
         },
         onJobs: (jobs) => {
-          keepAwake.setJobs(jobs); // before the avatar check: the hold must track work even without a window
+          keepAwake.setJobs(jobs); // every job, and before the avatar check: the hold must track work even without a window
           // Mid-reload the old document is gone; the finished reload replays the current list.
-          if (!avatarControls.reloading()) broadcastJobs(jobs);
+          if (!avatarControls.reloading()) broadcastJobs(visibleJobs(jobs, LOCAL_SHELL));
         },
         notification: notificationTransport,
         isChatClient,
         onQuit: onQuitTeardown,
+        onLease: (held) => deviceAccess?.lease(held),
         // One-time heads-up the first time memory saves itself (same one-shot flag-file shape as the
         // notification-permission prompt).
         onChatRelease: (mountId) => { void terminalTasks?.stopMount(mountId); }, // never rejects; the entry is held until the shell is gone
@@ -865,6 +889,17 @@ app.whenReady().then(async () => {
         },
       });
       const { runtime } = h;
+      const access = deviceAccess = createDeviceAccess({
+        file: phoneAttachFile(userData), host: h,
+        listen: (gate) => listenRemote(dir, { handshake: macRemoteHandshake(pkg.version), role: "desktop", attachments: h.attachments, handlers: h.handlers, ...gate }),
+        leaseHolder: () => schedulerLeaseHolder(dbFile(dir))?.label,
+        isSettings: (sender) => componentWindows.get("settings")?.webContents.id === sender,
+        pairing: () => ({
+          exec: process.execPath, attach: app.isPackaged ? join(process.resourcesPath, "attach.cjs") : join(dirname(fileURLToPath(import.meta.url)), "attach.cjs"),
+          packaged: app.isPackaged, inApplications: IS_MAC && app.isInApplicationsFolder(),
+        }),
+      });
+      if (h.schedulerLease.held()) access.lease(true);
 
       // node-pty is loaded on first use, not at boot: a broken native module fails that terminal's
       // start, never the whole app. Packaged, it resolves from app.asar (spawn-helper unpacked).
@@ -881,6 +916,7 @@ app.whenReady().then(async () => {
 
       // What the update relaunch must stop first: exit() skips before-quit.
       stopCore = () => {
+        access.stop();
         h.bots.stopAll();
         h.killChildren(); // delegates, commands, live sessions: the same trees a normal quit reaps
         killAllTerminals();
@@ -933,8 +969,8 @@ app.whenReady().then(async () => {
         setupCommand: oneTimeCommand(remoteTarget),
         cli: coreCli(remoteTarget),
         target: { host: remoteTarget.host, ...(remoteTarget.container ? { container: remoteTarget.container } : {}) },
-        // The core's safe attach asks how long this machine's user has been away.
-        idleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } },
+        idleSeconds,
+        attention: attention.current,
         onPush: (mountId, kind, payload) => {
           // A chat this shell already released gets no bubble: nothing would ever end it.
           if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
@@ -1060,6 +1096,8 @@ app.whenReady().then(async () => {
       cleanupStagedUpdate: (stagedUpdatePath: string) => cleanupStagedUpdate(stagedUpdatePath),
       openReleasesPage: () => { void shell.openExternal("https://github.com/ScenK/Bean/releases"); },
       getCurrentTheme, setCurrentTheme,
+      deviceAttention: attention.report,
+      deviceAccess: () => (IS_MAC ? deviceAccess : undefined),
       // Opening chat from the avatar lands on the main conversation (#1001) — unless the chat window is
       // tucked, which comes back on the chat it was hidden on; a drop still opens its chat.
       openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()
@@ -1103,8 +1141,6 @@ app.whenReady().then(async () => {
         },
         switchTo: switchCore,
         status: coreStatus,
-        takeBack: () => remote?.takeBack(),
-        takeOver: () => remote?.takeOver(),
         closeKept: (senderId, requestId) => chatClose()?.kept(senderId, requestId),
         claimReview: (senderId) => coreSwitch.claim(senderId),
       },

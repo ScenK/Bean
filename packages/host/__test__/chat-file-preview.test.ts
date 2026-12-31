@@ -124,4 +124,20 @@ describe("readChatFilePreview", () => {
     const viaLink = await readChatFilePreview(link, undefined, HOME, { secretPaths: [secret] });
     expect(viaLink).toMatchObject({ kind: "error", message: "Config files can't be previewed." });
   });
+
+  it("refuses the push key and the phones, one being written, and either by another name (#1978)", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bean-preview-push-")));
+    const alias = `${dir}-alias`;
+    symlinkSync(dir, alias);
+    const kept = join(dir, "kept.json"); // where apns.json is a link to
+    writeFileSync(kept, "{}");
+    symlinkSync(kept, join(dir, "apns.json"));
+    writeFileSync(join(dir, "phones.json.5c0a.tmp"), "{}"); // and no phones.json yet
+    writeFileSync(join(dir, "phones.json.md"), "notes");
+    const secretPaths = [join(alias, "apns.json"), join(alias, "phones.json")];
+    for (const p of [join(dir, "apns.json"), join(alias, "apns.json"), kept, join(dir, "phones.json.5c0a.tmp"), join(alias, "phones.json.5c0a.tmp")]) {
+      expect(await readChatFilePreview(p, undefined, HOME, { secretPaths }), p).toMatchObject({ kind: "error", message: "Config files can't be previewed." });
+    }
+    expect(await readChatFilePreview(join(dir, "phones.json.md"), undefined, HOME, { secretPaths })).toMatchObject({ kind: "text" });
+  });
 });

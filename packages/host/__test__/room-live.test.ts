@@ -112,6 +112,8 @@ it("a double tap on Continue live opens one session, also while the bot is letti
   sessions.liveResume.mockImplementationOnce(async (...a: unknown[]) => { await new Promise<void>((r) => { release = r; }); return opens(...a); });
   const first = resume();
   expect(await resume()).toEqual({ refused: ALREADY_OPEN });
+  rooms.subscribe(C, { mountId: "m3" });
+  expect(await ask({ do: "resume", rowId: "ended" }, { mountId: "m3" }, -1)).toEqual({ refused: ALREADY_OPEN }); // another computer's tap (#1972)
   expect(ALREADY_OPEN).toBe("Already open in this chat.");
   release();
   expect(await first).toEqual({ ok: true });

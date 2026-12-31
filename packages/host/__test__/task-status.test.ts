@@ -25,6 +25,26 @@ describe("createTaskStatus", () => {
     expect(sent.at(-1)).toEqual([]);
   });
 
+  it("another shell's off-the-record job is in the list, not in this computer's bubbles, and its failure doesn't stay (#1971)", () => {
+    vi.useFakeTimers();
+    const s = createTaskStatus(() => {});
+    s.upsert("run", { kind: "delegate", name: "repo", chatId: "c" });
+    s.upsert("over", { kind: "delegate", name: "repo", chatId: "c" });
+    s.finish("over", "failed", "boom");
+    s.upsert("other", { kind: "delegate", name: "other" });
+    s.goPrivate("phone", (j) => j.chatId === "c");
+    expect(s.list().map((j) => j.id)).toEqual(["run", "other"]);
+    expect(s.visibleFor("local").map((j) => j.id)).toEqual(["other"]);
+    expect(s.visibleFor("phone").map((j) => j.id)).toEqual(["run", "other"]);
+    s.finish("run", "failed", "boom");
+    s.error("chat:error:c", { kind: "chat", name: "Chat", line: "x", ownerShellId: "phone", private: true });
+    vi.advanceTimersByTime(FINISHED_LINGER_MS);
+    expect(s.list().map((j) => j.id)).toEqual(["other"]);
+    // This computer's own shows here, and its failure waits to be seen.
+    s.error("chat:error:d", { kind: "chat", name: "Chat", line: "x", ownerShellId: "local", private: true });
+    expect(s.visibleFor("local").map((j) => j.id)).toEqual(["other", "chat:error:d"]);
+  });
+
   it("a rerun during the linger cancels the pending removal", () => {
     vi.useFakeTimers();
     const s = createTaskStatus(() => {});

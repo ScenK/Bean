@@ -35,6 +35,11 @@ session (`RunRegistry.start` drops `resume` + `BUSY_THREAD_NOTICE`, #384).
   check (it only knew `"teams-"`/`"discord-"` prefixes — a `"chat-*.json"` file would've been swept
   as an orphan by the next Discord/Teams poll before main.ts's own one-shot claim saw it).
 
+**An off-the-record chat's runs have neither (#1971):** no record (one it had is released when the chat goes off the record) and no
+outbox notice when a quit cuts them; busy checks and cancel use the registries' own memory. The tradeoff: after a *crash* nothing
+on disk knows of its child, so boot cleanup and `liveRuns()` can't see one still running (a quit still kills it, #190). Accepted:
+cleanup never kills anyway, and a record would name the project.
+
 ## Boot cleanup: two different policies
 
 - **Every host** (`createHost` → `sweepDeadRuns`, desktop and `bean-core`): deletes records whose

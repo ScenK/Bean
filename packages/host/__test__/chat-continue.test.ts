@@ -52,7 +52,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     delegateTasks,
     liveTasks,
     push: vi.fn(),
-    ...(botHeld ? { botHeld } : {}),
+    ...(botHeld ? { botHeld } : {}), deviceOf: (k) => (k === A ? "windows" : undefined),
     now: () => clock,
   });
   sessions.attach(CLIENT, A);
@@ -79,12 +79,12 @@ it("the off-the-record switch reaches both agent registries, never from Home (#1
   const t = setup();
   const forgetDelegates = vi.fn();
   const forgetLive = vi.fn();
-  Object.assign(t.delegateTasks, { forgetMount: forgetDelegates });
+  Object.assign(t.delegateTasks, { forgetChat: forgetDelegates });
   Object.assign(t.liveTasks, { forgetChat: forgetLive });
   t.sessions.setPrivate(A, false);
   expect(forgetDelegates).not.toHaveBeenCalled();
   t.sessions.setPrivate(A, true);
-  expect(forgetDelegates).toHaveBeenCalledExactlyOnceWith(A);
+  expect(forgetDelegates).toHaveBeenCalledExactlyOnceWith(t.sessions.chatOf(A));
   expect(forgetLive).toHaveBeenCalledExactlyOnceWith(t.sessions.chatOf(A));
   t.sessions.attach(CLIENT, B);
   t.threads.bind(B, HOME_THREAD_ID);
@@ -189,7 +189,7 @@ describe("desktop cardless continuation (#1113)", () => {
       release: vi.fn(), isDesktopRun: () => false, deskTurn,
     }));
     expect(await t.sessions.liveBotSteer(CLIENT, A, "stop")).toEqual({ ok: true });
-    expect(deskTurn).toHaveBeenCalledWith("th1", "stop", "g1");
+    expect(deskTurn).toHaveBeenCalledWith("th1", "stop", "g1", "windows");
     expect(await t.sessions.liveBotSteer(CLIENT, A, "go on", "g0")).toEqual({ error: expect.any(String) }); // typed under an earlier link (#1944)
     deskTurn.mockResolvedValueOnce({ refused: "no-session" });
     expect(await t.sessions.liveBotSteer(CLIENT, A, "go on")).toEqual({ error: expect.stringMatching(/ended in Discord/) });

@@ -1,3 +1,4 @@
+import { useRef, useState } from "preact/hooks";
 import { newestAt, reduceTranscript, type TranscriptAction } from "@bean/core/chat-transcript";
 import type { RoomCursor, RoomDone, RoomIntent, RoomLiveDo, RoomLiveReply, RoomMeta, RoomPlanDo, RoomPlanReply, RoomPush, WireRow } from "@bean/host";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
@@ -15,6 +16,13 @@ const PAGE_MAX = 500;
 /** The notice over a page that cut a batch isn't a row of the room: it goes once the page before is in. */
 const isNotice = (it: ChatItem): boolean => it.id.startsWith("trim:");
 const firstRow = (v: RoomView): string | undefined => v.items.find((it) => !isNotice(it))?.id;
+/** The room's meta as the chat shows it, and for code between renders the ref. */
+export function useRoomMeta() {
+  const [roomMeta, setRoomMeta] = useState<RoomMeta | undefined>(undefined);
+  const roomMetaRef = useRef<RoomMeta | undefined>(undefined);
+  return { roomMeta, roomMetaRef, keepMeta: (m: RoomMeta | undefined): void => { roomMetaRef.current = m; setRoomMeta(m); } };
+}
+
 /** The room's rows, for the transcript dispatcher. */
 export type RoomItems = { type: "room"; items: ChatItem[] };
 

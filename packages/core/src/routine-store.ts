@@ -29,6 +29,9 @@ export interface RoutineChatopsSink { transport: "teams" | "discord"; channel?: 
  * (home-posts.ts); `ttlMinutes` = drop it if still unread that long after the run, absent = keep. */
 /** A year: keeps `expires_at` a valid, sortable ISO date. */
 export const HOME_TTL_MAX_MINUTES = 365 * 24 * 60;
+/** How this core delivers a `notify` sink: on the owner's Mac (whose registered phones hear it too), or headless, only on the phones (#1979). */
+export type NotifyVia = "desktop" | "phone";
+
 export interface RoutineSinks {
   chatops?: RoutineChatopsSink[]; chatopsOnlyOnProblems?: boolean; chatopsVerbatim?: boolean; note?: boolean; notify?: boolean;
   home?: { ttlMinutes?: number };

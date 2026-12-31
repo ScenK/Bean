@@ -40,7 +40,7 @@ Node with `headless` set; bots never schedule (the Discord `BEAN_HEADLESS_ROUTIN
 **One scheduler per `~/.bean`** — `.state.json` writes are serialized in-process only. It needs
 `TZ` (refuses to boot without it), turns notification-shaped notices (untargeted reminders,
 alarm/missed-run) into owner DMs via the outbox of the first configured bot, else logs — a sprout's
-`sinks.notify` is skipped and recorded instead (#1221),
+`sinks.notify` goes to the phones, or is skipped and recorded when none is reachable (#1221, #1979),
 and rebases missed sprouts (`clearMissed`, no Run-now). Boot cleanup is the desktop's
 `sweepDeadRuns` (never kills). `saveRoutine`/`saveRoutineStates` write `<file>.tmp` then rename; the temp name
 must not end in `.json` (loadRoutines would load it).
@@ -152,7 +152,7 @@ monitoring = `feedBrain: true` + `sinks: {}`. The tool also teaches ongoing moni
 (`update`→`end` / `nothing`→`quiet`, no `done`, no default `until`) next to one-off commitments, and a
 cadence-matched window for cron web monitors (narrows a check; never claimed as dedup). `"user"` is
 offered only with household `recipients` (admins get `[]` — they can never DM members), `notify` only
-with `RoutineAuthoring.notify` (desktop host not headless; bots via host env `BEAN_DESKTOP_NOTIFY`).
+with `RoutineAuthoring.notify` (`"desktop"`, or `"phone"` on a headless host; bots via host env `BEAN_NOTIFY`).
 A channel (non-1:1) replacement of a `feedBrain` sprout is refused on the card and at Save — no silent
 re-attach. Volatile facts (proactivity off, no notify transport) go only to the card
 (`SinkCardContext`), never the tool text; a draft with no `until` reads "Runs until you turn it off".

@@ -2,9 +2,11 @@ import { spawn } from "node:child_process";
 import {
   runDelegate, HEAD_SHARE, HOST_DELEGATE_FINAL_MAX, recordRun, releaseRun, updateRunPid, enqueueOutbox, outboxDir, dbFile,
   interruptedRunNotice, BEAN_GIT_IDENTITY, resumeRefusal, DelegateUnconfirmedError,
-  isValidSessionId, isLiveSessionId, isLiveCli, recordDelegateSession, eraseDelegateInstructions, resumeCommand, shQuote, spawnEnv,
+  isValidSessionId, isLiveSessionId, isLiveCli, recordDelegateSession, takeChatRuns, resumeCommand, shQuote, spawnEnv,
 } from "@bean/core";
-import type { CliModelSelection, CliName, DelegateReceipt, DelegateUpdate, ProposedDelegate, DelegateCallbacks, DelegateHandle, DelegateRequest, DelegateSpawnFn } from "@bean/core";
+import type { CliModelSelection, CliName, DelegateReceipt, DelegateRunRow, DelegateUpdate, ProposedDelegate, DelegateCallbacks, DelegateHandle, DelegateRequest, DelegateSpawnFn } from "@bean/core";
+import type { PrivateRuns } from "./private-runs.js";
+import { NO_CHAT } from "./shell-ops.js";
 
 export type { DelegateReceipt };
 
@@ -42,9 +44,8 @@ export interface DelegateStartRequest {
   // The proposal's skill. Main re-resolves it to decide browser access — the renderer never
   // sends a trusted browser flag, so a forged or unknown name just grants nothing.
   skillName?: string;
-  // Set by main from the sender window's 🕶 chip, never trusted from the renderer: an
-  // off-the-record chat's run still gets its `delegate_runs` row (resume/Continue live need the
-  // session id) but with an empty instruction.
+  // Set by main, never trusted from the renderer: the chat is off the record, now or once. Its run leaves nothing on disk
+  // (no run record, `delegate_runs` row or outbox notice); `privateRuns` keeps its session for Continue live.
   offRecord?: boolean;
   // The chat and the card it was started from (#1886); a new chat's own privacy (#1891, room-adapters.ts OffRecord).
   chatId?: string;
@@ -58,7 +59,10 @@ export interface DelegateStartRequest {
 export interface DelegateTasksDeps {
   /** `cli` overrides the Settings preference (the routine adapter never passes it). */
   resolveCli: (model?: string, cli?: CliName, effort?: string) => CliModelSelection | undefined;
-  send: (event: DelegateEvent) => void;
+  /** `from` = the chat it runs for (none for a mount in no chat), and whether that is off the record. */
+  send: (event: DelegateEvent, from: { chatId?: string; offRecord: boolean }) => void;
+  /** Where an off-the-record chat's sessions are kept. */
+  privateRuns?: PrivateRuns;
   /** A task's CLI session id is known. */
   onSession?: (taskId: string, sessionId: string) => void;
   newId: () => string;
@@ -100,8 +104,10 @@ export function resolvedPathSpawnFn(resolvedPath: string | undefined): DelegateS
 
 export { resolveDelegateSelection } from "@bean/core";
 
-/** A start, from its checks to its end. `offRecord` is read when its session is recorded: the chat may go off the record meanwhile. */
+/** A start, from its checks to its end. `offRecord` is read at each write: the chat may go off the record meanwhile. Never unset. */
 interface Slot { mountId?: string; chatId?: string; cancelled: boolean; offRecord: boolean }
+/** The chat a start is for: what chat-sessions.ts `chatOf` answers. */
+const chatKey = (s: Pick<Slot, "mountId" | "chatId">): string => s.chatId ?? `${NO_CHAT}${s.mountId ?? ""}`;
 
 interface Task {
   slot: Slot;
@@ -128,8 +134,11 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
   // Starts still in their async checks, keyed by task id: a cancel that lands meanwhile marks them so
   // `launch` spawns nothing once the checks resolve (mirrors live-tasks' pending session + `stopping`).
   const pending = new Map<string, Slot>();
-  // Sessions recorded per chat (mount), until its release: its saved transcript may not name them yet.
+  // Sessions recorded per chat, until `dropChat`: its saved transcript may not name them yet.
   const recorded = new Map<string, Set<string>>();
+
+  const tell = (event: DelegateEvent, slot: Slot | undefined): void =>
+    deps.send(event, { ...(slot?.chatId !== undefined ? { chatId: slot.chatId } : {}), offRecord: slot?.offRecord === true });
 
   // Release only once the delegate's own close event has actually fired (done/failed/cancelled
   // all only reach here after that — see delegate.ts's settle()/onCancelled wiring) — i.e. once
@@ -149,7 +158,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       granted = task?.onEnd?.(event as Extract<DelegateEvent, { type: "done" | "failed" | "cancelled" }>) === true;
     }
     const sent = granted ? { ...event, granted: true as const } : event;
-    deps.send(task?.mountId ? { ...sent, mountId: task.mountId } : sent);
+    tell(task?.mountId ? { ...sent, mountId: task.mountId } : sent, task?.slot);
   };
 
   /** The chats these ran for are going: not a Stop (`teardown`). */
@@ -175,11 +184,11 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     const taskId = deps.newId();
     // "" = no project (a `/` terminal skill with none configured): run in Bean's scratch workspace.
     const req = { ...asked, projectPath: projectOf(asked) };
+    const slot: Slot = { ...(req.mountId ? { mountId: req.mountId } : {}), ...(req.chatId !== undefined ? { chatId: req.chatId } : {}), cancelled: false, offRecord: req.offRecord === true };
     const fail = (message: string): string => {
-      setImmediate(() => deps.send({ taskId, type: "failed", message, ...(req.mountId ? { mountId: req.mountId } : {}) }));
+      setImmediate(() => tell({ taskId, type: "failed", message, ...(req.mountId ? { mountId: req.mountId } : {}) }, slot));
       return taskId;
     };
-    const slot: Slot = { ...(req.mountId ? { mountId: req.mountId } : {}), ...(req.chatId !== undefined ? { chatId: req.chatId } : {}), cancelled: false, offRecord: req.offRecord === true };
     pending.set(taskId, slot);
     let allowed: boolean;
     let browser: boolean | "" | undefined;
@@ -192,13 +201,13 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     }
     // Stopped (its chat ended, quitting) while the checks ran: nothing was spawned.
     if (slot.cancelled) {
-      setImmediate(() => deps.send({ taskId, type: "cancelled", teardown: true, ...(req.mountId ? { mountId: req.mountId } : {}) }));
+      setImmediate(() => tell({ taskId, type: "cancelled", teardown: true, ...(req.mountId ? { mountId: req.mountId } : {}) }, slot));
       return taskId;
     }
     if (!allowed) return fail(NOT_CONFIGURED);
     const choice = choose(req);
     if (typeof choice === "string") return fail(choice);
-    recordRun(deps.dir, taskId, req.projectPath, process.pid);
+    if (!slot.offRecord) recordRun(deps.dir, taskId, req.projectPath, process.pid);
     // What the run reports before run() returns (an immediate refusal): told once the task is registered, right after `started`.
     let early: DelegateEvent[] | undefined = [];
     const report = (e: DelegateEvent): void => { if (early) early.push(e); else emit(e); };
@@ -238,12 +247,15 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
           });
         },
         onSessionStart: (_pid, sessionId) => {
-          recordDelegateSession(dbFile(deps.dir), {
-            surface: "desktop", cli: choice.cli, sessionId, projectPath: req.projectPath, instruction: slot.offRecord ? "" : req.instruction,
+          const row: DelegateRunRow = {
+            surface: "desktop", cli: choice.cli, sessionId, projectPath: req.projectPath, instruction: req.instruction,
             ...(choice.model ? { model: choice.model } : {}),
-          });
+          };
+          if (!slot.offRecord) recordDelegateSession(dbFile(deps.dir), row);
           if (isValidSessionId(sessionId)) {
-            if (req.mountId) recorded.set(req.mountId, (recorded.get(req.mountId) ?? new Set()).add(sessionId));
+            const chat = chatKey(slot);
+            if (slot.offRecord) deps.privateRuns?.add(chat, [row]);
+            else recorded.set(chat, (recorded.get(chat) ?? new Set()).add(sessionId));
             deps.onSession?.(taskId, sessionId);
             receipt = { receipt: {
               label: `${choice.cli} · ${sessionId.slice(0, 4)}…`,
@@ -316,10 +328,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     busy: (sessionId: string): boolean => reserved.has(sessionId) || [...tasks.values()].some((t) => t.sessionId === sessionId),
 
     /** A window left (its mount was released). A run of a chat goes on without it (#1926); one for no chat has nobody to tell. */
-    cancelMount(mountId: string): void {
-      recorded.delete(mountId);
-      cancelWhere((s) => s.mountId === mountId && s.chatId === undefined);
-    },
+    cancelMount: (mountId: string): void => cancelWhere((s) => s.mountId === mountId && s.chatId === undefined),
 
     /** The chat is over (an off-the-record one that was left, or deleted): its runs stop, whichever window started them. */
     cancelChat: (chatId: string): void => cancelWhere((s) => s.chatId === chatId),
@@ -327,22 +336,27 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     /** This Bean may not run anything any more: every run stops, one still starting included. */
     cancelAll: (): void => cancelWhere(() => true),
 
-    /** A chat (mount) went off the record (#1840): what it asked leaves the run log, and its runs still starting write none. */
-    forgetMount(mountId: string): void {
-      for (const slot of [...pending.values(), ...[...tasks.values()].map((t) => t.slot)]) if (slot.mountId === mountId) slot.offRecord = true;
-      eraseDelegateInstructions(dbFile(deps.dir), [...(recorded.get(mountId) ?? [])]);
+    /** The chat (`chatOf` in chat-sessions.ts) went off the record: what its runs left on disk goes, and what still runs or starts
+     * there writes nothing more. */
+    forgetChat(chat: string): void {
+      for (const slot of pending.values()) if (chatKey(slot) === chat) slot.offRecord = true;
+      for (const [taskId, { slot }] of tasks) {
+        if (chatKey(slot) !== chat) continue;
+        slot.offRecord = true;
+        releaseRun(deps.dir, taskId);
+      }
+      deps.privateRuns?.add(chat, takeChatRuns(dbFile(deps.dir), chat, [...(recorded.get(chat) ?? [])]));
+      recorded.delete(chat);
     },
 
-    /** The same for a chat whose runs may outlive the window that started them: one with no session yet writes none of what
-     * was asked. The logged ones are erased with the chat's saved row. */
-    forgetChat(chatId: string): void {
-      for (const slot of [...pending.values(), ...[...tasks.values()].map((t) => t.slot)]) if (slot.chatId === chatId) slot.offRecord = true;
-    },
+    /** Nothing holds the chat any more. */
+    dropChat: (chat: string): void => { recorded.delete(chat); },
 
     // Called only when Bean itself is quitting (before-quit) — unlike cancelChat(), doesn't wait
     // for the child to confirm termination or emit any chat event (the window is closing right
     // along with it); instead leaves a durable outbox notice so the chat window can report the
-    // interruption next launch (see main.ts's startup claimOutbox("chat")).
+    // interruption next launch (see main.ts's startup claimOutbox("chat")). An off-the-record chat's leaves none:
+    // that chat is gone by then.
     //
     // Deliberately does NOT release the run record: this process is about to exit, with no way
     // to know whether the delegate child (sent SIGTERM below) has actually stopped by then. The
@@ -359,6 +373,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       for (const [, t] of [...tasks]) {
         t.cancelling = true;
         t.cancel(() => {});
+        if (t.slot.offRecord) continue;
         const { full, display } = interruptedRunNotice(t.projectPath, t.instruction);
         void enqueueOutbox(outboxDir(deps.dir), { transport: "chat", body: full, displayBody: display }, deps.newId);
       }

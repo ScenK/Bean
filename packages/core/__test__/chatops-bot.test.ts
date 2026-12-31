@@ -50,7 +50,7 @@ import { sproutRunFacts } from "../src/chatops/sprout-bridge.js";
 import { SendProposalStore } from "../src/chatops/send-proposals.js";
 import type { Destination } from "../src/destinations.js";
 import type { TriggerResult } from "../src/routine-scheduler.js";
-import type { Routine } from "../src/routine-store.js";
+import type { NotifyVia, Routine } from "../src/routine-store.js";
 import { LiveSessionRegistry, type LiveSessionSink } from "../src/chatops/live-sessions.js";
 import { LiveSessionProposalStore } from "../src/chatops/live-session-proposals.js";
 import { RESUME_REJECTED, type LiveSessionCallbacks, type LiveSessionHandle, type LiveSessionRequest } from "../src/live-session.js";
@@ -4507,12 +4507,12 @@ describe("owner routines from chat (#285)", () => {
     expect(h.store).toEqual([]);
   });
 
-  test("the owner's 1:1 offers notify only when the core has desktop notifications; the card warns when check-ins are off (#1222)", async () => {
+  test("the owner's 1:1 offers notify as what the core has: a desktop or phones; the card warns when check-ins are off (#1222)", async () => {
     const texts: string[] = [];
     const draft = { ...routineJson, feedBrain: true, sinks: { notify: true } };
-    const run = async (notify: boolean): Promise<{ sinks: string[] }> => {
+    const run = async (notify?: NotifyVia): Promise<{ sinks: string[] }> => {
       const h = setup(draft);
-      h.deps.routines!.notify = notify;
+      if (notify) h.deps.routines!.notify = notify;
       h.deps.routines!.proactivity = async () => "off";
       const chat = h.deps.chat;
       h.deps.chat = async (req) => {
@@ -4523,10 +4523,12 @@ describe("owner routines from chat (#285)", () => {
       await buildTeamsBot(h.deps).onMessage(ownerDm, effects);
       return effects.cards.at(-1) as { sinks: string[] };
     };
-    expect((await run(true)).sinks).toEqual(["Seeds & check-ins (your chat with Bean) — check-ins are off in Settings", "Desktop notification"]);
-    expect((await run(false)).sinks).toContain("Desktop notification — not available on this core");
+    expect((await run("desktop")).sinks).toEqual(["Seeds & check-ins (your chat with Bean) — check-ins are off in Settings", "Desktop notification"]);
+    expect((await run()).sinks).toContain("Desktop notification — not available on this core");
     expect(texts[0]).toContain('"notify"?: true');
     expect(texts[1]).not.toContain('"notify"');
+    expect((await run("phone")).sinks).toContain("Phone notification");
+    expect(texts[2]).toContain('"notify"?: true');
   });
   // Only the owner's draft in their 1:1 may set feedBrain; a direct owner-DM sink is refused (#1221).
   const ownerDm = { ...msg, direct: true, text: "send me a weekday 7am summary" };
@@ -5162,7 +5164,7 @@ describe("desk turns (#528)", () => {
     d.catalog.upsert({ conversationId: "d1", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
     const { acks, effects } = await d.run({ conversationId: "d1", text: "  hi from the desk ", fromId: "intruder" });
     expect(acks).toEqual([{ ok: true }]);
-    expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> hi from the desk", "hello there"]);
+    expect(effects.posted).toEqual(["> 🖥 **Scen · in Bean**\n> hi from the desk", "hello there"]);
     expect(d.subjects).toEqual([["u1", "bean:owner"]]);
     expect(d.conversations.history("d1")).toEqual([
       { role: "user", content: speakerLine("Scen", "hi from the desk") },
@@ -5201,9 +5203,9 @@ describe("desk turns (#528)", () => {
 
   test("a running live session receives the text as a steer", async () => {
     const d = await withLive(true);
-    const { acks, effects } = await d.run({ conversationId: "t1", text: "also check logout" });
+    const { acks, effects } = await d.run({ conversationId: "t1", text: "also check logout", device: "ios" });
     expect(acks).toEqual([{ ok: true }]);
-    expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> also check logout"]);
+    expect(effects.posted).toEqual(["> 📱 **Scen · from iPhone**\n> also check logout"]);
     expect(d.sent.at(-1)).toBe("also check logout");
     expect(d.conversations.history("t1").at(-1)).toEqual({ role: "user", content: speakerLine("Scen", "also check logout") });
     expect(d.chats()).toBe(0);
@@ -5216,7 +5218,7 @@ describe("desk turns (#528)", () => {
     expect(acks).toEqual([{ ok: true }]);
     expect(d.sent).toHaveLength(steered);
     expect(d.liveSessions.has("t1")).toBe(false);
-    expect(effects.posted[0]).toBe("> 🖥 **Scen · from the desk**\n> stop");
+    expect(effects.posted[0]).toBe("> 🖥 **Scen · in Bean**\n> stop");
     expect(d.conversations.history("t1").at(-1)).toEqual({ role: "user", content: speakerLine("Scen", "stop") });
   });
 
@@ -5226,7 +5228,7 @@ describe("desk turns (#528)", () => {
     const { acks, effects } = await d.run({ conversationId: "t1", text: "stop" });
     expect(acks).toEqual([{ ok: true }]);
     expect(d.chats()).toBe(0);
-    expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> stop", "No live session running here."]);
+    expect(effects.posted).toEqual(["> 🖥 **Scen · in Bean**\n> stop", "No live session running here."]);
   });
 
   test("desk `new` while live still steers (only `stop` is a desk command)", async () => {

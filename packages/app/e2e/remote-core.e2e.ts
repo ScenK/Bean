@@ -1,4 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -7,6 +9,7 @@ import { join } from "node:path";
 import { claimSchedulerLease, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, saveDesktopChat, type ConverseResult } from "@bean/core";
 import { buildProjectGate, buildRoomAgentSendHandler, buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
+import { createRemoteCore, type RemoteCore, type RoomMessage } from "../src/remote-core.js";
 import { CLIP } from "./fixtures/bean-home.js";
 import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
@@ -15,13 +18,12 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 
 // A stand-in for `ssh <host> bean-core attach`: a relay to `fakeCore`, a core in this process that outlives each connection, as a
 // real one does. It speaks the attach wire (4-byte length + JSON) and keeps its chats in the host's own rooms (#1891).
-// A chat message drives it: "drop" kills the tunnel mid-turn, "takeover" is another machine
-// attaching. Each spawn logs its argv. `<log>.core` (JSON, optional) is the core's update state (#838):
+// A chat message drives it: "drop" kills its sender's tunnel mid-turn. Several shells may be attached (#1973): what
+// happens in a chat goes to each one's mounts there. Each spawn logs its argv. `<log>.core` (JSON, optional) is the core's update state (#838):
 // its version, the latest release, its busy list; mode "old" predates the update ops, "gone" never
 // comes back after an update; `attachDelay` (ms) holds the attach reply, so a window opens while connecting;
 // `discord` runs its Discord bot with one known channel, for Continue in Discord and the synced view (#1331);
-// `other` ({generation, working, idleS}) is another machine on the core (#1379): an attach that doesn't name
-// its generation gets `busy`, one that does takes the core over. Each attach frame goes to `<log>.attach`.
+// `full` refuses every attach with `shell_limit`. Each attach frame goes to `<log>.attach`.
 // `adopt` lists an owner's live thread that opens as a desk chat (chatAdopt, #1588).
 // `dests` lists that channel in Settings without running the bot (#1537). `clis` = the core's enabled CLIs. The agents a message goes to (#1514) are started on the
 // core but it is never answered: the second start drops the tunnel, and the next attach's resume replays their `started`.
@@ -41,11 +43,17 @@ s.on("close", () => process.exit(1));
 
 const ADOPTED = "5a1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6c";
 /** Answers `log`'s fake ssh until `close`. */
-async function fakeCore(log: string): Promise<{ rooms: ChatRoomStore; close: () => void }> {
+async function fakeCore(log: string): Promise<{ rooms: ChatRoomStore; cardRuns: string[]; close: () => void }> {
 const dbFile = `${log}.db`;
 ownsSchedulerLease(dbFile, "me"); // makes the tables
 claimSchedulerLease(dbFile, "me", "me", Date.now(), 24 * 3_600_000);
-let conn: Socket | undefined;
+/** One per install (`shellId`), kept through its reconnects, as a real core does; `client` is who it is to the handlers. */
+type Peer = { client: number; conn: Socket };
+const peers = new Map<string, Peer>();
+const mounts = new Map<string, Peer>();
+const connOf = (mountId: string): Socket | undefined => mounts.get(mountId)?.conn;
+const holder = (mountId: string): number | undefined => mounts.get(mountId)?.client;
+const cardRuns: string[] = [];
 const sendTo = (c: Socket | undefined, m: object, then?: () => void): boolean => {
   if (!c || c.destroyed) return false;
   const body = Buffer.from(JSON.stringify(m)), head = Buffer.alloc(4);
@@ -53,11 +61,11 @@ const sendTo = (c: Socket | undefined, m: object, then?: () => void): boolean =>
   c.write(Buffer.concat([head, body]), then);
   return true;
 };
-const threads = (e: object): void => void sendTo(conn, { type: "event", kind: "threads", payload: e });
+const threads = (e: object): void => { for (const p of peers.values()) sendTo(p.conn, { type: "event", kind: "threads", payload: e }); };
 const rooms: ChatRoomStore = new ChatRoomStore({
   dbFile, leaseHolder: () => "me", effects: (room, e) => adapters.effects(room, e), homeName: () => persona.name, listChanged: threads,
   liveOf: (id) => [...sessions].flatMap(([sessionId, s]) => (s.chatId === id ? [{ sessionId, agent: s.agent, project: "", state: "open" as const, turns: 1 }] : [])),
-  push: (_m, change) => sendTo(conn, change), roomDeleted: (_m, e) => void sendTo(conn, { type: "roomDeleted", ...e }),
+  push: (m, change) => sendTo(connOf(m), change), roomDeleted: (m, e) => void sendTo(connOf(m), { type: "roomDeleted", ...e }),
 });
 const off = new Set<string>();
 const sessions = new Map<string, { chatId: string; agent: "claude" | "codex" }>();
@@ -66,7 +74,7 @@ const adapters = createRoomAdapters({
   rooms, beanName: () => persona.name, isIncognito: (k) => off.has(k), setIncognito: (k, on) => void (on ? off.add(k) : off.delete(k)),
   threads: { bind: () => {}, offRecord: () => false, logOf: () => undefined, holderOf: () => undefined, logged: () => {} } as never,
   runner: { refuse: () => undefined, cancelTask: () => {}, run: (k, req) => reply(k, req.message) },
-  cards: { coordination: async () => ({ done: true }) } as never,
+  cards: { coordination: async (id: string) => { cardRuns.push(id); await new Promise((r) => setTimeout(r, 500)); return { done: true }; } } as never,
 });
 const card = buildRoomCardHandler(adapters.cards, (_c, k) => k as string);
 const control = buildRoomLiveHandler({
@@ -75,12 +83,12 @@ const control = buildRoomLiveHandler({
     key: (_c: unknown, k: unknown) => k as string,
     liveStop: (_c: unknown, k: string, sessionId: string) => {
       const s = sessions.get(sessionId);
-      if (s) setTimeout(() => sendTo(conn, observe("live", k, { sessionId, agent: s.agent, type: "ended", reason: "stopped" })), 0);
+      if (s) setTimeout(() => sendTo(connOf(k), observe("live", k, { sessionId, agent: s.agent, type: "ended", reason: "stopped" })), 0);
     },
   } as never,
 });
-const turns = buildRoomTurnHandlers(rooms, adapters.turns, { key: (_c, k) => k as string, mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0] });
-const handlers = buildRoomHandlers(rooms, { key: (_c, k) => k as string, holder: () => 1, view: adapters.view });
+const turns = buildRoomTurnHandlers(rooms, adapters.turns, { key: (_c, k) => k as string, mountIn: (c, id) => rooms.peek(id)?.viewerIds().find((m) => holder(m) === c) });
+const handlers = buildRoomHandlers(rooms, { key: (_c, k) => k as string, holder, view: adapters.view });
 const view = (path: string): { path: string; name: string } => ({ path, name: path });
 // Both sessions start, then the tunnel dies before the answer.
 const agentSend = buildRoomAgentSendHandler({
@@ -95,13 +103,13 @@ const agentSend = buildRoomAgentSendHandler({
       live("started", { projectPath: "/srv/scratch", scratch: true, handedOver: 0 });
       live("consumed", { count: 1 });
       live("turn", { result: `recovered ${req.agent}` });
-      if (++orphaned === 2) setTimeout(() => conn?.destroy(), 0);
+      if (++orphaned === 2) setTimeout(() => connOf(mountId)?.destroy(), 0);
       return { sessionId: id, handedOver: 0 };
     }),
   } as never,
 });
 const intent = buildRoomIntents({
-  rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: () => {},
+  rooms, holder, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: () => {},
   react: (async () => ({ outcome: "logged" })) as never, mainLogOn: () => false, deleteMemories: async () => {}, restoreMemory: async () => {},
 } as never);
 let pushSeq = 0, orphaned = 0, pinged = false;
@@ -122,12 +130,12 @@ const observe = (kind: "live" | "delegate", mountId: string, payload: object): o
 const orphans: object[] = [];
 /** Bean's answer to a chat message. */
 const reply = async (mountId: string, text: string): Promise<ConverseResult> => {
-  const push = (kind: "live" | "delegate", payload: object): void => void sendTo(conn, observe(kind, mountId, payload));
+  const push = (kind: "live" | "delegate", payload: object): void => void sendTo(connOf(mountId), observe(kind, mountId, payload));
   const wait = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
   // The tunnel dies before the core could say it took the message, or while it answers.
-  if (text === "drop") { conn?.destroy(); return { reply: "answered while you were away" }; }
-  if (text === "drop later") { await wait(300); conn?.destroy(); await wait(100); return { reply: "answered while you were away" }; }
-  if (text === "takeover") { const c = conn; sendTo(c, { type: "revoked" }, () => c?.end()); return { reply: "" }; }
+  if (text === "drop") { connOf(mountId)?.destroy(); return { reply: "answered while you were away" }; }
+  if (text === "drop later") { await wait(300); connOf(mountId)?.destroy(); await wait(100); return { reply: "answered while you were away" }; }
+  if (text === "slow") await wait(1_500);
   // #1440: a failed turn's reply carries its error. What "work" started is over: nothing left for a quit's Keep/Stop card.
   if (text === "fail") { setTimeout(() => {
     push("delegate", { taskId: "t1", type: "done", result: "ok" });
@@ -175,7 +183,7 @@ const noteSave = (d: any): string => {
 };
 pull([dm(2, "discord", "user", "written on the bus"), dm(3, "discord", "bean", "noted from the bus")], 3, "Your Discord and Teams DMs are now part of this conversation — Bean remembers them.");
 const server = createServer((shell) => {
-conn = shell;
+let me: Peer = { client: 0, conn: shell };
 const send = (m: object, then?: () => void): void => void sendTo(shell, m, then);
 const answer = (id: number, value: Promise<unknown>): void => void value.then((v) => send({ type: "result", id, ok: true, value: v }), (e: Error) => send({ type: "result", id, ok: false, error: e.message }));
 let buf = Buffer.alloc(0);
@@ -188,15 +196,18 @@ shell.on("data", (d: Buffer) => {
     buf = buf.subarray(4 + n);
     if (m.type === "attach") {
       appendFileSync(log + ".attach", JSON.stringify(m) + "\n");
-      const other = core().other;
-      if (other && m.takeoverGeneration !== other.generation) { send({ type: "busy", ...other }, () => shell.end()); continue; }
-      if (other) { const c = core(); delete c.other; writeFileSync(coreFile, JSON.stringify(c)); }
+      if (core().full) { send({ type: "error", code: "shell_limit", message: "10 devices are already connected." }, () => shell.end()); continue; }
+      me = peers.get(m.shellId) ?? { client: peers.size + 1, conn: shell };
+      me.conn = shell;
+      peers.set(m.shellId, me);
     }
     if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: CONTRACT_VERSION, ...(core().mode === "v12" ? { contract: 12, minContract: 11, maxContract: 12 } : {}), core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS, ...(core().mode === "no-check" ? {} : { handoffCheck: true, workRows: true }) }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
     if (m.type === "detach") { shell.end(); return; }
     if (m.type === "resume") for (const e of orphans.splice(0)) send(e);
     if (m.type !== "call") continue;
     appendFileSync(log + ".calls", JSON.stringify({ op: m.op, args: m.args }) + "\n");
+    if (m.op === "chatAttach") mounts.set(m.args[0], me);
+    if (m.op === "roomSubscribe") mounts.set(m.args[1].mountId, me);
     if (!runs(m.op)) { send({ type: "result", id: m.id, ok: false, error: m.op + " is not allowed over a remote attach." }); continue; }
     if (m.op === "coreUpdateStatus" || m.op === "coreUpdateApply") {
       const c = core();
@@ -208,17 +219,17 @@ shell.on("data", (d: Buffer) => {
       continue;
     }
     if (m.op === "syncedChatSend" && m.args[2] === "drop") { shell.destroy(); return; }
-    if (m.op === "roomAgentSend") { answer(m.id, agentSend(1, m.args[0])); continue; }
+    if (m.op === "roomAgentSend") { answer(m.id, agentSend(me.client, m.args[0])); continue; }
     // Bean's turns are the core's own (#1923): the answer to a send only says it was taken.
     if (m.op === "roomSend" || m.op === "roomStop" || m.op === "roomQueue" || m.op === "roomDocument") {
       const act = { roomSend: turns.send, roomStop: turns.stop, roomQueue: turns.queue, roomDocument: turns.document }[m.op as "roomSend"];
-      answer(m.id, (async () => act(1, m.args[0]))());
+      answer(m.id, (async () => act(me.client, m.args[0]))());
       continue;
     }
     // Rooms (#1891): the host's own handlers, over this core's own chats.
     if (m.op === "chatRelease") { adapters.release(m.args[0]); rooms.releaseMount(m.args[0]); }
     if (m.op === "roomSubscribe") {
-      const r = handlers.subscribe(1, m.args[0], m.args[1]) as { items: unknown[] };
+      const r = handlers.subscribe(me.client, m.args[0], m.args[1]) as { items: unknown[] };
       // A row only a newer core has.
       answer(m.id, Promise.resolve(core().mode === "v12" ? { ...r, items: [...r.items, { kind: "hologram", id: "h1", fallbackText: "A hologram of the trip plan" }] } : r));
       if (m.args[0] === HOME_THREAD_ID && !pinged) { // a bot's write a moment later: nothing it repeats shows twice
@@ -227,9 +238,9 @@ shell.on("data", (d: Buffer) => {
       }
       continue;
     }
-    if (m.op === "roomIntent") { answer(m.id, intent(1, m.args[0])); continue; }
-    if (m.op === "roomCard") { answer(m.id, (async () => card(1, m.args[0]))()); continue; }
-    if (m.op === "roomLive") { answer(m.id, control(1, m.args[0])); continue; }
+    if (m.op === "roomIntent") { answer(m.id, intent(me.client, m.args[0])); continue; }
+    if (m.op === "roomCard") { answer(m.id, (async () => card(me.client, m.args[0]))()); continue; }
+    if (m.op === "roomLive") { answer(m.id, control(me.client, m.args[0])); continue; }
     // #1579: a plain chat links in place.
     if (m.op === "deskContinueLink") {
       const linked = link("th-1", "Week plan");
@@ -287,8 +298,8 @@ shell.on("data", (d: Buffer) => {
       : m.op === "skillProposalsApprove" || m.op === "destinationsName" ? { ok: true }
       : m.op === "destinationsList" && (core().discord || core().dests) ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
       : m.op === "chatThreadList" ? listDesktopChats(dbFile)
-      : m.op === "roomLoadOlder" ? handlers.loadOlder(1, m.args[0], m.args[1], m.args[2])
-      : m.op === "roomUnsubscribe" ? handlers.unsubscribe(1, m.args[0], m.args[1])
+      : m.op === "roomLoadOlder" ? handlers.loadOlder(me.client, m.args[0], m.args[1], m.args[2])
+      : m.op === "roomUnsubscribe" ? handlers.unsubscribe(me.client, m.args[0], m.args[1])
       : m.op === "homeMarkSeen" ? { pending: 0 }
       : m.op === "syncedChatList" && core().adopt ? [{ surface: "discord", conversationId: "th-9", kind: "thread", title: "Fix CI", updatedAt: "2026-12-01T00:00:00Z", live: false, liveCli: "claude", resumable: true, archived: false, adoptable: true }]
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
@@ -303,7 +314,18 @@ shell.on("data", (d: Buffer) => {
 });
 });
 await new Promise<void>((r) => server.listen(`${log}.sock`, r));
-return { rooms, close: () => { conn?.destroy(); server.close(); rooms.closeAll(); } };
+return { rooms, cardRuns, close: () => { for (const p of peers.values()) p.conn.destroy(); server.close(); rooms.closeAll(); } };
+}
+
+/** Another computer on the same core, over its own fake ssh: the app's own connection code, driven by the test. */
+function secondShell(ssh: string): { core: RemoteCore; shellId: string; rooms: RoomMessage[]; states: string[] } {
+  const shellId = randomUUID();
+  const rooms: RoomMessage[] = [], states: string[] = [];
+  const core = createRemoteCore({
+    label: "second", shellId, setupCommand: "", spawn: () => spawn(ssh, ["second"]),
+    onPush: () => {}, onRoom: (m) => rooms.push(m), onStatus: (s) => { if (s.kind === "remote") states.push(s.state); },
+  });
+  return { core, shellId, rooms, states };
 }
 
 // A 1×1 PNG: what a pasted note image carries.
@@ -315,9 +337,9 @@ const whenAttached = (avatar: Page): Promise<void> => expect.poll(() => avatar.e
   (window as unknown as { bean: { coreStatus: () => Promise<{ state?: string }> } }).bean.coreStatus().then((s) => s.state)), { timeout: 10_000 }).toBe("attached");
 
 // #811: a shell attached to a remote core over ssh — host badge, a chat turn over the wire, the
-// reconnect bar with a read-only composer, and the takeover banner that waits for Take back.
+// reconnect bar with a read-only composer. #1973: a second computer in the same chat, which neither pushes off the other.
 // #1331: then Continue in Discord switches into the core's synced thread view, which reads and sends.
-test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", async () => {
+test("remote core: chat over ssh, reconnect bar, a second computer in the same chat", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "bean-e2e-home-"));
   const userDataDir = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
   const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
@@ -328,6 +350,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
   await writeFile(`${log}.core`, JSON.stringify({ discord: true, clis: ["claude", "codex"] }));
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
+  const second = secondShell(join(bin, "ssh"));
   const errors: string[] = [];
   const watch = (p: Page): void => { p.on("pageerror", (e) => errors.push(`${p.url()}: ${e.message}`)); };
   app.on("window", watch);
@@ -399,57 +422,55 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     const controls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<Record<string, unknown>> });
     expect(controls.filter((c) => c.op === "roomLive").map((c) => ({ ...c.args[0], sessionIds: [...c.args[0]!.sessionIds as string[]].sort() }))).toEqual([expect.objectContaining({ do: "end", sessionIds: ["s-claude", "s-codex"] })]);
 
-    // Another machine takes over: the banner stays (no reconnect of its own) until Take back.
-    await composer.fill("takeover");
-    await chat.locator(".bean-send").click();
+    // #1973: another computer joins this chat, and both write at once: one order for both, nobody pushed off.
     const bar = chat.locator(".bean-core-bar");
-    await expect(bar).toContainText("Another machine took over this core.");
-    await expect(composer).toHaveAttribute("readonly", "");
-    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — taken over by another machine");
     const spawns = (await readFile(log, "utf8")).trim().split("\n");
-    await chat.waitForTimeout(2_500); // past the first reconnect backoff
-    expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(spawns.length);
-
-    // #1379: Take back is a safe attach — the other machine has work running, so the core stays with it.
     const attaches = async (): Promise<Array<Record<string, unknown>>> =>
       (await readFile(`${log}.attach`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
-    expect((await attaches()).every((a) => a.ifFree === true)).toBe(true); // boot and reconnects too
-    await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
-    await bar.getByRole("button", { name: "Take back" }).click();
-    await expect(bar).toContainText("Another machine has work running on this core (last active at ");
-    await expect(bar).not.toContainText("stops its live agents");
-    await expect(composer).toHaveAttribute("readonly", "");
-    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
-    expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
-
-    // The Cores panel says the same and offers the same; its Check again is safe too.
-    const [cores] = await Promise.all([
-      app.waitForEvent("window"),
-      avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("cores")),
+    const own = (await attaches()).length;
+    const chatId = [...fake.rooms.activeIds()].find((id) => fake.rooms.peek(id)!.state.items.some((it) => it.kind === "user" && it.text.startsWith("orphan check")))!;
+    const there = { chatId, mountId: randomUUID() };
+    second.core.connect();
+    await expect.poll(() => second.states.at(-1), { timeout: 10_000 }).toBe("attached");
+    await second.core.call("chatAttach", [there.mountId]);
+    const rows = async (): Promise<Array<{ kind: string; id: string; text?: string }>> =>
+      ((await second.core.call("roomSubscribe", [chatId, { mountId: there.mountId }])) as { items: Array<{ kind: string; id: string; text?: string }> }).items;
+    await rows();
+    await composer.fill("from the desk");
+    await Promise.all([
+      chat.locator(".bean-send").click(),
+      second.core.call("roomSend", [{ ...there, clientMsgId: randomUUID(), message: "from the laptop", source: "typed" }]),
     ]);
-    await cores.waitForLoadState("domcontentloaded");
-    const coresStatus = cores.locator(".bean-cores-status");
-    await expect(coresStatus).toContainText("Another machine has work running on this core (last active at ");
-    await expect(coresStatus.getByRole("button", { name: "Take over" })).toBeVisible();
-    const n = (await attaches()).length;
-    await coresStatus.getByRole("button", { name: "Check again" }).click();
-    await expect.poll(async () => (await attaches()).length).toBe(n + 1);
-    expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
-    await expect(coresStatus).toContainText("Another machine has work running on this core");
-    await cores.close();
+    const said = (texts: Array<string | undefined>): string[] => texts.flatMap((t) => /(remote echo: )?from the (desk|laptop)/.exec(t ?? "")?.[0] ?? []);
+    const here = async (): Promise<string[]> => said(await shownChat.locator(".bean-bubble--user, .bean-bubble--bean").allInnerTexts());
+    await expect.poll(async () => [...await here()].sort()).toEqual(["from the desk", "from the laptop", "remote echo: from the desk", "remote echo: from the laptop"]);
+    expect(JSON.stringify(second.rooms)).toContain("remote echo: from the desk"); // pushed, not only read back
+    expect(await here()).toEqual(said((await rows()).map((r) => r.text)));
 
-    // Take over names the generation it saw; the other machine changed meanwhile, so the core says busy again.
-    await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 6, working: false } }));
-    await bar.getByRole("button", { name: "Take over" }).click();
-    await expect(bar).toContainText("Another machine is using this core. The other machine changed — check its status and try again.");
-    expect((await attaches()).at(-1)).toMatchObject({ ifFree: false, takeoverGeneration: 5 });
+    // A card both could press runs once: the second press hears it was used.
+    await composer.fill("signal");
+    await chat.locator(".bean-send").click();
+    const change = shownChat.locator(".bean-card", { hasText: "Clear ci" });
+    await change.getByRole("button", { name: "Clear", exact: true }).click();
+    await expect.poll(() => fake.cardRuns.length).toBe(1);
+    const cardId = (await rows()).find((r) => r.kind === "coordination")!.id;
+    expect(await second.core.call("roomCard", [{ ...there, clientMsgId: randomUUID(), cardId, do: "confirm" }])).toMatchObject({ accepted: false });
+    await expect(change.getByRole("status")).toHaveText("Cleared");
+    expect(fake.cardRuns).toHaveLength(1);
 
-    // The other machine left: Check again attaches.
-    await writeFile(`${log}.core`, JSON.stringify({ discord: true }));
-    await bar.getByRole("button", { name: "Check again" }).click();
-    await expect(bar).toBeHidden();
-    expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
+    // The other computer goes while Bean answers here: the answer comes, and this shell never lost its connection.
+    await composer.fill("slow");
+    await chat.locator(".bean-send").click();
+    await expect(shownChat.locator(".bean-bubble--user").last()).toContainText("slow");
+    second.core.detach();
+    await expect(shownChat.locator(".bean-bubble--bean").last()).toContainText("remote echo: slow");
+    await expect(bar).toHaveCount(0);
     await expect(composer).not.toHaveAttribute("readonly");
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box");
+    expect(second.states).toEqual(["attached"]);
+    const all = await attaches();
+    expect(all.filter((a) => a.shellId !== second.shellId)).toHaveLength(own);
+    expect(all.every((a) => a.ifFree === true && !("takeoverGeneration" in a))).toBe(true); // an older core's one shell stays on it
 
     // #1331: Continue in Discord on the core's bot, then the thread's synced view — read, send, re-read.
     await chat.locator(".bean-chat:not([hidden]) .bean-chat-continue").click();
@@ -488,6 +509,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     expect(errors).toEqual([]);
     expect(existsSync(join(homeDir, ".bean"))).toBe(false);
   } finally {
+    second.core.detach();
     await app.close().catch(() => {});
     fake.close();
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));
@@ -498,8 +520,8 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
 // Settings save is a patch that never carries (so never clears) the API key.
 // #1537: Skills edit/save, the Proposals inbox's Approve and Settings' destination naming run on the core.
 // #1440: the core's live session and delegate show as avatar bubbles (with the agent badge); a tucked
-// chat comes back on its bubble's click, on that chat; a failed turn's bubble dismisses locally; a
-// takeover clears the work bubbles without a dialog.
+// chat comes back on its bubble's click, on that chat; a failed turn's bubble dismisses locally. A
+// reconnect to a full core (#1973) says so, and gets in by itself once there's room.
 test("remote core: capability-gated chat, key-preserving Settings, work bubbles", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "bean-e2e-home-"));
   const userDataDir = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
@@ -740,30 +762,19 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await expect(failed).toContainText("Failed — details in the chat"); // the error text stays in the chat
     await failed.click();
     await expect(failed).toHaveCount(0);
-    // Another machine takes over: the work bubbles go, no dialog.
-    await shown.locator(".bean-input--composer").fill("takeover");
-    await shown.locator(".bean-send").click();
-    await expect(chat.locator(".bean-core-bar")).toContainText("Another machine took over this core.");
-    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
-    await expect(avatar.locator(".bean-bubble")).toHaveCount(0);
-    await expect(avatar.locator(".bean-orb-badge")).toBeHidden();
-    // Taken back, work again, then a reconnect finds another machine busy on the core: the bubbles go too.
-    await chat.locator(".bean-core-bar").getByRole("button", { name: "Take back" }).click();
-    await expect(chat.locator(".bean-core-bar")).toBeHidden();
-    await shown.locator(".bean-input--composer").fill("work");
-    await shown.locator(".bean-send").click();
-    await expect(shown.locator(".bean-bubble--bean", { hasText: "remote echo: work" })).toHaveCount(2);
-    await shown.locator(".bean-input--composer").fill("fail"); // ends the delegate and the session: a quit then has no Keep/Stop card
-    await shown.locator(".bean-send").click();
-    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
-    await expect(liveBubble).toBeVisible();
-    await writeFile(`${log}.core`, JSON.stringify({ other: { generation: 9, working: true, idleS: 5 } }));
+    // #1973: the link drops, and meanwhile ten other devices took the core's places: the bar says so, and it keeps trying.
+    await writeFile(`${log}.core`, JSON.stringify({ dests: true, full: true }));
     await shown.locator(".bean-input--composer").fill("drop");
     await shown.locator(".bean-send").click();
-    await expect(chat.locator(".bean-core-bar")).toContainText("Another machine has work running on this core", { timeout: 10_000 });
-    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
-    await expect(avatar.locator(".bean-bubble")).toHaveCount(0);
-    await expect(avatar.locator(".bean-orb-badge")).toBeHidden();
+    const bar = chat.locator(".bean-core-bar");
+    await expect(bar).toContainText("10 devices are already connected to me@box. Disconnect one to continue.", { timeout: 10_000 });
+    await expect(bar).not.toContainText("ssh-copy-id");
+    await expect(bar.getByRole("button")).toHaveCount(0);
+    await expect(shown.locator(".bean-input--composer")).toHaveAttribute("readonly", "");
+    await writeFile(`${log}.core`, JSON.stringify({ dests: true }));
+    await expect(bar).toBeHidden({ timeout: 15_000 });
+    await expect(shown.locator(".bean-input--composer")).not.toHaveAttribute("readonly");
+    await expect(shown.locator(".bean-bubble--bean").last()).toContainText("answered while you were away");
     expect((await readFile(`${log}.calls`, "utf8")).includes("dismissTask")).toBe(false);
   } finally {
     await app.close().catch(() => {});

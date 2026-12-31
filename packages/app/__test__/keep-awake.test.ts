@@ -1,9 +1,9 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createKeepAwake, keepAwakeFile, keepAwakeTooltip, loadKeepAwake, saveKeepAwake } from "../src/keep-awake.js";
-import type { TaskJob } from "@bean/host";
+import { createTaskStatus, LOCAL_SHELL, visibleJobs, type TaskJob } from "@bean/host";
 
 const job = (id: string, kind: TaskJob["kind"], state: TaskJob["state"] = "running"): TaskJob =>
   ({ id, kind, name: id, line: "", detail: "", startedAt: 0, state });
@@ -38,6 +38,26 @@ describe("keep awake controller", () => {
     expect(ka.held().system).toBe(false);
     expect(start).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds for another device's off-the-record run, which the avatar never gets, reloaded or not (#1971)", () => {
+    const { ka } = setup();
+    let shown: TaskJob[] = [];
+    // As main.ts wires them: `onJobs`, and `broadcastJobs`' own list for an avatar that loads.
+    const status = createTaskStatus((jobs) => { ka.setJobs(jobs); shown = visibleJobs(jobs, LOCAL_SHELL); });
+    status.upsert("a", { kind: "delegate", name: "secret", ownerShellId: "phone", private: true });
+    expect(ka.held().system).toBe(true);
+    expect(shown).toEqual([]);
+    expect(status.visibleFor(LOCAL_SHELL)).toEqual([]);
+    status.finish("a", "done", "Done");
+    expect(ka.held().system).toBe(false);
+  });
+
+  it("main.ts shows this computer's jobs only, and asks before a close about its own private chats only (#1971)", async () => {
+    const main = await readFile(join(import.meta.dirname, "../src/main.ts"), "utf8");
+    expect(main).toMatch(/broadcastJobs = \(jobs: TaskJob\[\] = host\?\.taskStatus\.visibleFor\(LOCAL_SHELL\)/);
+    expect(main).toContain("broadcastJobs(visibleJobs(jobs, LOCAL_SHELL))");
+    expect(main.match(/chatRooms\.hasPrivate\([^)]*\)/g)).toEqual(["chatRooms.hasPrivate(LOCAL_SHELL)"]);
   });
 
   it("holds for a live agent's turn and for a plan that runs a step; not while either waits for the user (#1948)", () => {

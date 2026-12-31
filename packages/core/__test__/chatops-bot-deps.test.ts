@@ -75,7 +75,7 @@ test("an owner-DM exchange is enqueued, silent, to the other bot's owner DM only
   await vi.waitFor(() => expect(files()).toHaveLength(2));
   const bodies = files().map((f) => JSON.parse(readFileSync(join(outboxDir(dir), f), "utf8")).body as string);
   const quoted = bodies.find((b) => b.startsWith("> ↩️"))!;
-  expect(quoted).toMatch(/^> ↩️ \*\*Replying to Bean\*\*\n> \\\*plan\\\* x+…\(full text on your Mac\)\n\n> 📱 \*\*You, on Discord\*\*\n> yes\n\nOn it\.$/);
+  expect(quoted).toMatch(/^> ↩️ \*\*Replying to Bean\*\*\n> \\\*plan\\\* x+…\(full text in Bean\)\n\n> 📱 \*\*You, on Discord\*\*\n> yes\n\nOn it\.$/);
   expect(/ (x+)…/.exec(quoted)?.[1]).toHaveLength(300 - "*plan* ".length);
 
   // A delegate's settled message (#1188): no words of the owner's, a header over Bean's own text.

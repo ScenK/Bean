@@ -1,0 +1,58 @@
+# Golden wire frames, one a line: name, 4-byte length header (hex), exact UTF-8 body.
+# Read by packages/host/__test__/wire-golden.test.ts and ios/BeanLink FrameCodecTests.swift.
+
+# The bridge's preface and its answer (#1976)
+bridge-paired 00000078 {"type":"bridge","mode":"paired","keyId":"5c000000-0000-4000-8000-000000000001","device":"ios","expectedRole":"desktop"}
+bridge-legacy 0000003b {"type":"bridge","mode":"legacy","expectedRole":"headless"}
+bridge-ack 00000025 {"type":"bridgeAck","role":"desktop"}
+
+# Attaching
+attach 000000b0 {"type":"attach","shellId":"3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b","contract":11,"minContract":11,"maxContract":11,"ifFree":true,"features":["noteLink"],"device":{"kind":"ios"}}
+attached 00000109 {"type":"attached","handshake":{"contract":11,"minContract":11,"maxContract":11,"core":"3.261230.1","platform":"darwin","capabilities":[],"ops":["getModel","roomSubscribe","roomSend"],"tz":"America/New_York","workRows":true,"app":true},"generation":4,"clientId":-2}
+resume 00000029 {"type":"resume","acks":{"phone-home":7}}
+heartbeat 0000007e {"type":"heartbeat","acks":{"phone-home":7},"foreground":true,"idleS":0,"activeChatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}
+heartbeat-bare 0000001e {"type":"heartbeat","acks":{}}
+detach 00000011 {"type":"detach"}
+
+# Calls and their answers
+call 00000083 {"type":"call","id":1,"op":"roomSubscribe","args":["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",{"mountId":"phone-home","tailLimit":80}]}
+result-snapshot 0000027f {"type":"result","id":1,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":41,"mode":"snapshot","meta":{"title":"周末计划 🗓️","noteSlug":null,"incognito":false,"notSaved":false,"unreadable":false,"readOnly":false,"dirty":false,"savedRev":41,"activity":{"working":false,"live":false,"awaiting":true}},"totalCount":3,"items":[{"id":"u1","kind":"user","text":"周六去哪儿？","origin":"ios"},{"id":"r1","kind":"reply","text":"去爬山吧 🏔️"},{"id":"x1","kind":"hologram","depth":3,"fallbackText":"A hologram: 山 🏔️"}],"hasMoreBefore":false}}
+result-snapshot-tail 00000216 {"type":"result","id":2,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":41,"mode":"snapshot","meta":{"title":"周末计划 🗓️","noteSlug":null,"incognito":false,"notSaved":false,"unreadable":false,"readOnly":false,"dirty":false,"savedRev":41,"activity":{"working":false,"live":false,"awaiting":true}},"totalCount":120,"items":[{"id":"r1","kind":"reply","text":"去爬山吧 🏔️"}],"hasMoreBefore":true,"newestAtBefore":"2026-12-29T22:10:00.000Z"}}
+result-delta 00000146 {"type":"result","id":3,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"mode":"delta","deltas":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"ops":[{"op":"remove","id":"r1"}]}]}}
+result-no-value 00000022 {"type":"result","id":4,"ok":true}
+result-null 0000002f {"type":"result","id":5,"ok":true,"value":null}
+result-error 0000004f {"type":"result","id":6,"ok":false,"error":"Malformed arguments for roomSend."}
+
+# `bean-core update`
+update-request 0000001e {"type":"update","force":true}
+update-result 00000049 {"type":"update","result":{"status":"up-to-date","version":"3.261230.1"}}
+update-busy 0000004d {"type":"update","result":{"status":"busy","version":"3.261231.1","busy":[]}}
+
+# What the core sends by itself
+push 0000006b {"type":"push","mountId":"phone-home","seq":8,"kind":"delegate","payload":{"taskId":"t1","type":"started"}}
+room-delta 00000289 {"type":"room","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"ops":[{"op":"put","row":{"id":"r1","kind":"reply","text":"改去海边 🌊"}},{"op":"put","row":{"id":"u0","kind":"user","text":"first"},"afterId":null},{"op":"put","row":{"id":"x1","kind":"hologram","depth":3,"fallbackText":"A hologram: 山 🏔️"},"afterId":"u1"},{"op":"remove","id":"w1"},{"op":"meta","meta":{"title":"周末计划 🗓️","noteSlug":null,"incognito":false,"notSaved":false,"unreadable":false,"readOnly":false,"dirty":false,"savedRev":42,"activity":{"working":false,"live":false,"awaiting":true}}}]}
+room-reset 0000008a {"type":"room","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"reset":true}
+room-deleted 0000009d {"type":"roomDeleted","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","reason":"private","device":"mac"}
+event-threads 00000069 {"type":"event","kind":"threads","payload":{"kind":"delete","id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}}
+event-chatops 0000005b {"type":"event","kind":"chatops","payload":{"bot":"discord","running":true,"enabled":true}}
+
+# Refusals
+error 0000002d {"type":"error","message":"malformed device"}
+error-shell-limit 00000053 {"type":"error","message":"10 devices are already connected.","code":"shell_limit"}
+error-contract 00000114 {"type":"error","handshake":{"contract":12,"minContract":12,"maxContract":12,"core":"3.261230.1","platform":"darwin","capabilities":[]},"message":"Contract version mismatch: the core speaks v12, the shell speaks v11. The shell is older: update the Bean app on this computer."}
+error-pre-range 000000f0 {"type":"error","handshake":{"contract":10,"minContract":10,"maxContract":10,"core":"3.261230.1","platform":"darwin","capabilities":[]},"message":"The Bean app on this computer is older than the core. Update the Bean app on this computer."}
+
+# Older peers: no contract range, no `ops`, and a core from before #1972, which took one shell at a time
+legacy-attach 00000050 {"type":"attach","shellId":"3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b","contract":10}
+legacy-attached 0000008a {"type":"attached","handshake":{"contract":11,"core":"3.261228.3","platform":"linux","capabilities":["pty"]},"generation":1,"clientId":-1}
+legacy-busy 00000038 {"type":"busy","generation":3,"working":true,"idleS":12}
+legacy-revoked 00000012 {"type":"revoked"}
+
+# Newer peers: fields and frames this build doesn't know
+newer-attached 000000d9 {"type":"attached","handshake":{"contract":11,"minContract":11,"maxContract":11,"core":"3.261230.1","platform":"darwin","capabilities":["teleport"],"hologram":{"on":true}},"generation":5,"clientId":-3,"region":"moon"}
+newer-room-delta 00000106 {"type":"room","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":44,"ops":[{"op":"put","row":{"id":"r1","kind":"reply","text":"去爬山吧 🏔️","mood":"🙂"},"afterId":"u1","glow":1}],"hint":"later"}
+newer-type 00000043 {"type":"hologram","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}
+
+# Text: length counts UTF-8 bytes, not characters; half an emoji goes out as U+FFFD
+multibyte 00000044 {"type":"error","message":"é 你好 👩‍👩‍👧   \"\\\n"}
+cut-emoji 00000024 {"type":"error","message":"cut �"}

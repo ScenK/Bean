@@ -79,6 +79,44 @@ describe("a delegate's run named by its chat (#1920)", () => {
   });
 });
 
+describe("a chat that goes off the record (#1971)", () => {
+  const progress: PlanProgress = { planId: "p1", steps: [{ id: "s1", who: "claude" }], statuses: ["running"], rounds: [0], current: 0, state: "running" };
+  const rows = (): number => {
+    const db = new DatabaseSync(dbFile(dir));
+    try { return (db.prepare("SELECT (SELECT COUNT(*) FROM works) + (SELECT COUNT(*) FROM work_entries) AS n").get() as { n: number }).n; } finally { db.close(); }
+  };
+
+  it("gets no late write, a project name still being looked up included", async () => {
+    const dark = new Set<string>();
+    let named = (_: string): void => {};
+    work = createChatWork({
+      dbFile: dbFile(dir), threadOf: (m) => pins.get(m), isPrivate: (id) => dark.has(id),
+      projectName: () => new Promise((r) => { named = r; }),
+    });
+    save();
+    work.begin({ runId: "r1", agent: "claude", projectPath: "/proj", at: { threadId: CHAT } });
+    work.plan(CHAT, progress, "/proj");
+    expect(work.running()).toEqual(["r1", "p1"]);
+    const before = JSON.stringify(detail());
+    // Its row couldn't be deleted, so its work is still there: nothing may change it.
+    dark.add(CHAT);
+    work.forget(CHAT);
+    expect(work.running()).toEqual([]);
+    named("Proj");
+    await new Promise((r) => setImmediate(r));
+    work.session("r1", "sess");
+    work.end("r1", { status: "ok", summary: "walrus" });
+    work.plan(CHAT, { ...progress, state: "done" }, "/proj");
+    work.begin({ runId: "r2", agent: "claude", projectPath: "/proj", at: { mountId: "m1" } });
+    work.plan(CHAT, { ...progress, planId: "p2" }, "/proj");
+    expect(JSON.stringify(detail())).toBe(before);
+    // Deleted at last: nothing brings it back.
+    deleteDesktopChat(dbFile(dir), CHAT, true);
+    work.begin({ runId: "r3", agent: "claude", projectPath: "/proj", at: { threadId: CHAT } });
+    expect(rows()).toBe(0);
+  });
+});
+
 describe("a live session's turns", () => {
   const live = (agent: "claude" | "codex", bound?: LiveBinding) => {
     const cbs: LiveSessionCallbacks[] = [];
@@ -113,7 +151,7 @@ describe("a live session's turns", () => {
     expect(legs()).toEqual(["ok", "stopped"]);
   });
 
-  it("keep their CLI session, so a plan chat reopened after a restart still loses its instruction off the record (#1840)", async () => {
+  it("keep their CLI session, so a plan chat reopened after a restart still leaves the run log off the record (#1840)", async () => {
     save();
     const { cbs, start, tasks } = live("claude");
     const r = await start() as { sessionId: string };
@@ -126,8 +164,8 @@ describe("a live session's turns", () => {
     db.close();
     const run = () => findDelegateRun(dbFile(dir), "sess-plan", () => true, "desktop");
     expect(run()).toMatchObject({ run: { instruction: "go" } });
-    deleteDesktopChat(dbFile(dir), CHAT, true);
-    expect(run()).toMatchObject({ run: { instruction: "" } });
+    expect(deleteDesktopChat(dbFile(dir), CHAT, true)).toMatchObject([{ sessionId: "sess-plan", instruction: "" }]);
+    expect(run()).toMatchObject({ refusal: expect.any(String) });
   });
 
   it("go on record with no window in the chat; one with no saved chat goes with it", async () => {

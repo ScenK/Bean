@@ -10,14 +10,15 @@ import { createDelegateTasks } from "../src/delegate-tasks.js";
 import { createHost } from "../src/host.js";
 import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
 import { createRoomIngest } from "../src/room-ingest.js";
-import { roomScope } from "../src/shell-ops.js";
+import { roomScope, type TurnOrigin } from "../src/shell-ops.js";
 
 // The outcome turns of delegates and sprouts, as the core sends them (#1922).
 const M = "c0000000-0000-4000-8000-000000000001";
+const PHONE = "c0000000-0000-4000-8000-000000000002";
 const A = "a0000000-0000-4000-8000-000000000001";
 const PROPOSAL = { projectPath: "/p", instruction: "fix", composedPrompt: "fix it" };
 
-interface Run { k: string; req: ChatRequest; resolve: (r: ConverseResult) => void }
+interface Run { k: string; req: ChatRequest; origin: TurnOrigin | undefined; resolve: (r: ConverseResult) => void }
 let file: string;
 let rooms: ChatRoomStore;
 let adapters: RoomAdapters;
@@ -44,7 +45,7 @@ const undelivered = (): string[] => undeliveredDispatches(file).map((d) => d.id)
 /** A core over the same data dir: again = it restarted. */
 const boot = (): void => {
   const mine = new ChatRoomStore({
-    dbFile: file, leaseHolder: () => "me", talked, effects: (room, effects) => made.effects(room, effects), opened: (room) => ingest.opened(room),
+    dbFile: file, leaseHolder: () => "me", shellOf: (m) => (m === PHONE ? "phone" : "local"), talked, effects: (room, effects) => made.effects(room, effects), opened: (room) => ingest.opened(room),
     closed: (id, gone) => { if (gone) made.turns.forget(id); }, saved: (room) => made.saved(room.chatId), unfrozen: (id) => made.turns.wake(id),
   });
   const threads = { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn(), boundOf: () => undefined, endedOf: () => undefined, log: vi.fn() } as never;
@@ -52,7 +53,7 @@ const boot = (): void => {
   const made = createRoomAdapters({
     redeliver: () => void sweep(),
     rooms: mine, threads, isIncognito: () => false, setIncognito: vi.fn(), beanName: () => "Bean",
-    runner: { run: (k, req) => new Promise((resolve) => { runs.push({ k, req, resolve }); }), refuse: () => latch, cancelTask: vi.fn() },
+    runner: { run: (k, req, _ctl, _note, origin) => new Promise((resolve) => { runs.push({ k, req, origin, resolve }); }), refuse: () => latch, cancelTask: vi.fn() },
     cards: { delegateRefusal: async () => undefined, delegate: () => act(), sproutRun: () => act() } as never,
   });
   rooms = mine;
@@ -115,6 +116,20 @@ test("an outcome goes before the messages that wait, also after a failed turn, a
   expect(runs.at(-1)!.req.message).toBe("two");
   await answer({ error: "500" });
   expect(told()).toEqual(["outcome:k1"]);
+});
+
+test("a delegate another device confirmed in this Mac's chat ends in a turn that isn't this Mac's (#1977)", async () => {
+  say("hello");
+  await answer({ proposedDelegate: PROPOSAL });
+  expect(runs.at(-1)!.origin).toBeDefined(); // the chat's last message is this Mac's
+  rooms.subscribe(A, { mountId: PHONE });
+  act = async () => "k1";
+  const cardId = items().findLast((it) => it.kind === "delegate")!.id;
+  expect(await adapters.cards.confirm(2, () => PHONE, { chatId: A, mountId: PHONE, clientMsgId: crypto.randomUUID(), cardId, do: "confirm" })).toMatchObject({ accepted: true });
+  done();
+  await tick();
+  expect(runs.at(-1)).toMatchObject({ req: { source: "loopback", settledTask: "k1" } });
+  expect(runs.at(-1)!.origin).toBeUndefined(); // so chat.ts refuses it system_control
 });
 
 test("after a failed turn messages stay unsent, an outcome still goes", async () => {

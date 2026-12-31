@@ -90,6 +90,7 @@ describe("sprout answers (#1135)", () => {
     expect(d.prompts[0]).toContain("it's on autopay");
     expect(d.prompts[1]).not.toContain("it's on autopay"); // the later chat step doesn't
     expect(result.todoIds).toBeUndefined(); // sinks still get the run's report
+    expect(result.answerIds).toEqual([q.todo.id]);
     const row = byId(await listTodos(file, "mail"), q.todo.id)!;
     expect(row.status).toBe("done");
     const notice = getDispatch(file, q.jobId)!;

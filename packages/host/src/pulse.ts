@@ -1,7 +1,7 @@
 import {
   PULSE_CADENCE_MINUTES, PULSE_POST_COOLDOWN_MINUTES, claimDueScheduleNudge, homePostBody, insertHomePost, isQuietHours,
   loadPulseSchedule, loadPulseState, localDay, markImminentBlocksCovered, markMorningBriefPosted, notePulsePosted,
-  outboxErrorLine, postTurnKey, updatePulseState, type OutboxMessage, type Proactivity, type PulseResult, type Transport,
+  outboxErrorLine, postTurnKey, updatePulseState, type HomePosted, type OutboxMessage, type Proactivity, type PulseResult, type Transport,
 } from "@bean/core";
 
 // The proactive brain's scheduler (#1157): core's `runProactivePulse` on the level's cadence, under
@@ -23,8 +23,8 @@ export interface PulseDelivery {
   dbFile: string;
   /** The persona's name: the post's author label (`home_posts.sprout`). */
   name: () => string;
-  /** A post landed: the host recounts the avatar's Home bubble. */
-  onHomePost: () => void;
+  /** A post landed: the host recounts the avatar's Home bubble and tells the phones (#1979). */
+  homePosted: (p: HomePosted) => void;
   /** core `sinkRecipients`: which owner DMs are reachable (0 / absent = not). */
   reach: () => Promise<{ discord?: number; teams?: number }>;
   enqueue: (msg: Omit<OutboxMessage, "id" | "createdAt">) => Promise<string>;
@@ -37,7 +37,7 @@ export async function deliverPulsePost(
   d: PulseDelivery, text: string, opts?: { ttlMinutes?: number; seed?: PulseResult["seed"] },
 ): Promise<{ id: string; dms: number }> {
   const id = insertHomePost(d.dbFile, { sprout: d.name(), body: text, kind: "pulse", ...(opts?.ttlMinutes !== undefined ? { ttlMinutes: opts.ttlMinutes } : {}), ...(opts?.seed ? { seed: opts.seed } : {}) });
-  d.onHomePost();
+  d.homePosted({ postId: id, kind: "pulse", title: d.name(), preview: text });
   const reach = await d.reach().catch(() => ({} as { discord?: number; teams?: number }));
   let dms = 0;
   for (const transport of ["discord", "teams"] as const) {

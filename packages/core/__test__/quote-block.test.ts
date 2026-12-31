@@ -56,7 +56,7 @@ describe("deskExcerpt (#1189)", () => {
 });
 
 describe("mirrorReplyText (#1308)", () => {
-  const desk = { emoji: "🖥", label: "You, at the desk" };
+  const desk = { emoji: "🖥", label: "You, in Bean" };
   const said = "buy milk_eggs\n- tomorrow";
   const replying = quoteBlock({ emoji: "↩️", label: "Replying to Bean" }, "earlier");
 

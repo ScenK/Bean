@@ -3,15 +3,16 @@ import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import {
   startLiveEngine, isLiveCli, recordRun, releaseRun, updateRunPid, killTree, killPendingGroups,
-  spawnEnv, BEAN_GIT_IDENTITY, TURN_QUEUE_FULL, dbFile, isLiveSessionId, recordDelegateSession, eraseDelegateInstructions,
+  spawnEnv, BEAN_GIT_IDENTITY, TURN_QUEUE_FULL, dbFile, isLiveSessionId, recordDelegateSession, takeChatRuns,
   cliOffersModel, cliOffersEffort, resolveWireModel, ASK_LIMIT, HANDOFF_CAPS, LIVE_AGENT_NAMES, buildHandoff, buildDelta,
   liveTurnKey, liveFinalTurn, liveEndTurn,
 } from "@bean/core";
-import type { BoundAckResult, BoundLiveState, BoundRenderEvent, ChatQuote, CliModels, CliName, HandoffItem, LiveCli, LiveReceipt, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, LiveUpdate, ResumableRun } from "@bean/core";
+import type { BoundAckResult, BoundLiveState, BoundRenderEvent, ChatQuote, CliModels, CliName, DelegateRunRow, HandoffItem, LiveCli, LiveReceipt, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, LiveUpdate, ResumableRun } from "@bean/core";
 import type { ChatTurnEnd, ChatTurnStart } from "./chat-work.js";
 import type { LiveRefusalCode, RoomMeta } from "./contract.js";
 import type { OpenSession } from "./room-adapters.js";
-import type { ClientId } from "./shell-ops.js";
+import type { PrivateRuns } from "./private-runs.js";
+import { NO_CHAT, type ClientId } from "./shell-ops.js";
 
 // Desktop live agent sessions: Claude Code / Codex / opencode / agy streaming into the chat window —
 // up to one per CLI per chat, all in the chat's one pinned project (#1451). The desktop sibling of
@@ -148,8 +149,9 @@ export interface LiveTasksDeps {
   cliModels: () => readonly CliModels[];
   /** A configured project's path, or Bean's scratch workspace. */
   projectAllowed: (path: string) => Promise<boolean>;
-  /** The newest desktop `delegate_runs` row for a session id (findDelegateRun, surface "desktop"). */
-  findResumable?: (sessionId: string) => ResumableRun;
+  /** The newest desktop run of a session id that chat `chatId` may continue: its own from `privateRuns` when it is off the
+   * record, else the `delegate_runs` row (findDelegateRun, surface "desktop"). */
+  findResumable?: (sessionId: string, chatId: string) => ResumableRun;
   /** Any surface's resumable row (a Discord Continue live card may name a bot-recorded run, #1586); absent = findResumable. */
   findRun?: (sessionId: string) => ResumableRun;
   /** The bot-recorded session of the Discord thread this chat adopted (#1588), while the bot isn't running
@@ -160,8 +162,10 @@ export interface LiveTasksDeps {
   botHeld?: (chatId: string) => LiveCli | undefined;
   /** #1588: a session its chat let go of now runs detached under `b` — its bubble's mount route is gone. */
   onDetached?: (sessionId: string, agent: LiveCli, b: LiveBinding) => void;
-  /** Whether this mount's chat is off the record: its sessions are recorded without what was asked (#1840). */
-  offRecord?: (mountId: string) => boolean;
+  /** Whether the chat is off the record, now or once: its sessions leave nothing on disk (no run record or `delegate_runs` row);
+   * `privateRuns` keeps them for Continue live. */
+  offRecord?: (chatId: string) => boolean;
+  privateRuns?: PrivateRuns;
   /** Whether clis.json still offers `model` for `cli` — a resumed run's recorded model is
    * reapplied only then, else the CLI's default. Absent = never reapplied. */
   modelOffered?: (cli: LiveCli, model: string) => boolean;
@@ -231,8 +235,7 @@ interface Session {
   /** The CLI's session id once reported — claimed like resumeId, so Continue live can't put a
    * second writer on it while this child is still stopping. */
   cliId?: string;
-  /** The user's ask, or its `/skill` label (fresh sessions only) — the delegate_runs `instruction`, never the handoff;
-   * "" once its chat is off the record. */
+  /** The user's ask, or its `/skill` label (fresh sessions only) — the delegate_runs `instruction`, never the handoff. */
   ask?: string;
   /** claude's child pid the run record was moved to (see trackPid). */
   pid?: number;
@@ -281,8 +284,6 @@ export function stripFileLinks(text: string): string {
 // Distributive, so each event variant keeps its own fields.
 type LiveEventBody = LiveEvent extends infer E ? E extends LiveEvent ? Omit<E, "sessionId" | "agent" | "mountId" | "seq"> : never : never;
 
-/** Starts what `chatOf` answers for a mount in no chat. */
-const NO_CHAT = "mount:";
 /** One of a chat's sessions as its room shows it (`RoomMeta.live`). */
 export type LiveView = NonNullable<RoomMeta["live"]>[number];
 
@@ -523,7 +524,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   /** Spawns a registered session (prompt "" = lazily, on the first send); returns the reason it couldn't. */
   const launch = (sessionId: string, s: Session, projectPath: string, prompt: string, handedOver: number, origin: "desk" | "discord" = "desk"): string | undefined => {
     const agent = s.agent;
-    recordRun(deps.dir, sessionId, projectPath, process.pid);
+    if (!deps.offRecord?.(s.chatId)) recordRun(deps.dir, sessionId, projectPath, process.pid);
     chatProjects.set(s.chatId, projectPath);
     s.allowed = true;
     emit(sessionId, s, {
@@ -606,8 +607,12 @@ export function createLiveTasks(deps: LiveTasksDeps) {
             tellSession(s);
             // A resume continues a session that already has its row.
             if (id !== s.resumeId) {
-              recordDelegateSession(dbFile(deps.dir), { surface: "desktop", cli: agent, sessionId: id, projectPath, instruction: s.ask ?? "" });
-              recorded.set(s.chatId, (recorded.get(s.chatId) ?? new Set()).add(id));
+              const row: DelegateRunRow = { surface: "desktop", cli: agent, sessionId: id, projectPath, instruction: s.ask ?? "" };
+              if (deps.offRecord?.(s.chatId)) deps.privateRuns?.add(s.chatId, [row]);
+              else {
+                recordDelegateSession(dbFile(deps.dir), row);
+                recorded.set(s.chatId, (recorded.get(s.chatId) ?? new Set()).add(id));
+              }
             }
             emit(sessionId, s, { type: "session", receipt: receiptOf(agent, id) });
           },
@@ -682,7 +687,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const sessionId = deps.newId();
       const s: Session = {
         ...owner, agent, projectPath, pin, seq: 0, delta: [], stopping: false, queued: false, turns: 0, origins: [], images: 0, boundN: 0,
-        ask: deps.offRecord?.(owner.mountId) ? "" : label || req.ask.trim(), ...(plan ? { planTurn: true } : {}),
+        ask: label || req.ask.trim(), ...(plan ? { planTurn: true } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
       };
@@ -713,7 +718,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if (typeof rawId !== "string" || (rawDelta !== undefined && !Array.isArray(rawDelta))) return { error: "Invalid live session request." };
       let found: ResumableRun;
       try {
-        found = deps.findResumable?.(rawId) ?? { refusal: "I have no record of that run." };
+        found = deps.findResumable?.(rawId, owner.chatId) ?? { refusal: "I have no record of that run." };
         if ("refusal" in found && deps.findRun && deps.boundRun?.(owner.chatId) === rawId) found = deps.findRun(rawId);
       } catch {
         found = { refusal: "I have no record of that run." };
@@ -867,16 +872,23 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       recorded.delete(chatId);
     },
 
-    /** A chat went off the record (#1840): what it asked leaves the run log — ended sessions' too —
-     * and a session whose CLI id is still to come writes none. */
+    /** A chat went off the record (#1840): what its sessions left on disk goes, ended ones' too. `offRecord` keeps what still
+     * runs there from writing more. One whose session the run log still has is someone else's too (a Discord thread could resume
+     * it), so it ends: nothing said from here on may reach it. */
     forgetChat(chatId: string): void {
       const ids = new Set(recorded.get(chatId));
-      for (const [, s] of inChat(chatId)) {
-        s.ask = "";
+      for (const [sessionId, s] of inChat(chatId)) {
+        releaseRun(deps.dir, sessionId);
         const id = s.cliId ?? s.resumeId;
         if (id) ids.add(id);
       }
-      eraseDelegateInstructions(dbFile(deps.dir), [...ids]);
+      deps.privateRuns?.add(chatId, takeChatRuns(dbFile(deps.dir), chatId, [...ids]));
+      recorded.delete(chatId);
+      for (const [, s] of inChat(chatId)) {
+        const id = s.cliId ?? s.resumeId;
+        const left = id === undefined ? undefined : deps.findRun?.(id);
+        if (left && "run" in left) stopSession(s);
+      }
     },
 
     /** liveBoundAttach (#1582): a mount takes back the chat's detached sessions (a linked chat's: under its binding), then
@@ -973,7 +985,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
         try {
           // One validated lookup for both: a card's run, or the one this chat last ran (which may itself be a
           // bot-recorded run a card reopened — a resume keeps its row's surface).
-          found = (deps.findRun ?? deps.findResumable)?.(cliId) ?? { refusal: "" };
+          found = (deps.findRun?.(cliId) ?? deps.findResumable?.(cliId, chatId)) ?? { refusal: "" };
         } catch {
           found = { refusal: "" };
         }

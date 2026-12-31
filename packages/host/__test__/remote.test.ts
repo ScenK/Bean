@@ -1,13 +1,16 @@
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer } from "node:net";
+import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { connect, createServer, type Socket } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAttachments, IDLE_TAKEOVER_S } from "../src/attachments.js";
-import { argsOk, buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
+import { createAttachments, MAX_REMOTE_SHELLS } from "../src/attachments.js";
+import { argsOk, buildHandshake, CONTRACT_VERSION, guard, type Bridge } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
-import { attachStdio, boundAttempts, decodeNoteImage, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { attachStdio, pairedBridge, sshCommand } from "../src/attach-stdio.js";
+import { boundAttempts, createRemoteListener, decodeNoteImage, encodeFrame, frameReader, HANDSHAKE_TIMEOUT_MS, listenRemote, MAX_FRAME_BYTES, MAX_OUTBOX_BYTES, MAX_PRE_ATTACH, NOT_HELD, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, serveConnection, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
@@ -53,7 +56,7 @@ describe("frames", () => {
 });
 
 // A shell on the other end of `bean-core attach`: frames in through the bridge's stdin, out of its stdout.
-function shellOverBridge(path: string) {
+function shellOverBridge(path: string, preface?: Bridge) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const frames: Record<string, unknown>[] = [];
@@ -62,7 +65,7 @@ function shellOverBridge(path: string) {
     frames.push(m as Record<string, unknown>);
     for (const w of waiters.splice(0)) w();
   }, (why) => { throw new Error(why); }));
-  const closed = attachStdio(path, stdin, stdout);
+  const closed = attachStdio(path, stdin, stdout, preface);
   const next = async (pred: (m: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> => {
     for (;;) {
       const i = frames.findIndex(pred);
@@ -73,6 +76,7 @@ function shellOverBridge(path: string) {
   let id = 0;
   return {
     send: (m: unknown) => stdin.write(encodeFrame(m)!),
+    write: (bytes: Buffer) => stdin.write(bytes),
     next,
     call: async (op: string, ...args: unknown[]) => {
       const n = ++id;
@@ -399,7 +403,6 @@ describe("remote attach over the unix socket", () => {
     chmodSync(dir, 0o700);
     // A stand-in host: one chat per client, a turn that pushes an event before it answers.
     const mounts = new Map<string, number>();
-    const working = new Set<number>(); // clients with running work
     const getConfig = vi.fn(() => ({ openaiApiKey: "sk-secret", model: "m", apiKeySet: true }));
     const applyConfig = vi.fn(async () => {});
     const projectDir = mkdtempSync(join(tmpdir(), "bean-remote-proj-"));
@@ -407,10 +410,10 @@ describe("remote attach over the unix socket", () => {
     const saveProjects = vi.fn(async () => {});
     let push: (mountId: string, kind: "delegate", payload: unknown) => void = () => {};
     const attachments = createAttachments({
-      holder: (id) => mounts.get(id),
+      holder: (id) => mounts.get(id), clientOf: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
       expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
-      working: (c) => working.has(c),
+      mayView: () => true,
     });
     const send = attachments.push(() => {});
     push = send;
@@ -445,84 +448,195 @@ describe("remote attach over the unix socket", () => {
     } as unknown as HostHandlers;
     const server = await listenRemote(dir, { handshake: buildHandshake("1.0.0", "linux", []), attachments, handlers, ...extra });
     close = server.close;
-    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, working };
+    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, server, push: send };
   }
 
-  // #1378: safe attach — ask before taking over a core another machine holds.
-  it("an ifFree contender gets busy and is closed while A is active; A's idle heartbeat lets it take over", async () => {
-    const { path, working } = await serve();
-    const a = shellOverBridge(path);
-    a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
-    const hello = await a.next((m) => m.type === "attached");
-    const b = shellOverBridge(path);
-    b.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true });
-    expect(await b.next((m) => m.type === "busy")).toEqual({ type: "busy", generation: hello.generation, working: false });
-    await b.closed;
-    expect(await a.call("getModel")).toMatchObject({ ok: true }); // undisturbed
+  const attachAs = async (path: string, shellId: string, more: object = {}, preface?: Bridge) => {
+    const shell = shellOverBridge(path, preface);
+    shell.send({ type: "attach", shellId, contract: CONTRACT_VERSION, ...more });
+    return { shell, hello: await shell.next((m) => m.type === "attached" || m.type === "error") };
+  };
+  const nth = (n: number): string => `5c000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-    working.add(hello.clientId as number);
-    a.send({ type: "heartbeat", acks: {}, idleS: IDLE_TAKEOVER_S });
-    expect(await a.call("getModel")).toMatchObject({ ok: true }); // the heartbeat landed
-    const c = shellOverBridge(path);
-    c.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true });
-    expect(await c.next((m) => m.type === "busy")).toEqual({ type: "busy", generation: hello.generation, working: true, idleS: IDLE_TAKEOVER_S });
-    await c.closed;
-
-    working.clear();
-    const d = shellOverBridge(path);
-    d.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true });
-    await d.next((m) => m.type === "attached");
-    await a.next((m) => m.type === "revoked");
-    await a.closed;
-    d.end();
-    await d.closed;
-  });
-
-  it("a confirmed takeover names the busy generation; malformed attach options fail without touching A", async () => {
-    const { path } = await serve();
-    const a = shellOverBridge(path);
-    a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
-    const hello = await a.next((m) => m.type === "attached");
-    for (const bad of [
-      { ifFree: true, takeoverGeneration: hello.generation }, { ifFree: false }, { ifFree: "yes" },
-      { takeoverGeneration: 0 }, { takeoverGeneration: 1.5 }, { takeoverGeneration: "1" }, { ifFree: false, takeoverGeneration: -3 },
-    ]) {
-      const x = shellOverBridge(path);
-      x.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ...bad });
-      expect(await x.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/ifFree|takeoverGeneration/) });
-      await x.closed;
+  it("ten shells are attached at once, an older app's takeover fields change nothing, and an 11th is told the limit (#1972)", async () => {
+    const { path, attachments } = await serve();
+    const all = [];
+    for (let i = 0; i < MAX_REMOTE_SHELLS; i++) all.push(await attachAs(path, nth(i), [{}, { ifFree: true }, { ifFree: false, takeoverGeneration: 1 }, { ifFree: "yes" }][i % 4]));
+    expect(all.map((s) => s.hello.type)).toEqual(all.map(() => "attached"));
+    const refused = await attachAs(path, OTHER, { ifFree: false, takeoverGeneration: all[0]!.hello.generation });
+    expect(refused.hello).toEqual({ type: "error", code: "shell_limit", message: "10 devices are already connected." });
+    await refused.shell.closed;
+    attachments.event("threads", { kind: "refresh" });
+    for (const { shell } of all) {
+      expect(await shell.next((m) => m.type === "event")).toMatchObject({ kind: "threads" });
+      expect(await shell.call("getModel")).toMatchObject({ ok: true }); // nobody was displaced
     }
-    const stale = shellOverBridge(path);
-    stale.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: false, takeoverGeneration: (hello.generation as number) + 1 });
-    expect(await stale.next((m) => m.type === "busy")).toMatchObject({ generation: hello.generation });
-    await stale.closed;
-    expect(await a.call("getModel")).toMatchObject({ ok: true });
-    const b = shellOverBridge(path);
-    b.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: false, takeoverGeneration: hello.generation });
-    await b.next((m) => m.type === "attached");
-    await a.next((m) => m.type === "revoked");
-    await a.closed;
-    b.end();
-    await b.closed;
+    // The same install again: its old socket closes, with no word about why.
+    const again = await attachAs(path, nth(0));
+    expect(again.hello.clientId).toBe(all[0]!.hello.clientId);
+    await all[0]!.shell.closed;
+    expect(await again.shell.call("getModel")).toMatchObject({ ok: true });
+    // One leaves without a word: its place is free as its socket closes, not a heartbeat later.
+    all[1]!.shell.end();
+    await all[1]!.shell.closed;
+    await vi.waitFor(async () => expect((await attachAs(path, OTHER)).hello.type).toBe("attached"));
   });
 
-  it("the same install reattaching closes its old socket without revoked, even with ifFree", async () => {
-    const { path } = await serve();
-    const a1 = shellOverBridge(path);
-    a1.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
-    const first = await a1.next((m) => m.type === "attached");
-    const a2 = shellOverBridge(path);
-    a2.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, ifFree: true });
-    const second = await a2.next((m) => m.type === "attached");
-    expect(second.clientId).toBe(first.clientId);
-    await a1.closed;
-    expect(await a2.call("getModel")).toMatchObject({ ok: true });
-    a2.end();
-    await a2.closed;
+  it("a socket that closes starts its own shell's grace at once; one that was replaced starts none (#1972)", async () => {
+    const { path, attachments } = await serve();
+    const a1 = await attachAs(path, SHELL);
+    const b = await attachAs(path, OTHER);
+    await a1.shell.call("chatAttach", "m1");
+    await b.shell.call("chatAttach", "m2");
+    const a2 = await attachAs(path, SHELL);
+    await a1.shell.closed;
+    expect([attachments.connected("m1"), attachments.connected("m2")]).toEqual([true, true]);
+    a2.shell.end();
+    await vi.waitFor(() => expect(attachments.connected("m1")).toBe(false));
+    expect(attachments.connected("m2")).toBe(true);
+    expect(await b.shell.call("getModel")).toMatchObject({ ok: true });
   });
 
-  // #1531: `attach.features` — checked before anyone is displaced, replaced on every attach.
-  it("attach features: validated before the attach, replaced on every reattach, untouched by a busy attempt", async () => {
+  it("a call id is a whole number, and one still running can't be used again (#1972)", async () => {
+    const { path, getModel } = await serve();
+    for (const id of ["1", 1.5, 2 ** 53, null]) {
+      const { shell } = await attachAs(path, SHELL);
+      shell.send({ type: "call", id, op: "getModel", args: [] });
+      expect(await shell.next((m) => m.type === "error")).toMatchObject({ message: "malformed call id" });
+      await shell.closed;
+    }
+    expect(getModel).not.toHaveBeenCalled();
+    getModel.mockReturnValue(new Promise(() => {}) as never);
+    const { shell } = await attachAs(path, SHELL);
+    for (let i = 0; i < 2; i++) shell.send({ type: "call", id: 7, op: "getModel", args: [] });
+    expect(await shell.next((m) => m.type === "error")).toMatchObject({ message: "malformed call id" });
+    await shell.closed;
+    expect(getModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes nobody in and runs nothing while the scheduler lease isn't held (#1972)", async () => {
+    let held = true;
+    const { path, getModel } = await serve({ held: () => held });
+    const { shell } = await attachAs(path, SHELL);
+    held = false;
+    expect(await shell.call("getModel")).toMatchObject({ ok: false, error: expect.stringMatching(/Another Bean/) });
+    expect(getModel).not.toHaveBeenCalled();
+    expect((await attachAs(path, OTHER)).hello).toMatchObject({ type: "error", message: expect.stringMatching(/Another Bean/) });
+    held = true; // renewed
+    expect(await shell.call("getModel")).toMatchObject({ ok: true });
+  });
+
+  const raw = async (path: string) => {
+    const sock = connect(path);
+    let over = false;
+    const closed = new Promise<void>((r) => { sock.once("close", () => { over = true; r(); }); });
+    sock.on("error", () => {});
+    sock.resume();
+    await new Promise<void>((r) => { sock.once("connect", r); sock.once("close", () => r()); });
+    return { sock, closed, over: () => over };
+  };
+
+  it("connections that don't attach are few and dropped after a while; an update that takes long isn't (#1972)", async () => {
+    let answer = (_r: CoreUpdateResult): void => {};
+    const { path } = await serve({ update: () => new Promise((r) => { answer = r; }), updateStatus: vi.fn() });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const updating = requestUpdate(path, false);
+      const { shell } = await attachAs(path, SHELL);
+      const idle = [];
+      for (let i = 0; i < MAX_PRE_ATTACH; i++) idle.push(await raw(path));
+      await (await raw(path)).closed; // one too many
+      expect(idle.some((s) => s.over())).toBe(false);
+      shell.send({ type: "heartbeat", acks: {} });
+      expect(await shell.call("getModel")).toMatchObject({ ok: true });
+      vi.advanceTimersByTime(HANDSHAKE_TIMEOUT_MS - 1);
+      shell.send({ type: "heartbeat", acks: {} });
+      expect(await shell.call("getModel")).toMatchObject({ ok: true });
+      vi.advanceTimersByTime(1);
+      await Promise.all(idle.map((s) => s.closed));
+      expect(await shell.call("getModel")).toMatchObject({ ok: true });
+      answer({ status: "up-to-date", version: "1.0.0" });
+      expect(await updating).toEqual({ status: "up-to-date", version: "1.0.0" });
+      expect((await attachAs(path, OTHER)).hello.type).toBe("attached"); // room again
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a heartbeat says what is on screen (#1975); a malformed one keeps the connection", async () => {
+    const { path, attachments } = await serve();
+    const { shell } = await attachAs(path, SHELL);
+    const chat = "c0000000-0000-4000-8000-000000000001";
+    shell.send({ type: "heartbeat", acks: {}, idleS: 10, foreground: true, activeChatId: chat });
+    await shell.call("getModel");
+    expect(attachments.isViewingChat(chat)).toBe(true);
+    shell.send({ type: "heartbeat", acks: {}, idleS: "10", foreground: true, activeChatId: chat });
+    expect(await shell.call("getModel")).toMatchObject({ ok: true });
+    expect(attachments.isViewingChat(chat)).toBe(false);
+  });
+
+  it("close drops every connection, attached or not, once, and leaves a successor's socket alone (#1972)", async () => {
+    const { path, attachments, server } = await serve();
+    const { shell } = await attachAs(path, SHELL);
+    await shell.call("chatAttach", "m1");
+    const idle = await raw(path);
+    server.close();
+    expect(attachments.connected("m1")).toBe(false); // at once
+    expect(existsSync(path)).toBe(false);
+    await Promise.all([shell.closed, idle.closed]);
+    const next = await listenRemote(dir, { handshake: buildHandshake("1", "linux", []), attachments, handlers: {} as never });
+    server.close();
+    expect(lstatSync(path).isSocket()).toBe(true);
+    next.close();
+  });
+
+  it("replaces a dead core's socket only while it holds the lease, and never what isn't one (#1972)", async () => {
+    dir = mkdtempSync(join(tmpdir(), "bean-remote-"));
+    const path = join(dir, "core.sock");
+    spawnSync(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(path)}, () => process.kill(process.pid, "SIGKILL"))`]);
+    const was = lstatSync(path).ino;
+    const listen = (held: boolean) => listenRemote(dir, { handshake: buildHandshake("1", "linux", []), attachments: {} as never, handlers: {} as never, held: () => held });
+    await expect(listen(false)).rejects.toThrow();
+    expect(lstatSync(path).ino).toBe(was);
+    (await listen(true)).close();
+    expect(existsSync(path)).toBe(false);
+    writeFileSync(path, "mine");
+    await expect(listen(true)).rejects.toThrow(/not a socket/);
+    expect(readFileSync(path, "utf8")).toBe("mine");
+  });
+
+  it("the listener opens once the lease is held, waits for a departing core's socket, and closes for good (#1972)", async () => {
+    dir = mkdtempSync(join(tmpdir(), "bean-remote-"));
+    const path = join(dir, "core.sock");
+    let held = false;
+    const onError = vi.fn();
+    const make = () => createRemoteListener({
+      held: () => held, onError, retryMs: 5,
+      listen: () => listenRemote(dir, { handshake: buildHandshake("1", "linux", []), attachments: {} as never, handlers: {} as never, held: () => held }),
+    });
+    const departing = createServer();
+    await new Promise<void>((r) => departing.listen(path, r));
+    held = true;
+    const mine = make();
+    await mine.open();
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]![0]).toMatchObject({ message: expect.stringMatching(/already serving/) });
+    departing.close();
+    await vi.waitFor(() => expect(existsSync(path)).toBe(true));
+    expect((await attachAs(path, "nope")).hello).toMatchObject({ type: "error" });
+    expect(onError).toHaveBeenCalledTimes(1); // said once
+    mine.close();
+    expect(existsSync(path)).toBe(false);
+    await mine.open();
+    expect(existsSync(path)).toBe(false);
+    // Lost while it was opening: nothing stays open.
+    const late = make();
+    const opening = late.open();
+    late.close();
+    await opening;
+    expect(existsSync(path)).toBe(false);
+  });
+
+  // #1531: `attach.features` — checked before the attach, replaced on every one.
+  it("attach features: validated before the attach, replaced on every reattach", async () => {
     const { path, attachments } = await serve();
     const a1 = shellOverBridge(path);
     a1.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, features: ["routineDrafts", "teleport", "routineDrafts"] });
@@ -536,12 +650,6 @@ describe("remote attach over the unix socket", () => {
       expect(await x.next((m) => m.type === "error")).toMatchObject({ message: "malformed features" });
       await x.closed;
     }
-    // A busy contender changes nothing.
-    const busy = shellOverBridge(path);
-    busy.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true, features: ["noteLink"] });
-    await busy.next((m) => m.type === "busy");
-    await busy.closed;
-    expect(attachments.hasFeature(client, "routineDrafts")).toBe(true);
     // The same install upgraded, then downgraded: each attach's own list wins.
     const a2 = shellOverBridge(path);
     a2.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, ifFree: true, features: ["noteLink"] });
@@ -558,7 +666,7 @@ describe("remote attach over the unix socket", () => {
     await a3.closed;
   });
 
-  it("attach device: malformed is refused before anyone is displaced; an older shell says none (#1920)", async () => {
+  it("attach device: malformed is refused; an older shell says none (#1920)", async () => {
     const { path, attachments } = await serve();
     const a = shellOverBridge(path);
     a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, device: { kind: "windows" } });
@@ -601,6 +709,16 @@ describe("remote attach over the unix socket", () => {
     expect(update.mock.calls).toEqual([[false], [true]]);
     await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  it("starts no update while the scheduler lease isn't held, forced or not (#1972)", async () => {
+    let held = false;
+    const update = vi.fn(async (): Promise<CoreUpdateResult> => ({ status: "up-to-date", version: "1.0.0" }));
+    const { path } = await serve({ held: () => held, update });
+    for (const force of [false, true]) expect(await requestUpdate(path, force)).toEqual({ status: "error", message: NOT_HELD });
+    expect(update).not.toHaveBeenCalled();
+    held = true;
+    expect(await requestUpdate(path, false)).toMatchObject({ status: "up-to-date" });
   });
 
   // #838: an attached shell's About — status, then an apply that must keep this contract.
@@ -811,6 +929,67 @@ describe("remote attach over the unix socket", () => {
     await b.closed;
   });
 
+  it("a bad header or bytes that aren't UTF-8 end only their own connection, and a frame cut off by the end never runs (#1980)", async () => {
+    const { path, getModel } = await serve();
+    const call = encodeFrame({ type: "call", id: 1, op: "getModel", args: [] })!;
+    const notUtf8 = Buffer.from(call);
+    notUtf8[notUtf8.indexOf("getModel")] = 0xff;
+    for (const [bytes, message] of [
+      [Buffer.alloc(4), "empty frame"], [Buffer.from("01000001", "hex"), expect.stringMatching(/over the .* cap/)], [notUtf8, "malformed frame"],
+    ] as const) {
+      const { shell } = await attachAs(path, SHELL);
+      shell.write(bytes);
+      expect(await shell.next((m) => m.type === "error")).toMatchObject({ message });
+      await shell.closed;
+    }
+    const { shell } = await attachAs(path, SHELL);
+    shell.write(call.subarray(0, -1));
+    shell.end();
+    await shell.closed;
+    expect(getModel).not.toHaveBeenCalled();
+    expect(await (await attachAs(path, SHELL)).shell.call("getModel")).toMatchObject({ ok: true });
+  });
+
+  it("an update answer cut off inside its frame is an error (#1980)", async () => {
+    dir = mkdtempSync(join(tmpdir(), "bean-remote-"));
+    const path = join(dir, "s.sock");
+    const server = createServer((sock) => { sock.on("error", () => {}); sock.end(encodeFrame({ type: "update", result: { status: "up-to-date", version: "1" } })!.subarray(0, -1)); });
+    await new Promise<void>((r) => server.listen(path, r));
+    try {
+      expect(await requestUpdate(path, false)).toEqual({ status: "error", message: "the stream ended inside a frame" });
+    } finally { server.close(); }
+  });
+
+  it("a push over the frame cap ends the connection with the reason, once: attaching again isn't sent it (#1980)", async () => {
+    const { path, push } = await serve();
+    for (const type of ["done", "output"]) {
+      const a = await attachAs(path, SHELL);
+      await a.shell.call("chatAttach", "m1");
+      a.shell.send({ type: "resume", acks: {} });
+      await a.shell.call("getModel");
+      push("m1", "delegate", { type, text: "x".repeat(MAX_FRAME_BYTES) });
+      expect(await a.shell.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/too large to send/) });
+      await a.shell.closed;
+      const b = await attachAs(path, SHELL);
+      b.shell.send({ type: "resume", acks: {} });
+      expect(await b.shell.call("getModel")).toMatchObject({ ok: true });
+      push("m1", "delegate", { type: "started" });
+      expect(await b.shell.next((m) => m.type === "push")).toMatchObject({ payload: { type: "started" } });
+      b.shell.end();
+      await b.shell.closed;
+    }
+  });
+
+  it("the queue to a shell that stopped reading counts the next frame too (#1980)", () => {
+    const answer = encodeFrame({ type: "bridgeAck", role: "headless" })!;
+    for (const [queued, fits] of [[MAX_OUTBOX_BYTES - answer.length, true], [MAX_OUTBOX_BYTES - answer.length + 1, false]] as const) {
+      const sock = Object.assign(new EventEmitter(), { writableLength: queued, destroyed: false, write: vi.fn(), end: vi.fn(), destroy: vi.fn() });
+      serveConnection(sock as unknown as Socket, {} as RemoteDeps);
+      sock.emit("data", encodeFrame({ type: "bridge", mode: "legacy", expectedRole: "headless" }));
+      expect([sock.write.mock.calls.length, sock.destroy.mock.calls.length]).toEqual(fits ? [1, 0] : [0, 1]);
+    }
+  });
+
   it("ignores frames after a refusal, even in the same chunk", async () => {
     const { path, getModel } = await serve();
     const stdin = new PassThrough();
@@ -822,6 +1001,62 @@ describe("remote attach over the unix socket", () => {
     ]));
     await closed;
     expect(getModel).not.toHaveBeenCalled();
+  });
+
+  const key = (n: number, device = "ios", role: "desktop" | "headless" = "headless"): Bridge => pairedBridge(nth(n), device, role)!;
+
+  it("a paired connection is its key's install, whatever shell id it sends (#1976)", async () => {
+    const { path, attachments } = await serve();
+    const a = await attachAs(path, SHELL, {}, key(1));
+    const b = await attachAs(path, SHELL, {}, key(2, "ipad")); // another device that says it is the first
+    const c = await attachAs(path, nth(1)); // a login without a pinned key that names the first one's key as its shell id
+    expect([a, b, c].map((s) => s.hello.type)).toEqual(["attached", "attached", "attached"]);
+    const ids = [a, b, c].map((s) => attachments.installOf(s.hello.clientId as number));
+    expect(ids).toEqual([`key:${nth(1)}`, `key:${nth(2)}`, nth(1)]);
+    expect(ids.map((id) => attachments.deviceOf(id))).toEqual(["ios", "ipad", undefined]);
+    for (const { shell } of [a, b, c]) expect(await shell.call("getModel")).toMatchObject({ ok: true }); // nobody took another's place
+    const again = await attachAs(path, OTHER, { device: { kind: "ios" } }, key(1));
+    expect(again.hello.clientId).toBe(a.hello.clientId);
+    await a.shell.closed;
+    expect((await attachAs(path, SHELL, { device: { kind: "mac" } }, key(1))).hello).toMatchObject({ type: "error", message: expect.stringMatching(/another kind of device/) });
+  });
+
+  it("takes one preface, only as the first frame, and nothing but an attach after it (#1976)", async () => {
+    const update = vi.fn();
+    const { path, attachments } = await serve({ update });
+    for (const preface of [undefined, key(1)]) {
+      for (const frame of [key(2), { type: "update", force: true }]) {
+        const shell = shellOverBridge(path, preface);
+        shell.send(frame);
+        shell.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+        expect(await shell.next(() => true)).toMatchObject({ type: "error" });
+        await shell.closed;
+      }
+    }
+    const { shell } = await attachAs(path, SHELL);
+    shell.send(key(2)); // attached already
+    expect(await shell.next(() => true)).toMatchObject({ type: "error", message: "unknown frame type" });
+    for (const first of [
+      { type: "attach", shellId: SHELL, contract: CONTRACT_VERSION }, { ...key(1), keyId: "x" }, { ...key(1), device: "tv" }, { ...key(1), more: 1 },
+      { type: "bridge", mode: "legacy", expectedRole: "headless", keyId: nth(1) },
+    ]) {
+      const { sock, closed } = await raw(path);
+      const said = new Promise<unknown>((r) => sock.on("data", frameReader(r, () => {})));
+      sock.write(encodeFrame(first)!);
+      expect(await said).toMatchObject({ type: "error", message: expect.stringMatching(/bridge preface/) });
+      await closed;
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(attachments.deviceOf(`key:${nth(2)}`)).toBeUndefined();
+  });
+
+  it("a bridge that expects the other kind of Bean is let go (#1976)", async () => {
+    const { path } = await serve();
+    await expect(attachStdio(path, new PassThrough(), new PassThrough(), key(1, "ios", "desktop"))).rejects.toMatchObject({ reason: "role" });
+    close?.();
+    const desktop = await serve({ role: "desktop" });
+    await expect(attachStdio(desktop.path, new PassThrough(), new PassThrough())).rejects.toMatchObject({ reason: "role" });
+    expect((await attachAs(desktop.path, SHELL, {}, key(1, "ios", "desktop"))).hello.type).toBe("attached");
   });
 
   it("listens only inside the 0700 directory, on a 0600 socket, and no TCP port", async () => {
@@ -850,7 +1085,8 @@ describe("attachStdio", () => {
     const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
     const path = join(dir, "s.sock");
     const payload = Buffer.alloc(512 * 1024, 7);
-    const server = createServer((sock) => sock.end(payload));
+    // The ack and what follows it in one chunk: nothing after the ack is lost.
+    const server = createServer((sock) => sock.end(Buffer.concat([encodeFrame({ type: "bridgeAck", role: "headless" })!, payload])));
     await new Promise<void>((r) => server.listen(path, r));
     let got = 0;
     const slow = new Writable({
@@ -863,6 +1099,27 @@ describe("attachStdio", () => {
     } finally {
       server.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails on a malformed ack or a core that hangs up first (#1976)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
+    const path = join(dir, "s.sock");
+    const answers = [encodeFrame({ type: "bridgeAck", role: "boss" })!, encodeFrame({ type: "error" })!, Buffer.alloc(8, 255), Buffer.alloc(0)];
+    const server = createServer((sock) => { sock.on("error", () => {}); sock.end(answers.shift()); });
+    await new Promise<void>((r) => server.listen(path, r));
+    try {
+      for (const reason of ["ack", "ack", "ack", "closed"]) await expect(attachStdio(path, new PassThrough(), new PassThrough())).rejects.toMatchObject({ reason });
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a key's client may ask for attach or --version, matched whole (#1976)", () => {
+    expect(["bean-core attach", "/usr/local/bin/bean-core --version"].map(sshCommand)).toEqual(["attach", "--version"]);
+    for (const no of [undefined, "", "bean-core update", "bean-core attach; id", "bean-core attach\n", " bean-core attach", "/tmp/bean-core attach", "bean-core attach --key-id x", "sh"]) {
+      expect(sshCommand(no)).toBeUndefined();
     }
   });
 });

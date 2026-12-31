@@ -214,8 +214,8 @@ export function boundDisplay(it: ChatItem, content: string): string | undefined 
   const [, title, state] = CARD_LINE.exec(content) ?? [];
   if (!title || !state) return undefined;
   if (state === "pending") return `🖥 Waiting on the desk: ${title}`;
-  if (CARD_DONE.has(state)) return `✅ ${title} (at the desk)`;
-  return CARD_NOT_DONE.has(state) ? `✖ ${title} (at the desk)` : undefined;
+  if (CARD_DONE.has(state)) return `✅ ${title} (in Bean)`;
+  return CARD_NOT_DONE.has(state) ? `✖ ${title} (in Bean)` : undefined;
 }
 
 /** Home's turns for the main log (#997), each keyed for the host's dedupe: a user turn or a reply by

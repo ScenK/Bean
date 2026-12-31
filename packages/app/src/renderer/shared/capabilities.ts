@@ -56,6 +56,8 @@ export interface Capabilities {
   support: (op: string) => Support;
   /** The core is an older build than this shell (an update in About may bring a missing op). */
   coreBehind: boolean;
+  /** The core is Bean's Mac app on another Mac (#1977): it updates itself there, and keeps its Mac-only settings to itself. */
+  app: boolean;
   /** The core machine's `process.platform`, once its handshake answered. */
   platform: string | undefined;
   /** The core machine's time zone, when its handshake says. */
@@ -107,6 +109,7 @@ export function useCapabilities(): Capabilities {
     has: (c) => !remote && (handshake ? handshake.capabilities.includes(c) : core.kind === "local"),
     support: (op) => supportFor(core, op),
     coreBehind: remote && handshake !== undefined && shellVersion !== undefined && compareVersions(handshake.core, shellVersion) < 0,
+    app: remote && handshake?.app === true,
     platform: handshake?.platform,
     tz: handshake?.tz,
     desktopNotify: handshake?.desktopNotify,

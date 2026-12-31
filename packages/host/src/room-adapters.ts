@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
+  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, executingPlan, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, sproutLoopback,
   userLiveFor, userTargets, validQuote, withReassigned,
   type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type LiveCli, type LiveUpdate,
@@ -14,6 +14,7 @@ import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat
 import type { DelegateEvent } from "./delegate-tasks.js";
 import type { LiveResumeResult, LiveSendResult, LiveStartResult } from "./live-tasks.js";
 import type { PlanAnswer } from "./plan-tasks.js";
+import type { Notices, TurnOver } from "./notices.js";
 import { cardEnds, createRoomCards, type CardRunner } from "./room-cards.js";
 import { createRoomImages, stagedGone } from "./room-images.js";
 import { createRoomRelay } from "./room-relay.js";
@@ -61,6 +62,8 @@ export interface RoomAdapterDeps {
   livesIn?: (chatId: string) => OpenSession[];
   /** Sends to a chat's open session, whichever window has it: what "Let them talk" passes on. */
   relaySend?: (chatId: string, sessionId: string, text: string, delta: unknown) => LiveSendResult;
+  /** Hears of what ended here or waits for the user, once and live: never of what a chat opened again shows (#1979). */
+  notices?: Pick<Notices, "turnOver" | "agentWaits">;
   beanName: () => string;
   newId?: () => string;
   now?: () => Date;
@@ -89,7 +92,8 @@ const LABEL_MAX = 2000;
 /** The one-shot loopback claims kept. */
 const CLAIMS_MAX = 1000;
 /** The id of the row a run's outcome turn gets: the same however often the run is told, so a saved one is never sent again. */
-const outcomeRow = (runId: string): string => `outcome:${runId}`;
+const OUTCOME = "outcome:";
+const outcomeRow = (runId: string): string => `${OUTCOME}${runId}`;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const privacy = (r: OffRecord): OffRecord => ({ incognito: r.incognito === true, notSaved: r.notSaved === true });
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -404,6 +408,17 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     relay.wake(room);
   };
 
+  /** An agent's turn ended. Looked at once what follows it has started: a message that waited, or another agent's answer. */
+  const waits = (room: ChatRoom, l: Live, sessionId: string, agent: LiveCli): void => {
+    const turn = `${sessionId}:${l.turns}`;
+    setImmediate(() => {
+      const open = room.meta.live ?? [];
+      const talking = room.relay !== undefined && !room.relay.paused && open.some((o) => o.state !== "open");
+      if (room.closed || l.batches.length > 0 || talking || open.find((o) => o.sessionId === sessionId)?.state !== "open") return;
+      deps.notices?.agentWaits(room.chatId, agent, turn);
+    });
+  };
+
   const onLive = (chatId: string, e: LiveUpdate & { mountId?: string; seq?: number }): void => {
     const { mountId: _m, seq: _s, ...event } = e;
     const room = rooms.peek(chatId); // never opens one: what no room hears, a linked chat reads from its thread
@@ -432,6 +447,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       return;
     }
     if (event.type === "turn") {
+      const planned = executingPlan(room.state.items) !== undefined; // a step's: the plan tells of itself
       room.apply({ type: "live", step: "turnCommit", id: newId(), at: at(), event });
       l.turns += 1;
       // Only a completed turn moves the agent's cursor; an interrupted or failed one's catch-up goes again.
@@ -439,6 +455,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       l.batches = l.batches.filter((b) => !b.consumed);
       if (!event.failed && !event.interrupted) room.apply({ type: "live", step: "cursor", session: e.sessionId, agent: e.agent, ids, ...(l.cli ? { cli: l.cli } : {}) });
       relay.turnEnded(room, e.agent, event.failed || event.interrupted ? "" : event.result);
+      if (!event.interrupted && !planned) waits(room, l, e.sessionId, e.agent);
       return;
     }
     if (event.type !== "ended") {
@@ -563,7 +580,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       ...(resumesAfterGap(before, time) ? { gap: true } : {}), ...(room.incognito ? { incognito: true } : {}),
     };
     return { op, send, turn: {
-      id: turnId, working, owners: quoted ? [...from, turnId] : from, ...(doc ? { doc: doc.filename } : {}), attached,
+      id: turnId, working, owners: quoted ? [...from, turnId] : from, ...(doc ? { doc: doc.filename } : {}), attached, outcome: req.source === "loopback" && turnId.startsWith(OUTCOME),
       edit: (req.source ?? "typed") === "typed" && !shared && !req.coRecipients?.length, // the agents may join the row only after it starts
     } };
   };
@@ -616,10 +633,16 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
         : "it may have too many pages or be password-protected, or this model doesn't take files";
       res.reply = `${res.reply}\n\nI couldn't read ${turn.doc} — ${why}. I've unpinned it; drop it again to retry.`;
     }
-    if (rooms.settle(op).ok) finishTurn(room, turn, res);
+    const before = new Set(room.state.items.map((it) => it.id));
+    if (!rooms.settle(op).ok) return;
+    finishTurn(room, turn, res);
+    over(room, op.opId, turn, { added: room.state.items.filter((it) => !before.has(it.id)), res });
   };
-  const lost = (_room: ChatRoom, { op, turn }: Begun, err: unknown): void => {
-    rooms.settle(op, { type: "bean", step: "failRetry", id: newId(), working: turn.working, turn: turn.id, failure: { unreachable: `${deps.beanName()} couldn't answer: ${errorText(err)}` }, ...(turn.doc ? { doc: turn.doc } : {}) });
+  const over = (room: ChatRoom, op: string, turn: Begun["turn"], how: Pick<TurnOver, "added" | "res">): void =>
+    deps.notices?.turnOver(room.chatId, { op, rowId: turn.id, ...(turn.outcome ? { outcomeOf: turn.id.slice(OUTCOME.length) } : {}), ...how });
+  const lost = (room: ChatRoom, { op, turn }: Begun, err: unknown): void => {
+    const r = rooms.settle(op, { type: "bean", step: "failRetry", id: newId(), working: turn.working, turn: turn.id, failure: { unreachable: `${deps.beanName()} couldn't answer: ${errorText(err)}` }, ...(turn.doc ? { doc: turn.doc } : {}) });
+    if (r.ok) over(room, op.opId, turn, { added: [] });
   };
   /** What a delegate card's start does to it. */
   const startCard = (room: ChatRoom, id: string, prompt: string, run: () => Promise<string>): Promise<string> => work(room, run, (taskId) => {
@@ -740,8 +763,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       return rooms.goPrivate(room, k, () => {
         images.goPrivate(room.chatId); // first: the saved row may fail to go
         turns.unsend(room);
+        deps.forget?.(room.chatId); // before the mounts: a session that ends with theirs is told of as a private chat's (#1971)
         for (const m of mounts) deps.setIncognito(m, true);
-        deps.forget?.(room.chatId);
       });
     },
     /** `k` starts to view `chatId`: only the chat it works in, and with that room's 🕶. */

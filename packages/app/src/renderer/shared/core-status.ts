@@ -51,17 +51,3 @@ export const coreOffline = (s: CoreStatus): boolean => s.kind === "remote" && s.
 
 /** What to call the computer the core runs on. */
 export const coreNameOf = (s: CoreStatus): string => (s.kind === "remote" ? s.host : "this Mac");
-
-/** The copy for a remote core this shell can't use because of another machine (`busy` / `revoked`),
- * shared by the chat's core bar and the Cores panel; undefined for every other state. */
-export function otherMachineText(s: CoreStatus): string | undefined {
-  if (s.kind !== "remote") return undefined;
-  if (s.state === "revoked") return "Another machine took over this core.";
-  if (s.state !== "busy") return undefined;
-  const when = s.activeAt !== undefined
-    ? ` (last active at ${new Date(s.activeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})` : "";
-  const text = s.working
-    ? `Another machine has work running on this core${when}.`
-    : `Another machine is using this core${when}.`;
-  return s.staleTakeover ? `${text} The other machine changed — check its status and try again.` : text;
-}

@@ -1,6 +1,8 @@
 // packages/core/src/scheduler-lease.ts
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
 import { pidAlive } from "./signal-writes.js";
 
@@ -73,6 +75,20 @@ function isDeadPeer(own: string, heldBy: string): boolean {
   if (!TAKEOVER_LABELS.includes(own)) return false;
   const pid = /\(pid ([1-9]\d*) on /.exec(heldBy)?.[1];
   return pid !== undefined && heldBy === leaseLabel(own, pid, hostname()) && !pidAlive(Number(pid));
+}
+
+/** Who holds the lease now, for a process that doesn't want it: read-only, and no database is made. Undefined = nobody, or
+ * a desktop app or installed `bean-core` of this machine that is gone (any other's crash shows once it expires). */
+export function schedulerLeaseHolder(file: string, nowMs = Date.now()): LeaseHolder | undefined {
+  if (!existsSync(file)) return undefined;
+  const db = new DatabaseSync(file, { readOnly: true, timeout: 5_000 });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'leases'").get()) return undefined;
+    const row = db.prepare("SELECT holder, label, expires FROM leases WHERE name = 'scheduler' AND expires >= ?").get(nowMs) as LeaseHolder | undefined;
+    return row && !TAKEOVER_LABELS.some((own) => isDeadPeer(own, row.label)) ? { holder: row.holder, label: row.label, expires: Number(row.expires) } : undefined;
+  } finally {
+    db.close();
+  }
 }
 
 export interface HoldSchedulerLeaseOpts {

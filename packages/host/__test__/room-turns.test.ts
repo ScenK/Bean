@@ -4,12 +4,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { claimSchedulerLease, deleteDesktopChat, getDesktopChat, ownsSchedulerLease, retryRow, type ChatItem, type ChatRequest, type ConverseResult, type DeviceKind } from "@bean/core";
 import { ChatRoom, ChatRoomStore } from "../src/chat-rooms.js";
-import { argsOk, roomMetaGuard, type RoomSend, type RoomSendReply } from "../src/contract.js";
+import { argsOk, roomMetaGuard, SHELL_FEATURES, type RoomSend, type RoomSendReply, type ShellFeature } from "../src/contract.js";
 import { createHost } from "../src/host.js";
+import type { Notices } from "../src/notices.js";
 import { encodeFrame } from "../src/remote.js";
 import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
 import { buildRoomIntents } from "../src/room-intents.js";
 import { buildRoomTurnHandlers } from "../src/room-turns.js";
+import type { TurnOrigin } from "../src/shell-ops.js";
 
 // Bean's turns as the core runs them (#1921).
 const [M, M2] = ["c0000000-0000-4000-8000-000000000001", "c0000000-0000-4000-8000-000000000002"];
@@ -18,7 +20,7 @@ const ME = 1;
 const PNG = { data: "aGk=", mimeType: "image/png" };
 const pdf = (name: string) => ({ data: Buffer.from(`%PDF-1.7 ${name}`).toString("base64"), filename: name });
 
-interface Run { k: string; req: ChatRequest; ctl: AbortController; noteSlug: string | null; resolve: (r: ConverseResult) => void; reject: (e: Error) => void }
+interface Run { k: string; req: ChatRequest; ctl: AbortController; noteSlug: string | null; origin: TurnOrigin | undefined; resolve: (r: ConverseResult) => void; reject: (e: Error) => void }
 let file: string;
 let rooms: ChatRoomStore;
 let adapters: RoomAdapters;
@@ -27,7 +29,9 @@ let runs: Run[];
 let latch: string | undefined;
 let offRecord: boolean;
 let owned: boolean;
+let phoneShows: ShellFeature[];
 const cancelTask = vi.fn();
+const turnOver = vi.fn<Notices["turnOver"]>();
 
 beforeEach(() => {
   file = join(mkdtempSync(join(tmpdir(), "bean-room-turns-")), "bean.db");
@@ -37,13 +41,15 @@ beforeEach(() => {
   latch = undefined;
   offRecord = false;
   owned = true;
+  phoneShows = ["noteLink"];
   cancelTask.mockClear();
-  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => (owned ? "me" : "other"), shellOf: (m) => (m === M2 ? "phone" : "local"), deviceOf: (s): DeviceKind => (s === "phone" ? "ios" : "mac") });
+  turnOver.mockClear();
+  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => (owned ? "me" : "other"), shellOf: (m) => (m === M2 ? "phone" : "local"), deviceOf: (s): DeviceKind => (s === "phone" ? "ios" : "mac"), featuresOf: (s) => new Set(s === "phone" ? phoneShows : SHELL_FEATURES) });
   adapters = createRoomAdapters({
-    rooms, isIncognito: () => offRecord, setIncognito: (_k, on) => { offRecord = on; }, beanName: () => "Bean",
+    notices: { turnOver, agentWaits: vi.fn() }, rooms, isIncognito: () => offRecord, setIncognito: (_k, on) => { offRecord = on; }, beanName: () => "Bean",
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn() } as never,
     runner: {
-      run: (k, req, ctl, noteSlug) => new Promise((resolve, reject) => { runs.push({ k, req, ctl, noteSlug, resolve, reject }); }),
+      run: (k, req, ctl, noteSlug, origin) => new Promise((resolve, reject) => { runs.push({ k, req, ctl, noteSlug, origin, resolve, reject }); }),
       refuse: () => latch, cancelTask,
     },
   });
@@ -422,6 +428,66 @@ test("quitting leaves one line counting every message that wasn't sent, never it
   expect(saved).not.toContain("secret");
 });
 
+test("a message keeps the device and features it was sent with: queued behind another viewer, its shell gone, or sent again from elsewhere", async () => {
+  await chat();
+  const phone = { device: "ios", features: new Set(["noteLink"]) };
+  const mac = { device: "mac", features: new Set(SHELL_FEATURES) };
+  say("one");
+  say("two", { mountId: M2 });
+  say("three", { mountId: M2 });
+  phoneShows = []; // disconnected
+  adapters.release(M2);
+  rooms.releaseMount(M2);
+  await answer();
+  expect(runs.at(-1)).toMatchObject({ k: M, req: { message: "two" }, origin: phone });
+  adapters.release(M); // nobody views it now
+  rooms.releaseMount(M);
+  await answer();
+  expect(runs.at(-1)).toMatchObject({ req: { message: "three" }, origin: phone });
+  expect(runs.at(-1)!.k).not.toBe(M);
+  expect(runs[1]!.origin).toEqual(mac);
+  await answer();
+
+  phoneShows = ["noteLink"];
+  say("long");
+  const id = uuid();
+  say("later", { mountId: M2, clientMsgId: id });
+  await answer({ error: "down" });
+  expect(api.queue(ME, { chatId: A, id, do: "resend" })).toEqual({ ok: true }); // the Mac sends the phone's words
+  expect(runs.at(-1)).toMatchObject({ req: { message: "later" }, origin: phone });
+});
+
+test("a run's outcome has no sender", async () => {
+  await chat();
+  adapters.turns.owe(A, { id: "outcome:r1", send: { text: "[done]", source: "loopback" } as never });
+  await flush();
+  expect(runs.at(-1)!.req.source).toBe("loopback");
+  expect(runs.at(-1)!.origin).toBeUndefined();
+});
+
+test("the notices hear of a turn once, when its reply and cards are in the chat; a lost one and a run's outcome too (#1979)", async () => {
+  turnOver.mockImplementation((chatId, t) => { for (const it of t.added) expect(rooms.peek(chatId)!.state.items).toContain(it); });
+  await chat({ proposedDelegate: { cli: "claude", prompt: "do it", projectPath: "/p" } as never });
+  expect(turnOver).toHaveBeenCalledOnce();
+  expect(turnOver.mock.calls[0]).toEqual([A, expect.objectContaining({ rowId: items()[0]!.id, res: expect.objectContaining({ reply: "ok" }) })]);
+  expect(turnOver.mock.calls[0]![1].added.map((it) => it.kind)).toEqual(["reply", "delegate"]);
+  expect(turnOver.mock.calls[0]![1].outcomeOf).toBeUndefined();
+  say("again");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  runs.at(-1)!.reject(new Error("down"));
+  await flush();
+  expect(turnOver.mock.lastCall![1]).toMatchObject({ added: [] });
+  expect(turnOver.mock.lastCall![1].res).toBeUndefined();
+  adapters.turns.owe(A, { id: "outcome:r1", send: { text: "[done]", source: "loopback" } as never });
+  await flush();
+  await answer();
+  expect(turnOver.mock.lastCall![1]).toMatchObject({ outcomeOf: "r1" });
+  rooms.closeAll(); // opened again, it only shows what was
+  rooms.open(A);
+  await flush();
+  expect(turnOver).toHaveBeenCalledTimes(3);
+});
+
 test("the real host runs one, and only for the chat window", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bean-turn-host-"));
   const quit: (() => void)[] = [];
@@ -487,4 +553,23 @@ test("a page's reload keeps the attached document; the window's end lets the roo
   adapters.release(M); // closed before it viewed the chat again
   rooms.releaseMount(M);
   expect(rooms.peek(A)).toBeUndefined();
+});
+
+test("a message another device sends again is no longer this Mac's own (#1977)", async () => {
+  await chat();
+  const failWith = async (mine: string) => {
+    say("long");
+    const id = uuid();
+    say(mine, { clientMsgId: id });
+    await answer({ error: "down" });
+    return id;
+  };
+  const first = await failWith("turn it up");
+  expect(api.queue(ME, { chatId: A, id: first, do: "resend" })).toEqual({ ok: true }); // from here
+  expect(runs.at(-1)!.origin?.remote).toBeUndefined();
+  await answer();
+  const second = await failWith("turn it down");
+  rooms.subscribe(A, { mountId: M2 });
+  expect(adapters.turns.queue(M2, room(), { chatId: A, id: second, do: "resend" })).toEqual({ ok: true });
+  expect(runs.at(-1)).toMatchObject({ req: { message: "turn it down" }, origin: { device: "mac", remote: true } });
 });

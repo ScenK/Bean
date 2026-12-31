@@ -5,7 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { busyWork, coreUpdateStatus, isInstalledCore, RELEASES_URL, updateCore, type BusyItem, type CoreUpdateDeps } from "../src/core-update.js";
+import {
+  askRunningCore, busyLabel, busyWork, coreUpdateStatus, heldByOther, isInstalledCore, RELEASES_URL, updateCore,
+  type BusyItem, type CoreUpdateDeps, type CoreUpdateResult,
+} from "../src/core-update.js";
 import type { TaskJob } from "../src/task-status.js";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -154,6 +157,33 @@ test("busyWork: running jobs plus live run records the host doesn't already list
   // A sprout admitted to a slot shows before its bubble does, and once (not twice) after.
   const bubble = { ...job("routine:a", "routine", "Morning"), routine: "a" };
   expect(busyWork([bubble], [], ["a", "b"])).toEqual([{ kind: "routine", name: "Morning", ids: ["routine:a@0"] }, { kind: "routine", name: "b", ids: ["slot:b"] }]);
+});
+
+test("busyWork: an off-the-record chat's work is counted, never named (#1971)", () => {
+  const job = (over: Partial<TaskJob>): TaskJob => ({ id: "live:u1", kind: "live", name: "walrus", line: "walrus", detail: "walrus", startedAt: 0, state: "running", private: true, ...over });
+  const busy = busyWork([job({ ownerShellId: "s1" }), job({ id: "t2", kind: "delegate", ownerShellId: "local" }), job({ id: "x", kind: "chat" })], [], [], (s) => (s === "local" ? "Mac Studio" : "an iPhone"));
+  expect(busy.map(busyLabel)).toEqual(["chat (private, on an iPhone)", "chat (private, on Mac Studio)", "chat (private, on another device)"]);
+  expect(busy.map((b) => b.ids)).toEqual([["private:u1@0"], ["private:t2@0"], ["private:x@0"]]);
+  expect(JSON.stringify(busy)).not.toContain("walrus");
+});
+
+test("askRunningCore: no socket means no core only while nobody holds the lease (#1972)", async () => {
+  const upToDate: CoreUpdateResult = { status: "up-to-date", version: "1" };
+  const ask = (answers: (CoreUpdateResult | undefined)[], holders: (string | undefined)[]) =>
+    askRunningCore({ ask: async () => answers.shift(), holder: () => holders.shift(), tries: 3, waitMs: 0 });
+  expect(await ask([upToDate], [])).toEqual(upToDate);
+  expect(await ask([undefined], [undefined])).toBeUndefined(); // stopped: the command updates by itself
+  expect(await ask([undefined, undefined, upToDate], ["bean-core", "bean-core"])).toEqual(upToDate); // it was just taking over
+  const mac = "desktop app (pid 7 on mac)";
+  expect(await ask([undefined, undefined, undefined], [mac, mac, mac])).toEqual({ status: "error", message: expect.stringContaining(mac) }); // the service here stands by
+  expect(await ask([undefined, undefined], [mac, undefined])).toBeUndefined(); // it quit meanwhile
+});
+
+test("a Bean that starts while the update downloads keeps the links where they are, even forced (#1972)", async () => {
+  const { deps, link } = setup();
+  const latch = { ...deps.latch, busy: () => { throw new Error(heldByOther("desktop app")); } };
+  expect(await updateCore(true, { ...deps, latch })).toEqual({ status: "error", message: expect.stringContaining("desktop app") });
+  expect(link("current")).toBe("versions/0.1.0");
 });
 
 test("coreUpdateStatus (#838): version, a newer release and the busy list — nothing downloaded, latch untouched", async () => {

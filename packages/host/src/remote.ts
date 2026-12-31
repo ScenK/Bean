@@ -1,15 +1,15 @@
 import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type ContractRange, type RoutineWatch } from "@bean/core";
-import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
-import type { Readable, Writable } from "node:stream";
-import type { Attachments } from "./attachments.js";
+import type { AttachmentMessage, Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, roomAgentSendGuard, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
-  type DeviceKind, type Guard, type Handshake, type ShellFeature,
+  argsOk, roomAgentSendGuard, attachDeviceGuard, bridgeGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, mobileDevice, nameList, negotiateContract, pauseGuard, pushRegisterGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  type Bridge, type BridgeAck, type BridgeRole, type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
+import { PHONE_OPS } from "./legacy-ops.js";
 import type { StepAttemptView } from "./routines.js";
 import type { ClientId } from "./shell-ops.js";
 
@@ -18,10 +18,12 @@ import type { ClientId } from "./shell-ops.js";
 // piping stdio to that socket (`ssh <host> bean-core attach`, or `… docker exec -i <c> bean-core
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
-//   shell → core: {type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?, features?, device?} first, then
-//                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?}, {type:"resume", acks}, {type:"detach"}
+//   bridge → core: {type:"bridge", mode, …} first, written by `attach` itself (attach-stdio.ts), never by its client;
+//                 answered {type:"bridgeAck", role}. It alone says which paired key a connection has (#1976).
+//   shell → core: {type:"attach", shellId, contract, minContract?, maxContract?, features?, device?} next, then
+//                 {type:"call", id, op, args}, {type:"heartbeat", acks?, …Attention}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
-//                 the attachment's {type:"push"…} / {type:"revoked"}, and {type:"error", message} before a close
+//                 the attachment's {type:"push"…} / {type:"event"…} / {type:"room"…}, and {type:"error", message, code?} before a close
 //
 // `minContract..maxContract` (#1883): the versions the shell speaks, `contract` = the newest; absent = only
 // `contract`. `attached` names the negotiated one in `handshake.contract`; no overlap is refused.
@@ -29,14 +31,12 @@ import type { ClientId } from "./shell-ops.js";
 // `features` (#1531, still v9): what the shell can do beyond the base contract (SHELL_FEATURES; unknown
 // names ignored), kept per connection. The handshake's `ops` lists what this core runs.
 //
-// Safe attach (#1378, still contract 6 — both fields optional): `ifFree: true` takes the core only from
-// a shell with no running work that reported `idleS` ≥ IDLE_TAKEOVER_S; otherwise the core answers
-// {type:"busy", generation, working, idleS?} and closes. `takeoverGeneration` (`ifFree: false`) = the
-// user confirmed taking over that generation; a stale one gets a fresh `busy`. A legacy attach (neither)
-// takes over as before. The same install reattaching replaces its old socket without `revoked`.
+// Several shells are attached at once (#1972), up to MAX_REMOTE_SHELLS: one more gets {type:"error", code:"shell_limit"}.
+// The same install reattaching replaces its old socket. Fields this core doesn't know are ignored: an older app still
+// sends `ifFree` / `takeoverGeneration` on attach.
 //
 // `bean-core update` (#837) sends {type:"update", force} as its first frame instead — no attachment,
-// so it never displaces a shell — and gets one {type:"update", result} back before the close. An
+// so it takes no shell's place — and gets one {type:"update", result} back before the close. An
 // attached shell updates through the coreUpdateStatus / coreUpdateApply ops (#838): no arguments
 // beyond `force` (no URL, path or key), the new core's contract range must overlap the shell's, and an "updated"
 // answer is flushed before the core exits.
@@ -52,35 +52,55 @@ export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export const MAX_OUTBOX_BYTES = 64 * 1024 * 1024;
 /** Calls a connection may have running at once. */
 export const MAX_IN_FLIGHT = 32;
+/** A connection that hasn't attached (or asked for an update) by then is dropped. */
+export const HANDSHAKE_TIMEOUT_MS = 30_000;
+/** Connections that may wait to attach at once. */
+export const MAX_PRE_ATTACH = 32;
+/** How long a connection this side ended may take to close. */
+const CLOSE_LINGER_MS = 10_000;
 
-/** A frame, or undefined when its body is over MAX_FRAME_BYTES. */
+/** A frame, or undefined when its body is over MAX_FRAME_BYTES. Half an emoji (a text cut to a length) goes out as U+FFFD:
+ * JSON.stringify writes it as a lone `\ud83d`, and Apple's JSON parsers refuse the whole frame for one. */
 export function encodeFrame(msg: unknown): Buffer | undefined {
-  const body = Buffer.from(JSON.stringify(msg) ?? "null", "utf8");
+  let json = JSON.stringify(msg) ?? "null";
+  // Every escape is matched, so a written-out `\\ud83d` isn't taken for one.
+  if (/\\ud[89a-f]/.test(json)) json = json.replace(/\\(?:ud[89a-f]..|.)/g, (esc) => (esc.length === 6 ? "\uFFFD" : esc));
+  const body = Buffer.from(json, "utf8");
   if (body.length > MAX_FRAME_BYTES) return undefined;
   const head = Buffer.alloc(4);
   head.writeUInt32BE(body.length);
   return Buffer.concat([head, body]);
 }
 
-/** Splits a byte stream into frames. A declared length over the cap fails on the header, before its
+// `ignoreBOM` keeps a BOM in the text, where JSON.parse refuses it.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** A frame's body. Throws on bytes that aren't UTF-8 as on bad JSON: a lossy decode would pass changed text on. */
+export const decodeBody = (body: Uint8Array): unknown => JSON.parse(utf8.decode(body));
+
+/** `end` = the stream is over: an error if that cut a frame off. */
+export type FrameReader = ((chunk: Buffer) => void) & { end: () => void };
+
+/** Splits a byte stream into frames. A declared length of 0 or over the cap fails on the header, before its
  * body is buffered; after a failure every later chunk is ignored. */
-export function frameReader(onFrame: (msg: unknown) => void, onError: (why: string) => void): (chunk: Buffer) => void {
+export function frameReader(onFrame: (msg: unknown) => void, onError: (why: string) => void): FrameReader {
   let chunks: Buffer[] = [];
   let size = 0;
   let need = 4;
   let dead = false;
-  return (chunk) => {
+  const fail = (why: string): void => {
+    dead = true;
+    chunks = [];
+    onError(why);
+  };
+  const read = (chunk: Buffer): void => {
     if (dead) return;
     chunks.push(chunk);
     size += chunk.length;
     while (!dead && size >= need) {
       const buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
       const len = buf.readUInt32BE(0);
-      if (len > MAX_FRAME_BYTES) {
-        dead = true;
-        onError(`frame of ${len} bytes is over the ${MAX_FRAME_BYTES}-byte cap`);
-        return;
-      }
+      if (len === 0) return fail("empty frame");
+      if (len > MAX_FRAME_BYTES) return fail(`frame of ${len} bytes is over the ${MAX_FRAME_BYTES}-byte cap`);
       if (buf.length < 4 + len) {
         chunks = [buf];
         need = 4 + len;
@@ -91,14 +111,11 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
       size = rest.length;
       need = 4;
       let msg: unknown;
-      try { msg = JSON.parse(buf.subarray(4, 4 + len).toString("utf8")); } catch {
-        dead = true;
-        onError("malformed frame");
-        return;
-      }
+      try { msg = decodeBody(buf.subarray(4, 4 + len)); } catch { return fail("malformed frame"); }
       onFrame(msg);
     }
   };
+  return Object.assign(read, { end: () => { if (!dead && size > 0) fail("the stream ended inside a frame"); } });
 }
 
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
@@ -349,7 +366,10 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   translate: op((h, _c, text) => h.translate(text), str),
   // Never the key itself: `apiKeySet` says whether one is saved.
   getConfig: op((h) => ({ ...h.getConfig(), openaiApiKey: "" })),
-  saveConfig: op((h, _c, patch) => h.applyConfig(patch), configPatch),
+  saveConfig: { args: [configPatch], run: (d, _c, patch) => {
+    if (d.handshake.app && patch.systemControls !== undefined) throw new Error("System controls can only be changed on that Mac.");
+    return d.handlers.applyConfig(patch);
+  } },
   detectedClis: op((h) => h.detectedClis()),
   listSkills: op((h) => h.listSkills()),
   // Skills and retro proposals (#1537): the name check, built-in protection (delete touches only the user layer),
@@ -439,6 +459,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   listReminders: op((h) => h.reminders.list()),
   cancelReminder: op((h, _c, id) => h.reminders.cancel(id), str),
   shiftReminder: op((h, _c, id, action, at) => h.reminders.shift(id, action, at), str, oneOf("skip", "resume"), str),
+  // Phone push (#1978): a phone registers itself (PHONE_OPS), and any shell's Settings reads the health and sends a test.
+  pushRegister: op((h, c, req) => h.push.register(c, req), pushRegisterGuard),
+  pushUnregister: op((h, c) => h.push.unregister(c)),
+  pushStatus: op((h) => h.push.status()),
+  pushTest: op((h) => h.push.test()),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
   coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, d.shellContract ?? CONTRACT_RANGE)) },
@@ -446,8 +471,16 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
 
 export interface RemoteDeps {
   handshake: Handshake;
-  attachments: Pick<Attachments, "attach" | "run" | "heartbeat" | "resume" | "detach" | "hasFeature">;
+  /** What this process is, told to every bridge: one that expects the other is let go. Absent = `bean-core`. */
+  role?: BridgeRole;
+  attachments: Pick<Attachments, "attach" | "run" | "heartbeat" | "resume" | "detach" | "disconnected" | "hasFeature">;
   handlers: HostHandlers;
+  /** Whether this process holds the scheduler lease now: without it no shell is let in and nothing runs. Absent = always. */
+  held?: () => boolean;
+  /** Devices aren't let in any more (`createRemoteAccess`): whatever comes until the socket is gone is ignored. Absent = never. */
+  over?: () => boolean;
+  /** Why nothing new is taken right now, though the connections stay. Absent = never. */
+  refusal?: () => string | undefined;
   /** The core self-update (`bean-core update`, and a shell's coreUpdateApply with the shell's `contract` range);
    * absent = refused like any unknown first frame. */
   update?: (force: boolean, contract?: ContractRange) => Promise<CoreUpdateResult>;
@@ -467,37 +500,71 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 const PRE_RANGE_REFUSAL = "The Bean app on this computer is older than the core. Update the Bean app on this computer. "
   + "The core update command shown with this message won't help: the core is already newer.";
 
-/** One shell connection: the attach handshake first, then calls, heartbeats, resume and detach. */
-export function serveConnection(sock: Socket, deps: RemoteDeps): void {
+export const NOT_HELD = "Another Bean may be running this data directory, so this one takes no requests.";
+
+/** One shell connection: the bridge's preface and the attach handshake first, then calls, heartbeats, resume and detach. `ready` = its first
+ * frame was a good one. Returns what drops it at once. */
+export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => void = () => {}): () => void {
+  let bridge: Bridge | undefined;
   let attached: { generation: number; clientId: ClientId; deps: RemoteDeps } | undefined;
-  let inFlight = 0;
-  // Set on a refusal, detach or revocation: frames already read (same chunk) are ignored after it.
+  const inFlight = new Set<number>();
+  // Set on a refusal or detach: frames already read (same chunk) are ignored after it.
   let closed = false;
   const close = (): void => {
-    closed = true;
+    gone();
     sock.end();
+    const linger = setTimeout(() => sock.destroy(), CLOSE_LINGER_MS);
+    sock.once("close", () => clearTimeout(linger));
+  };
+  // Not a detach: its chats get the grace. By generation, so a connection that was replaced takes nothing from the new one.
+  const gone = (): void => {
+    closed = true;
+    if (attached) deps.attachments.disconnected(attached.generation);
+  };
+  const drop = (): void => {
+    gone();
+    sock.destroy();
   };
   const send = (m: unknown): boolean => {
     if (sock.destroyed || sock.writableEnded) return true;
-    if (sock.writableLength > MAX_OUTBOX_BYTES) { sock.destroy(); return true; }
     const frame = encodeFrame(m);
     if (!frame) return false;
+    if (sock.writableLength + frame.length > MAX_OUTBOX_BYTES) { sock.destroy(); return true; }
     sock.write(frame);
     return true;
   };
-  const fail = (why: string): void => {
-    send({ type: "error", message: why });
+  const fail = (why: string, code?: string): void => {
+    send({ type: "error", message: why, ...(code ? { code } : {}) });
     close();
   };
+  /** What the core sends by itself. One too big for a frame ends the connection: left out, the shell would never know it
+   * missed something, and attaching again brings it up to date. */
+  const push = (m: AttachmentMessage): void => { if (!send(m)) fail("An update was too large to send. Connecting again to catch up."); };
   const update = (force: boolean, run: NonNullable<RemoteDeps["update"]>): void => {
     closed = true; // one request per connection
+    ready();
     void run(force).catch((err: unknown): CoreUpdateResult => ({ status: "error", message: message(err) })).then((result) => {
       send({ type: "update", result });
       sock.end(() => { if (result.status === "updated") deps.onUpdated?.(); });
     });
   };
-  const hello = (msg: unknown): void => {
-    if (isObj(msg) && msg.type === "update" && deps.update) return update(msg.force === true, deps.update);
+  /** The first frame: the bridge's preface, or `bean-core update` on this machine. */
+  const open = (msg: unknown): void => {
+    if (isObj(msg) && msg.type === "update") {
+      if (deps.held?.() === false) return fail(NOT_HELD);
+      return deps.update ? update(msg.force === true, deps.update) : fail("The Bean running here isn't updated with `bean-core update`. Update it from its own app.");
+    }
+    if (!bridgeGuard(msg)) return fail("The first frame must be the bridge preface.");
+    const preface = msg as Bridge;
+    const role = deps.role ?? "headless";
+    send({ type: "bridgeAck", role } satisfies BridgeAck);
+    if (preface.expectedRole !== role) return close();
+    bridge = preface;
+  };
+  /** Whether this connection is offered an op, and may call it. */
+  const offers = (name: string, via: Bridge): boolean => deps.handshake.ops?.includes(name) !== false
+    && (!PHONE_OPS.has(name) || (via.mode === "paired" && mobileDevice(via.device)));
+  const hello = (msg: unknown, via: Bridge): void => {
     if (!isObj(msg) || msg.type !== "attach") return fail("The first frame must be the attach handshake.");
     const shellContract = contractRange(msg);
     if (!shellContract || msg.contract !== shellContract.max) return fail("malformed contract range");
@@ -512,51 +579,44 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
         : { type: "error", handshake: deps.handshake, message: agreed.message });
       return close();
     }
-    const { ifFree, takeoverGeneration } = msg;
-    if (ifFree !== undefined && typeof ifFree !== "boolean") return fail("malformed ifFree");
-    if (takeoverGeneration !== undefined && !(Number.isSafeInteger(takeoverGeneration) && (takeoverGeneration as number) > 0)) {
-      return fail("malformed takeoverGeneration");
-    }
-    if ((ifFree === true && takeoverGeneration !== undefined) || (ifFree === false && takeoverGeneration === undefined)) {
-      return fail("ifFree and takeoverGeneration don't go together that way");
-    }
-    // Checked before the attach can displace anyone; a name this core doesn't know is ignored.
+    // A name this core doesn't know is ignored.
     const announced = msg.features === undefined ? [] : nameList(msg.features, 32);
     if (!announced) return fail("malformed features");
     const features = new Set(announced.filter((f): f is ShellFeature => (SHELL_FEATURES as readonly string[]).includes(f)));
     if (!attachDeviceGuard(msg.device)) return fail("malformed device");
-    const device = msg.device as { kind: DeviceKind } | undefined;
+    const said = msg.device as { kind: DeviceKind } | undefined;
+    const paired = via.mode === "paired" ? via : undefined;
+    if (paired && said && said.kind !== paired.device) return fail("This device's key was set up for another kind of device.");
+    const device = paired ? { kind: paired.device } : said;
+    const refused = deps.held?.() === false ? NOT_HELD : deps.refusal?.();
+    if (refused !== undefined) return fail(refused);
     let result;
     try {
-      result = deps.attachments.attach(msg.shellId, (m) => {
-        send(m);
-        if (m.type === "revoked") close(); // displaced: its later requests would be stale anyway
-      }, {
-        ...(ifFree !== undefined ? { ifFree } : {}), ...(takeoverGeneration !== undefined ? { takeoverGeneration: takeoverGeneration as number } : {}),
-        close, features, ...(device ? { device } : {}),
-      });
+      result = deps.attachments.attach(msg.shellId, push, { close: drop, features, ...(device ? { device } : {}), ...(paired ? { keyId: paired.keyId } : {}) });
     } catch (err) { return fail(message(err)); }
-    if (!result.ok) {
-      send({ type: "busy", ...result.busy });
-      return close();
-    }
+    if (!result.ok) return fail(result.message, result.code);
+    ready();
     const { generation, clientId } = result;
     attached = { generation, clientId, deps: { ...deps, shellContract } };
-    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract }, generation, clientId });
+    const { ops } = deps.handshake;
+    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract, ...(ops ? { ops: ops.filter((name) => offers(name, via)) } : {}) }, generation, clientId });
   };
-  const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>): void => {
+  const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>, via: Bridge): void => {
     const id = msg.id;
-    if (typeof id !== "number") return fail("malformed call");
+    // An answer goes by its id alone, so a second call on one that still runs can't be answered.
+    if (!Number.isSafeInteger(id) || inFlight.has(id as number)) return fail("malformed call id");
     const reply = (r: { ok: true; value: unknown } | { ok: false; error: string }): void => {
       if (!send({ type: "result", id, ...r })) send({ type: "result", id, ok: false, error: "The result is over the frame cap." });
     };
     const name = msg.op;
     const remote = typeof name === "string" && Object.hasOwn(REMOTE_OPS, name) ? REMOTE_OPS[name] : undefined;
-    if (!remote) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
+    if (!remote || !offers(name as string, via)) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
     const args = msg.args ?? [];
     if (!Array.isArray(args) || !argsOk(remote.args, args)) return reply({ ok: false, error: `Malformed arguments for ${name}.` });
-    if (inFlight >= MAX_IN_FLIGHT) return reply({ ok: false, error: "Too many calls in flight." });
-    inFlight++;
+    const refused = deps.held?.() === false ? NOT_HELD : deps.refusal?.();
+    if (refused !== undefined) return reply({ ok: false, error: refused });
+    if (inFlight.size >= MAX_IN_FLIGHT) return reply({ ok: false, error: "Too many calls in flight." });
+    inFlight.add(id as number);
     deps.attachments.run(a.generation, () => remote.run(a.deps, a.clientId, ...args))
       .then((value) => {
         reply({ ok: true, value });
@@ -566,18 +626,19 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
           sock.end(() => deps.onUpdated?.());
         }
       }, (err: unknown) => reply({ ok: false, error: message(err) }))
-      .finally(() => { inFlight--; });
+      .finally(() => { inFlight.delete(id as number); });
   };
   const lifecycle = (fn: () => void): void => {
     try { fn(); } catch (err) { fail(message(err)); }
   };
   const frame = (msg: unknown): void => {
-    if (!attached) return hello(msg);
+    if (!bridge) return open(msg);
+    if (!attached) return hello(msg, bridge);
     const a = attached;
     if (!isObj(msg)) return fail("malformed frame");
     switch (msg.type) {
-      case "call": return call(msg, a);
-      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg.idleS));
+      case "call": return call(msg, a, bridge);
+      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg));
       case "resume": return lifecycle(() => deps.attachments.resume(a.generation, msg.acks));
       case "detach":
         lifecycle(() => deps.attachments.detach(a.generation));
@@ -585,51 +646,132 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
       default: return fail("unknown frame type");
     }
   };
-  sock.on("data", frameReader((msg) => {
-    if (closed) return;
+  const read = frameReader((msg) => {
+    if (closed || deps.over?.()) return;
     // Whatever a frame does, a throw closes only this connection — never the core.
     try { frame(msg); } catch { fail("malformed frame"); }
-  }, fail));
-  // A dropped connection is not a detach: the heartbeat watchdog disconnects it and its chats get the grace.
+  }, (why) => { if (!closed) fail(why); });
+  sock.on("data", read);
+  sock.on("end", read.end);
   sock.on("error", () => {});
+  sock.on("close", gone);
+  return drop;
 }
 
+/** Something else serves the socket path now, maybe on its way out. */
+export class SocketBusyError extends Error {
+  constructor(path: string) { super(`another bean-core is already serving ${path}.`); }
+}
+
+export interface RemoteServer { path: string; close: () => void }
+
 /** Listens on `<dir>/core.sock` (0600) — only inside a private (0700) directory this user owns. A
- * stale socket from a crash is replaced; a live one (another bean-core on this data) is not. */
-export async function listenRemote(dir: string, deps: RemoteDeps): Promise<{ path: string; close: () => void }> {
+ * stale socket from a crash is replaced; a live one (another bean-core on this data) is not. `close` takes no more
+ * connections and drops every one there is, attached or not; the socket file goes with it. */
+export async function listenRemote(dir: string, deps: RemoteDeps): Promise<RemoteServer> {
   const st = lstatSync(dir);
   if (!st.isDirectory() || (st.mode & 0o077) !== 0 || (process.getuid && st.uid !== process.getuid())) {
     throw new Error(`${dir} must be a private (0700) directory owned by this user.`);
   }
   const path = coreSocketFile(dir);
-  await clearStale(path);
-  const server = createServer((sock) => serveConnection(sock, deps));
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(path, () => { server.off("error", reject); resolve(); });
+  await clearStale(path, deps.held);
+  const drops = new Set<() => void>();
+  let waiting = 0;
+  const server = createServer((sock) => {
+    if (waiting >= MAX_PRE_ATTACH) return void sock.destroy();
+    waiting++;
+    const timer = setTimeout(() => sock.destroy(), HANDSHAKE_TIMEOUT_MS);
+    let waits = true;
+    const settled = (): void => {
+      if (!waits) return;
+      waits = false;
+      waiting--;
+      clearTimeout(timer);
+    };
+    const drop = serveConnection(sock, deps, settled);
+    drops.add(drop);
+    sock.on("close", () => { settled(); drops.delete(drop); });
   });
-  chmodSync(path, 0o600);
-  server.on("error", (err) => console.error("bean-core: attach socket failed", err));
-  return {
-    path,
-    close: () => {
-      server.close();
-      try { unlinkSync(path); } catch { /* already gone */ }
-    },
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new SocketBusyError(path) : err));
+    server.listen(path, resolve);
+  });
+  let open = true;
+  // Node removes the socket file as the server closes. Removing it by path later could take a successor's.
+  const close = (): void => {
+    if (!open) return;
+    open = false;
+    server.close();
+    for (const drop of [...drops]) drop();
   };
+  try { chmodSync(path, 0o600); } catch (err) { close(); throw err; }
+  server.on("error", (err) => console.error("bean-core: attach socket failed", err));
+  return { path, close };
 }
 
-async function clearStale(path: string): Promise<void> {
-  let st;
-  try { st = lstatSync(path); } catch { return; }
+/** Removes a socket file nobody listens on any more. Only certain ones: refused, still the same file of this user, and
+ * this process holds the data directory. */
+async function clearStale(path: string, held: RemoteDeps["held"]): Promise<void> {
+  const look = (): Stats | undefined => {
+    try { return lstatSync(path); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw err;
+    }
+  };
+  const st = look();
+  if (!st) return;
   if (!st.isSocket()) throw new Error(`${path} exists and is not a socket.`);
-  const live = await new Promise<boolean>((resolve) => {
+  const code = await new Promise<string | undefined>((resolve) => {
     const s = connect(path);
-    s.once("connect", () => { s.destroy(); resolve(true); });
-    s.once("error", () => resolve(false));
+    s.once("connect", () => { s.destroy(); resolve(undefined); });
+    s.once("error", (err: NodeJS.ErrnoException) => resolve(err.code ?? "unknown"));
   });
-  if (live) throw new Error(`another bean-core is already serving ${path}.`);
+  if (code === "ENOENT") return;
+  if (code === undefined) throw new SocketBusyError(path);
+  if (code !== "ECONNREFUSED") throw new Error(`can't tell whether ${path} is in use (${code}).`);
+  const now = look();
+  if (!now) return;
+  if (!now.isSocket() || now.dev !== st.dev || now.ino !== st.ino) throw new SocketBusyError(path);
+  if (process.getuid && now.uid !== process.getuid()) throw new Error(`${path} belongs to another user.`);
+  if (held?.() === false) throw new SocketBusyError(path);
   unlinkSync(path);
+}
+
+/** Keeps the socket open for as long as this process holds the scheduler lease: `open` once it does (again is fine),
+ * `close` as it loses it or quits, for good. While a Bean on its way out still serves the path, it tries again. */
+export function createRemoteListener(deps: { held: () => boolean; listen: () => Promise<RemoteServer>; onError: (err: Error) => void; retryMs?: number }) {
+  let server: RemoteServer | undefined;
+  let state: "idle" | "opening" | "closed" = "idle";
+  let told = false;
+  const closed = (): boolean => state === "closed";
+  const later = (): void => { setTimeout(() => void attempt(), deps.retryMs ?? 1_000).unref(); };
+  const attempt = async (): Promise<void> => {
+    if (closed()) return;
+    if (!deps.held()) return later(); // lapsed, and renewed or lost by the next beat
+    try {
+      const s = await deps.listen();
+      if (closed()) s.close();
+      else server = s;
+    } catch (err) {
+      if (closed()) return;
+      const busy = err instanceof SocketBusyError;
+      if (!busy || !told) deps.onError(err as Error);
+      told = true;
+      if (busy) later();
+    }
+  };
+  return {
+    open: async (): Promise<void> => {
+      if (state !== "idle") return;
+      state = "opening";
+      await attempt();
+    },
+    close: (): void => {
+      state = "closed";
+      server?.close();
+      server = undefined;
+    },
+  };
 }
 
 /** `bean-core update`'s side of the socket: one update request to the running core. Undefined when
@@ -649,26 +791,13 @@ export function requestUpdate(path: string, force: boolean): Promise<CoreUpdateR
       else reject(err);
     });
     sock.once("connect", () => { sock.write(encodeFrame({ type: "update", force })!); });
-    sock.on("data", frameReader((m) => {
+    const read = frameReader((m) => {
       if (answered || !isObj(m)) return;
       if (m.type === "update" && isObj(m.result)) answer(m.result as CoreUpdateResult);
       else if (m.type === "error") answer({ status: "error", message: typeof m.message === "string" ? m.message : "The core refused the update." });
-    }, (why) => { if (!answered) answer({ status: "error", message: why }); }));
+    }, (why) => { if (!answered) answer({ status: "error", message: why }); });
+    sock.on("data", read);
+    sock.on("end", read.end);
     sock.once("close", () => { if (!answered) reject(new Error("The core closed the connection without answering.")); });
-  });
-}
-
-/** `bean-core attach`: pipes stdio to the core's socket, byte for byte (the core enforces the frames).
- * Resolves when the core has closed the connection and everything it sent is written to `output`. */
-export function attachStdio(path: string, input: Readable, output: Writable): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const sock = connect(path);
-    sock.once("error", reject);
-    sock.once("connect", () => {
-      input.pipe(sock);
-      sock.pipe(output, { end: false });
-    });
-    // Resolve once the output has flushed: exiting on the socket's close alone truncates a slow stdout.
-    sock.once("close", () => output.end(() => resolve()));
   });
 }

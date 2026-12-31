@@ -863,7 +863,7 @@ button, input, textarea, select, a {
   white-space: nowrap;
 }
 .bean-chat-host--off { color: var(--bean-text-dim); }
-/* Reconnecting / taken over (#811): pinned under the drag band, over the chat's header. */
+/* Reconnecting (#811): pinned under the drag band, over the chat's header. */
 .bean-core-bar {
   position: absolute;
   top: 32px;
@@ -881,7 +881,6 @@ button, input, textarea, select, a {
 }
 .bean-core-bar-text { flex: 1; min-width: 0; }
 .bean-core-bar-detail { color: var(--bean-text-dim); overflow-wrap: anywhere; }
-.bean-core-bar-btn { padding: 4px 10px; }
 .bean-core-mismatch { margin: 0 0 12px; font-size: 13px; color: var(--bean-text-dim); }
 .bean-bubble {
   max-width: 80%;
@@ -2512,7 +2511,6 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
 /* Cores panel (#811). */
 .bean-cores { justify-content: flex-start; }
 .bean-cores-status { max-width: 360px; font-size: 12px; color: var(--bean-text-dim); overflow-wrap: anywhere; }
-.bean-cores-recover { display: flex; gap: 8px; justify-content: center; margin-top: 8px; }
 .bean-cores-command { user-select: all; color: var(--bean-text); }
 .bean-cores-list { list-style: none; margin: 8px 0 0; padding: 0; width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 6px; }
 .bean-cores-row { display: flex; align-items: center; gap: 8px; text-align: left; }

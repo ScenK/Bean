@@ -37,6 +37,8 @@ release check only, labels via `busyLabel`) and `coreUpdateApply(force)` (the ne
 `serveConnection` flushes the "updated" reply, then `onUpdated` exits). About (`about/CoreUpdate.tsx`) shows
 them only for a remote core and decides success from the **reattached handshake's** version, not the
 reply; no reattach in `CORE_RETURN_MS` (2 min) → the rollback command. An older core refuses the ops
-as "… is not allowed over a remote attach" — that string is how About says "predates remote update". No core listening → it updates in-process and runs
+as "… is not allowed over a remote attach" — that string is how About says "predates remote update". No socket doesn't mean no core
+(#1972): a standby one has none, and one being promoted has none yet. `askRunningCore` reads the lease holder: held → ask again for a few seconds, then
+refuse naming the holder (an active Mac app); nobody → it updates in-process (the holder is read again right before the flip) and runs
 `current/install.sh --restart`. Rollback stays install.sh's (`bean-core rollback`), which is why
 `bean.db` migrations must stay additive ([convention-bean-db-column-additions.md](convention-bean-db-column-additions.md)).

@@ -7,7 +7,7 @@ import { ROUTINE_EXAMPLES, exampleRoutine } from "@bean/core/routine-examples";
 import { StepsEditor } from "./StepsEditor.js";
 import { FINAL_STEP_HINT, remapStepMissing, stepProblemsText, withStepIds } from "./step-ids.js";
 import { intervalText, WATCH_MINUTES } from "./watch-status.js";
-import { canDesktopNotify, destinations } from "./chat-sinks.js";
+import { notifyVia, destinations } from "./chat-sinks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { useCapabilities } from "../../shared/capabilities.js";
@@ -71,7 +71,8 @@ export function DescribePane(props: CatalogProps & {
   const beanName = usePersonaName();
   const caps = useCapabilities();
   const zone = scheduleZone(caps);
-  const canNotify = canDesktopNotify(caps);
+  const canNotify = notifyVia(caps);
+  const pushSupport = caps.support("pushStatus");
   const [sentence, setSentence] = useState("");
   const [brief, setBrief] = useState<RoutineBrief | undefined>(props.initial && withIds(props.initial));
   const [tools, setTools] = useState<string[]>([]);
@@ -80,13 +81,13 @@ export function DescribePane(props: CatalogProps & {
   const [error, setError] = useState("");
 
   useEffect(() => props.onDrafting(drafting), [drafting]);
-  // A headless core can't raise a desktop notification (#1536): a new brief drops one the drafter
+  // Some headless cores can't send a notification (#1536): a new brief drops one the drafter
   // (or a seeded brief) put in, so Build re-checks the destinations that are left.
   useEffect(() => {
-    if (canNotify || !brief?.sinks.notify) return;
+    if (canNotify || pushSupport === "unknown" || !brief?.sinks.notify) return;
     const { notify: _n, ...sinks } = brief.sinks;
     setBrief({ ...brief, sinks });
-  }, [canNotify, brief]);
+  }, [canNotify, pushSupport, brief]);
 
   const draft = async (text: string): Promise<void> => {
     if (!text.trim() || drafting) return;
@@ -345,7 +346,7 @@ export function DescribePane(props: CatalogProps & {
                   ["discord", "Discord", hasChatops("discord")],
                   ["teams", "Teams", hasChatops("teams")],
                   ["note", "Save as note", brief.sinks.note === true],
-                  ["notify", "Desktop notification", brief.sinks.notify === true],
+                  ["notify", canNotify === "phone" ? "Phone notification" : "Desktop notification", brief.sinks.notify === true],
                 ] as const).filter(([key]) => key !== "notify" || canNotify).map(([key, label, on]) => (
                   <button key={key} type="button" class={`bean-rb-chip${on ? " bean-rb-chip--on" : ""}`} aria-pressed={on} onClick={() => setSink(key, !on)}>
                     {on ? "✓ " : ""}{label}
@@ -577,7 +578,7 @@ export function ReviewPane(props: {
 
   const every = watch.everyMinutes ?? 15;
   const items = preview.items ?? [];
-  const dest = destinations(routine.sinks, routine.feedBrain === true, beanName, canDesktopNotify(caps));
+  const dest = destinations(routine.sinks, routine.feedBrain === true, beanName, notifyVia(caps) ?? "none");
   const stepProblems = stepProblemsText(routine.steps, props.clis, props.models, props.disabledSkills);
 
   return (

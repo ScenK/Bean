@@ -597,6 +597,38 @@ describe("a chat window on the core's rooms", () => {
     expect(bean.roomIntent!.mock.calls.map((c) => (c[0] as { intent: unknown }).intent)).toEqual([{ type: "setIncognito", on: true }, { type: "setIncognito", on: false }]);
   });
 
+  it("the core shut this device out and let it in again (#1977): a private chat isn't brought back, and what was typed stays", async () => {
+    // Every mount from before is unknown now, and the private chat is over.
+    const shutOut = (): void => {
+      const old = new Set(bean.roomSubscribe!.mock.calls.map((c) => (c[1] as { mountId: string }).mountId));
+      const load = bean.roomSubscribe!.getMockImplementation()!;
+      bean.roomSubscribe!.mockImplementation(async (id: string, o: { mountId: string }) => {
+        if (old.has(o.mountId)) throw new Error("unknown chat session");
+        return load(id, o);
+      });
+    };
+    try {
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await click(shown().querySelector(".bean-chat-incognito"));
+      bean.roomSend = vi.fn(async (req: Sent) => { rooms[req.chatId] = { ...told(req), meta: meta({ incognito: true, notSaved: true }) }; return ran(req.chatId); }) as never;
+      await send("a secret");
+      const secret = (bean.roomSend!.mock.calls[0]![0] as Sent).chatId;
+      composer().value = "typed since";
+      composer().dispatchEvent(new Event("input", { bubbles: true }));
+      shutOut();
+      delete rooms[secret];
+      await status("attached");
+      expect(composer().value).toBe("typed since");
+      const mounts = bean.roomSubscribe!.mock.calls.map((c) => (c[1] as { mountId: string }).mountId);
+      expect(new Set(mounts).size).toBe(1); // no fresh one asked for it
+      expect(said()).toContain("This off-the-record chat ended on the core.");
+      expect(button("Reopen", shown())).toBeUndefined();
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
   it("(e) a chat deleted elsewhere closes here, and its unsent draft moves to a new one", async () => {
     await open();
     composer().value = "half a thought";

@@ -365,6 +365,8 @@ describe("desk turns", () => {
     p.emit("message", { type: "desk-ack", requestId: "someone-else", ok: true });
     p.emit("message", { type: "desk-ack", requestId: sent.requestId, refused: "queue-full" });
     await expect(done).resolves.toEqual({ refused: "queue-full" });
+    void servers.deskTurn("discord", "d1", "hi", "g1", "ios").catch(() => {});
+    expect(p.outbox[1]).toMatchObject({ generation: "g1", device: "ios" });
   });
 
   it("a desk resume sends only the conversation id and settles on its ack", async () => {
