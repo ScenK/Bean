@@ -41,7 +41,7 @@ export function cliAuthPresent(cli: CliName, env: NodeJS.ProcessEnv, home: strin
   return exists(join(env.XDG_DATA_HOME ?? join(home, ".local", "share"), "opencode", "auth.json"));
 }
 
-/** What would be a desktop notification (reminders, `notify` sinks, watch alarms, missed sprouts)
+/** What would be a desktop notification (reminders, watch alarms, missed sprouts)
  * with no shell attached: an owner DM through the outbox when a bot is configured (Discord first),
  * otherwise a log line. Checked per notice, so a bot set up later is picked up after its restart. */
 export function ownerNotices(dir: string, log: (line: string) => void = console.log, exists?: (p: string) => boolean): Transport {

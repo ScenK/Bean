@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
-  checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, MAX_REMOTE_SHELLS, REMOTE_OPS,
+  checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, MAX_REMOTE_SHELLS, PHONE_ONLY, PHONE_OPS, REMOTE_OPS,
   type DeviceKind, type Handshake, type HandshakeCheck, type MountPushKind, type RoomDeleted, type RoomKey, type RoomMeta, type RoomPush, type ShellFeature,
 } from "@bean/host";
 import { APP_CORE, IPC, type CoreStatus } from "./channels.js";
@@ -296,7 +296,15 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     refused = undefined;
     let stderr = "";
     c.stderr.on("data", (d: Buffer) => { stderr = (stderr + d.toString("utf8")).slice(-4000); });
-    c.stdout.on("data", frameReader((m) => onFrame(c, m), (why) => { message = `The core sent a bad frame: ${why}`; lost(c, ""); }));
+    let ended = false;
+    const read = frameReader((m) => onFrame(c, m), (why) => {
+      if (child !== c) return;
+      message = `The core sent a bad frame: ${why}`;
+      if (!ended) lost(c, "");
+    });
+    c.stdout.on("data", read);
+    // Cut off inside a frame: its close comes next, and ssh's own words or the bridge's exit code say more than this.
+    c.stdout.on("end", () => { ended = true; read.end(); });
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", (code) => lost(c, stderr, code));
@@ -500,6 +508,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   };
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
     if (CHAT_WINDOW_OPS.has(key) && !deps.isChatClient(sender)) return Promise.reject(new Error(`${key} is only for the chat window.`));
+    if (PHONE_OPS.has(key)) return Promise.reject(new Error(PHONE_ONLY));
     // The live handshake (#1531): not attached = the call's own offline error wins (and a
     // chat's mount is still recorded for the reattach); attached to a core without the op = refused here.
     const h = deps.core.handshake();

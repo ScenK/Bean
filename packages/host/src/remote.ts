@@ -2,13 +2,14 @@ import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_B
 import { chmodSync, lstatSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
-import type { Attachments } from "./attachments.js";
+import type { AttachmentMessage, Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, roomAgentSendGuard, attachDeviceGuard, bridgeGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, roomAgentSendGuard, attachDeviceGuard, bridgeGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, mobileDevice, nameList, negotiateContract, pauseGuard, pushRegisterGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type Bridge, type BridgeAck, type BridgeRole, type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
+import { PHONE_OPS } from "./legacy-ops.js";
 import type { StepAttemptView } from "./routines.js";
 import type { ClientId } from "./shell-ops.js";
 
@@ -58,34 +59,48 @@ export const MAX_PRE_ATTACH = 32;
 /** How long a connection this side ended may take to close. */
 const CLOSE_LINGER_MS = 10_000;
 
-/** A frame, or undefined when its body is over MAX_FRAME_BYTES. */
+/** A frame, or undefined when its body is over MAX_FRAME_BYTES. Half an emoji (a text cut to a length) goes out as U+FFFD:
+ * JSON.stringify writes it as a lone `\ud83d`, and Apple's JSON parsers refuse the whole frame for one. */
 export function encodeFrame(msg: unknown): Buffer | undefined {
-  const body = Buffer.from(JSON.stringify(msg) ?? "null", "utf8");
+  let json = JSON.stringify(msg) ?? "null";
+  // Every escape is matched, so a written-out `\\ud83d` isn't taken for one.
+  if (/\\ud[89a-f]/.test(json)) json = json.replace(/\\(?:ud[89a-f]..|.)/g, (esc) => (esc.length === 6 ? "\uFFFD" : esc));
+  const body = Buffer.from(json, "utf8");
   if (body.length > MAX_FRAME_BYTES) return undefined;
   const head = Buffer.alloc(4);
   head.writeUInt32BE(body.length);
   return Buffer.concat([head, body]);
 }
 
-/** Splits a byte stream into frames. A declared length over the cap fails on the header, before its
+// `ignoreBOM` keeps a BOM in the text, where JSON.parse refuses it.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** A frame's body. Throws on bytes that aren't UTF-8 as on bad JSON: a lossy decode would pass changed text on. */
+export const decodeBody = (body: Uint8Array): unknown => JSON.parse(utf8.decode(body));
+
+/** `end` = the stream is over: an error if that cut a frame off. */
+export type FrameReader = ((chunk: Buffer) => void) & { end: () => void };
+
+/** Splits a byte stream into frames. A declared length of 0 or over the cap fails on the header, before its
  * body is buffered; after a failure every later chunk is ignored. */
-export function frameReader(onFrame: (msg: unknown) => void, onError: (why: string) => void): (chunk: Buffer) => void {
+export function frameReader(onFrame: (msg: unknown) => void, onError: (why: string) => void): FrameReader {
   let chunks: Buffer[] = [];
   let size = 0;
   let need = 4;
   let dead = false;
-  return (chunk) => {
+  const fail = (why: string): void => {
+    dead = true;
+    chunks = [];
+    onError(why);
+  };
+  const read = (chunk: Buffer): void => {
     if (dead) return;
     chunks.push(chunk);
     size += chunk.length;
     while (!dead && size >= need) {
       const buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
       const len = buf.readUInt32BE(0);
-      if (len > MAX_FRAME_BYTES) {
-        dead = true;
-        onError(`frame of ${len} bytes is over the ${MAX_FRAME_BYTES}-byte cap`);
-        return;
-      }
+      if (len === 0) return fail("empty frame");
+      if (len > MAX_FRAME_BYTES) return fail(`frame of ${len} bytes is over the ${MAX_FRAME_BYTES}-byte cap`);
       if (buf.length < 4 + len) {
         chunks = [buf];
         need = 4 + len;
@@ -96,14 +111,11 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
       size = rest.length;
       need = 4;
       let msg: unknown;
-      try { msg = JSON.parse(buf.subarray(4, 4 + len).toString("utf8")); } catch {
-        dead = true;
-        onError("malformed frame");
-        return;
-      }
+      try { msg = decodeBody(buf.subarray(4, 4 + len)); } catch { return fail("malformed frame"); }
       onFrame(msg);
     }
   };
+  return Object.assign(read, { end: () => { if (!dead && size > 0) fail("the stream ended inside a frame"); } });
 }
 
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
@@ -447,6 +459,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   listReminders: op((h) => h.reminders.list()),
   cancelReminder: op((h, _c, id) => h.reminders.cancel(id), str),
   shiftReminder: op((h, _c, id, action, at) => h.reminders.shift(id, action, at), str, oneOf("skip", "resume"), str),
+  // Phone push (#1978): a phone registers itself (PHONE_OPS), and any shell's Settings reads the health and sends a test.
+  pushRegister: op((h, c, req) => h.push.register(c, req), pushRegisterGuard),
+  pushUnregister: op((h, c) => h.push.unregister(c)),
+  pushStatus: op((h) => h.push.status()),
+  pushTest: op((h) => h.push.test()),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
   coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, d.shellContract ?? CONTRACT_RANGE)) },
@@ -510,9 +527,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
   };
   const send = (m: unknown): boolean => {
     if (sock.destroyed || sock.writableEnded) return true;
-    if (sock.writableLength > MAX_OUTBOX_BYTES) { sock.destroy(); return true; }
     const frame = encodeFrame(m);
     if (!frame) return false;
+    if (sock.writableLength + frame.length > MAX_OUTBOX_BYTES) { sock.destroy(); return true; }
     sock.write(frame);
     return true;
   };
@@ -520,6 +537,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     send({ type: "error", message: why, ...(code ? { code } : {}) });
     close();
   };
+  /** What the core sends by itself. One too big for a frame ends the connection: left out, the shell would never know it
+   * missed something, and attaching again brings it up to date. */
+  const push = (m: AttachmentMessage): void => { if (!send(m)) fail("An update was too large to send. Connecting again to catch up."); };
   const update = (force: boolean, run: NonNullable<RemoteDeps["update"]>): void => {
     closed = true; // one request per connection
     ready();
@@ -541,6 +561,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     if (preface.expectedRole !== role) return close();
     bridge = preface;
   };
+  /** Whether this connection is offered an op, and may call it. */
+  const offers = (name: string, via: Bridge): boolean => deps.handshake.ops?.includes(name) !== false
+    && (!PHONE_OPS.has(name) || (via.mode === "paired" && mobileDevice(via.device)));
   const hello = (msg: unknown, via: Bridge): void => {
     if (!isObj(msg) || msg.type !== "attach") return fail("The first frame must be the attach handshake.");
     const shellContract = contractRange(msg);
@@ -569,15 +592,16 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     if (refused !== undefined) return fail(refused);
     let result;
     try {
-      result = deps.attachments.attach(msg.shellId, send, { close: drop, features, ...(device ? { device } : {}), ...(paired ? { keyId: paired.keyId } : {}) });
+      result = deps.attachments.attach(msg.shellId, push, { close: drop, features, ...(device ? { device } : {}), ...(paired ? { keyId: paired.keyId } : {}) });
     } catch (err) { return fail(message(err)); }
     if (!result.ok) return fail(result.message, result.code);
     ready();
     const { generation, clientId } = result;
     attached = { generation, clientId, deps: { ...deps, shellContract } };
-    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract }, generation, clientId });
+    const { ops } = deps.handshake;
+    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract, ...(ops ? { ops: ops.filter((name) => offers(name, via)) } : {}) }, generation, clientId });
   };
-  const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>): void => {
+  const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>, via: Bridge): void => {
     const id = msg.id;
     // An answer goes by its id alone, so a second call on one that still runs can't be answered.
     if (!Number.isSafeInteger(id) || inFlight.has(id as number)) return fail("malformed call id");
@@ -586,7 +610,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     };
     const name = msg.op;
     const remote = typeof name === "string" && Object.hasOwn(REMOTE_OPS, name) ? REMOTE_OPS[name] : undefined;
-    if (!remote || deps.handshake.ops?.includes(name as string) === false) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
+    if (!remote || !offers(name as string, via)) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
     const args = msg.args ?? [];
     if (!Array.isArray(args) || !argsOk(remote.args, args)) return reply({ ok: false, error: `Malformed arguments for ${name}.` });
     const refused = deps.held?.() === false ? NOT_HELD : deps.refusal?.();
@@ -613,7 +637,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     const a = attached;
     if (!isObj(msg)) return fail("malformed frame");
     switch (msg.type) {
-      case "call": return call(msg, a);
+      case "call": return call(msg, a, bridge);
       case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg));
       case "resume": return lifecycle(() => deps.attachments.resume(a.generation, msg.acks));
       case "detach":
@@ -622,11 +646,13 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
       default: return fail("unknown frame type");
     }
   };
-  sock.on("data", frameReader((msg) => {
+  const read = frameReader((msg) => {
     if (closed || deps.over?.()) return;
     // Whatever a frame does, a throw closes only this connection — never the core.
     try { frame(msg); } catch { fail("malformed frame"); }
-  }, fail));
+  }, (why) => { if (!closed) fail(why); });
+  sock.on("data", read);
+  sock.on("end", read.end);
   sock.on("error", () => {});
   sock.on("close", gone);
   return drop;
@@ -765,11 +791,13 @@ export function requestUpdate(path: string, force: boolean): Promise<CoreUpdateR
       else reject(err);
     });
     sock.once("connect", () => { sock.write(encodeFrame({ type: "update", force })!); });
-    sock.on("data", frameReader((m) => {
+    const read = frameReader((m) => {
       if (answered || !isObj(m)) return;
       if (m.type === "update" && isObj(m.result)) answer(m.result as CoreUpdateResult);
       else if (m.type === "error") answer({ status: "error", message: typeof m.message === "string" ? m.message : "The core refused the update." });
-    }, (why) => { if (!answered) answer({ status: "error", message: why }); }));
+    }, (why) => { if (!answered) answer({ status: "error", message: why }); });
+    sock.on("data", read);
+    sock.on("end", read.end);
     sock.once("close", () => { if (!answered) reject(new Error("The core closed the connection without answering.")); });
   });
 }

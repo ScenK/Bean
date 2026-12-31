@@ -29,7 +29,7 @@ function setup(result: PulseResult = { level: "medium", post: "How did the denti
   const notes: DeliverMessage[] = [];
   const h = { dial: "medium" as Proactivity, lease: true, now: NOON, passes: 0, bumps: 0, during: (): void => {}, reach: { discord: 1, teams: 0 } };
   const deps: PulseLoopDeps = {
-    dbFile: file, name: () => "Pip", onHomePost: () => { h.bumps++; },
+    dbFile: file, name: () => "Pip", homePosted: () => { h.bumps++; },
     reach: async () => h.reach,
     enqueue: async (m) => { sent.push(m); return "id"; },
     notification: { name: "desktop", available: () => true, send: (m) => { notes.push(m); } },

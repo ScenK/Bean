@@ -13,7 +13,7 @@ import { useCoreStatus } from "../../shared/core-status.js";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import type { RoutineStateView, RoutineBuildView, DestinationView } from "@bean/host";
-import { canDesktopNotify, cleanChatSinks } from "./chat-sinks.js";
+import { notifyVia, cleanChatSinks } from "./chat-sinks.js";
 import { stepProblemsText } from "./step-ids.js";
 import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErrorMessage } from "./RoutineBuilder.js";
 import { ARCHIVED, NEEDS_FIXING, folderName, groupSections, sproutSections, uncheckedSections, withUnreadable, type SproutRow, type UnreadableFile } from "./sprout-sections.js";
@@ -180,8 +180,7 @@ export function RoutinesPanel() {
   const caps = useCapabilities();
   // Schedules run on the core's clock (#1536).
   const zone = scheduleZone(caps);
-  // Only a local core raises a desktop notification here; a headless one (or an older remote that doesn't say) can't.
-  const canNotify = canDesktopNotify(caps);
+  const canNotify = notifyVia(caps);
   // An op the core doesn't run (an older or remote core) offers no control for it (#1532).
   const can = (op: string): boolean => caps.support(op) !== "no";
   // A remote core that's away: open editors stay up, writes wait for it.
@@ -504,7 +503,7 @@ export function RoutinesPanel() {
   const archivedKey = Object.keys(states).filter((n) => states[n]?.ended?.archived).sort().join("\n");
   const disabledSkills = useMemo(() => new Set(skills.filter((s) => s.enabled === false).map((s) => s.name)), [skills]);
   // Sink problems are the core's call too (#1221): it knows the owners and DM destinations.
-  // …plus a desktop notification a headless core can't raise (#1536): listed so it can be unchecked.
+  // …plus a notification this core can't send (#1536): listed so it can be unchecked.
   const brokenSinksKey = [...new Set([
     ...Object.keys(states).filter((n) => states[n]?.sinkProblems?.length),
     ...(canNotify ? [] : routines.filter((r) => r.sinks.notify).map((r) => r.name)),

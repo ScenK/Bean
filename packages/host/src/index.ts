@@ -36,6 +36,8 @@ export * from "./live-tasks.js";
 export * from "./memory.js";
 export * from "./memory-digest.js";
 export * from "./notes.js";
+export * from "./notices.js";
+export * from "./phones.js";
 export * from "./plan-tasks.js";
 export * from "./remote.js";
 export * from "./remote-access.js";

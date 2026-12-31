@@ -13,7 +13,8 @@ const time = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour:
 const andList = (names: string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "");
 
 /** Settings → Other devices (#1977), on a Mac: which devices may use this Mac's Bean, and how to add one. */
-export function OtherDevices() {
+/** `onServing`: whether this Mac serves them now. */
+export function OtherDevices({ onServing }: { onServing: (on: boolean) => void }) {
   const core = useCoreStatus();
   if (core.kind === "none") return null;
   return (
@@ -21,7 +22,7 @@ export function OtherDevices() {
       <div class="bean-settings-card-header">OTHER DEVICES</div>
       {core.kind === "remote"
         ? <Hint>This Mac uses {core.host}'s Bean. Add {core.host} on your phone.</Hint>
-        : <LocalDevices />}
+        : <LocalDevices onServing={onServing} />}
     </section>
   );
 }
@@ -31,7 +32,7 @@ const Hint = ({ children, role }: { children: preact.ComponentChildren; role?: "
 );
 const Problem = ({ text }: { text: string }) => <div class="bean-settings-row"><span class="bean-dest-error" role="alert">{text}</span></div>;
 
-function LocalDevices() {
+function LocalDevices({ onServing }: { onServing: (on: boolean) => void }) {
   const [s, setS] = useState<DeviceAccess | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [readError, setReadError] = useState<string | undefined>(undefined);
@@ -44,6 +45,7 @@ function LocalDevices() {
       const next = await window.bean.deviceAccessStatus();
       if (mine !== seq.current) return next;
       setS(next);
+      onServing(next.enabled && !next.blocked);
       setReadError(undefined);
       if (next.privateOn.length === 0) setAsking(false);
       return next;

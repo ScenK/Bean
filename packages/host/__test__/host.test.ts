@@ -8,6 +8,8 @@ import { expect, test, vi } from "vitest";
 import { undeliveredDispatches, openDispatch, closeDispatch, claimSchedulerLease, getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, releaseSchedulerLease, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS } from "../src/attachments.js";
 import { buildHandshake, CONTRACT_VERSION } from "../src/contract.js";
+import { createPhonePush } from "../src/phones.js";
+import { writeKey } from "./apple.js";
 import { createRemoteListener, encodeFrame, listenRemote } from "../src/remote.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
@@ -241,7 +243,7 @@ test("missedHomeNotice: one sprout reads singular, an earlier day's slot carries
 
 test("interrupted notices: one or several sprouts, with and without sprouts after them (#1699)", () => {
   const now = new Date(2026, 11, 16, 9, 0);
-  const cut = (name: string, chained = false) => ({ name, at: new Date(2026, 11, 16, 7, 0).toISOString(), chained });
+  const cut = (name: string, chained = false) => ({ name, runId: `run-${name}`, at: new Date(2026, 11, 16, 7, 0).toISOString(), chained });
   expect(interruptedHomeNotice([cut("brief")], now))
     .toBe("I stopped before 1 sprout run finished: **brief** (started 07:00). I marked it failed and didn't run it again. Use **Run now** in the Sprouts window to start it again.");
   expect(interruptedHomeNotice([cut("brief", true)], now)).toContain("The sprouts after it weren't started by that run.");
@@ -283,9 +285,13 @@ test("a headless host never sends a sprout's notify sink through the owner notic
       const run = (await host.handlers.routines.state()).ping?.history[0];
       const sprout = send.mock.calls.filter((c) => /Sprout: ping/.test(JSON.stringify(c)));
       if (headless) {
-        expect(state.ping?.sinkProblems).toEqual([expect.stringMatching(/desktop notification skipped/)]);
+        expect(state.ping?.sinkProblems).toEqual([expect.stringMatching(/^notification skipped/)]);
         expect(run?.status).toBe("needs-attention");
         expect(sprout).toEqual([]);
+        // A phone it can tell takes the sink (#1979). Not run: that would push for real.
+        writeKey(join(dir, "apns.json"));
+        createPhonePush({ dir, role: "headless", allowed: () => true }).register({ shellId: "key:a0000000-0000-4000-8000-00000000000a", device: "ios" }, { token: "ab".repeat(32), mac: "d0000000-0000-4000-8000-00000000000d" });
+        await vi.waitFor(async () => expect((await host.handlers.routines.state()).ping).not.toHaveProperty("sinkProblems"));
       } else {
         expect(state.ping).not.toHaveProperty("sinkProblems");
         expect(sprout).toHaveLength(1);

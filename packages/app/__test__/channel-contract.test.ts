@@ -26,14 +26,16 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143, #1942: 144, #1944: 145, #1945: 146, #1947: 148, #1952: 134); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143, #1760: 144, #1784: 148, #1849: 149, #1890: 154, #1891: 149, #1921: 153, #1924: 154, #1928: 143, #1942: 144, #1944: 145, #1945: 146, #1947: 148, #1952: 134, #1978: 138); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "liveEvent", "planState", "cliAvailabilityChanged",
       "personaChanged", "taskStatus", "syncedChatEvent", "chatopsEvent",
       "roomChanged", "roomListChanged", "roomDeleted"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(134);
+    expect(core).toHaveLength(138);
+    expect(Object.values(CHANNEL_CONTRACT).filter((c) => c.owner === "core")).toHaveLength(151);
+    expect(Object.values(CHANNEL_CONTRACT).filter((c) => c.owner === "host-bound")).toHaveLength(16);
     // The rooms took these over (#1891, #1928, #1952).
     for (const gone of ["chatThreadSave", "chatMainSince", "chatBoundSince", "rememberOnClose", "chatIncognito",
       "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
@@ -117,7 +119,7 @@ describe("service contract (#807)", () => {
     expect([PUSH_ROUTES[IPC.roomChanged], PUSH_ROUTES[IPC.roomDeleted], PUSH_ROUTES[IPC.roomListChanged]]).toEqual(["mount", "mount", "broadcast"]);
   });
 
-  it("nothing takes a core over any more (#1973): no such channel, 58 of the shell's own among 221 (#1975: deviceAttention, #1977: device access)", () => {
+  it("nothing takes a core over any more (#1973): no such channel, 58 of the shell's own among 225 (#1975: deviceAttention, #1977: device access, #1978: push)", () => {
     expect(Object.keys(IPC).filter((k) => /takeBack|takeOver/i.test(k))).toEqual([]);
     expect(Object.values(CHANNEL_CONTRACT).filter((c) => c.owner === "shell")).toHaveLength(58);
     expect(CHANNEL_CONTRACT.deviceAttention).toEqual({ owner: "shell" });
@@ -125,7 +127,7 @@ describe("service contract (#807)", () => {
       expect(CHANNEL_CONTRACT[own]).toEqual({ owner: "shell" });
       expect(REMOTE_OPS).not.toHaveProperty(own);
     }
-    expect(Object.keys(IPC)).toHaveLength(221);
+    expect(Object.keys(IPC)).toHaveLength(225);
   });
 
   it("a remote shell reaches every Sprouts and todo-queue op (#983, #1534, #1535)", () => {

@@ -1,4 +1,4 @@
-import type { ChatopsSurface, RoutineTrigger, RoutineTriggerAnswer } from "@bean/core";
+import type { ChatopsSurface, NotifyVia, RoutineTrigger, RoutineTriggerAnswer } from "@bean/core";
 import { chatopsEnabledFile } from "@bean/core";
 import { join } from "node:path";
 import { applyChatopsActivity, clearBotJobs } from "./chatops-activity.js";
@@ -29,8 +29,8 @@ interface BotsDeps extends HostBotsOptions, Pick<ChatopsServersDeps, "onMirrorSt
   onQuit: (fn: () => void) => void;
   onRoutineTrigger: (bot: ChatopsBot, req: RoutineTrigger) => Promise<RoutineTriggerAnswer>;
   onRoutineRunning: () => { name: string; runs: number }[] | undefined;
-  /** This core raises desktop notifications (not headless): bots may offer `sinks.notify` (#1222). */
-  desktopNotify?: boolean;
+  /** How this core notifies the owner: bots may offer `sinks.notify` (#1222). */
+  notify: NotifyVia;
 }
 
 /** The Discord and Teams bots as children of the host that owns the data directory: their status
@@ -55,7 +55,7 @@ export async function startBots(deps: BotsDeps) {
     ...(deps.serverEntries ? { serverEntries: deps.serverEntries } : {}),
     ...(deps.spawnFn ? { spawnFn: deps.spawnFn } : {}),
     ...(deps.existsFn ? { existsFn: deps.existsFn } : {}),
-    extraEnv: { BEAN_BUILTIN_DIR: deps.builtinDir, ...(deps.desktopNotify ? { BEAN_DESKTOP_NOTIFY: "1" } : {}) },
+    extraEnv: { BEAN_BUILTIN_DIR: deps.builtinDir, BEAN_NOTIFY: deps.notify },
     configFile: (bot) => join(deps.dir, `${bot}.json`),
     // A spawned bot's sprout-run tap (#637), answered by the host's scheduler.
     onRoutineTrigger: deps.onRoutineTrigger,

@@ -23,5 +23,5 @@ Every old backdoor is closed in four layers — keep all four:
    (`propose_send`, Pulse copies, dispatch/system notices) are never refused there.
 
 Bot `recipients` exclude the owner (Discord `sinkMembers`; Teams `[]`). Headless `bean-core` passes
-no `notify` to the routine host: a `sinks.notify` is skipped with `NOTIFY_SKIPPED` recorded instead
+no `notify` to the routine host: a `sinks.notify` is a phone push (#1979), or `NOTIFY_SKIPPED` is recorded, instead
 of riding `ownerNotices` (reminders, alarms and missed notices still use it).
