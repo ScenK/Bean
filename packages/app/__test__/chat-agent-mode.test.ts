@@ -43,9 +43,11 @@ describe("agent-mode helpers", () => {
     expect(r("@codex /review the diff")).toEqual({ to: ["codex"], ask: "/review the diff", switches: true, bare: false });
     expect(r("帮我看看 @claude")).toEqual({ to: ["claude"], ask: "帮我看看", switches: true, bare: false });
     expect(r("have @claude research it")).toEqual({ to: ["claude"], ask: "have @claude research it", switches: true, bare: false });
-    // Several never switch the addressee; a bare list holds for a message.
-    expect(r("帮我拟定5条例子 ,@claude,@codex,@agy")).toEqual({ to: ["claude", "codex", "agy"], ask: "帮我拟定5条例子", switches: false, bare: false });
-    expect(r("＠claude ＠codex fix it")).toEqual({ to: ["claude", "codex"], ask: "fix it", switches: false, bare: false });
+    // Several take over from Bean only, the first of them; a bare list holds for a message.
+    expect(r("帮我拟定5条例子 ,@claude,@codex,@agy")).toEqual({ to: ["claude", "codex", "agy"], ask: "帮我拟定5条例子", switches: true, bare: false });
+    expect(r("@claude @codex fix it", "agy")).toMatchObject({ switches: false });
+    expect(r("@claude @bean fix it")).toMatchObject({ switches: false });
+    expect(r("＠claude ＠codex fix it")).toEqual({ to: ["claude", "codex"], ask: "fix it", switches: true, bare: false });
     expect(r("@claude @codex")).toEqual({ to: ["claude", "codex"], ask: "", switches: false, bare: true });
     // Not mentions: plain text to the addressee.
     expect(r("@claudex", "codex")).toEqual({ to: ["codex"], ask: "@claudex", switches: false, bare: false });
@@ -1845,6 +1847,20 @@ describe("ChatWindow agent mode", () => {
       expect(bean.chat).not.toHaveBeenCalled();
     });
 
+    it("Bean's image sent to several agents is staged once, though the send switches to the first of them", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      await mount();
+      await drop(png());
+      await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+      composer().value = "@claude @codex look";
+      composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); // no act(): it would hold the renders in between
+      await vi.waitFor(() => expect(composer().placeholder).toContain("Message Claude Code"));
+      await flush();
+      expect(bean.liveStart).toHaveBeenCalledTimes(2);
+      expect(bean.roomStageImage).toHaveBeenCalledTimes(1);
+      expect(composer().value).toBe("");
+    });
+
     it("a remote shell (#1540): a dropped file's own path means nothing to the core, so the image is staged", async () => {
       await mount();
       await send("@claude");
@@ -3508,7 +3524,7 @@ describe("ChatWindow agent mode", () => {
       bean.liveStart!.mockImplementation(async (req: { agent: string }) => ({ sessionId: `s-${req.agent}`, handedOver: 0 }));
     });
 
-    it("a trailing @a,@b,@c sends one shared bubble and starts all three at once; the addressee stays", async () => {
+    it("a trailing @a,@b,@c sends one shared bubble and starts all three at once; you talk to the first from then on", async () => {
       await mount();
       await send("帮我拟定5条例子 ,@claude,@codex,@agy");
       expect(starts().map((s) => s.agent)).toEqual(["claude", "codex", "agy"]);
@@ -3522,7 +3538,14 @@ describe("ChatWindow agent mode", () => {
       expect(root.querySelector(".bean-pending-caption")).toBeNull();
       await ev("codex", { type: "consumed", count: 1 });
       expect(userBubbles()[0]).toContain("Codex ✓");
-      expect(composer().placeholder).toContain("Message Bean");
+      expect(composer().placeholder).toContain("Message Claude Code");
+      // Its End leaves you with an agent that's still open, never one asked to end already; Bean after the last.
+      const to = [];
+      for (const a of ["Claude Code", "Codex", AGENT_NAMES.agy]) {
+        await act(async () => { (root.querySelector(`[aria-label="End ${a}"]`) as HTMLButtonElement).click(); });
+        to.push(composer().placeholder);
+      }
+      expect(to).toEqual([expect.stringContaining("Message Codex"), expect.stringContaining(`Message ${AGENT_NAMES.agy}`), expect.stringContaining("Message Bean")]);
       expect(await sharedUser()).toContain(`[to Claude Code, Codex, ${AGENT_NAMES.agy}] 帮我拟定5条例子`);
     });
 

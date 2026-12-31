@@ -7,7 +7,7 @@ are easy to break:
   and Save to notes call `sendBean` directly — a `/skill` in their text must never run.
 - **`/` is skills-only (#1450).** Agents are addressed by `@claude`/`@codex`/`@opencode`/`@agy`/`@bean` anywhere
   outside code and quotes (#1512, `mentions.ts` `routeOf` over `parseMentions`): one mention switches the
-  addressee (what's left may be a `/skill`), two or more fan the message out once (see
+  addressee (what's left may be a `/skill`), two or more fan the message out once and only take over from Bean (see
   `project-live-sessions.md`; a multi-`@` `/skill` resolves once against every target, #1513). A leading `/claude` etc. that no skill owns
   is a non-executing `Use @claude` hint that keeps the draft (`legacyAgentSlash`, checked in ChatPanel's
   `submit` before the composer clears).

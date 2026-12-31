@@ -322,7 +322,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `beanQueued`, not a `pending` sentinel. `HandoffItem.to` stays singular on the wire: a multi row
   rides with no `to` and a `[to Claude Code, Codex]` text prefix (`addressedTo`). A refused
   leg leaves `targets` on the core's row, so history and memory only name agents that got the message.
-- **Multi-`@` fan-out (#1512; sent by the core since #1946)**: 2+ recipients = one row, one leg per agent, each on its own remembered
+- **Multi-`@` fan-out (#1512; sent by the core since #1946)**: 2+ recipients = one row, one leg per agent (sent while you talk to Bean, without
+  `@bean`, the first agent becomes the addressee, else untagged follow-ups went to Bean; any other addressee stays), each on its own remembered
   picks, ask + `(Also sent to … — each replies separately.)`. The window's pre-flight is all-or-nothing (`fanBlocker`: bare, disabled, an
   incompatible `/skill` (#1513), a pathless PDF beside Bean, `ASK_LIMIT`, a core without `roomAgentSend`) and returns `held`
   with an inline `hint` before any thread exists; a single live send runs the same length check (`liveBlocker`) before the
@@ -404,7 +405,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
     project", #1453 — `pickProject` refuses too). Model/effort stay per agent, locked only while that
     agent's own session is open.
 - **Several agents in one chat (#1452)**: `@agent`/the pill only changes the addressee — siblings stay
-  open; an idle timeout or crash never changes it (no "back to Bean"). The pill is the addressed
+  open; an idle timeout or crash never changes it (no "back to Bean"). The addressee's own End moves to another open
+  agent, else Bean. The pill is the addressed
   agent's. **Roster (#1453)**: one open session = the compact `.bean-agent-banner` (shown even while
   Bean is addressed); two or more = `.bean-agent-roster` chips (state, Stop while busy, `×` End, plus
   End all). Stop / Esc Esc target (`stopWho`): the addressee's running turn, else the sole working
