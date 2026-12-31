@@ -38,7 +38,7 @@ in `chat/agent-mode.ts`):
   the draft, quote and images. A project that isn't configured, or whose folder is gone, is refused before the chat is made. Sends to one chat run one after the other.
 - The pin lasts while a session runs or starts, or a plan is active (`pinOf`); `RoomMeta.project` shows it. Home then has no project
   again (`projectIn`), and the window goes back to `unset` with it as the suggestion.
-- The window's own gate stays: it is what opens the picker. Models and efforts are remembered (`persistPicks`) only once a fresh start was accepted.
+- The window's own gate stays: it is what opens the picker. Models and efforts are remembered (`agent-picks.ts` `remember`) only once a fresh start was accepted.
 
 **Home vs task chat (5A):** a task chat restores `established` from its newest live stamp, dropping
 to `unset` with "<path> isn't configured anymore — pick another" if that project was removed. Home

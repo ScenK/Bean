@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
-  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, describePlanError, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
+  agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, sproutLoopback,
   userLiveFor, userTargets, validQuote, withReassigned,
-  type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
+  type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type LiveCli, type LiveUpdate,
   type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type TranscriptEffect, type WatchCheckResult,
 } from "@bean/core";
 import { threadTitle } from "@bean/core/chat-transcript";
@@ -35,7 +35,7 @@ export interface LiveRef extends RoomRef, OffRecord {
   /** The words as typed; absent = the text the agent gets. */
   row?: { text: string; display?: string; quote?: ChatQuote; skill?: boolean };
   spinOff?: ChatRequest["spinOff"];
-  /** Whose reply "Let them talk" passes on with this send: it has no user row. Only apps from before #1947 ask; the core passes them on itself. */
+  /** Whose reply "Let them talk" passes on with this send: it has no user row. */
   relayed?: LiveCli;
   /** The images its user's own words name (room-images.ts): the agent gets their paths. */
   staged?: StagedRef[];
@@ -100,7 +100,7 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
   const at = (): string => (deps.now?.() ?? new Date()).toISOString();
   /** The chat each window's mount works in; dropped at release. */
   const chats = new Map<string, string>();
-  /** The chat of a running delegate or plan: its events outlive the mount. */
+  /** The chat of a running delegate: its events outlive the mount. */
   const owners = new Map<string, string>();
   const claims = new Set<string>();
   const earlyDelegate = new Map<string, DelegateUpdate[]>();
@@ -471,21 +471,19 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
     relay.left(room, event.reason);
   };
 
-  const onPlan = (k: string, { mountId: _m, ...e }: PlanUpdate & { mountId?: string }): void => {
-    const chatId = owners.get(e.planId) ?? roomOf(k)?.chatId;
-    const room = chatId === undefined ? undefined : rooms.open(chatId);
+  const onPlan = (chatId: string, e: PlanUpdate): void => {
+    const room = rooms.open(chatId);
     if (!room) return;
     const { items } = room.state;
     // Its first push beats the start's answer.
     const card = planCardFor(items, e) ?? (e.replaces === undefined ? cardIn(room, "plan", (it) => it.state === "starting" && it.planId === undefined) : undefined);
     if (!card) return;
-    owners.set(e.planId, room.chatId);
     const { rows, key } = planRows(withReassigned(card, e), e, planKeys.get(e.planId), deps.beanName(), newId);
     if (key !== undefined) planKeys.set(e.planId, key);
     room.apply({ type: "plan", step: "stateEvent", id: card.id, event: e, rows });
     const now = cardIn(room, "plan", (it) => it.id === card.id);
     relay.wake(room);
-    if (now && planEnded(now) && !now.run?.continuable) { owners.delete(e.planId); planKeys.delete(e.planId); }
+    if (now && planEnded(now) && !now.run?.continuable) planKeys.delete(e.planId);
   };
   const planCard = (k: string, planId: unknown): { room: ChatRoom; card: Card<"plan"> } | undefined => {
     const room = roomOf(k);
@@ -784,15 +782,23 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
       if (![...chats.values()].includes(chatId)) sweep();
     },
+    /** A move of `chatId`'s plan, as `observeLive`: told once, before any window hears it. */
+    observePlan(chatId: string, e: PlanUpdate): void {
+      try {
+        onPlan(chatId, e);
+      } catch (err) {
+        console.error("bean: chat room update failed:", errorText(err)); // never breaks the plan it is about
+      }
+      if (![...chats.values()].includes(chatId)) sweep();
+    },
     /** The chat's sessions changed, or its room opened. */
     syncLives,
     /** The mounts working in a chat. */
     mountsOf: (chatId: string): string[] => [...chats].flatMap(([k, id]) => (id === chatId ? [k] : [])),
-    /** A host push to a mount, before it goes out. A live event isn't told here (`observeLive`). */
+    /** A host push to a mount, before it goes out. A live event or a plan isn't told here (`observeLive`, `observePlan`). */
     observe(k: string, kind: MountPushKind, payload: unknown): void {
       try {
         if (kind === "delegate") onDelegate(k, payload as DelegateUpdate);
-        else if (kind === "plan") onPlan(k, payload as PlanUpdate);
       } catch (err) {
         console.error("bean: chat room update failed:", errorText(err)); // never breaks the run it is about
       }
@@ -852,8 +858,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const req = raw as (LiveRef & { agent?: unknown; ask?: unknown; label?: unknown; projectPath?: unknown }) | null;
       const agent = req?.agent;
       if (!req || !isLiveCli(agent) || typeof req.ask !== "string" || typeof req.projectPath !== "string") return run(raw);
-      // An app from before #1946 took up an offer card this way; the card's own confirm checks and claims it now.
-      if (req.cardId !== undefined) return { error: "Update this app to start from that card." };
       const row = req.row ?? { text: req.ask };
       let room: ChatRoom | undefined;
       const rowId = req.userRowId ?? newId();
@@ -919,20 +923,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
     },
 
-    /** Start on the chat's pending plan card, or on `again`: an interrupted plan's rest, which the client offers on a card of its own. */
-    async planStart(k: string, run: () => Promise<{ planId: string } | { error: string }>, again?: { plan: unknown; cardId?: string }): Promise<{ planId: string } | { error: string }> {
-      const room = roomOf(k);
-      let id = room && cardIn(room, "plan", (it) => it.state === "pending" && (again?.cardId === undefined || it.id === again.cardId))?.id;
-      if (room && !id && again?.cardId !== undefined && describePlanError(again.plan) === null && !room.state.items.some((it) => it.id === again.cardId)) {
-        id = again.cardId;
-        room.apply({ type: "card", step: "propose", cards: [{ kind: "plan", id, plan: again.plan as InteractivePlan, state: "pending" }] });
-      }
-      if (!room || !id) return run();
-      return tap(room, { type: "plan", step: "starting", id }, run, (r) => {
-        if ("error" in r) return [{ type: "plan", step: "error", id, error: r.error }];
-        return [{ type: "plan", step: "started", id, planId: r.planId }];
-      }, (error) => [{ type: "plan", step: "error", id, error }]);
-    },
     /** A control on a plan the core holds no more: its card is over. */
     async planControl(k: string, planId: unknown, run: () => Promise<PlanAnswer>): Promise<PlanAnswer> {
       const r = await run();

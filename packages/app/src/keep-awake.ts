@@ -7,7 +7,7 @@ export type KeepAwakeHeld = { system: boolean; display: boolean };
 export type KeepAwakeState = { alwaysOn: boolean; display: boolean };
 
 // Keeps the Mac from idle-sleeping (#188): the system blocker is held while Bean runs
-// delegate/routine work (or, attached to a remote core, its delegates and agent sessions), or always when the tray's Keep Mac Awake is checked. The display blocker
+// delegate/routine work, an agent session's turn or a chat plan's step (or, attached to a remote core, what runs there), or always when the tray's Keep Mac Awake is checked. The display blocker
 // (#202) is held only while Keep Mac Awake *and* Keep Display On are both checked — work never
 // holds the display. At most one id per type — every streamed delegate line re-sends the job list,
 // so a naive start() per update would leak assertions. The assertions die with the process, so
@@ -20,6 +20,7 @@ export function createKeepAwake(deps: {
   let alwaysOn = false;
   let display = false;
   let working = false;
+  const plans = new Set<string>();
   let systemId: number | undefined;
   let displayId: number | undefined;
   // Returns the new id; any failure keeps the old one (next change retries), and is caught per
@@ -35,7 +36,7 @@ export function createKeepAwake(deps: {
     }
   };
   const reconcile = (): void => {
-    const wantSystem = alwaysOn || working;
+    const wantSystem = alwaysOn || working || plans.size > 0;
     const wantDisplay = alwaysOn && display;
     const systemDiff = wantSystem !== (systemId !== undefined);
     const displayDiff = wantDisplay !== (displayId !== undefined);
@@ -50,7 +51,12 @@ export function createKeepAwake(deps: {
     /** Stored even while always-on is off (remembered, greyed in the tray); holds only with it. */
     setDisplay(on: boolean): void { display = on; reconcile(); },
     setJobs(jobs: TaskJob[]): void {
-      working = jobs.some((j) => (j.kind === "delegate" || j.kind === "routine") && j.state === "running");
+      working = jobs.some((j) => (j.kind === "delegate" || j.kind === "routine" || j.kind === "live") && j.state === "running" && !j.waiting);
+      reconcile();
+    },
+    /** A chat's plan runs a step, or finishes one: its commands are no job. One that waits for the user holds nothing. */
+    setPlan(chatId: string, executing: boolean): void {
+      if (executing) plans.add(chatId); else plans.delete(chatId);
       reconcile();
     },
     /** A remote core (#811): work this shell started there is running — it has no local job list. */

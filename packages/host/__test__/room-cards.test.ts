@@ -149,10 +149,10 @@ test("the same request again gets its first answer; other content under its id i
   expect(runner.skill).toHaveBeenCalledTimes(1);
 });
 
-test("a skill run or a plan, and options a card doesn't take, are refused with the card left as it was", async () => {
+test("a skill run, and options a card doesn't take, are refused with the card left as it was", async () => {
   await chat({ ...ALL, proposedRun: { skill: "s" }, proposedTodo: { routine: "r", text: "t" } } as never);
-  room().apply({ type: "card", step: "propose", cards: [{ kind: "offer", id: "offer", agent: "claude", state: "pending" } as never, { kind: "plan", id: "plan", plan: { goal: "g", steps: [] }, state: "pending" } as never] });
-  for (const kind of ["proposal", "plan"] as const) expect(tap(req(kind))).toMatchObject({ accepted: false, reason: expect.stringContaining("this way") });
+  room().apply({ type: "card", step: "propose", cards: [{ kind: "offer", id: "offer", agent: "claude", state: "pending" } as never] });
+  expect(tap(req("proposal"))).toMatchObject({ accepted: false, reason: expect.stringContaining("this way") });
   expect(tap(req("skill", { cardId: "none" }))).toMatchObject({ accepted: false });
   for (const more of [{ asNew: true }, { includeImages: true }, { edits: { kind: "send", pick: "o1" } }] as Partial<RoomCard>[]) expect(tap(req("skill", more))).toMatchObject({ accepted: false, reason: expect.stringContaining("this card takes") });
   expect(tap(req("routine", { edits: { kind: "note", title: "a", body: "b" } }))).toMatchObject({ accepted: false });
@@ -160,7 +160,7 @@ test("a skill run or a plan, and options a card doesn't take, are refused with t
   for (const [kind, act] of [["note", "force"], ["note", "queue"], ["skill", "queue"]] as const) expect(tap(req(kind, { do: act }))).toMatchObject({ accepted: false, reason: expect.stringContaining("this card takes") });
   expect(tap(req("todo", { do: "force" }))).toMatchObject({ accepted: false, reason: expect.stringContaining("past a hold") });
   expect(() => tap({ ...req("note"), do: "undo" } as never)).toThrow(/malformed/);
-  expect(room().state.items.flatMap((it) => ("state" in it ? [it.state] : []))).toEqual(Array(9).fill("pending"));
+  expect(room().state.items.flatMap((it) => ("state" in it ? [it.state] : []))).toEqual(Array(8).fill("pending"));
   await flush();
   for (const f of Object.values(runner)) expect(f).not.toHaveBeenCalled();
 });

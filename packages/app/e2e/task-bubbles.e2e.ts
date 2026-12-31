@@ -185,6 +185,19 @@ test("a finished routine bubble opens the work of its run in the Dashboard, a fa
     const [again] = await Promise.all([app.waitForEvent("window"), failedTurn.dispatchEvent("click")]);
     await expect(again.locator(".bean-chat-sidebar-row--active")).toContainText("which chat was it");
     await expect(again.locator(".bean-chat:not([hidden]) .bean-bubble--user")).toContainText("which chat was it");
+
+    // #1951: closed again while Bean answers: the turn and its bubble go on, and the bubble opens its chat.
+    stub.queue({ hang: true });
+    await again.locator(".bean-chat:not([hidden]) .bean-input--composer").fill("take your time");
+    await again.locator(".bean-chat:not([hidden]) .bean-send").click();
+    const thinking = page.locator('.bean-bubble[data-id^="chat:"]', { hasText: "Thinking…" });
+    await expect(thinking).toBeAttached();
+    const gone = again.waitForEvent("close");
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });
+    await gone;
+    await expect(thinking).toBeAttached();
+    const [third] = await Promise.all([app.waitForEvent("window"), thinking.dispatchEvent("click")]);
+    await expect(third.locator(".bean-chat:not([hidden]) .bean-bubble--user").last()).toContainText("take your time");
   } finally { await Promise.allSettled([app.close(), stub.close(), home.cleanup()]); }
 });
 

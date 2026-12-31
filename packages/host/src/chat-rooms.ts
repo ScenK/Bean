@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
-  activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
-  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, withSchedulerLease, withUnfinishedTurn,
+  activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, executingPlan, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
+  holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, latestPlanNotice, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, waitingPlan, withSchedulerLease, withUnfinishedTurn,
   type ChatItem, type DeviceKind, type LiveCli, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
@@ -12,7 +12,7 @@ import {
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
-import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
+import { clientItems, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
 import type { ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
@@ -325,10 +325,24 @@ export class ChatRoom {
   get activity(): RoomActivity {
     const { items } = this.state;
     const { lives } = this;
+    const plan = waitingPlan(items);
+    const planNotice = latestPlanNotice(items);
     return {
       working: this.busy || lives.some((l) => l.state === "starting" || l.state === "busy") || items.some((it) => it.kind === "working" || (it.kind === "reply" && it.streaming === true))
-        || hasActiveDelegates([...items], 0) || hasRunningSprouts(items) || activePlan(items) !== undefined,
-      live: this.liveOpen || lives.length > 0, awaiting: hasPendingCard(items),
+        || hasActiveDelegates([...items], 0) || hasRunningSprouts(items) || executingPlan(items) !== undefined,
+      live: this.liveOpen || lives.length > 0, awaiting: plan !== undefined || hasPendingCard(items),
+      ...(plan ? { plan } : {}), ...(planNotice ? { planNotice } : {}),
+    };
+  }
+
+  private get planMeta(): RoomMeta["plan"] {
+    const it = activePlan(this.state.items);
+    if (!it) return undefined;
+    const run = it.state === "started" ? it.run : undefined;
+    const step = run && run.stepIndex !== null ? it.plan.steps[run.stepIndex] : undefined;
+    return {
+      cardId: it.id, ...(it.planId !== undefined ? { planId: it.planId } : {}), state: run?.state ?? "starting", generation: run?.generation ?? 0,
+      ...(run?.expiresAt !== undefined ? { expiresAt: run.expiresAt } : {}), ...(step ? { stepId: step.id, stepIndex: run!.stepIndex! } : {}), totalSteps: it.plan.steps.length,
     };
   }
 
@@ -338,6 +352,7 @@ export class ChatRoom {
     const grantCardId = this.deps.grantOf?.(this.chatId);
     const { lives } = this;
     const project = this.projectIn(lives);
+    const plan = this.planMeta;
     return {
       title: this.title, noteSlug: this.noteSlug, incognito: this.incognito, notSaved: this.ephemeral, unreadable: this.unreadable, readOnly: this.readOnly, dirty: this.dirty,
       ...(this.saveError !== undefined ? { saveError: this.saveError } : {}), savedRev: this.savedRev, activity: this.activity,
@@ -345,7 +360,7 @@ export class ChatRoom {
       ...(this.turn ? { turn: this.turn } : {}), ...(this.document ? { document: this.document } : {}),
       ...(queue.length > 0 ? { queue: wireQueue(queue) } : {}), ...(grantCardId !== undefined ? { grantCardId } : {}),
       ...(project ? { project } : {}), ...(lives.length > 0 ? { live: lives } : {}), ...(this.botHeld ? { botHeld: this.botHeld } : {}),
-      ...(this.relay ? { relay: this.relay } : {}),
+      ...(this.relay ? { relay: this.relay } : {}), ...(plan ? { plan } : {}),
     };
   }
 
@@ -360,7 +375,7 @@ export class ChatRoom {
     this.pushTimer = undefined;
     if (this.closed) return;
     this.readBotHeld();
-    const ops = rowChanges(this.shown.items, this.state.items);
+    const ops = this.shown.items === this.state.items ? [] : rowChanges(clientItems(this.shown.items), clientItems(this.state.items));
     const rev = this.rev + 1;
     if (ops.length > 0) this.rowsRev = rev;
     if (!this.dirty) this.savedRev = this.rowsRev;
@@ -406,15 +421,15 @@ export class ChatRoom {
     if (missed && (tailLimit === undefined || missed.reduce((sum, r) => sum + r.bytes, 0) <= ROOM_PAGE_BYTES)) {
       return { ...this.cursor, mode: "delta", deltas: missed.map((r) => r.delta) };
     }
-    const { items } = this.state;
+    const items = clientItems(this.state.items);
     const rows = tailLimit === undefined ? { items: items.map(wireRow), hasMoreBefore: false } : pageBefore(items, items.length, tailLimit);
-    return { ...this.cursor, mode: "snapshot", meta: this.meta, totalCount: countRows(items), ...rows };
+    return { ...this.cursor, mode: "snapshot", meta: this.meta, totalCount: items.length, ...rows };
   }
 
   /** The rows before `beforeItemId`; `snapshotRequired` when the client's view is too old to add them to. */
   loadOlder(cursor: RoomCursor, beforeItemId: string, limit: number): RoomPage {
     this.publish();
-    const { items } = this.state;
+    const items = clientItems(this.state.items);
     const end = items.findIndex((it) => it.id === pageAnchor(beforeItemId));
     if (cursor.incarnation !== this.incarnation || !this.since(cursor.rev) || end < 0) return { mode: "snapshotRequired", cursor: this.cursor };
     return { mode: "page", cursor: this.cursor, ...pageBefore(items, end, limit) };
@@ -515,6 +530,9 @@ export class ChatRoom {
   }
 }
 
+/** What to call the computer this core runs on. */
+export const coreName = (): string => hostname().replace(/\.local$/, "");
+
 export class ChatRoomStore {
   private readonly rooms = new Map<string, ChatRoom>();
   /** Terminal, like the host's own loss: the lease row can still name this process when its renewals kept failing. */
@@ -542,6 +560,11 @@ export class ChatRoomStore {
     return room.owner === undefined || room.owner === shell;
   }
 
+  /** Whether an off-the-record chat is open: it ends with its last window. */
+  hasPrivate(): boolean {
+    return [...this.rooms.values()].some((r) => r.ephemeral);
+  }
+
   /** What `mountId`'s shell runs on, when it said. */
   deviceOf(mountId: string): DeviceKind | undefined {
     return this.deps.deviceOf?.(this.shellOf(mountId));
@@ -549,7 +572,7 @@ export class ChatRoomStore {
 
   /** What to call a chat window's device. */
   private device(shell: string): string {
-    if (shell === LOCAL_SHELL) return hostname().replace(/\.local$/, "");
+    if (shell === LOCAL_SHELL) return coreName();
     const kind = this.deps.deviceOf?.(shell);
     return kind ? DEVICE_NAMES[kind] : "another device";
   }
@@ -656,9 +679,10 @@ export class ChatRoomStore {
   blocksDelete(chatId: string, force: boolean, holders: string[] = []): Exclude<ThreadDeleteReply, { deleted: true }> | undefined {
     const room = this.rooms.get(chatId);
     if (room?.ephemeral) throw new Error("An off-the-record chat isn't in the history.");
-    const { live, working } = this.activityOf(chatId);
+    const { live, working, plan } = this.activityOf(chatId);
     if (live) return { running: true, reason: "An agent session is still open in that chat." };
     if (working) return { running: true, reason: "Something is still running in that chat." };
+    if (plan) return { running: true, reason: "A plan is waiting for you in that chat." };
     const mounts = [...room?.viewerIds() ?? [], ...holders];
     return force || mounts.length === 0 ? undefined : { openOn: [...new Set(mounts.map((m) => this.device(this.shellOf(m))))] };
   }
@@ -801,11 +825,13 @@ export class ChatRoomStore {
     }
   }
 
-  /** This process lost the scheduler lease, for good: every room, open now or later, is read-only and keeps what it shows. */
+  /** This process lost the scheduler lease, for good: every room, open now or later, is read-only and keeps what it shows. What still ran
+   * was stopped, and no answer of it gets in any more: it shows as a chat opened again would. */
   leaseLost(): void {
     this.lost = true;
     for (const room of this.rooms.values()) {
       room.readOnly = true;
+      room.state = { ...room.state, items: normalizeForSave(room.state.items) };
       room.publish();
     }
   }

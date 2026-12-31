@@ -55,8 +55,12 @@ export interface PlanRunState {
   state: PlanState;
   /** The step running, waiting at its checkpoint, or paused at (0-based); null once ended. */
   stepIndex: number | null;
+  /** That step's id; absent once ended. */
+  stepId?: string;
   steps: PlanStepState[];
-  /** What's working now: an agent's turn, a command, Bean's review of a step, or the note finale. */
+  /** While it waits for the user (a checkpoint, a pause): when it ends by itself (Unix ms). */
+  expiresAt?: number;
+  /** What's working now: an agent's turn, a command (a paused plan's may still be finishing), Bean's review of a step, or the note finale. */
   active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
   note?: { slug: string; title: string; version: number };
   /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
@@ -227,7 +231,7 @@ export type ChatItem =
   // A propose_plan card (#1456): Start hands the plan to the host, which runs it (plan-tasks.ts). `planId` =
   // the grant it got — dropped on restore: a reloaded chat never controls a plan again. `run` = its latest
   // state push; `error` = a refused Start or control; `sprout` = the name it was saved as (Save as Sprout).
-  | { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
+  | Acted & { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
       /** The id it ran under, kept when `planId` goes: only to find its saved progress (#1793). */
       ranAs?: string;
       /** On a card that goes on from an interrupted plan: what to know before Start. */
@@ -453,7 +457,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const rest = planId === undefined ? saved : { ...saved, ranAs: planId };
       if (it.state === "pending" || it.state === "starting") return { ...rest, state: "expired" };
       if (!it.run || ["done", "stopped", "failed"].includes(it.run.state)) return rest;
-      const { active: _a, ...run } = it.run;
+      const { active: _a, expiresAt: _x, ...run } = it.run;
       // Nothing is on any more, as in core's interruptedProgress: a step that only waited for approval never started.
       const steps = run.steps.map((s) => (s.status === "running" ? { ...s, status: "interrupted" as const } : s.status === "waiting" ? { ...s, status: "pending" as const } : s));
       return { ...rest, run: { ...run, steps, state: "interrupted" } };
@@ -807,10 +811,11 @@ const atMs = (it: ChatItem): number => (it.kind === "user" || it.kind === "reply
 
 /** The time dividers (#977): item id → its `at`, for each item GAP_MS or more past the NEWEST
  * earlier timestamped item (not the one just above — a post lands later than its `at`). No earlier
- * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold). */
-export function timeDividers(items: readonly ChatItem[]): Map<string, string> {
+ * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold).
+ * `before` = the newest time among the earlier items that aren't in `items` (a tail's `newestAtBefore`). */
+export function timeDividers(items: readonly ChatItem[], before?: string): Map<string, string> {
   const out = new Map<string, string>();
-  let newest = -Infinity;
+  let newest = before === undefined ? -Infinity : Date.parse(before);
   for (const it of items) {
     const t = atMs(it);
     if (Number.isNaN(t)) continue;
