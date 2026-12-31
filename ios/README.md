@@ -1,6 +1,6 @@
 # Bean for iPhone and iPad
 
-- `Bean/`: the app (`Bean.xcodeproj`). For now it shows this device's kind and its SSH public key.
+- `Bean/`: the app (`Bean.xcodeproj`). For now it pairs with Macs, connects to one and switches between them.
 - `BeanLink/`: the connection to a Mac's Bean, as a Swift package.
 - `BeanLinkProbe/`: the bare app that came before, until #2009.
 - `dev-core.sh`: a throwaway Bean to connect to. `ui-test.sh`: the app's tests, on simulators.

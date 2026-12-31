@@ -20,6 +20,8 @@ extension Color {
     /// Behind a non-agent card's icon.
     static let tint = pair(0xFCDEC7, 0x1B394C)
     static let problem = pair(0xB71824, 0xF2716A)
+    /// The whole page when a Mac's host key has changed, under white text.
+    static let alarm = pair(0xB71824, 0x8E1019)
     static let good = pair(0x067132, 0x71D6A3)
     static let star = pair(0xA36500, 0xF1BA4B)
 

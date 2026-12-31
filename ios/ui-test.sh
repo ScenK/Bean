@@ -6,8 +6,9 @@ cd "$(dirname "$0")"
 
 # Every UI test there is, and the ones the iPad runs too. One that is missing here, didn't run or was skipped fails the whole run.
 smoke=SmokeTests/testTheKeyOutlivesTheAppAndTheStubCoresAnswer
-iphone_tests=("$smoke")
-ipad_tests=("$smoke")
+macs=MacsTests/testTwoMacsAtOneAddress
+iphone_tests=("$smoke" "$macs" MacsTests/testAChangedHostKeyStopsEverything MacsTests/testWhyAMacCannotBeUsed)
+ipad_tests=("$smoke" "$macs")
 iphone_most=20 ipad_most=8
 iphone_only=(-only-testing:BeanTests -only-testing:BeanUITests)
 if [ "${BEAN_FORCE_UI_TEST_FAILURE:-}" = 1 ]; then
@@ -60,6 +61,8 @@ for core in $cores; do
     sleep 0.2
   done
 done
+# One device, two Macs: the second core lets the first one's devices in too.
+for device in ios ipad; do ./dev-core.sh --dir .dev/2 --device "$device" --add "$(ssh-keygen -y -f ".dev/1/$device-key.pem")"; done
 
 # xcodebuild hands TEST_RUNNER_<name> to the tests as <name>: the first core's BEAN_DEV_…, the second's BEAN_DEV2_….
 run() ( # <ios or ipad> <udid> <result> <-only-testing:…>…
@@ -67,7 +70,8 @@ run() ( # <ios or ipad> <udid> <result> <-only-testing:…>…
   eval "$(sed 's/^/TEST_RUNNER_/' ".dev/1/$1.env")"
   eval "$(sed 's/^BEAN_DEV_/TEST_RUNNER_BEAN_DEV2_/' ".dev/2/$1.env")"
   TEST_RUNNER_BEAN_FORCE_UI_TEST_FAILURE="${BEAN_FORCE_UI_TEST_FAILURE:-}"
-  exec "${xcodebuild[@]}" test-without-building -destination "id=$2" -resultBundlePath "$3" -parallel-testing-enabled NO "${@:4}"
+  exec "${xcodebuild[@]}" test-without-building -destination "id=$2" -resultBundlePath "$3" -parallel-testing-enabled NO \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 600 "${@:4}" # a failed XCUIElement call can leave an async test hanging
 )
 # What ran, by the result itself: xcodebuild is content with no tests at all, and with skipped ones.
 check() { # <result> <most UI tests> <expected UI test>…

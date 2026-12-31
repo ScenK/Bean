@@ -32,9 +32,11 @@
 		};
 		B00000000000000000000005 /* Bean */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (B00000000000000000000080);
 			path = Bean;
 			sourceTree = "<group>";
 		};
+		B00000000000000000000080 = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist); target = B00000000000000000000004; };
 		B00000000000000000000006 /* Config.xcconfig */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.xcconfig;
@@ -91,8 +93,8 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		B00000000000000000000021 = { isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };
-		B00000000000000000000022 = { isa = XCBuildConfiguration; buildSettings = {}; name = Release; };
+		B00000000000000000000021 = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = Bean/Info.plist; }; name = Debug; };
+		B00000000000000000000022 = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = Bean/Info.plist; }; name = Release; };
 		B00000000000000000000051 /* BeanUITests */ = { isa = PBXFileSystemSynchronizedRootGroup; path = BeanUITests; sourceTree = "<group>"; };
 		B00000000000000000000052 /* BeanUITests.xctest */ = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BeanUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00000000000000000000050 /* BeanUITests */ = {
