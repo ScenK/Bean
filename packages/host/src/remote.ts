@@ -63,7 +63,8 @@ const CLOSE_LINGER_MS = 10_000;
  * JSON.stringify writes it as a lone `\ud83d`, and Apple's JSON parsers refuse the whole frame for one. */
 export function encodeFrame(msg: unknown): Buffer | undefined {
   let json = JSON.stringify(msg) ?? "null";
-  if (/\\ud[89a-f]/.test(json)) json = JSON.stringify(msg, (_key, v: unknown) => (typeof v === "string" ? v.replace(/\p{Surrogate}/gu, "\uFFFD") : v));
+  // Every escape is matched, so a written-out `\\ud83d` isn't taken for one.
+  if (/\\ud[89a-f]/.test(json)) json = json.replace(/\\(?:ud[89a-f]..|.)/g, (esc) => (esc.length === 6 ? "\uFFFD" : esc));
   const body = Buffer.from(json, "utf8");
   if (body.length > MAX_FRAME_BYTES) return undefined;
   const head = Buffer.alloc(4);

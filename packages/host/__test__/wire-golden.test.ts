@@ -57,6 +57,7 @@ describe("golden frames", () => {
   it("half an emoji is sent as the replacement character, a whole one and a written-out escape as they are", () => {
     const { header, body } = golden.find((g) => g.name === "cut-emoji")!;
     expect(encodeFrame({ type: "error", message: "cut \ud83d" })!.toString("latin1")).toBe(Buffer.concat([Buffer.from(header, "hex"), Buffer.from(body)]).toString("latin1"));
+    expect(read([encodeFrame({ "k\ud83d": "\udc00\\\ud83d" })!]).frames).toEqual([{ "k\uFFFD": "\uFFFD\\\uFFFD" }]);
     for (const text of ["🏔️", String.raw`\ud83d`]) expect(read([encodeFrame({ text })!]).frames).toEqual([{ text }]);
   });
 });

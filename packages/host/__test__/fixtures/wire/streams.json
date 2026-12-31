@@ -99,6 +99,43 @@
   "error": "malformed"
  },
  {
+  "name": "UTF-16, little-endian, no byte order mark",
+  "chunks": ["000000227b002200740079007000650022003a00220064006500740061006300680022007d00"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "UTF-16, big-endian, no byte order mark",
+  "chunks": ["00000022007b002200740079007000650022003a00220064006500740061006300680022007d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "UTF-32, little-endian, no byte order mark",
+  "chunks": ["000000447b0000002200000074000000790000007000000065000000220000003a00000022000000640000006500000074000000610000006300000068000000220000007d000000"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "a comma before a closing brace",
+  "chunks": ["000000137b2274797065223a22646574616368222c207d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "a comma before a closing bracket",
+  "chunks": ["0000001a7b2274797065223a22646574616368222c2261223a5b312c5d7d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "commas and brackets inside strings",
+  "chunks": ["0000002e7b2274797065223a226572726f72222c226d657373616765223a222c5d205c5c222c0a2261223a225c222c7d227d"],
+  "frames": [
+   "{\"type\":\"error\",\"message\":\",] \\\\\",\"a\":\"\\\",}\"}"
+  ]
+ },
+ {
   "name": "nothing after a bad frame is read",
   "chunks": ["000000046e6f7065","000000117b2274797065223a22646574616368227d"],
   "frames": [],

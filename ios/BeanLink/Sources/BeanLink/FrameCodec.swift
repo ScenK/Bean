@@ -43,9 +43,7 @@ public struct FrameCodec: Sendable {
         guard length <= Self.maxBytes else { throw fail(.oversized(length)) }
         guard buffer.count >= 4 + length else { return nil }
         let body = buffer.dropFirst(4).prefix(length)
-        // Checked apart from the JSON: JSONDecoder would also take UTF-16, and a byte order mark.
-        guard String(data: body, encoding: .utf8) != nil, !body.starts(with: [0xEF, 0xBB, 0xBF]),
-              let frame = try? JSONDecoder().decode(Frame.self, from: body) else { throw fail(.malformed) }
+        guard Self.isStrict(body), let frame = try? JSONDecoder().decode(Frame.self, from: body) else { throw fail(.malformed) }
         buffer = buffer.count == 4 + length ? Data() : buffer.dropFirst(4 + length)
         return frame
     }
@@ -54,6 +52,32 @@ public struct FrameCodec: Sendable {
     public mutating func finish() throws {
         if let failure { throw failure }
         if !buffer.isEmpty { throw fail(.truncated) }
+    }
+
+    /// Refuses what JSONDecoder takes and the core's JSON.parse doesn't: a byte order mark, UTF-16 and UTF-32 (JSON in those
+    /// always has a zero byte, in UTF-8 never), and a comma before a closing bracket.
+    private static func isStrict(_ body: Data) -> Bool {
+        guard String(data: body, encoding: .utf8) != nil, !body.starts(with: [0xEF, 0xBB, 0xBF]) else { return false }
+        return body.withUnsafeBytes { bytes in
+            var inString = false, escaped = false, afterComma = false
+            for byte in bytes {
+                if byte == 0 { return false }
+                if inString {
+                    if escaped { escaped = false }
+                    else if byte == UInt8(ascii: "\\") { escaped = true }
+                    else if byte == UInt8(ascii: "\"") { inString = false }
+                    continue
+                }
+                switch byte {
+                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"): continue
+                case UInt8(ascii: "]"), UInt8(ascii: "}"): if afterComma { return false }
+                case UInt8(ascii: "\""): inString = true
+                default: break
+                }
+                afterComma = byte == UInt8(ascii: ",")
+            }
+            return true
+        }
     }
 
     private mutating func fail(_ why: Failure) -> Failure {
