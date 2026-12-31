@@ -6,9 +6,19 @@
   `listenRemote` refuses unless the data dir is 0700 and owned by this user. Remote = `ssh <host>
   bean-core attach` (stdio piped byte for byte to the socket). A forwarded TCP port would give any
   local process or web page on the shell machine owner-level power, so don't add one "for convenience".
+- **The bridge says who the connection is (#1976).** The socket's first frame is the preface `attachStdio` writes itself, `{type:"bridge", mode, expectedRole, …}`,
+  answered `{type:"bridgeAck", role}`; only then is the client's stdin piped. `paired` (`--key-id <uuid> --device <kind>`, fixed in an SSH key's forced command)
+  makes the install `key:<uuid>` whatever `shellId` the client sends, and pins its device; `legacy` (plain `bean-core attach`) keeps `shellId`, a UUID, so it can't name a
+  paired install. One preface, then one `attach`: a second preface or an `update` after it ends the connection (`bean-core update` sends its `update` raw, first). Never pipe before the ack.
+- **The Mac app's bridge is `attach.cjs`** (`app/src/attach-bridge.ts`): one CommonJS bundle in `Contents/Resources`, outside `app.asar`, run by the app's binary with
+  `ELECTRON_RUN_AS_NODE=1`. `phone-key.ts` writes its `authorized_keys` line; Bean never edits that file. It reads the switch (`phone-attach.json`) first, then matches
+  `SSH_ORIGINAL_COMMAND` whole. Exit codes, which `remote-core.ts` `exitCopy` turns into words: **78** = switch off or missing (read again when the connection ends, so save the switch *before*
+  dropping sockets), **79** = on but no app on the socket, `bean-core` on it, or it hung up, **77** = switch, socket or ack not to be trusted. All keep retrying, without the `ssh-copy-id` hint.
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
-  before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
-  attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
+  before the body is buffered, and so is a length of 0; bytes that aren't UTF-8 fail like bad JSON, never decoded lossily, and an EOF inside a frame is an
+  error on both sides (#1980; the desktop shows ssh's own reason first). Queued output, the next frame included, over `MAX_OUTBOX_BYTES` drops the connection (the
+  attachment replay catches up); a push too big for a frame ends it with an `error`, never left out silently, and isn't replayed. `encodeFrame` turns half an emoji
+  (a `.slice` cut) into U+FFFD, since Swift refuses the whole frame for a lone `\ud83d`. Apple's `JSONDecoder` is lax where `JSON.parse` isn't (UTF-16/32, a BOM, a trailing comma), so `FrameCodec.isStrict` checks first. `ios/BeanLink` reads the same golden frames ([convention-tests-read-own-package](convention-tests-read-own-package.md)); `MAX_IN_FLIGHT` calls per connection. The first frame after the preface must be
   `{type:"attach", shellId, contract, minContract?, maxContract?, features?, device?}` — nothing runs before it. A full
   core answers `{type:"error", code:"shell_limit", message}` (#1972); the shell names the host, leaves out the `ssh-copy-id` hint and keeps retrying ([convention-remote-core-shell](convention-remote-core-shell.md)). A connection
   that hasn't attached is dropped after `HANDSHAKE_TIMEOUT_MS`, at most `MAX_PRE_ATTACH` of them; an `update` frame is exempt from the timeout. A call `id` is a safe
@@ -29,6 +39,8 @@
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
   `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
   attached so the offline errors win. New features ride these fields instead of a contract bump.
+- **`ops` is per connection (#1978):** `offers()` leaves an op meant for some shells only out of `attached`, and refuses it at dispatch by the same check
+  ([convention-phone-push](convention-phone-push.md)).
 - **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
   them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
   calls under `MAX_IN_FLIGHT`; the last slot is theirs alone, so slow calls never hold a Stop (#1944). A `roomLive` End also drops the unsent `roomAgentSend` / Continue live
@@ -88,5 +100,12 @@
 - **The socket follows the scheduler lease (#1972).** `createRemoteListener` binds only while `held()`: a standby core has no socket, a promoted one opens it
   (`HostDeps.onLease`), retrying while the last core's is still there. Lease loss or quit calls `close()` first: no more admissions, every connection
   destroyed, attached or not; it is final. Attach, calls and `update` (again right before it flips the links) check `held()` too, so a lease that lapsed without `onLost` serves nobody.
+- **The Mac app listens too, when its owner says so (#1977).** `userData/phone-attach.json` `{ enabled }` (Settings → Other devices, default off) *and* the lease
+  open it (`app/src/phone-attach.ts` over `@bean/host` `remote-access.ts`), with its own handshake: no host capabilities, no `coreUpdate*`, `app: true`. Never reuse the local windows' one.
+  A device can't change `systemControls`, and only a message sent from the Mac's own window can run them (`systemControlHereOnly`): not one a device sent or sent again, nor a run's
+  outcome turn, which has no origin. Don't guess an outcome's sender from the chat's last message: any device may have confirmed the card.
+- **Shutting devices out has one order** (`shutdownRemote`): stop admitting → save the switch off (only when the owner turned it off, never on quit, update or
+  lease loss) → drop the sockets → end remote private chats and release every shell → `pushController.stop` (aborts pushes; a switch-off also forgets the Mac app's phones). The save comes first or `attach.cjs` exits 79 instead of 78; a
+  failed save still shuts them out. Off → on is a new listener: the old mounts are gone and the shell's `mountGone()` reopens saved chats.
 - **Never unlink the path at close:** Node removes its own socket file, and by then the path may be a successor's. Only `clearStale` unlinks: `ECONNREFUSED`, a
   socket of this user, the same dev/ino as probed, and the lease held. A live socket is never replaced.

@@ -1,0 +1,22 @@
+// Every build setting; the signing team is yours alone: put `DEVELOPMENT_TEAM = …` in Local.xcconfig (gitignored).
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+TARGETED_DEVICE_FAMILY = 1,2
+IPHONEOS_DEPLOYMENT_TARGET = 27.0
+SWIFT_VERSION = 6.0
+SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor
+PRODUCT_NAME = BeanLinkProbe
+// The push topic is the bundle id: the same one in ~/.bean/apns.json, and the one the real app takes over (#1875).
+PRODUCT_BUNDLE_IDENTIFIER = dev.scenk.bean.ios
+MARKETING_VERSION = 0.0.1
+CURRENT_PROJECT_VERSION = 1
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_ENTITLEMENTS = BeanLinkProbe.entitlements
+ALWAYS_SEARCH_USER_PATHS = NO
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = Bean Probe
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = Bean connects to your Mac.
+INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+#include? "Local.xcconfig"

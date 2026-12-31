@@ -66,6 +66,9 @@ It's a **pnpm-workspace monorepo** with five packages:
 | **`@bean/discord`** | `packages/discord/` | Discord bot server. Node, tsc+esbuild-built. |
 | **`@bean/teams`** | `packages/teams/` | Teams bot server. Node, tsc+esbuild-built. |
 
+`ios/BeanLink` (SwiftPM, outside the pnpm workspace) is the iPhone's side of the remote wire: `swift test --package-path ios/BeanLink`, in CI by `ios.yml`. `ios/BeanLinkProbe`
+is a small app to try it on a real iPhone, `ios/dev-core.sh` a throwaway core for both ([`.memory/convention-ios-link.md`](.memory/convention-ios-link.md)).
+
 Per-user runtime data lives in `~/.bean/` (not in the repo) — see [Runtime config](#runtime-config-bean).
 
 ---
@@ -241,7 +244,8 @@ helpers live in `core/src/config.ts`.
   `openaiApiKey`/`model` are load-bearing. The desktop local core writes a default on first boot;
   `bean-core` exits without one (and without `TZ`). Remote shells read it with the key blanked.
 - `~/.bean/discord.json`, `~/.bean/teams.json` → each bot starts only when its file exists.
-- `~/.bean/core.sock` → `bean-core`'s remote-attach socket (0600; the dir must be 0700).
+- `~/.bean/core.sock` → the remote-attach socket (0600; the dir must be 0700): `bean-core`'s, or the Mac app's while Settings → Other devices is on.
+- `~/.bean/apns.json` (written by hand) and `~/.bean/phones.json` (Bean's) → phone push, both 0600 ([`.memory/convention-phone-push.md`](.memory/convention-phone-push.md)).
 - `~/.bean/clis.json` → optional per-provider tweaks to the repo default `.bean/clis.json`:
   `[{ "provider": "codex", "add": ["gpt-6.1-sol"], "hide": ["gpt-6-luna"] }]` adjusts the
   default list (so shipped models still arrive); `"models": [...]` replaces it outright. Read

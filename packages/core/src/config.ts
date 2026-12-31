@@ -61,6 +61,9 @@ export function imagesDir(dir: string): string { return join(dir, "images"); }
 // Avatar recovery evidence (#757): one line per renderer/window event and Bring Bean Back click.
 // bean-core's attach socket (#809): a unix socket inside the private data directory, never a TCP port.
 export function coreSocketFile(dir: string): string { return join(dir, "core.sock"); }
+// Phone push (#1978): the owner's own Apple key, written by hand, and the phones that asked to be told. Both 0600.
+export function apnsFile(dir: string): string { return join(dir, "apns.json"); }
+export function phonesFile(dir: string): string { return join(dir, "phones.json"); }
 export function avatarLogFile(dir: string): string { return join(dir, "logs", "avatar.log"); }
 
 export async function loadConfig(file: string, beanDirPath: string): Promise<BeanConfig> {

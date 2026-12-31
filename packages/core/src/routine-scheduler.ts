@@ -137,8 +137,8 @@ export interface RoutineSchedulerDeps {
 
 /** A sprout that missed a slot while Bean was closed: `at` = its first missed slot (ISO). */
 export interface MissedSprout { name: string; at: string }
-/** A sprout cut off mid-run: `at` = when that run started (ISO), `chained` = it has sprouts after it (`then`). */
-export interface InterruptedSprout { name: string; at: string; chained: boolean }
+/** A sprout cut off mid-run: `runId` = its failed record, `at` = when that run started (ISO), `chained` = it has sprouts after it (`then`). */
+export interface InterruptedSprout { name: string; runId: string; at: string; chained: boolean }
 /** An interrupted run's digest. Names no other sprout or signal: its destinations may be shared. */
 export const INTERRUPTED_DIGEST = "Bean stopped before this run finished. Nothing was re-run.";
 /** A dated pause's change (#1565): see the scheduler's `pause`. */
@@ -192,7 +192,8 @@ export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySee
 /** One admitted run. `id` = its RunRecord id (absent when it threw before a record existed).
  * `brief` = the chat sinks' body for this run alone, capped at RUN_BRIEF_MAX — only when the
  * trigger asked for it, and never for a stopped run (it goes to no sink). */
-export interface RunOutcome { id?: string; status: RunStatus; brief?: string }
+/** `quiet` = it had nothing new to say. */
+export interface RunOutcome { id?: string; status: RunStatus; quiet?: true; brief?: string }
 
 /** Everything one trigger admitted, once all of it has finished: worst status wins
  * (failed > needs-attention > ok). `runs` 0 = every admitted worker found the queue empty.
@@ -271,7 +272,7 @@ async function deliver(deps: RoutineSchedulerDeps, routine: Routine, result: Rou
 }
 
 const outcomeOf = (result: RoutineRunResult): RunOutcome =>
-  ({ ...(result.record.id ? { id: result.record.id } : {}), status: result.record.status });
+  ({ ...(result.record.id ? { id: result.record.id } : {}), status: result.record.status, ...(result.record.quiet !== undefined ? { quiet: true as const } : {}) });
 
 /** A done result that doesn't end the sprout (it lost to a sibling, or a restore happened since it
  * was admitted): delivered as an ordinary run — no "keep watching?" line, no ending flag. */
@@ -1374,14 +1375,17 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     });
     const interrupted = cut.map(({ name, record }): InterruptedSprout => {
       const routine = routines.find((r) => r.name === name);
-      // Not awaited: a slow destination mustn't hold up the notice or the first tick.
+      return { name, runId: record.id!, at: record.startedAt, chained: routine !== undefined && coordinationOf(routine).then.length > 0 };
+    });
+    deps.onInterrupted?.(interrupted); // first: one push for them all (#1979), not one each
+    for (const { name, record } of cut) {
+      const routine = routines.find((r) => r.name === name);
+      // Not awaited: a slow destination mustn't hold up the first tick.
       if (routine) {
         void deps.deliverDigest(routine, { digest: record.digest, results: [], record })
           .catch((err: unknown) => console.error(`bean: sprout "${name}" couldn't deliver its interrupted run`, err));
       }
-      return { name, at: record.startedAt, chained: routine !== undefined && coordinationOf(routine).then.length > 0 };
-    });
-    deps.onInterrupted?.(interrupted);
+    }
   }
 
   /** Moves every enabled cron sprout whose slot passed while Bean was closed (base = lastRun,

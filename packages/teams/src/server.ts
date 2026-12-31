@@ -101,7 +101,7 @@ const roles = makeRoles({
 if (!teamsConfig.ownerId) console.warn("teams: no ownerId in teams.json — everyone is a guest. Send `whoami` to Bean, then set ownerId.");
 
 const shared = sharedBotDeps({
-  dir, builtinDir, surface: "teams", config: beanConfig, desktopNotify: process.env.BEAN_DESKTOP_NOTIFY === "1",
+  dir, builtinDir, surface: "teams", config: beanConfig, notify: process.env.BEAN_NOTIFY,
 });
 const bot = buildTeamsBot({
   ...shared,

@@ -1,6 +1,7 @@
 // @bean/host — the Electron-free host the desktop app (and later a headless host) serves: the
 // stateful registries, the scheduler, and the handlers the shell's IPC adapter wires to channels.
 export * from "./action-tools.js";
+export * from "./attach-stdio.js";
 export * from "./attachments.js";
 export * from "./attention.js";
 export * from "./bots.js";
@@ -35,8 +36,11 @@ export * from "./live-tasks.js";
 export * from "./memory.js";
 export * from "./memory-digest.js";
 export * from "./notes.js";
+export * from "./notices.js";
+export * from "./phones.js";
 export * from "./plan-tasks.js";
 export * from "./remote.js";
+export * from "./remote-access.js";
 export * from "./routine-builder.js";
 export * from "./routine-drafts.js";
 export * from "./routines.js";

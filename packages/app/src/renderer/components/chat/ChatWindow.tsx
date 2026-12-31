@@ -12,7 +12,7 @@ import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { RoomActivity, RoomDeleted, RoomListChange, SyncedChatListing } from "@bean/host";
 import type { ChatCloseHost, ChatCloseRequest, CoreStatus } from "../../../channels.js";
-import { useCoreStatus } from "../../shared/core-status.js";
+import { coreStatusNow, useCoreStatus } from "../../shared/core-status.js";
 import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
@@ -53,11 +53,18 @@ export function closeCard(busy: ChatTasks[], host?: string): { title: string; st
   // What isn't counted runs on there (#1951).
   return host !== undefined ? { ...card, title: `${card.title} Bean's other work continues on ${host}.` } : card;
 }
-/** The card for leaving the local core: what stops there, plus this window's `terminals` — the chats' other work is in `host.items` already. */
+const andList = (names: readonly string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "");
+/** The card for leaving the local core: what stops there and what it means for other devices, plus this window's `terminals` — the chats' other work is in `host.items` already. */
 export function switchCard({ items, to }: ChatCloseHost, terminals: number): { title: string; stop: string } {
   const counts = new Map<string, number>();
   const add = (what: string, n: number): void => { counts.set(what, (counts.get(what) ?? 0) + n); };
+  const named = (kind: string): string[] => items.filter((b) => b.kind === kind).map((b) => b.name);
+  const privates = named("private");
+  const on = [...new Set(privates)];
+  const devices = [...new Set(named("device"))].filter((d) => !on.includes(d)); // a private chat's end says it already
+  const ends = privates.length > 0 ? `ends ${privates.length === 1 ? "a private chat" : `${privates.length} private chats`} on ${andList(on)}` : undefined;
   for (const b of items) {
+    if (b.kind === "device" || b.kind === "private") continue;
     if (b.kind === "plan") add(/waiting/.test(b.name) ? "waiting plan" : "running plan", b.ids.length);
     else add(["live", "delegate", "routine", "run", "chat", "message"].includes(b.kind) ? b.kind : "other", b.ids.length);
   }
@@ -72,8 +79,14 @@ export function switchCard({ items, to }: ChatCloseHost, terminals: number): { t
     const n = counts.get(what);
     return n ? [`${n} ${label(n)}`] : [];
   });
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
-  return { title: `Switching to ${to} stops ${list} on this Mac.`, stop: "Stop & switch" };
+  if (parts.length === 0 && !ends) {
+    return { title: `${andList(devices)} ${devices.length === 1 ? "is" : "are"} connected to this Mac. Switching disconnects ${devices.length === 1 ? "it" : "them"}.`, stop: "Switch anyway" };
+  }
+  const does = [...(parts.length > 0 ? [`stops ${andList(parts)} on this Mac`] : []), ...(ends ? [ends] : [])].join(" and ");
+  return {
+    title: `Switching to ${to} ${does}.${devices.length > 0 ? ` Also disconnects ${andList(devices)}.` : ""}`,
+    stop: parts.length > 0 ? "Stop & switch" : "End & switch",
+  };
 }
 function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
   const queued = busy.reduce((n, t) => n + (t.queued ?? 0), 0);
@@ -279,8 +292,9 @@ export function ChatWindow() {
   const pullLists = (): Promise<DesktopChatListing[]> => {
     const list = window.bean.chatThreadList().then((t) => { setThreads(t ?? []); setThreadsProblem(undefined); return t ?? []; }, (err: unknown) => {
       // The last list stays; a never-loaded one says why instead of "No saved chats yet." (#1533).
+      const core = coreStatusNow();
       setThreadsProblem(isRemoteUnsupported(err)
-        ? { kind: "unsupported", message: unsupportedCopy({ coreBehind: coreTooOld(err) }) }
+        ? { kind: "unsupported", message: unsupportedCopy({ coreBehind: coreTooOld(err), app: core.kind === "remote" && core.app === true }) }
         : { kind: "error", message: stripIpcPrefix(err), retry: pullLists });
       return [];
     });

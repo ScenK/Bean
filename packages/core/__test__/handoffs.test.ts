@@ -1092,7 +1092,7 @@ describe("Bean killed mid-chain (#1699)", () => {
     expect(next.ran).toEqual([]);
     expect(next.states.b?.history.map((h) => h.status)).toEqual(["failed"]);
     expect(next.states.a?.history.map((h) => h.status)).toEqual(["ok"]);
-    expect(next.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "b", at: at(0).toISOString(), chained: false }]);
+    expect(next.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "b", runId: expect.any(String), at: at(0).toISOString(), chained: false }]);
     expect(rows()).toEqual([["a", "b", "delivered"]]);
   });
 
@@ -1103,7 +1103,7 @@ describe("Bean killed mid-chain (#1699)", () => {
     await vi.waitFor(() => { expect(w.ran).toEqual(["a"]); });
     const next = await restart(w.states);
     expect(next.ran).toEqual([]);
-    expect(next.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "a", at: at(0).toISOString(), chained: true }]);
+    expect(next.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "a", runId: expect.any(String), at: at(0).toISOString(), chained: true }]);
     expect(rows()).toEqual([]);
   });
 });

@@ -1,0 +1,3 @@
+/* An off-the-record chat's push carries only one of these keys (packages/host/src/notices.ts). */
+"BEAN_PRIVATE_NEED_YOU" = "A private chat needs you.";
+"BEAN_PRIVATE_FINISHED" = "A private chat has news.";

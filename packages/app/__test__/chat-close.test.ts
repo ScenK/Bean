@@ -267,7 +267,7 @@ describe("core switch", () => {
         const chat = w.open(true);
         return { close: () => { if (w.win?.c === chat.c) chat.deps.close(); }, destroy: () => { if (w.win?.c === chat.c) chat.deps.destroy(); } };
       },
-      front: w.front, restart: w.relaunch, failed: w.failed, quitting: () => w.quitting,
+      fence: vi.fn(), front: w.front, restart: w.relaunch, failed: w.failed, quitting: () => w.quitting,
     });
     return { w, sw };
   };

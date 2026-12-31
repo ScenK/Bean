@@ -21,6 +21,13 @@ const preloadOpts = {
   plugins: [{ name: "check-preload-cjs", setup(b) { b.onEnd(() => checkPreloadIsCjs()); } }],
 };
 
+// The SSH bridge of a paired device (#1976): one CommonJS file the Mac app ships beside app.asar, where no package.json
+// makes a .js ESM. No externals: anything it can't bundle fails the build.
+const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+const attachOpts = { ...common, external: [], sourcemap: false, format: "cjs", entryPoints: ["src/attach.ts"], outfile: "dist/attach.cjs",
+  define: { "process.env.BEAN_CORE_VERSION": JSON.stringify(version) },
+  logOverride: { "empty-import-meta": "silent" } }; // core's dev-only projectBeanDir, never called here
+
 const rendererOpts = { ...common, platform: "browser", jsx: "automatic", jsxImportSource: "preact",
   entryPoints: [
     "src/renderer/avatar.ts",
@@ -79,13 +86,14 @@ function copyStaticAssets() {
 if (!watchMode) {
   await build(mainOpts);
   await build(preloadOpts);
+  await build(attachOpts);
   await build(rendererOpts);
   copyStaticAssets();
 } else {
-  const [mainCtx, preloadCtx, rendererCtx] = await Promise.all([
-    context(mainOpts), context(preloadOpts), context(rendererOpts),
+  const contexts = await Promise.all([
+    context(mainOpts), context(preloadOpts), context(attachOpts), context(rendererOpts),
   ]);
-  await Promise.all([mainCtx.watch(), preloadCtx.watch(), rendererCtx.watch()]);
+  await Promise.all(contexts.map((c) => c.watch()));
   copyStaticAssets();
   // esbuild doesn't watch files it merely copies, so re-copy by hand on change.
   watch("src/renderer", { recursive: true }, (_event, filename) => {
