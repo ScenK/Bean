@@ -19,4 +19,4 @@ connection, never reused: that is what keeps a late frame of an old connection a
   `BEAN_DEV="$PWD/ios/.dev" swift test --package-path ios/BeanLink` runs the live test too.
 - **`ios/BeanLinkProbe`** has the real app's bundle id (`dev.scenk.bean.ios`), because that is the push topic: installing one replaces the other.
   Its README is the real-iPhone checklist.
-- **`macos-latest` has no iOS 27 SDK yet** (Xcode 26.5 on 2026-12-31): `ios.yml` runs `swift test` only. Build the probe on a Mac with Xcode 27.
+- **iOS CI runs on `xcode-27`, not `macos-latest`**: GitHub puts one Xcode major on each macOS image, and `macos-latest` is still macOS 26 with Xcode 26 (no iOS 27 SDK). `ios.yml` runs `swift test` and builds the probe unsigned.
