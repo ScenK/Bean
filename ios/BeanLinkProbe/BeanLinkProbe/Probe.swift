@@ -33,6 +33,7 @@ final class Probe {
     private var attempt = 0
     private var link: SSHLink?
     private var attachment: Attachment?
+    /// Home's view, the same one on every connection.
     private var mount = UUID()
     private var acks: [String: Int] = [:]
     private var cursor: RoomCursor?
@@ -64,6 +65,7 @@ final class Probe {
         wanted = false
         retry?.cancel()
         attempt += 1
+        mount = UUID() // `detach` ends this one
         let leaving = attachment, link = link
         Task { if let leaving { await leaving.detach() } else { link?.close() } }
         drop("Disconnected.")
@@ -112,7 +114,6 @@ final class Probe {
             onFrame: { [weak self] in await self?.took($0, mine) }, onEnd: { [weak self] in await self?.ended($0, mine) })
         self.link = link
         self.attachment = attachment
-        mount = UUID()
         Task {
             do {
                 let handshake = try await attachment.attach()
@@ -132,6 +133,7 @@ final class Probe {
             } catch {
                 guard mine == attempt else { return }
                 note("failed: \(error.localizedDescription)")
+                mount = UUID() // the core let go of the last one while this phone was away
                 link.close()
             }
         }
@@ -273,12 +275,10 @@ final class Probe {
         guard let attachment else { return }
         Task {
             do {
-                let answer = try await attachment.call("roomSend", [.object([
-                    "chatId": .string(UUID().uuidString.lowercased()), "mountId": .string(mount.uuidString.lowercased()),
-                    "clientMsgId": .string(UUID().uuidString.lowercased()), "message": .string("Write 400 words about tea."), "source": .string("typed"),
-                    "create": .object(["incognito": .bool(true)]),
-                ])])
-                note("private chat: \(Self.text(answer ?? .null))")
+                let own = UUID() // Home's mount is Home's alone
+                try await attachment.chatAttach(mountId: own)
+                try await attachment.roomSend(chatId: UUID(), mountId: own, clientMsgId: UUID(), message: "Write 400 words about tea.", startPrivate: true)
+                note("asked off the record")
             } catch { note("private chat: \(error.localizedDescription)") }
         }
     }

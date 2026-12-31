@@ -95,7 +95,8 @@ public actor Attachment {
         }
     }
 
-    /// A view of chats, which a subscription and every message name. `mountId` is made up per screen.
+    /// A view of one chat, which its subscription and messages name: another chat needs another. `mountId` is made up per screen
+    /// and kept across connections; once the core has let go of it (its grace ran out, or a `detach`), only a new one works.
     public func chatAttach(mountId: UUID) async throws {
         try await call("chatAttach", [.string(mountId.wire)])
     }
@@ -113,11 +114,13 @@ public actor Attachment {
     }
 
     /// Sends a message to Bean; the reply comes as `room` frames. Keep `clientMsgId` when sending the same one again: the core
-    /// takes it once. Throws `CallFailed` when the core refuses it.
-    public func roomSend(chatId: UUID, mountId: UUID, clientMsgId: UUID, message: String) async throws {
-        let answer = try await call("roomSend", [.object([
+    /// takes it once. `startPrivate` = it starts this chat, off the record. Throws `CallFailed` when the core refuses it.
+    public func roomSend(chatId: UUID, mountId: UUID, clientMsgId: UUID, message: String, startPrivate: Bool = false) async throws {
+        var request: [String: JSON] = [
             "chatId": .string(chatId.wire), "mountId": .string(mountId.wire), "clientMsgId": .string(clientMsgId.wire), "message": .string(message), "source": .string("typed"),
-        ])])
+        ]
+        if startPrivate { request["create"] = .object(["incognito": .bool(true)]) }
+        let answer = try await call("roomSend", [.object(request)])
         if case .object(let o)? = answer, case .string(let why)? = o["refused"] { throw CallFailed(message: why) }
     }
 

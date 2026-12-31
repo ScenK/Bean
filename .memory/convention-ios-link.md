@@ -12,6 +12,8 @@ connection, never reused: that is what keeps a late frame of an old connection a
   A refused user key leaves the connection open, so `KeyAuth` ends it itself.
 - **Never await a `call` in `onFrame`:** answers come through the same loop, which waits for `onFrame`; that wait is the backpressure.
   Room frames can reach `onFrame` before the caller has `roomSubscribe`'s answer: hold them until then.
+- **One mount, one chat:** the core refuses a second chat on a mount. Keep a chat's mount across reconnects (a new one each time leaves the old
+  ones subscribed for the grace); after a `detach` or the grace the core refuses it, so make a new one.
 - **Backgrounding = `close()`** (the core keeps the chats for its grace), leaving for good = `detach()`.
 - **Tests:** `FakeServer` is an in-process SSH server. `ios/dev-core.sh` runs a real sshd and `bean-core` on a data dir of its own; with it up,
   `BEAN_DEV="$PWD/ios/.dev" swift test --package-path ios/BeanLink` runs the live test too.

@@ -145,7 +145,8 @@ final class LiveAttachTests: XCTestCase {
         XCTAssertEqual(stranger, .keyRefused)
 
         let heard = Heard(), mount = UUID(), text = "hello \(UUID())"
-        let it = attachment(SSHLink(target: target, key: key), heard)
+        let link = SSHLink(target: target, key: key), shellId = UUID()
+        let it = attachment(link, heard, shellId: shellId)
         let handshake = try await it.attach()
         XCTAssertEqual(handshake.ops?.contains("pushRegister"), true)
         try await it.chatAttach(mountId: mount)
@@ -161,11 +162,31 @@ final class LiveAttachTests: XCTestCase {
                 return delta.ops.contains { if case .put(let row, _) = $0 { row.fields["text"] == .string(text) } else { false } }
             }
         }
-        // The next connection of the same install catches up from where this one was.
         guard case .snapshot(let after) = try await it.roomSubscribe(chatId: home, mountId: mount) else { return XCTFail() }
         XCTAssertEqual(after.items.filter { $0.fields["text"] == .string(text) }.count, 1)
         XCTAssertEqual(after.cursor.incarnation, room.cursor.incarnation)
-        await it.detach()
+
+        // Home's mount can't start another chat; one of its own can.
+        do {
+            try await it.roomSend(chatId: UUID(), mountId: mount, clientMsgId: UUID(), message: "psst", startPrivate: true)
+            XCTFail("two chats on one mount")
+        } catch { XCTAssertTrue(error is Attachment.CallFailed, "\(error)") }
+        let own = UUID()
+        try await it.chatAttach(mountId: own)
+        try await it.roomSend(chatId: UUID(), mountId: own, clientMsgId: UUID(), message: "psst", startPrivate: true)
+
+        // The next connection goes on with the same mount, from where this one was; a detach ends the mount.
+        link.close()
         try await until("over") { await heard.ends.count == 1 }
+        for left in [false, true] {
+            let next = attachment(SSHLink(target: target, key: key), Heard(), shellId: shellId)
+            _ = try await next.attach()
+            try await next.chatAttach(mountId: mount)
+            do {
+                guard case .delta = try await next.roomSubscribe(chatId: home, mountId: mount, since: after.cursor) else { return XCTFail() }
+                XCTAssertFalse(left)
+            } catch { XCTAssertTrue(left && error is Attachment.CallFailed, "\(error)") }
+            await next.detach()
+        }
     }
 }
