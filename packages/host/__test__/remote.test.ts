@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, MAX_REMOTE_SHELLS } from "../src/attachments.js";
 import { argsOk, buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
-import { attachStdio, boundAttempts, createRemoteListener, decodeNoteImage, encodeFrame, frameReader, HANDSHAKE_TIMEOUT_MS, listenRemote, MAX_FRAME_BYTES, MAX_PRE_ATTACH, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { attachStdio, boundAttempts, createRemoteListener, decodeNoteImage, encodeFrame, frameReader, HANDSHAKE_TIMEOUT_MS, listenRemote, MAX_FRAME_BYTES, MAX_PRE_ATTACH, NOT_HELD, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
@@ -693,6 +693,16 @@ describe("remote attach over the unix socket", () => {
     expect(update.mock.calls).toEqual([[false], [true]]);
     await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  it("starts no update while the scheduler lease isn't held, forced or not (#1972)", async () => {
+    let held = false;
+    const update = vi.fn(async (): Promise<CoreUpdateResult> => ({ status: "up-to-date", version: "1.0.0" }));
+    const { path } = await serve({ held: () => held, update });
+    for (const force of [false, true]) expect(await requestUpdate(path, force)).toEqual({ status: "error", message: NOT_HELD });
+    expect(update).not.toHaveBeenCalled();
+    held = true;
+    expect(await requestUpdate(path, false)).toMatchObject({ status: "up-to-date" });
   });
 
   // #838: an attached shell's About — status, then an apply that must keep this contract.

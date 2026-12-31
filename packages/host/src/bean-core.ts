@@ -18,7 +18,7 @@ import { buildHandshake, CONTRACT_RANGE } from "./contract.js";
 import { askRunningCore, busyWork, coreUpdateStatus, heldByOther, installRoot, isInstalledCore, updateCore, type BusyItem, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
 import { auditCommand, botLogger, CHATOPS_BOTS, cliAuthPresent, jobLogger, ownerNotices, seedChatopsEnabled, tzProblem } from "./headless.js";
-import { attachStdio, createRemoteListener, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.js";
+import { attachStdio, createRemoteListener, listenRemote, NOT_HELD, REMOTE_OPS, requestUpdate } from "./remote.js";
 
 // Set by the esbuild bundle (the app's version, so a shell and a core from one release match).
 const version = process.env.BEAN_CORE_VERSION ?? "dev";
@@ -153,7 +153,12 @@ let updateRunning = false;
 const update = async (force: boolean, contract?: ContractRange): Promise<CoreUpdateResult> => {
   if (updateRunning) return { status: "error", message: "An update is already running." };
   updateRunning = true;
-  const r = await updateCore(force, { root: installRoot(), currentVersion: version, latch: host.coreUpdate, ...(contract !== undefined ? { contract } : {}) })
+  // Asked right before the switch: the lease may have gone while the release downloaded (#1972).
+  const busy = (): BusyItem[] => {
+    if (!host.schedulerLease.held()) throw new Error(NOT_HELD);
+    return host.coreUpdate.busy();
+  };
+  const r = await updateCore(force, { root: installRoot(), currentVersion: version, latch: { ...host.coreUpdate, busy }, ...(contract !== undefined ? { contract } : {}) })
     .catch((err: unknown): CoreUpdateResult => ({ status: "error", message: err instanceof Error ? err.message : String(err) }));
   if (r.status === "updated") {
     console.log(`bean-core: updated to ${r.version}${r.stopped.length ? `, stopping ${r.stopped.length} running job(s)` : ""}; restarting.`);

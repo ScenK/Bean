@@ -112,7 +112,8 @@ export function createAttachments(deps: AttachmentsDeps) {
   const shellOf = (clientId: ClientId): Shell | undefined => [...shells.values()].find((s) => s.clientId === clientId);
   /** A client of a remote shell, one that is gone for good included. */
   const isRemote = (clientId: ClientId): boolean => clientId < 0 && clientId > nextClientId;
-  /** The install a client is: LOCAL_SHELL for this computer's own windows, UNKNOWN_SHELL for a client nobody is. */
+  /** The install a client is: LOCAL_SHELL for this computer's own windows, UNKNOWN_SHELL for a client nobody is.
+   * A positive id is Electron's for one of its windows, chat or not (Notes and the Dashboard call too); no remote shell can have one. */
   const installOf = (clientId: ClientId): string => shellOf(clientId)?.id ?? (clientId > 0 ? LOCAL_SHELL : UNKNOWN_SHELL);
   /** A remote shell's chat it has let go of: what still comes for it is nobody's, never this computer's (#1971). */
   const left = (mountId: string): boolean => {

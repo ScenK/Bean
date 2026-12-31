@@ -87,6 +87,6 @@
   ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
 - **The socket follows the scheduler lease (#1972).** `createRemoteListener` binds only while `held()`: a standby core has no socket, a promoted one opens it
   (`HostDeps.onLease`), retrying while the last core's is still there. Lease loss or quit calls `close()` first: no more admissions, every connection
-  destroyed, attached or not; it is final. Attach and calls check `held()` too, so a lease that lapsed without `onLost` serves nobody.
+  destroyed, attached or not; it is final. Attach, calls and `update` (again right before it flips the links) check `held()` too, so a lease that lapsed without `onLost` serves nobody.
 - **Never unlink the path at close:** Node removes its own socket file, and by then the path may be a successor's. Only `clearStale` unlinks: `ECONNREFUSED`, a
   socket of this user, the same dev/ino as probed, and the lease held. A live socket is never replaced.

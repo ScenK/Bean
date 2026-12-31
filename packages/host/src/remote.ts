@@ -473,7 +473,7 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 const PRE_RANGE_REFUSAL = "The Bean app on this computer is older than the core. Update the Bean app on this computer. "
   + "The core update command shown with this message won't help: the core is already newer.";
 
-const NOT_HELD = "Another Bean may be running this data directory, so this one takes no requests.";
+export const NOT_HELD = "Another Bean may be running this data directory, so this one takes no requests.";
 
 /** One shell connection: the attach handshake first, then calls, heartbeats, resume and detach. `ready` = its first
  * frame was a good one. Returns what drops it at once. */
@@ -519,6 +519,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
   };
   const hello = (msg: unknown): void => {
     if (isObj(msg) && msg.type === "update") {
+      if (deps.held?.() === false) return fail(NOT_HELD);
       return deps.update ? update(msg.force === true, deps.update) : fail("The Bean running here isn't updated with `bean-core update`. Update it from its own app.");
     }
     if (!isObj(msg) || msg.type !== "attach") return fail("The first frame must be the attach handshake.");
