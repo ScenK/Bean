@@ -740,8 +740,8 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       return rooms.goPrivate(room, k, () => {
         images.goPrivate(room.chatId); // first: the saved row may fail to go
         turns.unsend(room);
+        deps.forget?.(room.chatId); // before the mounts: a session that ends with theirs is told of as a private chat's (#1971)
         for (const m of mounts) deps.setIncognito(m, true);
-        deps.forget?.(room.chatId);
       });
     },
     /** `k` starts to view `chatId`: only the chat it works in, and with that room's 🕶. */

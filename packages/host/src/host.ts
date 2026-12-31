@@ -995,7 +995,7 @@ export async function createHost(deps: HostDeps) {
   const planOf = (chatId: string): string | undefined => { const items = chatRooms.peek(chatId)?.state.items; return items && activePlan(items)?.plan.projectPath; };
   const gate = buildProjectGate({ sessionsIn: liveTasks.pinnedIn, planIn: planOf, openRefusal: liveTasks.openRefusal, projectAllowed, projectView, isFolder });
   /** A chat just went off the record: what the host holds or shows of it goes, or is its own shell's alone. `sessions.setPrivate`
-   * did the same for its delegates and agent sessions. */
+   * does the same for its delegates and agent sessions next. */
   const forgetChat = (chatId: string): void => {
     episodes?.forget(chatId);
     chatWork.forget(chatId);
