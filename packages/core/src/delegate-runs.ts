@@ -77,8 +77,8 @@ export function recordDelegateSession(file: string, row: DelegateRunRow, now: ()
 }
 
 /** Chat `chatId` went off the record (#1840, #1971): its sessions' desktop rows leave the run log and are returned without
- * what was asked, so the host can still continue them from memory. A session another chat names too keeps its row, and so
- * does a copy handed to a bot; those lose what was asked. Runs in the caller's transaction. */
+ * what was asked, so the host can still continue them from memory. A session that is not only this chat's (another chat names
+ * it, or a bot or sprout has a row of it and could resume it) keeps its rows, without what was asked. Runs in the caller's transaction. */
 export function takeDelegateRuns(db: DatabaseSync, chatId: string, sessionIds: readonly string[]): DelegateRunRow[] {
   if (sessionIds.length === 0) return [];
   const ids = JSON.stringify(sessionIds);
@@ -87,6 +87,7 @@ export function takeDelegateRuns(db: DatabaseSync, chatId: string, sessionIds: r
        AND NOT EXISTS (SELECT 1 FROM desktop_chats WHERE id <> ?2 AND instr(items_json, '"' || delegate_runs.session_id || '"') > 0)
        AND NOT EXISTS (SELECT 1 FROM work_entries e JOIN works w ON w.id = e.work_id
          WHERE w.thread_id <> ?2 AND json_extract(e.payload, '$.sessionId') = delegate_runs.session_id)
+       AND NOT EXISTS (SELECT 1 FROM delegate_runs o WHERE o.session_id = delegate_runs.session_id AND o.surface <> 'desktop')
      RETURNING id, cli, session_id, project_path, model`,
   ).all(ids, chatId) as { id: number; cli: CliName; session_id: string; project_path: string; model: string | null }[];
   db.prepare("UPDATE delegate_runs SET instruction = '' WHERE session_id IN (SELECT value FROM json_each(?))").run(ids);

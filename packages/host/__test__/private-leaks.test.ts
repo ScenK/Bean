@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { recordDelegateSession, saveDesktopChat, type ChatItem } from "@bean/core";
+import { findDelegateRun, recordDelegateSession, saveDesktopChat, type ChatItem } from "@bean/core";
 import type { AttachmentMessage } from "../src/attachments.js";
 import { busyLabel } from "../src/core-update.js";
+import { unlinkReceipt } from "../src/desk-continue.js";
 import { jobLogger } from "../src/headless.js";
 import { createHost } from "../src/host.js";
 import { PLAN_UNSAVED } from "../src/plan-tasks.js";
@@ -217,6 +218,31 @@ for (const kind of ["delegate", "live", "plan"] as const) {
     });
   }
 }
+
+test("a session Discord got with an unlinked thread is never continued off the record", async () => {
+  const db = join(dir, "bean.db");
+  saveDesktopChat(db, { id: A, title: "Old", itemsJson: "[]" });
+  rooms().subscribe(remote.client, A, { mountId: R });
+  await start("delegate", remote.client, R);
+  go();
+  await until(() => item("delegate")?.state === "done" && !jobs.some((j) => j.state === "running"));
+  rmSync(join(tools, "go"));
+  await start("live", remote.client, R);
+  const receipts = () => room().state.items.flatMap((it) => ("receipt" in it && it.receipt ? [it.receipt.sessionId] : []));
+  const ids = [...receipts(), host.liveTasks.cliIdOf(A, "claude")!];
+  expect(new Set(ids).size).toBe(2);
+  for (const id of ids) expect(unlinkReceipt(db, id, "77")).toBe(true); // what Unlink leaves the thread
+  const on = await rooms().intent(remote.client, { ...room().cursor, clientMsgId: crypto.randomUUID(), intent: { type: "setIncognito", on: true } });
+  expect(on).toMatchObject({ accepted: true });
+  await until(() => !jobs.some((j) => j.kind === "live" && j.state === "running")); // the open one ends
+  await until(() => new Set(receipts()).size === 2);
+  const rowIds = room().state.items.flatMap((it) => ("receipt" in it && it.receipt ? [it.id] : []));
+  for (const rowId of rowIds) {
+    expect(await rooms().live(remote.client, { chatId: A, incarnation: room().incarnation, mountId: R, clientMsgId: crypto.randomUUID(), do: "resume", rowId }))
+      .toEqual({ refused: "I have no record of that run.", code: "gone" });
+  }
+  for (const id of ids) expect(findDelegateRun(db, id)).toMatchObject({ run: { surface: "discord", instruction: "" } });
+});
 
 test("a saved row that couldn't be deleted is in no list or search, gets no late work, and goes once asked again", async () => {
   const db = join(dir, "bean.db");
