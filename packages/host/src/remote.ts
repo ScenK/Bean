@@ -5,10 +5,11 @@ import { connect, createServer, type Socket } from "node:net";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, roomAgentSendGuard, attachDeviceGuard, bridgeGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, roomAgentSendGuard, attachDeviceGuard, bridgeGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, mobileDevice, nameList, negotiateContract, pauseGuard, pushRegisterGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type Bridge, type BridgeAck, type BridgeRole, type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
+import { PHONE_OPS } from "./legacy-ops.js";
 import type { StepAttemptView } from "./routines.js";
 import type { ClientId } from "./shell-ops.js";
 
@@ -447,6 +448,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   listReminders: op((h) => h.reminders.list()),
   cancelReminder: op((h, _c, id) => h.reminders.cancel(id), str),
   shiftReminder: op((h, _c, id, action, at) => h.reminders.shift(id, action, at), str, oneOf("skip", "resume"), str),
+  // Phone push (#1978): a phone registers itself (PHONE_OPS), and any shell's Settings reads the health and sends a test.
+  pushRegister: op((h, c, req) => h.push.register(c, req), pushRegisterGuard),
+  pushUnregister: op((h, c) => h.push.unregister(c)),
+  pushStatus: op((h) => h.push.status()),
+  pushTest: op((h) => h.push.test()),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
   coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, d.shellContract ?? CONTRACT_RANGE)) },
@@ -541,6 +547,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     if (preface.expectedRole !== role) return close();
     bridge = preface;
   };
+  /** Whether this connection is offered an op, and may call it. */
+  const offers = (name: string, via: Bridge): boolean => deps.handshake.ops?.includes(name) !== false
+    && (!PHONE_OPS.has(name) || (via.mode === "paired" && mobileDevice(via.device)));
   const hello = (msg: unknown, via: Bridge): void => {
     if (!isObj(msg) || msg.type !== "attach") return fail("The first frame must be the attach handshake.");
     const shellContract = contractRange(msg);
@@ -575,9 +584,10 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     ready();
     const { generation, clientId } = result;
     attached = { generation, clientId, deps: { ...deps, shellContract } };
-    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract }, generation, clientId });
+    const { ops } = deps.handshake;
+    send({ type: "attached", handshake: { ...deps.handshake, contract: agreed.contract, ...(ops ? { ops: ops.filter((name) => offers(name, via)) } : {}) }, generation, clientId });
   };
-  const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>): void => {
+  const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>, via: Bridge): void => {
     const id = msg.id;
     // An answer goes by its id alone, so a second call on one that still runs can't be answered.
     if (!Number.isSafeInteger(id) || inFlight.has(id as number)) return fail("malformed call id");
@@ -586,7 +596,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     };
     const name = msg.op;
     const remote = typeof name === "string" && Object.hasOwn(REMOTE_OPS, name) ? REMOTE_OPS[name] : undefined;
-    if (!remote || deps.handshake.ops?.includes(name as string) === false) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
+    if (!remote || !offers(name as string, via)) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
     const args = msg.args ?? [];
     if (!Array.isArray(args) || !argsOk(remote.args, args)) return reply({ ok: false, error: `Malformed arguments for ${name}.` });
     const refused = deps.held?.() === false ? NOT_HELD : deps.refusal?.();
@@ -613,7 +623,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     const a = attached;
     if (!isObj(msg)) return fail("malformed frame");
     switch (msg.type) {
-      case "call": return call(msg, a);
+      case "call": return call(msg, a, bridge);
       case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg));
       case "resume": return lifecycle(() => deps.attachments.resume(a.generation, msg.acks));
       case "detach":

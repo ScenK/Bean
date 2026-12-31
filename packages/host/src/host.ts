@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
   chatPlanProgress,
-  configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
+  apnsFile, phonesFile, configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
@@ -71,11 +71,12 @@ import { buildRoomPlanHandler } from "./room-plan.js";
 import { buildRoomRelayHandler } from "./room-relay.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
-import type { RoomSubscribed, ShellFeature } from "./contract.js";
+import type { PushRegister, RoomSubscribed, ShellFeature } from "./contract.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
 import { buildRoomHandlers, ChatRoomStore, coreName, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
-import { createRemoteAccess, type PushController } from "./remote-access.js";
+import { createPhonePush, pairedPhone, PHONE_ONLY } from "./phones.js";
+import { createRemoteAccess } from "./remote-access.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, LEASE_LOST, UPDATING, type CoreLatch } from "./core-update.js";
 
@@ -114,8 +115,6 @@ export interface HostDeps {
   onLease?: (held: boolean) => void;
   /** Where this machine's own chat windows hear of their rooms (#1891). Absent = it has none (`bean-core`). */
   chatRooms?: RoomShell;
-  /** What pushes to the other devices, stopped when they are shut out (`shutdownRemote`). */
-  pushController?: PushController;
 }
 
 /** Where rooms' pushes go on this machine. */
@@ -227,6 +226,19 @@ export async function createHost(deps: HostDeps) {
     roomAdapters?.observe(mountId, kind, payload); // the room first: a client that hears of it can already read it
     pushOut(mountId, kind, payload);
   };
+  // Pushes to the phones (#1978). `bean-core` serves devices as long as it holds the lease, the Mac app only while its switch is on.
+  const phonePush = createPhonePush({
+    dir, role: deps.headless ? "headless" : "desktop", allowed: () => (deps.headless ? schedulerLease.held() : remoteAccess.isOpen()),
+  });
+  deps.onQuit(() => phonePush.stop({ wipe: false }));
+  /** The phone a call comes from, by its attachment alone; anyone else is refused. */
+  const callingPhone = (client: ClientId): NonNullable<ReturnType<typeof pairedPhone>> => {
+    attachments.recheck();
+    const install = attachments.installOf(client);
+    const phone = pairedPhone(install, attachments.deviceOf(install));
+    if (!phone) throw new Error(PHONE_ONLY);
+    return phone;
+  };
   // Off-the-record chats (#1971): what they run is kept in `privateRuns` and told to their own shell only.
   const privateRuns = createPrivateRuns();
   /** `chat` = what `sessions.chatOf` answers. */
@@ -294,6 +306,7 @@ export async function createHost(deps: HostDeps) {
       schedulerLeaseHeld = false;
       leaseLost = true;
       deps.onLease?.(false); // first: nothing more comes in
+      phonePush.stop({ wipe: false });
       stopScheduler?.();
       stopChatWork?.(); // before the rooms lock
       chatRooms.leaseLost();
@@ -1092,7 +1105,7 @@ export async function createHost(deps: HostDeps) {
         return b?.ownerId === ownerId ? b.desktopId : undefined;
       },
     }),
-    secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
+    secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json"), apnsFile(dir), phonesFile(dir)],
     onReload: (k) => deps.onChatRelease?.(k), onDrop: privateRuns.drop,
     onRelease: (k, chatId) => { chatWork.release(k, chatId); chatRooms.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
@@ -1397,6 +1410,13 @@ export async function createHost(deps: HostDeps) {
     translate: buildTranslate(runtime),
     /** A chat's live-session project (mount key) — what a relative Cmd+click path resolves against. */
     liveProjectOf: (mountId: string): string | undefined => liveTasks.projectOf(sessions.chatOf(mountId)),
+    /** Phone push (#1978). */
+    push: {
+      register: (client: ClientId, req: PushRegister) => phonePush.register(callingPhone(client), req),
+      unregister: (client: ClientId) => phonePush.unregister(callingPhone(client).shellId),
+      status: phonePush.status,
+      test: phonePush.test,
+    },
     /** Whether each bot runs (#1330: a remote shell's Continue in Discord asks this). */
     chatopsStatus: () => bots.status(),
     /** Settings' bot Start/Stop (#1538): settle once the enabled set is on disk, so a failed write
@@ -1507,7 +1527,7 @@ export async function createHost(deps: HostDeps) {
   }
 
   const remoteAccess = createRemoteAccess({
-    held: schedulerLease.held, attachments, ...(deps.pushController ? { pushController: deps.pushController } : {}),
+    held: schedulerLease.held, attachments, pushController: phonePush,
     endPrivateTurns: () => { for (const { chatId } of chatRooms.remotePrivates()) roomCalls.turns.abort(chatId); },
   });
 

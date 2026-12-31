@@ -6,7 +6,7 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest, DeviceAccess } from "../channels.js";
-import type { DeviceKind, Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { DeviceKind, PushStatus, PushTestResult, Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -321,6 +321,9 @@ declare global {
       deviceAccessSet(enabled: boolean): Promise<{ error?: string }>;
       /** The Terminal command that lets a device's SSH key in. */
       devicePairingCommand(publicKey: string, device: DeviceKind): Promise<{ command: string } | { error: string }>;
+      /** Settings → Phone notifications (#1978): the core's own phones. */
+      pushStatus(): Promise<PushStatus>;
+      pushTest(): Promise<PushTestResult>;
       chatopsStatus(): Promise<Record<ChatopsBot, ChatopsState>>;
       /** Settings → ChatOps → Destinations: every conversation the bots have seen. */
       destinationsList(): Promise<DestinationView[]>;

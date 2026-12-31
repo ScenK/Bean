@@ -242,6 +242,7 @@ helpers live in `core/src/config.ts`.
   `bean-core` exits without one (and without `TZ`). Remote shells read it with the key blanked.
 - `~/.bean/discord.json`, `~/.bean/teams.json` → each bot starts only when its file exists.
 - `~/.bean/core.sock` → the remote-attach socket (0600; the dir must be 0700): `bean-core`'s, or the Mac app's while Settings → Other devices is on.
+- `~/.bean/apns.json` (written by hand) and `~/.bean/phones.json` (Bean's) → phone push, both 0600 ([`.memory/convention-phone-push.md`](.memory/convention-phone-push.md)).
 - `~/.bean/clis.json` → optional per-provider tweaks to the repo default `.bean/clis.json`:
   `[{ "provider": "codex", "add": ["gpt-6.1-sol"], "hide": ["gpt-6-luna"] }]` adjusts the
   default list (so shipped models still arrive); `"models": [...]` replaces it outright. Read

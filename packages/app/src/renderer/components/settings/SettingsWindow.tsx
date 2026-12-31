@@ -8,6 +8,7 @@ import { ChannelProjectsList } from "./ChannelProjectsList.js";
 import { ChatShortcutRow } from "./ChatShortcutRow.js";
 import { DestinationsList } from "./DestinationsList.js";
 import { OtherDevices } from "./OtherDevices.js";
+import { PhoneNotifications } from "./PhoneNotifications.js";
 import { SHELL_MAC } from "../../shared/mod-key.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
@@ -199,6 +200,7 @@ export function SettingsWindow() {
     });
   }, []);
 
+  const [serving, setServing] = useState(false);
   // Start/Stop only where the core runs it (#1533): a click that would be refused says why instead.
   const botsSupported = caps.support("chatopsStart") === "yes";
   // The process outcome still arrives as chatops events; the invoke reports a refusal or a failed save.
@@ -491,7 +493,9 @@ export function SettingsWindow() {
           })}
         </section>
 
-        {SHELL_MAC ? <OtherDevices /> : null}
+        {SHELL_MAC ? <OtherDevices onServing={setServing} /> : null}
+        {/* A remote core serves devices as long as it is up; this Mac's own only while its switch is on. */}
+        {(caps.host !== undefined || serving) && caps.support("pushStatus") === "yes" ? <PhoneNotifications /> : null}
 
         <section id="destinations" class="bean-settings-card">
           <div class="bean-settings-card-header">DESTINATIONS</div>

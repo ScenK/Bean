@@ -61,6 +61,7 @@ export const probeRemoteLogin = (port = 22): Promise<DeviceAccess["remoteLogin"]
 });
 
 export const NOT_SAVED = "Devices are disconnected, but this couldn't be saved. It may turn back on after a restart.";
+export const NOT_FORGOTTEN = "Devices are disconnected, but the phones registered for notifications couldn't be removed. Restart Bean to try again.";
 const NOT_HERE = "Only Settings on this Mac's own Bean can do that.";
 
 export interface DeviceAccessDeps {
@@ -100,9 +101,9 @@ export function createDeviceAccess(deps: DeviceAccessDeps) {
       open();
       return {};
     }
-    const { saveError } = await host.shutdownRemote("switched off", { persistOff: () => saveSwitch(file, false), wipe: true });
+    const { saveError, wipeError } = await host.shutdownRemote("switched off", { persistOff: () => saveSwitch(file, false), wipe: true });
     problem = undefined;
-    return saveError ? { error: NOT_SAVED } : {};
+    return saveError ? { error: NOT_SAVED } : wipeError ? { error: NOT_FORGOTTEN } : {};
   };
   return {
     /** This app holds the lease now, or lost it. */

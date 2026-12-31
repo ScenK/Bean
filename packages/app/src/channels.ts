@@ -380,4 +380,9 @@ export const IPC = {
   deviceAccessStatus: "bean:device-access-status",
   deviceAccessSet: "bean:device-access-set",
   devicePairingCommand: "bean:device-pairing-command",
+  // Phone push (#1978). The first two are a phone's own, over its attachment: no window here may call them, so the preload has neither.
+  pushRegister: "bean:push-register",
+  pushUnregister: "bean:push-unregister",
+  pushStatus: "bean:push-status",
+  pushTest: "bean:push-test",
 } as const;

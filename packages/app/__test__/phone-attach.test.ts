@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkHandshake } from "@bean/host";
 import { SWITCH_OFF, switchCode } from "../src/attach-bridge.js";
-import { createDeviceAccess, hostKeyFingerprint, macRemoteHandshake, NOT_SAVED, phoneAttachFile, probeRemoteLogin, saveSwitch, type DeviceAccessDeps } from "../src/phone-attach.js";
+import { createDeviceAccess, hostKeyFingerprint, macRemoteHandshake, NOT_FORGOTTEN, NOT_SAVED, phoneAttachFile, probeRemoteLogin, saveSwitch, type DeviceAccessDeps } from "../src/phone-attach.js";
 import { MOVE_APP } from "../src/phone-key.js";
 
 const SETTINGS = 5;
@@ -136,6 +136,13 @@ describe("device access", () => {
     await access.set(SETTINGS, true);
     chmodSync(dir, 0o500);
     try { expect(await access.set(SETTINGS, false)).toEqual({ error: NOT_SAVED }); } finally { chmodSync(dir, 0o700); }
+  });
+
+  it("phones that couldn't be forgotten are said (#1978)", async () => {
+    const { access } = setup();
+    await access.set(SETTINGS, true);
+    const failing = setup({ host: { openRemote: () => {}, schedulerLease: { held: () => true }, shutdownRemote: async () => ({ wipeError: new Error("x") }), attachments: { seen: () => [], deviceOf: () => undefined }, chatRooms: { remotePrivates: () => [] } } });
+    expect(await failing.access.set(SETTINGS, false)).toEqual({ error: NOT_FORGOTTEN });
   });
 
   it("another Bean holds the data directory: said, and nothing changes here", async () => {

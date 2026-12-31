@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,16 +19,20 @@ let path: string;
 let host: Awaited<ReturnType<typeof createHost>>;
 let quit: (() => void)[];
 let events: string[];
-const stop = vi.fn((o: { wipe: boolean }) => { events.push(`push ${o.wipe}`); });
+const PHONES = [{ role: "desktop", n: 1 }, { role: "headless", n: 2 }].map(({ role, n }) => (
+  { shellId: `key:${n}`, ownerRole: role, token: String(n).repeat(64), mac: SAVED, device: "ios", registeredAt: 1, version: `v${n}` }));
+const phonesFile = (): string => join(dir, "phones.json");
+/** Whose phones are registered. */
+const registered = (): string[] => (JSON.parse(readFileSync(phonesFile(), "utf8")) as { phones: { ownerRole: string }[] }).phones.map((p) => p.ownerRole);
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "bean-access-"));
   chmodSync(dir, 0o700);
   path = join(dir, "core.sock");
   [quit, events] = [[], []];
-  stop.mockClear();
+  writeFileSync(phonesFile(), JSON.stringify({ phones: PHONES }), { mode: 0o600 });
   host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), pushController: { stop },
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -52,12 +56,12 @@ const frames = (sock: Socket) => {
   sock.on("error", () => {});
   return got;
 };
-const phone = async (keyId = PHONE_KEY) => {
+const phone = async (keyId = PHONE_KEY, device = "ios") => {
   const sock = connect(path);
   const got = frames(sock);
   const log = events; // this test's
   const closed = new Promise<void>((r) => { sock.once("close", () => { log.push("closed"); r(); }); });
-  sock.write(encodeFrame({ type: "bridge", mode: "paired", expectedRole: "desktop", keyId, device: "ios" })!);
+  sock.write(encodeFrame({ type: "bridge", mode: "paired", expectedRole: "desktop", keyId, device })!);
   sock.write(encodeFrame({ type: "attach", shellId: PHONE_KEY, contract: CONTRACT_VERSION })!);
   const next = async (type: string): Promise<Record<string, any>> => vi.waitFor(() => {
     const i = got.findIndex((m) => m.type === type);
@@ -127,7 +131,7 @@ test("switched off: saved before any socket goes, then the private chats and eve
   expect(await off).toEqual({});
   await Promise.all([p.closed, waitingClosed]);
   expect(events[0]).toBe("saved");
-  expect(stop.mock.calls).toEqual([[{ wipe: true }]]);
+  expect(registered()).toEqual(["headless"]);
   expect(existsSync(path)).toBe(false);
   expect(host.chatRooms.peek(PRIVATE)).toBeUndefined();
   expect(host.chatRooms.remotePrivates()).toEqual([]);
@@ -171,7 +175,7 @@ test("a private chat ends for a device in its grace, with the turn that runs the
   void host.shutdownRemote("quit"); // a quit can't wait for it
   expect(abort).toHaveBeenCalled();
   expect(host.chatRooms.peek(PRIVATE)).toBeUndefined();
-  expect(stop.mock.calls).toEqual([[{ wipe: false }]]);
+  expect(registered()).toEqual(["desktop", "headless"]);
 });
 
 test("losing the lease shuts every device out before anything else, without saving it as off", async () => {
@@ -179,7 +183,7 @@ test("losing the lease shuts every device out before anything else, without savi
   for (const fn of quit) fn();
   quit = [];
   host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), pushController: { stop },
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
     notification: { name: "notification", available: () => false, send: vi.fn() },
     isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
@@ -193,7 +197,7 @@ test("losing the lease shuts every device out before anything else, without savi
   vi.advanceTimersByTime(30_000);
   await p.closed;
   expect(existsSync(path)).toBe(false);
-  expect(stop.mock.calls).toEqual([[{ wipe: false }]]);
+  expect(registered()).toEqual(["desktop", "headless"]);
   host.openRemote(() => { throw new Error("must not listen"); }, vi.fn()); // not without the lease
 });
 
@@ -206,4 +210,53 @@ test("while a core switch is saved nothing new is taken, and everyone stays conn
   expect(await (await phone(PHONE_KEY.replace("3", "4"))).next("error")).toMatchObject({ message: "Switching cores." });
   host.fenceRemote(undefined);
   expect(await p.call("chatAttach", P)).toMatchObject({ ok: true });
+});
+
+test("a phone registers for pushes by its key alone (#1978); no other device or window can", async () => {
+  await open();
+  const p = await phone();
+  expect((await p.next("attached")).handshake.ops).toEqual(expect.arrayContaining(["pushRegister", "pushUnregister", "pushStatus", "pushTest"]));
+  const req = { token: "ab".repeat(32), mac: SAVED };
+  for (const bad of [{ ...req, token: "AB".repeat(32) }, { ...req, token: "abc" }, { ...req, token: "a".repeat(65) }, { ...req, token: "ab".repeat(257) }, { ...req, mac: "x" }, { ...req, shellId: "key:2" }]) {
+    expect(await p.call("pushRegister", bad)).toMatchObject({ ok: false, error: "Malformed arguments for pushRegister." });
+  }
+  expect(await p.call("pushRegister", req)).toMatchObject({ ok: true, value: { ok: true } });
+  expect(JSON.parse(readFileSync(phonesFile(), "utf8")).phones.at(-1)).toMatchObject({ ...req, shellId: `key:${PHONE_KEY}`, ownerRole: "desktop", device: "ios" });
+
+  const mac = await phone(PHONE_KEY.replace("3", "4"), "mac");
+  const { ops } = (await mac.next("attached")).handshake;
+  expect(ops).toEqual(expect.arrayContaining(["pushStatus", "pushTest"]));
+  expect(ops.filter((op: string) => /Register|Unregister/.test(op))).toEqual([]);
+  for (const [op, ...args] of [["pushRegister", req], ["pushUnregister"]] as [string, ...unknown[]][]) {
+    expect(await mac.call(op, ...args)).toMatchObject({ ok: false, error: expect.stringMatching(/not allowed over a remote attach/) });
+  }
+  expect(() => host.handlers.push.register(1, req)).toThrow(/Only a paired/);
+  expect(() => host.handlers.push.unregister(1)).toThrow(/Only a paired/);
+  expect(await mac.call("pushStatus")).toMatchObject({ value: { key: "missing", phoneCount: 2 } });
+  expect(await mac.call("pushTest")).toMatchObject({ value: { sent: 0, total: 2, error: "No Apple key" } });
+  for (let i = 0; i < 2; i++) expect(await p.call("pushUnregister")).toMatchObject({ ok: true, value: { ok: true } });
+  expect(registered()).toEqual(["desktop", "headless"]);
+});
+
+test("switching off refuses a phone from its first moment, and wipes what is there; the Mac's own test needs it on (#1978)", async () => {
+  expect(await host.handlers.push.test()).toMatchObject({ sent: 0, error: expect.stringMatching(/isn't serving/) });
+  await open();
+  const at = host.attachments.attach(PHONE_KEY, vi.fn(), { keyId: PHONE_KEY, device: { kind: "ios" } });
+  if (!at.ok) throw new Error(at.message);
+  const req = { token: "ab".repeat(32), mac: SAVED };
+  await host.shutdownRemote("switched off", { wipe: true, persistOff: async () => {
+    expect(() => host.handlers.push.register(at.clientId, req)).toThrow(/isn't serving/);
+  } });
+  expect(() => host.handlers.push.register(at.clientId, req)).toThrow();
+  expect(registered()).toEqual(["headless"]);
+  await open(); // on again
+  expect(await host.handlers.push.test()).toMatchObject({ error: "No Apple key" });
+});
+
+test("phones that couldn't be forgotten are said, and everyone is out all the same (#1978)", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await open();
+  chmodSync(phonesFile(), 0o644);
+  expect(await host.shutdownRemote("switched off", { wipe: true })).toEqual({ wipeError: expect.objectContaining({ message: expect.stringMatching(/phones\.json/) }) });
+  expect(existsSync(path)).toBe(false);
 });

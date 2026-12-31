@@ -103,6 +103,16 @@ describe("registerRemoteIpc — live handshake gating (#1531)", () => {
     await expect(legacy.invoke(IPC.translate, "hi")).resolves.toBe("ok");
   });
 
+  it("never passes on a phone's own registration (#1978), whatever the core lists", async () => {
+    const { call, invoke } = setup(() => buildHandshake("2.0.0", "linux", [], { ops: ["pushRegister", "pushUnregister", "pushStatus", "pushTest"] }));
+    await expect(invoke(IPC.pushRegister, { token: "ab".repeat(32), mac: "a0000000-0000-4000-8000-000000000001" })).rejects.toThrow(/Only a paired iPhone or iPad/);
+    await expect(invoke(IPC.pushUnregister)).rejects.toThrow(/Only a paired iPhone or iPad/);
+    expect(call).not.toHaveBeenCalled();
+    await invoke(IPC.pushStatus);
+    await invoke(IPC.pushTest);
+    expect(call.mock.calls).toEqual([["pushStatus", []], ["pushTest", []]]);
+  });
+
   it("a send on a channel remote cores lack is logged, not silently dropped", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { ons } = setup(() => undefined);

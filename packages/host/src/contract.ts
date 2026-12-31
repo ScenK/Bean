@@ -467,6 +467,27 @@ export const bridgeGuard: Guard = either(
   exact({ type: oneOf("bridge"), mode: oneOf("legacy"), expectedRole: oneOf("headless") }),
 );
 export const bridgeAckGuard: Guard = exact({ type: oneOf("bridgeAck"), role: bridgeRoleGuard });
+
+// Phone push (#1978).
+export type MobileDevice = Extract<DeviceKind, "ios" | "ipad">;
+export const mobileDevice = (v: unknown): v is MobileDevice => v === "ios" || v === "ipad";
+/** Apple's address of the app on one phone: 32–256 bytes as lowercase hex. */
+export const pushTokenGuard: Guard = (v) => typeof v === "string" && v.length % 2 === 0 && /^[0-9a-f]{64,512}$/.test(v);
+export interface PushRegister {
+  token: string;
+  /** What the phone calls this core; each push hands it back. */
+  mac: string;
+}
+export const pushRegisterGuard: Guard = exact({ token: pushTokenGuard, mac: uuidGuard });
+/** How pushes to the phones are doing. Never a token, nor anything of the key. */
+export interface PushStatus {
+  key: "missing" | "ready" | { error: string };
+  phoneCount: number;
+  lastFailure?: { reason: string; at: number };
+}
+/** `sent` = Apple took it, which is not yet that a phone showed it. */
+export interface PushTestResult { sent: number; total: number; error?: string }
+
 const roomDocumentShape = shape({ id: str, name: str, size: nat });
 const activityGuard = shape({
   working: bool, live: bool, awaiting: bool, plan: opt(oneOf("checkpoint", "paused")),

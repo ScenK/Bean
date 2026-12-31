@@ -1,0 +1,21 @@
+# Phone push goes from the core straight to Apple
+
+`@bean/host` `apns.ts` (the sender), `phones.ts` (who registered, health, test) (#1978). No server of Bean's in between.
+
+- **`~/.bean/apns.json`** `{ teamId, keyId, topic, key }` (`key` = the `.p8` text) is the owner's, written by hand, 0600, never committed.
+  Read on every status and send, so adding or changing it needs no restart. No key = no push, but phones may register before there is one.
+- **`~/.bean/phones.json`** is Bean's: at most 10 registrations, each with an `ownerRole` (`desktop` = the Mac app, `headless` = `bean-core`). A process
+  counts, tests and tells only its own role's. Turning the Mac's switch off (or finding it saved as off at boot) wipes **only** `desktop`; quit, update
+  and lease loss wipe nothing. A failed wipe is said in Settings, and that process forgets the phones anyway.
+- Both are opened with `readPrivateFile`: no links, this user's, exactly 0600, bounded. What it throws reaches Settings, so it never quotes the file.
+  Both are in `secretPaths`; the chat preview also refuses a secret's `<path>.….tmp`.
+- **Register is one synchronous step** from the call to the rename. Don't add an `await` between `allowed()` and the write: a switch turned off
+  meanwhile would be followed by a new `phones.json`.
+- **Who a phone is comes from its attachment** (`key:<uuid>` and the device its SSH key pins), never from the request. `PHONE_OPS`
+  (`pushRegister`, `pushUnregister`) are left out of every other attachment's handshake `ops` and refused there at dispatch (`remote.ts` `offers`), and by the
+  desktop's IPC and SSH proxy. `pushStatus` / `pushTest` are every shell's. `pushStatus` never carries a token or anything of the key.
+- **Every registration has a new `version`.** Apple's "gone" (410, `Unregistered`, `BadDeviceToken`) drops that version only, and not when it was registered after
+  Apple's `timestamp`.
+- `stop()` aborts what is out and moves the epoch: a late answer changes neither the health nor the file.
+- One try per push, no retry. People see only `PushFailure`'s fixed words; never log a token, the key or a payload. "Sent" means Apple took it, so never write "Delivered".
+- Only Apple's sandbox is wired (apps installed from Xcode). TestFlight and App Store tokens need `api.push.apple.com`, told apart per phone.

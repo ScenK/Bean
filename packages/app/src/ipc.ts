@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomPlan, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
+  buildConfigHandlers, PHONE_ONLY, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomPlan, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -409,6 +409,9 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.on(IPC.dismissTask, (_e, id: unknown) => { if (typeof id === "string") host.dismissTask(id); });
   ipcMain.handle(IPC.homePending, () => host.homePending());
   ipcMain.handle(IPC.translate, (_e, text: string) => host.translate(text));
+  for (const own of [IPC.pushRegister, IPC.pushUnregister]) ipcMain.handle(own, () => { throw new Error(PHONE_ONLY); });
+  ipcMain.handle(IPC.pushStatus, () => host.push.status());
+  ipcMain.handle(IPC.pushTest, () => host.push.test());
 
   ipcMain.handle(IPC.listSkills, () => host.listSkills());
   ipcMain.handle(IPC.listProjects, () => host.listProjects());

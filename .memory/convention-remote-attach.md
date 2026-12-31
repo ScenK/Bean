@@ -37,6 +37,8 @@
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
   `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
   attached so the offline errors win. New features ride these fields instead of a contract bump.
+- **`ops` is per connection (#1978):** `offers()` leaves an op meant for some shells only out of `attached`, and refuses it at dispatch by the same check
+  ([convention-phone-push](convention-phone-push.md)).
 - **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
   them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
   calls under `MAX_IN_FLIGHT`; the last slot is theirs alone, so slow calls never hold a Stop (#1944). A `roomLive` End also drops the unsent `roomAgentSend` / Continue live
@@ -101,7 +103,7 @@
   A device can't change `systemControls`, and only a message sent from the Mac's own window can run them (`systemControlHereOnly`): not one a device sent or sent again, nor a run's
   outcome turn, which has no origin. Don't guess an outcome's sender from the chat's last message: any device may have confirmed the card.
 - **Shutting devices out has one order** (`shutdownRemote`): stop admitting → save the switch off (only when the owner turned it off, never on quit, update or
-  lease loss) → drop the sockets → end remote private chats and release every shell → `pushController.stop`. The save comes first or `attach.cjs` exits 79 instead of 78; a
+  lease loss) → drop the sockets → end remote private chats and release every shell → `pushController.stop` (aborts pushes; a switch-off also forgets the Mac app's phones). The save comes first or `attach.cjs` exits 79 instead of 78; a
   failed save still shuts them out. Off → on is a new listener: the old mounts are gone and the shell's `mountGone()` reopens saved chats.
 - **Never unlink the path at close:** Node removes its own socket file, and by then the path may be a successor's. Only `clearStale` unlinks: `ECONNREFUSED`, a
   socket of this user, the same dev/ino as probed, and the lease held. A live socket is never replaced.
