@@ -26,14 +26,14 @@ export const replied = (t: Talk, agent: LiveCli, text: string): Talk => ({ ...t,
 /** The user spoke or flipped the switch: a new round, where earlier marks no longer count. */
 export const newRound = (t: Talk): Talk => ({ ...t, said: t.said.map((s) => ({ ...s, done: false })), passed: 0, paused: false });
 
-/** What follows the newest reply: `to` (the one quiet the longest) answers `from`, or "done" — every other agent has said it has
- * nothing to add since the last reply that did add something. */
+/** What follows the newest reply: `to` (the one quiet the longest) answers `from`, or "done" — every agent, `from` too, has said it has
+ * nothing to add since the last reply that did add something: one mark can end a reply the others still have to answer. */
 export function relayNext(t: Talk, agents: readonly LiveCli[]): { from: LiveCli; to: LiveCli } | "done" | undefined {
   const said = t.said.filter((s) => agents.includes(s.agent));
   const from = said.at(-1)?.agent;
   if (!from || agents.length < 2) return undefined;
   const quiet = new Set(said.slice(said.findLastIndex((s) => !s.done) + 1).map((s) => s.agent));
-  if (quiet.size >= agents.length - 1) return "done";
+  if (quiet.size >= agents.length) return "done";
   const last = (a: LiveCli): number => said.findLastIndex((s) => s.agent === a);
   return { from, to: agents.filter((a) => a !== from).sort((a, b) => last(a) - last(b))[0]! };
 }
@@ -43,7 +43,8 @@ export const relayAsk = (from: LiveCli): string => {
   const name = LIVE_AGENT_NAMES[from];
   return `${name} replied in this chat (quoted above), and I've let the agents here talk to each other directly. Answer ${name} yourself: say where you agree or disagree and why, and add what's missing. `
     + "This is discussion only: change no files and run nothing with side effects unless I asked you to in this chat. Reply in the language we've been using. "
-    + `Only when nothing is left for ${name} to answer (you agree, or it needs my decision), sum up where things stand and end with a line holding just ${DONE}`;
+    + `Only when nothing is left for ${name} to answer, sum up where things stand and what needs my decision, and end with a line holding just ${DONE}. `
+    + `Never end with it when you disagree or suggest something ${name} hasn't answered yet, even if you also need my decision.`;
 };
 
 export interface RelayDeps {
@@ -97,7 +98,10 @@ export function createRoomRelay({ talkers, pass, say }: RelayDeps) {
     const next = relayNext(t, agents);
     if (next === undefined || next === "done") {
       show(room, { ...t, due: false });
-      if (next) say(room, `${names(agents)} are done — over to you.`, "info");
+      if (next) {
+        off(room); // what the user sends next is answered to them
+        say(room, `${names(agents)} are done — over to you.`, "info");
+      }
       return;
     }
     if (t.passed >= RELAY_MAX) {
