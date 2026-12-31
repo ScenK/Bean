@@ -55,8 +55,12 @@ export interface PlanRunState {
   state: PlanState;
   /** The step running, waiting at its checkpoint, or paused at (0-based); null once ended. */
   stepIndex: number | null;
+  /** That step's id; absent once ended. */
+  stepId?: string;
   steps: PlanStepState[];
-  /** What's working now: an agent's turn, a command, Bean's review of a step, or the note finale. */
+  /** While it waits for the user (a checkpoint, a pause): when it ends by itself (Unix ms). */
+  expiresAt?: number;
+  /** What's working now: an agent's turn, a command (a paused plan's may still be finishing), Bean's review of a step, or the note finale. */
   active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
   note?: { slug: string; title: string; version: number };
   /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
@@ -199,8 +203,8 @@ export type ChatItem =
   // A propose_skill draft awaiting confirmation — skills are never written silently.
   | Acted & { kind: "skill"; id: string; skill: ProposedSkill; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired" }
   // Bean's offer to hand the chat over to a live agent (propose_live_session) — Start runs the
-  // same handoff as /claude; Not now leaves Bean in charge.
-  | { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "started" | "dismissed" | "expired" }
+  // same handoff as /claude; Not now leaves Bean in charge. "starting" = the tap in flight; `error` = why the last one didn't start.
+  | Acted & { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "starting" | "started" | "dismissed" | "expired"; error?: string }
   // A propose_todo draft awaiting confirmation — todos are never queued silently. Run now / Queue
   // (#923) keep the dispatch's `jobId` (through saves): "running" = only this task is running,
   // "queued" = waiting in line; either settles ("done", `result`) when its result comes back.
@@ -227,7 +231,7 @@ export type ChatItem =
   // A propose_plan card (#1456): Start hands the plan to the host, which runs it (plan-tasks.ts). `planId` =
   // the grant it got — dropped on restore: a reloaded chat never controls a plan again. `run` = its latest
   // state push; `error` = a refused Start or control; `sprout` = the name it was saved as (Save as Sprout).
-  | { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
+  | Acted & { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
       /** The id it ran under, kept when `planId` goes: only to find its saved progress (#1793). */
       ranAs?: string;
       /** On a card that goes on from an interrupted plan: what to know before Start. */
@@ -239,7 +243,7 @@ export type ChatItem =
       /** A live session's end row (#1583): its bound-log key (`live:<session>:end`), so a pulled copy is deduped. */
       turnKey?: string;
       /** A fan-out leg that didn't land (#1512): Retry resends that row to that agent. Session-scoped, never saved. */
-      deliveryRetry?: { rowId: string; agent: LiveCli };
+      deliveryRetry?: { rowId: string; agent: LiveCli | "bean" };
       /** Continue in Discord's link outcome (#1579): `open` = linked (Open in Discord, saved); `retry` = a thread
        * opened but isn't linked, `check` = unconfirmed — session-scoped, never saved. */
       link?: { action: "open"; conversationId: string } | { action: "retry" | "check" } }
@@ -441,8 +445,11 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "skill": // a save in flight when the chat closed may have landed (#1540)
       return it.state === "pending" ? { ...it, state: "expired" } : it.state === "saving" ? { ...it, state: "unknown" } : it;
     case "proposal":
-    case "offer":
       return it.state === "pending" ? { ...it, state: "expired" } : it;
+    case "offer": {
+      const { error: _e, ...rest } = it;
+      return it.state === "pending" || it.state === "starting" ? { ...rest, state: "expired" } : it;
+    }
     case "plan": {
       // The host's grant died with the old mount: read-only now, and a plan that hadn't ended reads interrupted.
       if (!Array.isArray(it.plan?.steps) || (it.run !== undefined && !Array.isArray(it.run?.steps))) return undefined; // malformed: dropped, never half-drawn
@@ -450,7 +457,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const rest = planId === undefined ? saved : { ...saved, ranAs: planId };
       if (it.state === "pending" || it.state === "starting") return { ...rest, state: "expired" };
       if (!it.run || ["done", "stopped", "failed"].includes(it.run.state)) return rest;
-      const { active: _a, ...run } = it.run;
+      const { active: _a, expiresAt: _x, ...run } = it.run;
       // Nothing is on any more, as in core's interruptedProgress: a step that only waited for approval never started.
       const steps = run.steps.map((s) => (s.status === "running" ? { ...s, status: "interrupted" as const } : s.status === "waiting" ? { ...s, status: "pending" as const } : s));
       return { ...rest, run: { ...run, steps, state: "interrupted" } };
@@ -543,12 +550,21 @@ function trimOldest(items: ChatItem[], max: number, keep: (it: ChatItem) => bool
   return same ? items : view(drop);
 }
 
+export const RETRY_GONE = "Send it again — the previous attempt is no longer available.";
+/** A refused leg's line without its Retry: the room keeps the message, with its images, only in memory (#1946). */
+const withoutRetry = (items: readonly ChatItem[], it: ChatItem): ChatItem => {
+  if (it.kind !== "status" || !it.deliveryRetry) return it;
+  const row = items.find((x) => x.id === it.deliveryRetry!.rowId);
+  const images = row?.kind === "user" && (row.images?.length || /\[Image #\d+\]/.test(row.text));
+  return { ...it, text: `${it.text}${/[.!?]$/.test(it.text) ? "" : "."} ${images ? "The images are gone — send it again." : RETRY_GONE}` };
+};
+
 /** The transcript as it is saved: transient state dropped, actions made inert, each text capped, at
  * most THREAD_ITEMS_MAX items (oldest dropped) and under THREAD_MAX_BYTES as JSON. Only the latest
  * rolling summary is kept, and never trimmed away: cut past, it stays first after the notice,
  * standing for what was dropped (#975). Never mutates. */
 export function normalizeForSave(items: readonly ChatItem[]): ChatItem[] {
-  const all = items.flatMap((it) => normalizeItem(it) ?? []);
+  const all = items.flatMap((it) => normalizeItem(withoutRetry(items, it)) ?? []);
   const latest = all.findLastIndex((it) => it.kind === "summary");
   return trimOldest(all.filter((it, i) => it.kind !== "summary" || i === latest), THREAD_ITEMS_MAX, () => false, THREAD_MAX_BYTES);
 }
@@ -795,10 +811,11 @@ const atMs = (it: ChatItem): number => (it.kind === "user" || it.kind === "reply
 
 /** The time dividers (#977): item id → its `at`, for each item GAP_MS or more past the NEWEST
  * earlier timestamped item (not the one just above — a post lands later than its `at`). No earlier
- * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold). */
-export function timeDividers(items: readonly ChatItem[]): Map<string, string> {
+ * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold).
+ * `before` = the newest time among the earlier items that aren't in `items` (a tail's `newestAtBefore`). */
+export function timeDividers(items: readonly ChatItem[], before?: string): Map<string, string> {
   const out = new Map<string, string>();
-  let newest = -Infinity;
+  let newest = before === undefined ? -Infinity : Date.parse(before);
   for (const it of items) {
     const t = atMs(it);
     if (Number.isNaN(t)) continue;

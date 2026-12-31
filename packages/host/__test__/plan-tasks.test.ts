@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type PlanProgress, type Routine } from "@bean/core";
-import { createPlanTasks, HOME_PLAN_REFUSED, PLAN_UNSAVED, type PlanStateEvent } from "../src/plan-tasks.js";
+import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type PlanProgress, type PlanUpdate, type Routine } from "@bean/core";
+import { createPlanTasks, HOME_PLAN_REFUSED, PLAN_UNSAVED } from "../src/plan-tasks.js";
 import { buildDelta, buildHandoff, HOME_THREAD_ID, PLAN_IDLE_MS, PROMPT_BYTES, type CommandStepOutcome, type HandoffItem } from "@bean/core";
 import type { LiveOwner } from "../src/live-tasks.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
@@ -9,7 +9,9 @@ import { createChatSessions } from "../src/chat-sessions.js";
 import { buildDeskLinkHandlers } from "../src/desk-continue.js";
 import { noRooms } from "./no-rooms.js";
 
-const K = "mount-1";
+/** The chat, and the window it is open in. */
+const K = "b0000000-0000-4000-8000-000000000001";
+const WINDOW = "mount-1";
 const CLIENT = 7;
 const P = "/dev/bean";
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
@@ -22,10 +24,11 @@ const deferred = <T>() => {
 
 interface FakeSession { agent: LiveCli; turns: number; busy: boolean; mountId: string; pin?: string }
 
-const TASK = "b0000000-0000-4000-8000-000000000001";
-
 function setup(opts: {
-  thread?: () => string | undefined; decisions?: PlanDecision[]; archive?: () => boolean; refuse?: () => string | undefined;
+  /** False = the chat went off the record. */
+  saved?: () => boolean;
+  /** Whose window the chat is in; nobody's when undefined. */
+  window?: () => string | undefined; decisions?: PlanDecision[]; archive?: () => boolean; refuse?: () => string | undefined;
   clis?: () => LiveCli[]; allowed?: (p: string) => Promise<boolean>; summarize?: (signal: AbortSignal) => Promise<{ body: string } | { error: string }>;
 } = {}) {
   const sessions = new Map<string, FakeSession>();
@@ -50,7 +53,7 @@ function setup(opts: {
     stop: vi.fn(),
     interrupt: vi.fn(() => true),
     sessionOf: (o: LiveOwner, agent: LiveCli) => {
-      for (const [id, s] of sessions) if (s.agent === agent && s.mountId === o.mountId) return { sessionId: id, busy: s.busy, pin: s.pin ?? P };
+      for (const [id, s] of sessions) if (s.agent === agent && o.chatId === K) return { sessionId: id, busy: s.busy, pin: s.pin ?? P };
       return undefined;
     },
     turnsOf: (id: string) => sessions.get(id)?.turns,
@@ -68,16 +71,17 @@ function setup(opts: {
   const saveNote = vi.fn(async () => "note-1");
   const archiveNote = vi.fn(async () => opts.archive?.() ?? true);
   const createSprout = vi.fn(async (_r: Routine) => {});
-  const pushes: PlanStateEvent[] = [];
+  const pushes: PlanUpdate[] = [];
   /** What was saved, each with how many pushes had gone out by then. */
   const saved: { thread: string; p: PlanProgress; pushed: number }[] = [];
-  let holder: number | undefined = CLIENT;
   let ids = 0;
   const plans = createPlanTasks({
     live, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout,
-    holder: () => holder,
-    chatOf: () => TASK,
-    threadOf: opts.thread ?? (() => TASK),
+    ownerOf: (chatId) => {
+      const mountId = opts.window ? opts.window() : WINDOW;
+      return mountId === undefined ? { chatId, clientId: -1, mountId: "" } : { chatId, clientId: CLIENT, mountId };
+    },
+    saved: opts.saved ?? (() => true),
     ...(opts.refuse ? { refuseStart: opts.refuse } : {}),
     enabledClis: opts.clis ?? (() => ["claude", "codex"]),
     projectAllowed: opts.allowed ?? (async (p) => p === P),
@@ -90,12 +94,11 @@ function setup(opts: {
     const s = sessions.get(id)!;
     s.turns++;
     s.busy = false;
-    plans.observe({ type: "turn", sessionId: id, agent: s.agent, mountId: s.mountId, seq: 1, result, ...extra });
+    plans.observe(K, { type: "turn", sessionId: id, agent: s.agent, mountId: s.mountId, seq: 1, result, ...extra });
   };
   return {
     plans, live, sessions, started, sent, commands, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout, pushes, saved, finish,
-    last: (): PlanStateEvent => pushes.at(-1)!,
-    drop: () => { holder = undefined; },
+    last: (): PlanUpdate => pushes.at(-1)!,
   };
 }
 
@@ -236,28 +239,27 @@ describe("plan executor (#1455)", () => {
     expect(t.live.send).not.toHaveBeenCalled();
   });
 
-  it("refuses Home and an unsaved chat at grant; a re-pin (to Home) mid-plan stops it", async () => {
-    let thread: string | undefined = HOME_THREAD_ID;
-    const t = setup({ thread: () => thread });
-    expect(await t.plans.start(K, multiHop)).toEqual({ error: HOME_PLAN_REFUSED });
-    thread = undefined;
+  it("refuses Home and an unsaved chat at grant; one that goes off the record mid-plan stops it", async () => {
+    let saved = false;
+    const t = setup({ saved: () => saved });
+    expect(await t.plans.start(HOME_THREAD_ID, multiHop)).toEqual({ error: HOME_PLAN_REFUSED });
     expect(await t.plans.start(K, multiHop)).toEqual({ error: PLAN_UNSAVED });
-    thread = TASK;
+    saved = true;
     await t.plans.start(K, multiHop);
     await flush();
-    thread = HOME_THREAD_ID;
+    saved = false;
     t.finish("s1", "done");
     await flush();
     expect(t.last()).toMatchObject({ state: "interrupted" });
     expect(t.runCommand).not.toHaveBeenCalled();
   });
 
-  it("the note finale isn't written once the chat is re-pinned", async () => {
-    let thread = TASK;
-    const t = setup({ thread: () => thread });
+  it("the note finale isn't written once the chat is off the record", async () => {
+    let saved = true;
+    const t = setup({ saved: () => saved });
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "true" }], noteFinale: { title: "N" } });
     await flush();
-    thread = HOME_THREAD_ID;
+    saved = false;
     t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
     await flush();
     await flush();
@@ -265,28 +267,19 @@ describe("plan executor (#1455)", () => {
     expect(t.last()).toMatchObject({ state: "done", reason: expect.stringMatching(/wasn't written/) });
   });
 
-  it("a drop, steer or handover while the project check awaits cancels the start", async () => {
-    for (const act of ["disconnected", "steer", "freeze"] as const) {
+  it("a release or steer while the project check awaits cancels the start", async () => {
+    for (const act of ["release", "steer"] as const) {
       let open!: (v: boolean) => void;
       const t = setup({ allowed: () => new Promise((r) => { open = r; }) });
       const started = t.plans.start(K, multiHop);
       expect(await t.plans.start(K, multiHop)).toEqual({ error: expect.stringMatching(/already starting/) });
       expect(t.plans.isWorking(K)).toBe(true);
-      if (act === "freeze") t.plans.freeze(K); else t.plans[act](K);
+      t.plans[act](K);
       open(true);
       expect(await started).toEqual({ error: expect.stringMatching(/didn't start/) });
       await flush();
       expect(t.live.start).not.toHaveBeenCalled();
     }
-  });
-
-  it("no plan starts while the chat moves to Discord; a start waits for the thaw", async () => {
-    const t = setup();
-    const thaw = t.plans.freeze(K);
-    expect(await t.plans.start(K, multiHop)).toEqual({ error: expect.stringMatching(/moving to Discord/) });
-    thaw();
-    thaw(); // idempotent
-    expect(await t.plans.start(K, multiHop)).toEqual({ planId: "plan-1" });
   });
 
   it("Stop during an agent's startup: it never spawns", async () => {
@@ -418,7 +411,7 @@ describe("plan executor (#1455)", () => {
       { kind: "delegate", id: "c", cli: "claude", instruction: "y" },
     ] });
     await flush();
-    t.plans.observe({ type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 2, receipt: { sessionId: "cli-1", agent: "claude", label: "c" } });
+    t.plans.observe(K, { type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 2, receipt: { sessionId: "cli-1", agent: "claude", label: "c" } });
     t.finish("s1", "done a");
     await flush();
     t.sessions.delete("s1"); // its session ended between steps
@@ -490,12 +483,45 @@ describe("plan executor (#1455)", () => {
     expect(await t.plans.start(K, { projectPath: P, steps: [] })).toEqual({ error: expect.stringMatching(/can't run/) });
   });
 
-  it("a disconnected shell pauses the plan; only an explicit Resume continues it", async () => {
+  it("runs with no window on its chat: its sessions are nobody's, and a window that opens later is told by the chat", async () => {
+    let window: string | undefined;
+    const t = setup({ window: () => window });
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "delegate", id: "a", cli: "claude", instruction: "x" }, { kind: "delegate", id: "b", cli: "codex", instruction: "y" }] });
+    await flush();
+    expect(t.live.start.mock.calls[0]![0]).toEqual({ chatId: K, clientId: -1, mountId: "" });
+    window = WINDOW;
+    t.finish("s1", "ok");
+    await flush();
+    expect(t.live.start.mock.calls[1]![0]).toEqual({ chatId: K, clientId: CLIENT, mountId: WINDOW });
+    t.finish("s2", "ok");
+    await flush();
+    expect(t.last()).toMatchObject({ state: "done" });
+  });
+
+  it("counts a plan that waits apart from one that works; a paused one works until its command ends", async () => {
+    const t = setup();
+    const counts = (): number[] => [t.plans.working().length, t.plans.waiting().length];
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }, { kind: "command", id: "b", command: "y", checkpoint: "push" }] });
+    await flush();
+    expect(counts()).toEqual([1, 0]);
+    expect(t.last().expiresAt).toBeUndefined();
+    t.plans.steer(K);
+    expect(t.last()).toMatchObject({ state: "paused", active: { kind: "command", command: "sleep 9" }, expiresAt: expect.any(Number) });
+    expect(counts()).toEqual([1, 0]);
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(t.last().state).toBe("paused");
+    expect(t.last().active).toBeUndefined();
+    expect(counts()).toEqual([0, 1]);
+    await t.plans.control(K, "plan-1", "stop", t.last().generation, "");
+    expect(counts()).toEqual([0, 0]);
+  });
+
+  it("a pause lets the running command finish; only an explicit Resume continues the plan", async () => {
     const t = setup();
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "true" }, { kind: "command", id: "b", command: "true" }] });
     await flush();
-    t.plans.disconnected(K);
-    // Not a desktop notice (#1456): the dropped shell sees it in the replay.
+    t.plans.steer(K);
     expect(t.last()).toMatchObject({ state: "paused", cause: "user" });
     // The in-flight command finishes, but nothing new is dispatched.
     t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
@@ -574,18 +600,6 @@ describe("plan executor (#1455)", () => {
     expect(await t.plans.graduate(K, "plan-1", "Nightly")).toEqual({ error: 'A sprout named "Nightly" already exists.' });
   });
 
-  it("Continue in Discord: refused while running; a paused plan ends after its command is reaped", async () => {
-    const t = setup();
-    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }] });
-    await flush();
-    expect(await t.plans.handover(K)).toMatch(/pause or stop/);
-    t.plans.steer(K); // paused; the command runs on
-    expect(t.commands[0]!.signal.aborted).toBe(false);
-    expect(await t.plans.handover(K)).toBeUndefined();
-    expect(t.commands[0]!.signal.aborted).toBe(true);
-    expect(t.last().state).toBe("stopped");
-  });
-
   it("a release ends the plan and kills its command", async () => {
     const t = setup();
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }] });
@@ -615,8 +629,8 @@ describe("idle expiry (#1642)", () => {
     return t;
   };
   const ended = {
-    checkpoint: { state: "interrupted", stepIndex: null, expired: { stepIndex: 1 }, reason: "Expired at step 2 — waiting for approval", cause: "system" },
-    paused: { state: "interrupted", stepIndex: null, expired: { stepIndex: 0 }, reason: "Expired at step 1 — paused", cause: "system" },
+    checkpoint: { state: "interrupted", stepIndex: null, expired: { stepIndex: 1 }, reason: "Expired at step 2 after 24 hours without approval.", cause: "system" },
+    paused: { state: "interrupted", stepIndex: null, expired: { stepIndex: 0 }, reason: "Expired at step 1 after 24 hours without approval.", cause: "system" },
   };
 
   it.each(["checkpoint", "paused"] as const)("a %s plan expires on time, pushed once with its step", async (at) => {
@@ -629,6 +643,17 @@ describe("idle expiry (#1642)", () => {
     await tick(PLAN_IDLE_MS);
     expect(t.pushes).toHaveLength(before + 1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["checkpoint", "paused"] as const)("a %s plan goes on after 23h59m, and says when it would have ended", async (at) => {
+    const t = await waiting(at);
+    expect(t.last()).toMatchObject({ state: at, ...(at === "checkpoint" ? { stepIndex: 1, stepId: "ship" } : { stepIndex: 0, stepId: "build" }) });
+    expect(t.last().expiresAt).toBe(Date.now() + 24 * 60 * 60_000);
+    await tick((24 * 60 - 1) * 60_000);
+    expect(await t.plans.control(K, "plan-1", at === "checkpoint" ? "approve" : "resume", t.last().generation, "ship")).toEqual({ ok: true });
+    await tick();
+    expect(t.last()).toMatchObject({ state: "running" });
+    expect(t.last().expiresAt).toBeUndefined();
   });
 
   it("a running step is never expired, however long it takes", async () => {
@@ -671,16 +696,16 @@ describe("idle expiry (#1642)", () => {
   it("a clock that jumped (sleep) expires the plan at the next check, within a minute", async () => {
     const t = await waiting("checkpoint");
     await tick(5_000);
-    vi.setSystemTime(Date.now() + 8 * 60 * 60_000);
+    vi.setSystemTime(Date.now() + 30 * 60 * 60_000);
     expect(t.last().state).toBe("checkpoint");
     await tick(60_000);
     expect(t.last()).toMatchObject(ended.checkpoint);
   });
 
-  it.each(["checkpoint", "paused"] as const)("a control, steer or drop on an expired %s plan before the timer says the same", async (at) => {
+  it.each(["checkpoint", "paused"] as const)("a control or steer on an expired %s plan before the timer says the same", async (at) => {
     const control = (action: string) => (t: ReturnType<typeof setup>) => t.plans.control(K, "plan-1", action, t.last().generation, "ship");
     const acts: ((t: ReturnType<typeof setup>) => unknown)[] = [
-      ...["approve", "resume", "skip", "pause", "status"].map(control), (t) => t.plans.steer(K), (t) => t.plans.disconnected(K),
+      ...["approve", "resume", "skip", "pause", "status"].map(control), (t) => t.plans.steer(K),
     ];
     for (const act of acts) {
       const t = await waiting(at);
@@ -716,7 +741,7 @@ describe("continuing an expired plan (#1643)", () => {
     const t = setup(opts);
     await t.plans.start(K, plan);
     await tick();
-    t.plans.observe({ type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 1, receipt: { sessionId: "cli-1", agent: "claude", label: "c" } });
+    t.plans.observe(K, { type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 1, receipt: { sessionId: "cli-1", agent: "claude", label: "c" } });
     t.finish("s1", "implemented");
     await tick();
     t.commands[0]!.result.resolve({ exitCode: 0, output: "all green" });
@@ -784,8 +809,14 @@ describe("continuing an expired plan (#1643)", () => {
       expect(t.pushes).toHaveLength(n + 1);
       expect(t.last()).toMatchObject({ planId: "plan-2", state: "checkpoint" });
     }
-    for (const action of ["stop", "skip", "resume", "pause"]) expect(await t.plans.control(K, "plan-1", action, gen, "")).toMatchObject({ gone: true });
+    for (const action of ["skip", "resume", "pause"]) expect(await t.plans.control(K, "plan-1", action, gen, "")).toMatchObject({ gone: true });
     expect(t.last()).toMatchObject({ planId: "plan-2", state: "checkpoint" });
+    // A window that hasn't seen the swap yet still pauses what it sees, and stops it.
+    expect(t.plans.pause(K, "plan-1", { generation: gen, state: "checkpoint", stepId: "ship" })).toMatchObject({ error: expect.stringMatching(/moved on/) });
+    const { generation, stepId } = t.last();
+    expect(t.plans.pause(K, "plan-1", { generation, state: "checkpoint", stepId: stepId! })).toEqual({ ok: true });
+    expect(await t.plans.stop(K, { planId: "plan-1" })).toEqual({ ok: true });
+    expect(t.last()).toMatchObject({ planId: "plan-2", state: "stopped" });
   });
 
   it("offered after a pause at the checkpoint, never after one mid-step", async () => {
@@ -810,8 +841,8 @@ describe("continuing an expired plan (#1643)", () => {
   it("a refusal says why, starts nothing and keeps the offer", async () => {
     let project = true;
     let clis: LiveCli[] = ["claude"];
-    let thread: string | undefined = TASK;
-    const t = await expired({ allowed: async () => project, clis: () => clis, thread: () => thread });
+    let saved = true;
+    const t = await expired({ allowed: async () => project, clis: () => clis, saved: () => saved });
     const n = t.pushes.length;
     project = false;
     expect(await press(t)).toEqual({ error: expect.stringMatching(/isn't configured/) });
@@ -819,37 +850,27 @@ describe("continuing an expired plan (#1643)", () => {
     clis = ["codex"];
     expect(await press(t)).toEqual({ error: expect.stringMatching(/turned off/) });
     clis = ["claude"];
-    for (const [to, why] of [[HOME_THREAD_ID, HOME_PLAN_REFUSED], [undefined, PLAN_UNSAVED], ["b0000000-0000-4000-8000-000000000002", expect.stringMatching(/changed/)]] as const) {
-      thread = to;
-      expect(await press(t)).toEqual({ error: why });
-    }
-    thread = TASK;
+    saved = false;
+    expect(await press(t)).toEqual({ error: PLAN_UNSAVED });
+    saved = true;
     expect(await press(t, "plan-1", 0)).toEqual({ error: expect.any(String) });
     expect(t.pushes).toHaveLength(n);
     expect(await press(t)).toEqual({ ok: true });
   });
 
-  it("a steer, drop, move or re-pin during the project check cancels it", async () => {
-    for (const act of ["disconnected", "steer", "freeze", "repin"] as const) {
+  it("a steer or 🕶 during the project check cancels it", async () => {
+    for (const act of ["steer", "private"] as const) {
       let check: () => Promise<boolean> = async () => true;
-      let thread = TASK;
-      const t = await expired({ allowed: () => check(), thread: () => thread });
+      let saved = true;
+      const t = await expired({ allowed: () => check(), saved: () => saved });
       const gate = deferred<boolean>();
       check = () => gate.promise;
       const pressed = press(t);
-      if (act === "repin") thread = HOME_THREAD_ID; else t.plans[act](K);
+      if (act === "private") saved = false; else t.plans[act](K);
       gate.resolve(true);
       expect(await pressed, act).toEqual({ error: expect.any(String) });
       expect(t.last(), act).toMatchObject({ planId: "plan-1", continuable: true });
     }
-  });
-
-  it("Continue in Discord withdraws the offer", async () => {
-    const t = await expired();
-    expect(await t.plans.handover(K)).toBeUndefined();
-    expect(t.last()).toMatchObject({ state: "interrupted", expired: { stepIndex: 2 } });
-    expect(t.last().continuable).toBeUndefined();
-    expect(await press(t)).toEqual({ error: expect.any(String) });
   });
 
   it("a link landing during the project check refuses it", async () => {
@@ -877,7 +898,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
   function sessionsWith(over: Partial<Parameters<typeof createChatSessions>[0]> = {}) {
     const plans = {
       start: vi.fn(async () => ({ planId: "p" })), control: vi.fn(async () => ({ ok: true as const })), graduate: vi.fn(async () => ({ ok: true as const })),
-      steer: vi.fn(), disconnected: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), handover: vi.fn(), observe: vi.fn(),
+      steer: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), observe: vi.fn(),
     };
     const threads = buildChatThreadHandlers({
       blocksDelete: () => undefined,
@@ -886,13 +907,13 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
       renameDesktopChatGroup: () => [], listDesktopChats: () => [],
     });
     const sessions = createChatSessions({
-    rooms: noRooms(),
+      rooms: noRooms({ chatOf: (k) => (k === M ? K : undefined) }),
       isChatClient: (c) => c === CLIENT,
       chat: (async () => ({ reply: "ok" })) as never,
       memory: { open: vi.fn(), release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
       threads,
       delegateTasks: { start: vi.fn(async () => "t"), cancelMount: vi.fn(), busy: () => false } as never,
-      liveTasks: { start: vi.fn(async () => ({ error: "x" })), send: vi.fn(() => ({ error: "x" })), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(() => ({ error: "x" })), stopMount: vi.fn(), holds: () => false } as never,
+      liveTasks: { start: vi.fn(async () => ({ error: "x" })), send: vi.fn(() => ({ error: "x" })), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(() => ({ error: "x" })), releaseMount: vi.fn(), holds: () => false } as never,
       push: vi.fn(),
       plans: plans as never,
       ...over,
@@ -913,7 +934,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     sessions.liveResume(CLIENT, M, "s");
     await sessions.runDelegate(M, { projectPath: P, prompt: "x", instruction: "x" });
     expect(plans.steer).toHaveBeenCalledTimes(7);
-    expect(plans.steer).toHaveBeenCalledWith(M);
+    expect(plans.steer).toHaveBeenCalledWith(K);
     sessions.setPrivate(M, true); // off the record: the plan stops at its next step
     expect(plans.steer).toHaveBeenCalledTimes(8);
   });
@@ -928,12 +949,12 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
         const deskLink = buildDeskLinkHandlers({
           listDestinations: () => [{ surface: "discord", kind: "channel", conversationId: "c1" }] as never,
           send: async () => { bound = via === "link"; return { partial: true, threadId: "t1" } as never; },
-          pinned: () => TASK, bound: () => (bound ? {} as never : undefined),
+          pinned: () => K, bound: () => (bound ? {} as never : undefined), items: () => [],
         });
         const { sessions } = sessionsWith({ plans: t.plans, deskLink });
-        await t.plans.start(M, plan);
+        await t.plans.start(K, plan);
         if (state === "interrupted") await vi.advanceTimersByTimeAsync(PLAN_IDLE_MS);
-        const first = await sessions.deskContinueLink(CLIENT, M, { channelId: "c1", title: "Ship", turns: [] });
+        const first = await sessions.deskContinueLink(CLIENT, M, { channelId: "c1", title: "Ship" });
         if (via === "relink") {
           expect(first).toEqual({ unlinked: { threadId: "t1" } });
           expect(t.last().continuable).toBe(state === "interrupted" ? true : undefined); // not linked yet: still offered
@@ -942,42 +963,11 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
         } else expect(first).toHaveProperty("linked");
         expect(t.last(), `${via} ${state}`).toMatchObject({ planId: "plan-1", state });
         expect(t.last().continuable).toBeUndefined();
-        const r = await sessions.planControl(CLIENT, M, "plan-1", state === "interrupted" ? "continueExpired" : "approve", t.last().generation, "ship");
+        const r = await t.plans.control(K, "plan-1", state === "interrupted" ? "continueExpired" : "approve", t.last().generation, "ship");
         expect(r).toEqual(state === "interrupted" ? { error: expect.any(String) } : { ok: true });
-        t.plans.release(M);
+        t.plans.release(K);
       }
     } finally { vi.useRealTimers(); }
-  });
-
-  it("a core update refuses continuing an expired plan (#1643)", async () => {
-    const { sessions, plans } = sessionsWith({ refuseStart: () => "Bean is updating." });
-    expect(await sessions.planControl(CLIENT, M, "p", "continueExpired", 1, "")).toEqual({ error: "Bean is updating." });
-    expect(plans.control).not.toHaveBeenCalled();
-  });
-
-  it("planReassign is mount-checked and refused during a core update (#1849)", async () => {
-    const reassign = vi.fn(async () => ({ ok: true }));
-    const { sessions } = sessionsWith({ plans: { reassign, release: vi.fn() } as never });
-    expect(await sessions.planReassign(CLIENT, M, "p", "fix", "codex", 3)).toEqual({ ok: true });
-    expect(reassign).toHaveBeenCalledExactlyOnceWith(M, "p", "fix", "codex", 3);
-    expect(await sessions.planReassign(CLIENT, "other", "p", "fix", "codex", 3)).toMatchObject({ gone: true });
-    const updating = sessionsWith({ plans: { reassign } as never, refuseStart: () => "Bean is updating." }).sessions;
-    expect(await updating.planReassign(CLIENT, M, "p", "fix", "codex", 3)).toEqual({ error: "Bean is updating." });
-    expect(reassign).toHaveBeenCalledOnce();
-  });
-
-  it("controls are mount-checked; a drop pauses, a release ends the plan", async () => {
-    const { sessions, plans } = sessionsWith();
-    expect(() => sessions.planStart(CLIENT + 1, M, {})).toThrow(/chat window/);
-    await sessions.planControl(CLIENT, M, "p", "pause", 1, "");
-    expect(plans.control).toHaveBeenCalledWith(M, "p", "pause", 1, "");
-    expect(sessions.hasPlanWork(M)).toBe(true);
-    sessions.disconnected(M);
-    expect(plans.disconnected).toHaveBeenCalledWith(M);
-    sessions.release(CLIENT, M);
-    expect(plans.release).toHaveBeenCalledWith(M);
-    // Released (a shell's grace ran out): the plan went with it — the card hears `gone`, not an exception.
-    expect(await sessions.planControl(CLIENT, M, "p", "status", 0, "")).toEqual({ error: expect.stringMatching(/reopen/), gone: true });
   });
 
   it("Stop interrupts the agent turn the plan dispatched (#1456); a pause lets it finish", async () => {
@@ -990,11 +980,11 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     await u.plans.start(K, multiHop);
     await flush();
     await u.plans.control(K, "plan-1", "stop", u.last().generation, "");
-    expect(u.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(u.live.interrupt).toHaveBeenCalledWith({ chatId: K, clientId: CLIENT, mountId: WINDOW }, "s1", 0);
     expect(u.last()).toMatchObject({ state: "stopped" });
     // Pause, then Stop: the turn the plan dispatched still gets ended.
     await t.plans.control(K, "plan-1", "stop", t.last().generation, "");
-    expect(t.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(t.live.interrupt).toHaveBeenCalledWith({ chatId: K, clientId: CLIENT, mountId: WINDOW }, "s1", 0);
     // Pause → Skip → Stop across two agents: Skip ends the skipped step's turn, Stop ends the next.
     const v = setup();
     const twoAgents: InteractivePlan = { projectPath: P, steps: [
@@ -1007,9 +997,9 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     expect(v.live.interrupt).not.toHaveBeenCalled();
     expect(await v.plans.control(K, "plan-1", "skip", v.last().generation, "")).toEqual({ ok: true });
     await flush();
-    expect(v.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(v.live.interrupt).toHaveBeenCalledWith({ chatId: K, clientId: CLIENT, mountId: WINDOW }, "s1", 0);
     expect(await v.plans.control(K, "plan-1", "stop", v.last().generation, "")).toEqual({ ok: true });
-    expect(v.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s2", 0);
+    expect(v.live.interrupt).toHaveBeenCalledWith({ chatId: K, clientId: CLIENT, mountId: WINDOW }, "s2", 0);
   });
 
   it("One more: an exhausted backward gate loops back once more, then pauses again (#1456)", async () => {
@@ -1063,7 +1053,7 @@ describe("a plan's saved progress (#1793)", () => {
     await flush();
     expect(t.last().stepIndex).toBeNull();
     expect(t.saved.map((x) => x.pushed)).toEqual(t.pushes.map((_, i) => i));
-    expect(t.saved.at(-1)).toMatchObject({ thread: TASK, p: { planId: "plan-1", state: "done", current: 2, statuses: ["passed", "passed", "passed"] } });
+    expect(t.saved.at(-1)).toMatchObject({ thread: K, p: { planId: "plan-1", state: "done", current: 2, statuses: ["passed", "passed", "passed"] } });
     expect(t.saved[0]!.p.steps).toEqual([{ id: "impl", who: "claude" }, { id: "test", who: "command" }, { id: "review", who: "codex" }]);
     for (const { p } of t.saved) {
       expect(Object.keys(p).sort()).toEqual(["current", "planId", "rounds", "state", "statuses", "steps"]);
@@ -1077,8 +1067,11 @@ describe("a plan's saved progress (#1793)", () => {
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "x" }], noteFinale: { title: "N" } });
     t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
     await flush();
+    expect(t.last()).toMatchObject({ state: "running", stepIndex: 0, active: { kind: "note" } });
     t.plans.release(K);
     expect(t.saved.at(-1)!.p).toMatchObject({ state: "done", current: 0, statuses: ["passed"] });
+    expect(t.last()).toMatchObject({ state: "done", cause: "user", reason: expect.stringMatching(/wasn't written/) }); // told, or its card would run on
+    expect(t.last().active).toBeUndefined();
   });
 
   it("a quit cuts it off before its command is killed, whose exit code then changes nothing", async () => {
@@ -1134,7 +1127,7 @@ describe("another agent for a step whose agent failed (#1849)", () => {
     const ended = setup();
     await ended.plans.start(K, one);
     await flush();
-    ended.plans.observe({ type: "ended", reason: "failed", sessionId: "s1", agent: "claude", mountId: K, seq: 1, error: "crashed" });
+    ended.plans.observe(K, { type: "ended", reason: "failed", sessionId: "s1", agent: "claude", mountId: K, seq: 1, error: "crashed" });
     await flush();
     expect(ended.last()).toMatchObject({ state: "paused", reassignable: true });
     const start = setup();
@@ -1149,7 +1142,7 @@ describe("another agent for a step whose agent failed (#1849)", () => {
     await flush();
     expect(send.last()).toMatchObject({ state: "paused", reassignable: true });
     ended.sessions.clear();
-    ended.plans.observe({ type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 2, receipt: { sessionId: "cli-1" } } as never);
+    ended.plans.observe(K, { type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 2, receipt: { sessionId: "cli-1" } } as never);
     await ended.plans.control(K, "plan-1", "resume", ended.last().generation, "");
     await flush();
     expect(ended.live.resume).toHaveBeenCalled(); // "no record"
@@ -1162,9 +1155,7 @@ describe("another agent for a step whose agent failed (#1849)", () => {
       interrupt: (t) => t.finish("s1", "", { interrupted: true }),
       pause: (t) => t.plans.control(K, "plan-1", "pause", 1, ""),
       steer: (t) => t.plans.steer(K),
-      drop: (t) => t.plans.disconnected(K),
-      "closed chat": async (t) => { t.plans.steer(K); t.drop(); await t.plans.control(K, "plan-1", "resume", t.last().generation, ""); },
-      "ended by the user": (t) => t.plans.observe({ type: "ended", reason: "stopped", sessionId: "s1", agent: "claude", mountId: K, seq: 1 }),
+      "ended by the user": (t) => t.plans.observe(K, { type: "ended", reason: "stopped", sessionId: "s1", agent: "claude", mountId: K, seq: 1 }),
       "Bean's review": (t) => t.finish("s1", "ok"),
       "failed gate": (t) => { t.evaluate.mockResolvedValueOnce({ decision: "next", transitionId: "fix:fail" }); t.finish("s1", "bad"); },
     };
@@ -1185,6 +1176,8 @@ describe("another agent for a step whose agent failed (#1849)", () => {
         t.sessions.set("x", { agent: "codex", turns: 1, busy: false, mountId: K, pin: "/other" });
         t.live.start.mockResolvedValueOnce({ error: "This chat's agents are working in another project." });
       } },
+      "the session cap": { prep: (t) => t.live.start.mockResolvedValueOnce({ error: "5 agent sessions are already open.", code: "cap" }) },
+      "Discord's own session": { prep: (t) => t.live.start.mockResolvedValueOnce({ error: "Codex is still running in the Discord bot.", code: "botHeld" }) },
       "core update": { refuse: () => "Bean is updating." },
       "too long": { ask: "x".repeat(200_000) },
       "failed check": {},
@@ -1207,7 +1200,7 @@ describe("another agent for a step whose agent failed (#1849)", () => {
     const t = await failedAt();
     expect(await give(t, "codex")).toEqual({ ok: true });
     await flush();
-    expect(t.live.interrupt).toHaveBeenCalledWith({ chatId: TASK, clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(t.live.interrupt).toHaveBeenCalledWith({ chatId: K, clientId: CLIENT, mountId: WINDOW }, "s1", 0);
     expect(t.last()).toMatchObject({ planId: "plan-2", replaces: "plan-1", state: "running", active: { kind: "delegate", agent: "codex" }, reassigned: [{ stepId: "fix", from: "claude", cli: "codex" }] });
     expect(t.last().reassignable).toBeUndefined();
     expect(t.started[1]!.req).toMatchObject({ agent: "codex", ask: "fix it" });
@@ -1232,23 +1225,21 @@ describe("another agent for a step whose agent failed (#1849)", () => {
   });
 
   it("each refusal leaves the plan paused on its old grant and sends nothing", async () => {
-    let thread = TASK;
+    let saved = true;
     const cases: Record<string, { why: RegExp; prep?: (t: ReturnType<typeof setup>) => void; cli?: string; gen?: number; stepId?: string }> = {
       "not a live agent": { cli: "cursor", why: /isn't installed or is turned off/ },
       "turned off": { cli: "opencode", why: /isn't installed or is turned off/ },
       "same agent": { cli: "claude", why: /different agent/ },
       stale: { gen: 1, why: /moved on/ },
       "another step": { stepId: "report", why: /isn't the step/ },
-      moving: { prep: (t) => { t.plans.freeze(K); }, why: /moving to Discord/ },
-      "another thread": { prep: () => { thread = HOME_THREAD_ID; }, why: /task chat/ },
-      closed: { prep: (t) => t.drop(), why: /closed/ },
+      "off the record": { prep: () => { saved = false; }, why: /off the record/ },
       "old agent busy": { prep: (t) => { t.sessions.get("s1")!.busy = true; }, why: /Claude.* still working/ },
       "new agent busy": { prep: (t) => { t.sessions.set("x", { agent: "codex", turns: 0, busy: true, mountId: K }); }, why: /Codex.* still working/ },
       "new agent elsewhere": { prep: (t) => { t.sessions.set("x", { agent: "codex", turns: 0, busy: false, mountId: K, pin: "/other" }); }, why: /another project/ },
     };
     for (const [name, c] of Object.entries(cases)) {
-      thread = TASK;
-      const t = await failedAt({ thread: () => thread });
+      saved = true;
+      const t = await failedAt({ saved: () => saved });
       const pushes = t.pushes.length;
       c.prep?.(t);
       expect(await t.plans.reassign(K, "plan-1", c.stepId ?? "fix", c.cli ?? "codex", c.gen ?? t.last().generation), name).toEqual({ error: expect.stringMatching(c.why) });
@@ -1304,7 +1295,6 @@ describe("another agent for a step whose agent failed (#1849)", () => {
     const using = (re: RegExp): string[] => readdirSync(src, { recursive: true, encoding: "utf8" })
       .filter((f) => f.endsWith(".ts") && re.test(readFileSync(new URL(f, src), "utf8"))).sort();
     expect(using(/reassignPlanStep/)).toEqual(["plan-tasks.ts"]);
-    expect(using(/\.reassign\(/)).toEqual(["chat-sessions.ts"]);
-    expect(using(/\.planReassign\(/)).toEqual(["remote.ts"]);
+    expect(using(/\.reassign\(/)).toEqual(["room-plan.ts"]);
   });
 });

@@ -42,8 +42,8 @@ basenames, sanitized) — never "the shell has a child", which a prompt's gitsta
 makes always true. The close
 and leave cards ask main fresh at that moment (`terminalRunning`, one command per busy tab); an idle
 shell closes silently. Each command counts as a task (#675): one chat's terminals alone are named
-("npm and vim", then "npm, vim + 1 more" — `commandList`); mixed with other work or across several
-chats the card falls back to "Closing stops N tasks in M chats."
+("npm and vim", then "npm, vim + 1 more" — `commandList`); mixed with a private chat's work (shared
+work is never counted, #1951) or across several chats the card falls back to "Closing stops N tasks in M chats."
 Terminal output never enters `items`, so it's never saved to `desktop_chats`; a restored chat gets a
 fresh, folded terminal.
 

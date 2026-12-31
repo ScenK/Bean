@@ -1,4 +1,4 @@
-import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ChatQuote, type ContractRange, type DesktopChatListing, type DeviceKind, type ImageAttachment, type LiveCli, type PdfAttachment, type ReactionName } from "@bean/core";
+import { CLI_NAMES, contractText, isLiveCli, validReactions, type CardEdit, type ChatQuote, type ContractRange, type DesktopChatListing, type DeviceKind, type ImageAttachment, type LiveCli, type PdfAttachment, type PlanNotice, type PlanState, type ReactionName } from "@bean/core";
 import type { BoundView } from "./chat.js";
 
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
@@ -66,8 +66,6 @@ export interface HandshakeExtra {
   handoffCheck?: boolean;
   /** Whether a `workList` row says which run it is about and how it got stuck (`leg`, `stuck`, #1786); absent = an older core. */
   workRows?: boolean;
-  /** `liveStop` takes the user's End (#1925). An older core refuses the argument, one that has `roomCard` too. */
-  liveEnd?: boolean;
 }
 
 export interface Handshake extends HandshakeExtra {
@@ -90,7 +88,6 @@ export const buildHandshake = (core: string, platform: string, capabilities: Cap
   ...(extra.textDocuments !== undefined ? { textDocuments: extra.textDocuments } : {}),
   ...(extra.handoffCheck !== undefined ? { handoffCheck: extra.handoffCheck } : {}),
   ...(extra.workRows !== undefined ? { workRows: extra.workRows } : {}),
-  ...(extra.liveEnd !== undefined ? { liveEnd: extra.liveEnd } : {}),
 });
 
 /** A wire list of short names: an array of at most `max` strings of 1–64 chars, deduplicated; else undefined. */
@@ -152,8 +149,7 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
     || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")
     || (v.textDocuments !== undefined && typeof v.textDocuments !== "boolean")
     || (v.handoffCheck !== undefined && typeof v.handoffCheck !== "boolean")
-    || (v.workRows !== undefined && typeof v.workRows !== "boolean")
-    || (v.liveEnd !== undefined && typeof v.liveEnd !== "boolean")) {
+    || (v.workRows !== undefined && typeof v.workRows !== "boolean")) {
     return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   }
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
@@ -166,7 +162,6 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
         ...(v.textDocuments !== undefined ? { textDocuments: v.textDocuments as boolean } : {}),
         ...(v.handoffCheck !== undefined ? { handoffCheck: v.handoffCheck as boolean } : {}),
         ...(v.workRows !== undefined ? { workRows: v.workRows as boolean } : {}),
-        ...(v.liveEnd !== undefined ? { liveEnd: v.liveEnd as boolean } : {}),
       }),
       contract: agreed.contract, minContract: core.min, maxContract: core.max,
     },
@@ -259,8 +254,9 @@ export const coRecipientsGuard: Guard = (v) =>
 /** One opening of a chat's room: a reopened room gets a new `incarnation`, and nothing of the old one applies to it. */
 export interface RoomKey { chatId: string; incarnation: string }
 export interface RoomCursor extends RoomKey { rev: number }
-/** `working` = something runs; `live` = an agent session is open; `awaiting` = its latest card waits for an answer. */
-export interface RoomActivity { working: boolean; live: boolean; awaiting: boolean }
+/** `working` = something runs; `live` = an agent session is open; `awaiting` = a card or a plan waits for an answer.
+ * `plan` = how its plan waits (never `working` by itself); `planNotice` = what a shell notifies about it, also once it expired. */
+export interface RoomActivity { working: boolean; live: boolean; awaiting: boolean; plan?: "checkpoint" | "paused"; planNotice?: PlanNotice }
 export interface RoomMeta {
   title: string; noteSlug: string | null; incognito: boolean;
   /** Went off the record once: never saved again, even with that off. */
@@ -279,25 +275,32 @@ export interface RoomMeta {
   grantCardId?: string;
   /** The folder the chat's agents work in (#1943): `path` "" = Bean's scratch workspace. `pinned` = an agent that starts or runs, or a plan, holds the chat to it. */
   project?: { path: string; name: string; pinned: boolean };
+  /** The plan that's starting or hasn't ended (#1948). `expiresAt` = when it ends by itself, while it waits for the user. */
+  plan?: { cardId: string; planId?: string; state: "starting" | PlanState; generation: number; expiresAt?: number; stepId?: string; stepIndex?: number; totalSteps: number };
   /** The chat's agent sessions, whichever window or thread opened them; `sessionId` is there from the start's first moment.
    * `project` as above, once the core let it start there. `steersDiscord` = the one its linked thread talks to. */
   live?: {
     agent: LiveCli; sessionId: string; project?: string; projectName?: string; state: "starting" | "open" | "busy" | "stopping"; turns: number;
     model?: string; effort?: string; steersDiscord?: true;
+    /** The window it ends with, unless the chat is linked by then; absent = none (or a core from before #1947). */
+    mountId?: string;
   }[];
   /** The Discord bot runs the linked thread's session; `ended` = it did, and nothing was opened here since. */
   botHeld?: { agent: LiveCli; ended?: true };
+  /** "Let them talk" is on (#1947): `passed` replies of at most `max` went from one agent to the next since the user spoke. `paused` = until the user speaks again. */
+  relay?: { enabled: true; passed: number; max: number; paused?: true };
 }
 export interface RoomQueued {
   id: string; text: string; quote?: ChatQuote; imageCount?: number; pdf?: { name: string; size: number }; coRecipients?: LiveCli[]; unsent?: true;
 }
 export interface RoomDocument { id: string; name: string; size: number }
 /** One transcript row: its kind's allowlisted fields (room-wire.ts). `fallbackText` = what a client that doesn't know the
- * kind shows. A `summary` row has none and is never drawn: it only carries the model history's context. */
+ * kind shows. The model history's rolling summaries never go out, nor count anywhere. */
 export interface WireRow { id: string; kind: string; fallbackText?: string; [field: string]: unknown }
 /** `put` without `afterId` replaces the row where it is; with it, the row goes right after that one (null = first), leaving
- * its old place. A client holding only the tail ignores a put or remove whose place is above what it holds; one
- * left with no rows while there are some above has nothing to page from, and subscribes afresh (no `since…`). */
+ * its old place. A client holding only the tail ignores a put in place of a row it hasn't loaded (but for its time,
+ * `newestAtBefore`). It subscribes afresh (no `since…`) when a put's place (null too) or a removed row is above what it holds,
+ * and when no row is left to page from while there are some above. */
 export type RoomChange = { op: "put"; row: WireRow; afterId?: string | null } | { op: "remove"; id: string } | { op: "meta"; meta: RoomMeta };
 /** What took the room from `rev - 1` to `rev`. */
 export interface RoomDelta extends RoomCursor { ops: RoomChange[] }
@@ -342,10 +345,12 @@ export interface RoomSend {
 export type RoomSendReply = (RoomCursor & { state: "running" | "queued" }) | { refused: string; actedBy?: DeviceKind };
 /** A confirm card's tap (#1924), for every card the core runs itself. `edits` = what the card's own fields said; `asNew` and
  * `includeImages` are a note's. `local` = a `/skill` card only the window has yet (#1925): the core makes it, from its own copy of
- * the skill. Only that one may start a chat, with `create`. `do`: `queue` is a todo's, `force` runs a held sprout or todo once anyway. */
+ * the skill. Only that one may start a chat, with `create`. Or it is the rest of the interrupted plan on card `fromCardId` (#1949): the
+ * core works that out itself, from the stored card and how far it got. `do`: `queue` is a todo's, `force` runs a held sprout or todo once anyway.
+ * `incarnation` = the room the window has; an offer's or a plan's tap must name it. */
 export interface RoomCard {
-  chatId: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm" | "queue" | "force"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
-  local?: { skillName: string; rest: string }; create?: RoomSend["create"];
+  chatId: string; incarnation?: string; mountId: string; clientMsgId: string; cardId: string; do: "confirm" | "queue" | "force"; edits?: CardEdit; asNew?: boolean; includeImages?: boolean;
+  local?: { skillName: string; rest: string } | { fromCardId: string }; create?: RoomSend["create"];
 }
 /** `accepted` = the card is claimed; what came of it is a room change. A refusal names no cursor when the caller can't see
  * the chat, or none was made; `actedBy` = the device that used the card first. */
@@ -362,6 +367,50 @@ export type RoomStageImage = { chatId: string; incarnation?: string; mountId: st
   | { do: "invalidate"; stickyPrivate?: true });
 /** `id` = what a send names the image by (`StagedRef`), `label` = its number in `[Image #N]`. `refused` = why, for the user. */
 export type RoomStageImageReply = { ok: true; id: string; label: number } | { ok: true } | { refused: string };
+/** A control on the chat's agent sessions (#1944). `end` names the sessions the window saw, so a late End never ends a newer one, and
+ * also ends the chat's delegate task grant (`[]` = only that). An id the core doesn't know is skipped: a send or resume not answered yet goes
+ * by its `clientMsgId`, which the shell knows it by while it is unsent. `turns` = the turns the window had seen: an interrupt of an earlier one is dropped.
+ * `resume` = Continue live on an ended session's row. `generation` = the Discord link's. */
+export type RoomLiveDo =
+  | { do: "end"; sessionIds: string[] } | { do: "interrupt"; sessionId: string; turns: number } | { do: "resume"; rowId: string }
+  | { do: "steerDiscord"; sessionId: string; generation: string } | { do: "botSteer"; text: string; generation: string };
+export type RoomLive = RoomKey & { mountId: string; clientMsgId: string } & RoomLiveDo;
+/** "Let them talk" on or off (#1947): it runs in the core, and shows in `RoomMeta.relay`. */
+export type RoomRelay = RoomKey & { mountId: string; clientMsgId: string; enabled: boolean };
+/** A control on the chat's plan (#1949). `generation` = the one the window saw, so a late tap never acts on a plan that moved on. `stop` names
+ * the plan, or the card while it is starting; one that ended already is fine. `pause` also says what the window saw it doing.
+ * `version` = the saved note's. `graduate` = Save as Sprout. */
+export type RoomPlanDo =
+  | { do: "stop"; planId: string } | { do: "stop"; cardId: string }
+  | { do: "pause"; planId: string; generation: number; state: "running" | "checkpoint"; stepId: string | null }
+  | { do: "approve"; planId: string; stepId: string; generation: number }
+  | { do: "resume" | "retry" | "skip" | "oneMore" | "continueExpired"; planId: string; generation: number }
+  | { do: "reassign"; planId: string; stepId: string; cli: LiveCli; generation: number }
+  | { do: "graduate"; planId: string; name: string } | { do: "undoNote"; planId: string; version: number } | { do: "status"; planId: string };
+export type RoomPlan = RoomKey & { mountId: string; clientMsgId: string } & RoomPlanDo;
+/** `actedBy` = the device that did just this first. What changed is in the room. */
+export type RoomPlanReply = RoomDone & { actedBy?: DeviceKind };
+/** Why a session can't open: `cap` = too many are open, `project` = its project isn't the chat's or isn't configured, `gone` = it, or the chat, is no more. */
+export type LiveRefusalCode = "cap" | "project" | "gone" | "botHeld";
+/** What changed is in the room (`RoomMeta.live`). */
+export type RoomLiveReply = RoomDone & { code?: LiveRefusalCode };
+/** A message to live agents, and with `bean` to Bean too (#1945): one row, `clientMsgId`, whoever gets it. A chat with a room names its
+ * `incarnation`; a new one's first message says `create`. `picks` = what an agent that isn't open starts with (`fresh`: not its last session here).
+ * `skill` = the `/skill` typed: the core composes it, and `message` is only what was typed. `noteSlug` = the note added to it, body and images.
+ * `retry` = a leg that didn't get there, once more; the core still has what was asked. */
+export type RoomAgentSend = { chatId: string; mountId: string; clientMsgId: string } & (
+  | { incarnation?: string; message: string; display?: string; to: LiveCli[]; bean?: boolean; projectPath?: string; picks?: Partial<Record<LiveCli, AgentLaunchPick>>;
+      quote?: ChatQuote; skill?: { name: string; rest: string }; noteSlug?: string | null; images?: ImageAttachment[]; staged?: StagedRef[]; documentId?: string;
+      /** The agents' version of `message` (of the skill's `rest`): what Bean gets as a picture or a file is a label or a path in it. */
+      agentText?: string;
+      /** Bean's. */
+      effort?: string; bindingGeneration?: string; create?: RoomSend["create"]; retry?: undefined }
+  | { incarnation: string; retry: { rowId: string; agent: LiveCli | "bean" } });
+export interface AgentLaunchPick { model?: string; effort?: string; fresh?: true }
+/** `starting` = a new session, `queued` = it is on another turn. `reason` = why it was refused, or that nobody knows whether it got there. */
+export interface RoomLeg { agent: LiveCli | "bean"; state: "starting" | "sent" | "queued" | "refused"; reason?: string }
+/** `refused` = nobody got it, so nothing of it is in the chat. */
+export type RoomAgentSendReply = (RoomCursor & { legs: RoomLeg[] }) | { refused: string; code?: LiveRefusalCode | "private"; actedBy?: DeviceKind };
 /** A staged image a send's own words name. `agent` = the only one that may read it; absent = every one it goes to. */
 export interface StagedRef { id: string; label: number; agent?: LiveCli }
 export type RoomDocumentReply = { ok: true; document?: RoomDocument } | { refused: string };
@@ -388,11 +437,7 @@ export const offRecordFields = { incognito: opt(bool), notSaved: opt(bool) };
 /** `[Image #N]` is read back with at most nine digits. */
 export const IMAGE_LABEL_MAX = 999_999_999;
 const imageLabelGuard: Guard = (v) => nat(v) && (v as number) >= 1 && (v as number) <= IMAGE_LABEL_MAX;
-export const liveRefFields = {
-  staged: opt(arr(exact({ id: uuidGuard, label: imageLabelGuard, agent: opt((v) => isLiveCli(v)) }))),
-  ...cardRefFields, ...offRecordFields, userRowId: opt(roomIdGuard), row: opt(shape({ text: str, display: opt(str), quote: opt(quoteGuard), skill: opt(bool) })), spinOff: opt(spinOffGuard),
-};
-export const liveRefGuard: Guard = exact({ ...liveRefFields, relayed: opt(str) });
+const stagedGuard: Guard = arr(exact({ id: uuidGuard, label: imageLabelGuard, agent: opt((v) => isLiveCli(v)) }));
 const roomKey = { chatId: uuidGuard, incarnation: uuidGuard };
 const roomCursor = { ...roomKey, rev: nat };
 export const roomKeyGuard: Guard = exact(roomKey);
@@ -402,7 +447,10 @@ export const roomSubscribeGuard: Guard = (v) => exact({ mountId: str, sinceIncar
 /** `attach.device`: what the shell runs on. Absent = an older shell. */
 export const attachDeviceGuard: Guard = opt(exact({ kind: oneOf("mac", "windows", "ios", "ipad") }));
 const roomDocumentShape = shape({ id: str, name: str, size: nat });
-const activityGuard = shape({ working: bool, live: bool, awaiting: bool });
+const activityGuard = shape({
+  working: bool, live: bool, awaiting: bool, plan: opt(oneOf("checkpoint", "paused")),
+  planNotice: opt(shape({ planId: str, generation: nat, stepId: str, step: nat, state: oneOf("checkpoint", "paused", "expired"), expiresAt: opt(num), cause: oneOf("user", "system") })),
+});
 // Answers and pushes take unknown extra fields: a newer core may add some.
 export const roomMetaGuard: Guard = shape({
   title: str, noteSlug: nullable(str), incognito: bool, notSaved: bool, unreadable: bool, readOnly: bool, dirty: bool, saveError: opt(str), savedRev: nat,
@@ -412,11 +460,13 @@ export const roomMetaGuard: Guard = shape({
   queue: opt(arr(shape({ id: str, text: str, quote: opt(quoteGuard), imageCount: opt(nat), pdf: opt(shape({ name: str, size: nat })), coRecipients: opt(arr(str)), unsent: opt(oneOf(true)) }))),
   document: opt(roomDocumentShape), grantCardId: opt(str),
   project: opt(shape({ path: str, name: str, pinned: bool })),
+  plan: opt(shape({ cardId: str, planId: opt(str), state: str, generation: nat, expiresAt: opt(num), stepId: opt(str), stepIndex: opt(nat), totalSteps: nat })),
   live: opt(arr(shape({
     agent: (v) => isLiveCli(v), sessionId: str, project: opt(str), projectName: opt(str), state: oneOf("starting", "open", "busy", "stopping"), turns: nat,
-    model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)),
+    model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)), mountId: opt(str),
   }))),
   botHeld: opt(shape({ agent: (v) => isLiveCli(v), ended: opt(oneOf(true)) })),
+  relay: opt(shape({ enabled: oneOf(true), passed: nat, max: nat, paused: opt(oneOf(true)) })),
 });
 const wireRowGuard = shape({ id: str, kind: str, fallbackText: opt(str) });
 const roomChangeGuard = either(
@@ -443,6 +493,7 @@ export const roomListChangeGuard: Guard = either(
 const cardEditGuard = either(
   exact({ kind: oneOf("note"), title: str, body: str }), exact({ kind: oneOf("skill"), name: str, body: str }), exact({ kind: oneOf("send"), pick: roomIdGuard }),
   exact({ kind: oneOf("delegate"), prompt: str, projectPath: str, cli: opt(oneOf(...CLI_NAMES)), model: opt(str), effort: opt(str) }),
+  exact({ kind: oneOf("offer"), cli: isLiveCli, projectPath: str, model: opt(str), effort: opt(str) }),
 );
 export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGuard, intent: either(
   exact({ type: oneOf("setNote"), noteSlug: nullable(str) }), exact({ type: oneOf("setIncognito"), on: bool }),
@@ -462,8 +513,8 @@ export const roomSendGuard: Guard = exact({
   create: opt(roomCreateGuard),
 });
 export const roomCardGuard: Guard = exact({
-  chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm", "queue", "force"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
-  local: opt(exact({ skillName: str, rest: str })), create: opt(roomCreateGuard),
+  chatId: uuidGuard, incarnation: opt(uuidGuard), mountId: str, clientMsgId: uuidGuard, cardId: roomIdGuard, do: oneOf("confirm", "queue", "force"), edits: opt(cardEditGuard), asNew: opt(bool), includeImages: opt(bool),
+  local: opt(either(exact({ skillName: str, rest: str }), exact({ fromCardId: roomIdGuard }))), create: opt(roomCreateGuard),
 });
 export const roomStopGuard: Guard = either(exact({ chatId: uuidGuard, turnId: roomIdGuard }), exact({ chatId: uuidGuard, taskId: roomIdGuard }));
 export const roomQueueGuard: Guard = exact({ chatId: uuidGuard, id: roomIdGuard, do: oneOf("cancel", "resend") });
@@ -475,8 +526,23 @@ export const roomStageImageGuard: Guard = either(
   exact({ do: oneOf("stage"), ...roomStageFields, image: exact({ data: str, mimeType: str }), minLabel: opt(imageLabelGuard), create: opt(roomCreateGuard) }),
   exact({ do: oneOf("invalidate"), ...roomStageFields, stickyPrivate: opt(oneOf(true)) }),
 );
-/** `liveStop`'s last argument: the user pressed End, so the chat's delegate grant ends too (#1925). */
-export const liveEndGuard: Guard = opt(oneOf(true));
+const roomLiveFields = { ...roomKey, mountId: str, clientMsgId: uuidGuard };
+export const roomLiveGuard: Guard = either(
+  exact({ do: oneOf("end"), ...roomLiveFields, sessionIds: arr(roomIdGuard) }), exact({ do: oneOf("interrupt"), ...roomLiveFields, sessionId: roomIdGuard, turns: nat }),
+  exact({ do: oneOf("resume"), ...roomLiveFields, rowId: roomIdGuard }), exact({ do: oneOf("steerDiscord"), ...roomLiveFields, sessionId: roomIdGuard, generation: str }),
+  exact({ do: oneOf("botSteer"), ...roomLiveFields, text: str, generation: str }),
+);
+export const roomRelayGuard: Guard = exact({ ...roomLiveFields, enabled: bool });
+const roomPlanFields = { ...roomLiveFields, planId: roomIdGuard };
+export const roomPlanGuard: Guard = either(
+  exact({ do: oneOf("stop"), ...roomPlanFields }), exact({ do: oneOf("stop"), ...roomLiveFields, cardId: roomIdGuard }),
+  exact({ do: oneOf("pause"), ...roomPlanFields, generation: nat, state: oneOf("running", "checkpoint"), stepId: nullable(roomIdGuard) }),
+  exact({ do: oneOf("approve"), ...roomPlanFields, stepId: roomIdGuard, generation: nat }),
+  exact({ do: oneOf("resume", "retry", "skip", "oneMore", "continueExpired"), ...roomPlanFields, generation: nat }),
+  exact({ do: oneOf("reassign"), ...roomPlanFields, stepId: roomIdGuard, cli: isLiveCli, generation: nat }),
+  exact({ do: oneOf("graduate"), ...roomPlanFields, name: str }), exact({ do: oneOf("undoNote"), ...roomPlanFields, version: nat }),
+  exact({ do: oneOf("status"), ...roomPlanFields }),
+);
 /** `homeMarkSeen(upToPostId)` → `{ pending }`. */
 export const homeMarkSeenGuard: Guard = roomIdGuard;
 export const homeSeenGuard: Guard = shape({ pending: nat });
@@ -485,3 +551,13 @@ export const roomDeletedGuard: Guard = shape({ ...roomKey, reason: oneOf("privat
 /** A call's arguments against its guards: no extras; a missing trailing one is `undefined`. */
 export const argsOk = (guards: readonly Guard[], args: readonly unknown[]): boolean =>
   args.length <= guards.length && guards.every((g, i) => g(args[i]));
+const pickGuard = opt(exact({ model: opt(str), effort: opt(str), fresh: opt(oneOf(true)) }));
+const agentSendFields = { chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard };
+export const roomAgentSendGuard: Guard = either(
+  exact({
+    ...agentSendFields, incarnation: opt(uuidGuard), message: str, agentText: opt(str), display: opt(str), to: (v) => coRecipientsGuard(v) && (v as unknown[]).length > 0, bean: opt(bool), projectPath: opt(str),
+    picks: opt(exact({ claude: pickGuard, codex: pickGuard, opencode: pickGuard, agy: pickGuard })), quote: opt(quoteGuard), skill: opt(exact({ name: str, rest: str })), noteSlug: opt(nullable(str)),
+    images: opt(arr(shape({ data: str, mimeType: str }))), staged: opt(stagedGuard), documentId: opt(roomIdGuard), effort: opt(str), bindingGeneration: opt(str), create: opt(roomCreateGuard),
+  }),
+  exact({ ...agentSendFields, incarnation: uuidGuard, retry: exact({ rowId: roomIdGuard, agent: (v) => v === "bean" || isLiveCli(v) }) }),
+);

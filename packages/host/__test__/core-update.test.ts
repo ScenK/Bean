@@ -150,14 +150,14 @@ test("busyWork: running jobs plus live run records the host doesn't already list
   expect(busyWork(
     [job("t1", "delegate", "bean"), job("live:s1", "live", "Claude · bean"), job("x", "chat", "Chat", "failed")],
     [run("t1", "/p/bean"), run("s1", "/p/bean"), run("r9", "/p/other")],
-  )).toEqual([{ kind: "delegate", name: "bean" }, { kind: "live", name: "Claude · bean" }, { kind: "run", name: "other" }]);
+  )).toEqual([{ kind: "delegate", name: "bean", ids: ["t1@0"] }, { kind: "live", name: "Claude · bean", ids: ["live:s1@0"] }, { kind: "run", name: "other", ids: ["r9"] }]);
   // A sprout admitted to a slot shows before its bubble does, and once (not twice) after.
   const bubble = { ...job("routine:a", "routine", "Morning"), routine: "a" };
-  expect(busyWork([bubble], [], ["a", "b"])).toEqual([{ kind: "routine", name: "Morning" }, { kind: "routine", name: "b" }]);
+  expect(busyWork([bubble], [], ["a", "b"])).toEqual([{ kind: "routine", name: "Morning", ids: ["routine:a@0"] }, { kind: "routine", name: "b", ids: ["slot:b"] }]);
 });
 
 test("coreUpdateStatus (#838): version, a newer release and the busy list — nothing downloaded, latch untouched", async () => {
-  const { deps, latch, calls } = setup({ busy: [{ kind: "delegate", name: "bean" }, { kind: "routine", name: "Morning" }, { kind: "live", name: "Claude · bean" }] });
+  const { deps, latch, calls } = setup({ busy: [{ kind: "delegate", name: "bean", ids: ["d"] }, { kind: "routine", name: "Morning", ids: ["r"] }, { kind: "live", name: "Claude · bean", ids: ["l"] }] });
   expect(await coreUpdateStatus(deps)).toEqual({ current: "0.1.0", latest: "0.2.0", busy: ["delegate bean", "sprout Morning", "agent Claude · bean"] });
   expect(deps.fetch).toHaveBeenCalledOnce();
   expect(calls).toEqual([]);

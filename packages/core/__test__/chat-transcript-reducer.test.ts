@@ -315,7 +315,7 @@ describe("confirm cards", () => {
   const of = (kind: ChatItem["kind"]): ChatItem => ({ ...ITEMS.find((it) => it.kind === kind && "state" in it && it.state === "pending")!, id: "k" }) as ChatItem;
   const cases: Array<[ChatItem["kind"], string, CardOutcome | undefined, string]> = [
     ["proposal", "confirmed", undefined, "cancelled"],
-    ["offer", "started", undefined, "dismissed"],
+    ["offer", "starting", { kind: "offer", state: "started" }, "dismissed"],
     ["note", "saving", { kind: "note", state: "saved" }, "dismissed"],
     ["skill", "saving", { kind: "skill", state: "unknown" }, "dismissed"],
     ["send", "sending", { kind: "send", state: "sent" }, "dismissed"],
@@ -332,6 +332,15 @@ describe("confirm cards", () => {
     const back = run(held.state, { type: "card", step: "retry", id: "k" }).items[0];
     expect(back).toMatchObject({ state: "pending", note: { title: "T2", body: "B2" } });
     expect((back as { actedBy?: string }).actedBy).toBeUndefined();
+  });
+
+  it("an offer that didn't start is offered again with why, until the next tap (#1945)", () => {
+    const claim: TranscriptAction = { type: "card", step: "claim", id: "k", actedBy: "mac", edits: { kind: "offer", cli: "codex", projectPath: "/q", model: "m" } };
+    const held = run(stateOf(of("offer")), claim);
+    expect(held.items).toMatchObject([{ state: "starting", actedBy: "mac", offer: { cli: "codex", projectPath: "/q", model: "m" } }]);
+    const back = run(held.state, { type: "card", step: "retry", id: "k", error: "No room" });
+    expect(back.items).toMatchObject([{ state: "pending", actedBy: undefined, error: "No room" }]);
+    expect(run(back.state, claim).items).toMatchObject([{ state: "starting", error: undefined }]);
   });
 
   it.each(cases)("%s: one claim, then it settles or is offered again; Dismiss only while it waits", (kind, claimedState, outcome, dismissed) => {

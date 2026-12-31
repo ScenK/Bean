@@ -758,6 +758,14 @@ export function openChatPlan(file: string, threadId: string, progress: PlanProgr
   return transaction(db, () => addToChat(db, threadId, { kind: "plan", runId: progress.planId, payload: progress }, now));
 }
 
+/** How far the chat's last plan got. */
+export function chatPlanProgress(file: string, threadId: string): PlanProgress | undefined {
+  const row = openDb(file).prepare(
+    "SELECT payload FROM work_entries WHERE kind = 'plan' AND work_id IN (SELECT id FROM works WHERE thread_id = ?) ORDER BY rowid DESC LIMIT 1",
+  ).get(threadId) as { payload: string } | undefined;
+  return row && (JSON.parse(row.payload) as PlanProgress);
+}
+
 function updatePlan(db: DatabaseSync, id: string, progress: PlanProgress, now: () => Date): void {
   const at = now().toISOString();
   const row = db.prepare("UPDATE work_entries SET finished_at = ?, payload = json_patch(payload, ?) WHERE id = ? AND kind = 'plan' RETURNING work_id")

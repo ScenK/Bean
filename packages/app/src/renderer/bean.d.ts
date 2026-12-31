@@ -6,16 +6,15 @@ import type {
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, LiveRef, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
 import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
-import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
-import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
-import type { InteractivePlan, LiveCli } from "@bean/core";
+import type { DeskContinueLinkRequest, DeskLinkReply } from "@bean/host";
+import type { PlanStateEvent } from "@bean/host";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
 import type { DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
 
@@ -26,32 +25,7 @@ declare global {
       handshake(): Promise<Handshake>;
       launch(req: LaunchRequest): void;
       onDelegateEvent(cb: (e: DelegateEvent) => void): void;
-      /** Start an agent session in this chat (mount); history is handed over as quoted context. */
-      liveStart(req: LiveStartRequest & LiveRef, mountId: string): Promise<LiveStartResult>;
-      /** Undefined = sent; otherwise why it wasn't (e.g. the next-turn queue is full). */
-      liveSend(sessionId: string, text: string, mountId: string, delta?: HandoffItem[], ref?: LiveRef): Promise<LiveSendResult>;
-      /** `end` = the user's End (sessionId "" = it had none yet): the chat's delegate task ends too. Only for a core that announces `liveEnd`. */
-      liveStop(sessionId: string, mountId: string, end?: true): void;
-      /** Stop the running turn, keep the session. `turns` = the `turn` events this chat has seen, so a
-       * press that lands after that turn already ended is dropped. False = nothing was stopped. */
-      liveInterrupt(sessionId: string, mountId: string, turns: number): Promise<boolean>;
-      /** #1589: a message (or `stop`) to the session the Discord bot holds in this chat's adopted thread. */
-      liveBotSteer(text: string, mountId: string): Promise<{ ok: true } | { error: string }>;
-      /** Continue live from a finished delegate card: only the receipt's session id goes over. */
-      liveResume(sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult>;
-      /** A linked chat's mount takes back its detached agent sessions (#1582). */
-      liveBoundAttach(mountId: string): Promise<LiveBoundSnapshot>;
-      /** Steer from Discord (#1583): which of a linked chat's sessions Discord steers. */
-      liveBoundSelect(sessionId: string, generation: string, mountId: string): Promise<{ threadAgent: ThreadAgent } | { error: string }>;
       onLiveEvent(cb: (e: LiveEvent) => void): void;
-      /** A confirmed PlanCard (#1455): the host re-validates it (never in Home) and runs it. */
-      planStart(plan: InteractivePlan, mountId: string, cardId?: string): Promise<{ planId: string } | { error: string }>;
-      /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note, on plan `planId`. */
-      planControl(planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
-      /** Give the paused step `stepId`, whose agent failed, to `cli` (#1849): the plan goes on under a new id (`replaces`). */
-      planReassign(planId: string, stepId: string, cli: LiveCli, generation: number, mountId: string): Promise<PlanAnswer>;
-      /** Save a finished plan as a disabled, schedule-pending Sprout. */
-      planGraduate(planId: string, name: string, mountId: string): Promise<PlanAnswer>;
       onPlanState(cb: (e: PlanStateEvent) => void): void;
       /** A login shell in one of this chat's tabs (tabId: a renderer-made UUID; at most 4 per chat):
        * "" = Bean's scratch workspace; a project no longer configured opens there too. */
@@ -84,8 +58,6 @@ declare global {
       /** A chat session (mount id, a UUID) starts / ends in this window; every per-chat request names one. */
       chatAttach(mountId: string): void;
       chatRelease(mountId: string): void;
-      /** Writes a pasted/dragged image (base64) to a private temp file for an agent to read; its path. */
-      chatStageImage(data: string, mime: string, offRecord: boolean, mountId: string): Promise<string>;
       getModel(): Promise<string>;
       getPathForFile(file: File): string;
       getTheme(): Promise<Theme>;
@@ -124,7 +96,7 @@ declare global {
       translate(text: string): Promise<string>;
       onChatShowHome(cb: () => void): void;
       /** Whether this (just opened) chat window should start on Home; consumed by the call. */
-      getPendingChatHome(): Promise<boolean>;
+      getPendingChatHome(): Promise<boolean | "default">;
       /** Open the chat window on a Discord/Teams synced chat (a bot live session bubble's click), or on a saved
        * `desktop` chat by its id (a work's Open chat). */
       openChatSynced(surface: "discord" | "teams" | "desktop", conversationId: string): void;
@@ -282,6 +254,12 @@ declare global {
       /** Attaches the document Bean reads with each message; null = none. */
       roomDocument(req: RoomDocumentRequest): Promise<RoomDocumentReply>;
       roomStageImage(req: RoomStageImage): Promise<RoomStageImageReply>;
+      roomLive(req: RoomLive): Promise<RoomLiveReply>;
+      roomRelay(req: RoomRelay): Promise<RoomDone>;
+      /** A control on the chat's plan (#1949); what it changed is in the room. */
+      roomPlan(req: RoomPlan): Promise<RoomPlanReply>;
+      /** A message to the chat's agents: the core composes it, opens or reopens the ones that aren't, and answers per agent. */
+      roomAgentSend(req: RoomAgentSend): Promise<RoomAgentSendReply>;
       /** Confirms a note, skill, send, sprout-draft or coordination card (#1924); what came of it comes as room changes. */
       roomCard(req: RoomCard): Promise<RoomCardReply>;
       /** Home was shown up to this post. */
@@ -313,9 +291,6 @@ declare global {
       /** Continue live: asks the bot to reopen the conversation's ended live session. */
       syncedChatResume(surface: string, conversationId: string, mountId: string): Promise<SyncedSendResult>;
       onSyncedChatEvent(cb: (e: SyncedChatEvent) => void): void;
-      /** Continue in Discord: opens a thread under a Discord channel and carries this chat (or its
-       * agent session) over. The bot's ack, or why there was none. */
-      deskContinue(req: DeskContinueRequest, mountId: string): Promise<DeskContinueReply>;
       /** Continue in Discord from a plain chat (#1579): link it to a thread; it stays here. */
       deskContinueLink(req: DeskContinueLinkRequest, mountId: string): Promise<DeskLinkReply>;
       /** Retry link / Check again (#1579). */
@@ -336,9 +311,12 @@ declare global {
       /** Before close-time memory: true = the close is committed (a re-summon can't call it off). */
       claimChatClose(requestId: number): Promise<boolean>;
       showChatForReview(requestId: number): void;
+      /** This page listens now: a core-switch review waiting for it comes through `onReviewBeforeClose`. */
+      claimPendingReview(): void;
       /** The Keep/Stop card's "Keep working": a switch or quit waiting on the close is called off. */
       chatCloseKept(requestId: number): void;
-      chatCloseStopping(requestId: number): void;
+      /** Before anything stops: false = don't (a newer review is coming, or the switch failed). */
+      chatCloseStopping(requestId: number): Promise<boolean>;
       chatopsStatus(): Promise<Record<ChatopsBot, ChatopsState>>;
       /** Settings → ChatOps → Destinations: every conversation the bots have seen. */
       destinationsList(): Promise<DestinationView[]>;

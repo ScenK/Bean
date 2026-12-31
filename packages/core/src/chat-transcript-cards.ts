@@ -8,7 +8,8 @@ import { followUpRefusedText } from "./delegate-grant.js";
 import { LIVE_AGENT_NAMES } from "./handoff.js";
 import type { CliName } from "./launcher.js";
 import type { LiveCli } from "./live-session.js";
-import { isPlanStateOver } from "./plan-progress.js";
+import type { InteractivePlan } from "./plan-grant.js";
+import { isPlanStateOver, restOfPlan, type PlanProgress } from "./plan-progress.js";
 import { delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, type DelegateOutcome } from "./prompt.js";
 import { RUN_ONCE_UNKNOWN } from "./sprout-trigger.js";
 
@@ -109,6 +110,39 @@ export const planOffered = (it: PlanItem): boolean => it.planId !== undefined &&
 export const activePlan = (items: readonly ChatItem[]): PlanItem | undefined =>
   items.findLast((it): it is PlanItem => it.kind === "plan" && (it.state === "starting" || (it.planId !== undefined && !planEnded(it))));
 
+/** The active plan while it does something: starting, running a step, or finishing a paused step's command. */
+export const executingPlan = (items: readonly ChatItem[]): PlanItem | undefined => {
+  const it = activePlan(items);
+  return it && (it.state === "starting" || it.run?.state === "running" || it.run?.active !== undefined) ? it : undefined;
+};
+
+/** How the active plan waits for the user, if it does. */
+export const waitingPlan = (items: readonly ChatItem[]): "checkpoint" | "paused" | undefined => {
+  const it = activePlan(items);
+  const state = it?.state === "started" ? it.run?.state : undefined;
+  return state === "checkpoint" || state === "paused" ? state : undefined;
+};
+
+/** A plan that waits for the user or expired doing so, as a shell with no window on its chat tells it. `step` is 1-based. */
+export interface PlanNotice {
+  planId: string; generation: number; stepId: string; step: number; state: "checkpoint" | "paused" | "expired"; expiresAt?: number; cause: "user" | "system";
+}
+
+/** What there is to tell about the chat's latest plan: `steps` and `run` are the plan's. */
+export const planNoticeOf = (planId: string, steps: readonly { id: string }[], run: PlanRunState): PlanNotice | undefined => {
+  const state = run.expired ? "expired" : run.state === "checkpoint" || run.state === "paused" ? run.state : undefined;
+  const index = run.expired?.stepIndex ?? run.stepIndex;
+  const step = index === null ? undefined : steps[index];
+  if (!state || index === null || !step) return undefined;
+  return { planId, generation: run.generation, stepId: step.id, step: index + 1, state, ...(run.expiresAt !== undefined ? { expiresAt: run.expiresAt } : {}), cause: run.cause };
+};
+
+/** `planNoticeOf` the chat's latest plan that ran. */
+export const latestPlanNotice = (items: readonly ChatItem[]): PlanNotice | undefined => {
+  const it = items.findLast((i): i is PlanItem => i.kind === "plan" && i.planId !== undefined);
+  return it?.planId !== undefined && it.state === "started" && it.run ? planNoticeOf(it.planId, it.plan.steps, it.run) : undefined;
+};
+
 /** The expired plan that can still be continued (#1643): it keeps the chat mounted on a switch (a release
  * drops its saved results), but it isn't running — no close warning, no spinner. */
 export const offeredPlan = (items: readonly ChatItem[]): PlanItem | undefined =>
@@ -135,6 +169,25 @@ export const planCardFor = (items: readonly ChatItem[], e: PlanUpdate): PlanItem
   const of = (planId: string): PlanItem | undefined => items.find((it): it is PlanItem => it.kind === "plan" && it.planId === planId);
   return of(e.planId) ?? (e.replaces === undefined ? undefined : of(e.replaces));
 };
+
+/** A new plan that goes on from an interrupted one (#1793). `label` = its button, `note` = what to know first. */
+export interface PlanAgain { plan: InteractivePlan; label: string; note: string }
+
+/** What `it` offers: only the chat's last plan, once it was cut off, and not when its card can still be picked up as it is.
+ * The saved progress must be of exactly this card's steps. */
+export function planAgain(it: PlanItem, items: readonly ChatItem[], p: PlanProgress | undefined): PlanAgain | undefined {
+  if (!p || (it.planId ?? it.ranAs) !== p.planId || (p.state !== "interrupted" && p.state !== "failed") || planOffered(it) || !it.plan.steps[p.current]) return undefined;
+  const { steps } = it.plan;
+  if ([p.steps, p.statuses, p.rounds].some((x) => x.length !== steps.length)
+    || steps.some((s, i) => p.steps[i]!.id !== s.id || p.steps[i]!.who !== (s.kind === "command" ? "command" : s.cli))) return undefined;
+  const at = items.findIndex((x) => x.id === it.id);
+  if (items.some((x, i) => i > at && x.kind === "plan" && x.state !== "cancelled" && x.state !== "expired")) return undefined;
+  const { plan, why } = restOfPlan(it.plan, p.current);
+  const step = `step ${p.current + 1}`;
+  // A step that only waited for approval never ran.
+  const partly = p.statuses[p.current] === "pending" ? undefined : `S${step.slice(1)} may already have done some of this.`;
+  return { plan, label: why ? "Run the whole plan again" : `Continue from ${step}`, note: [why, partly].filter(Boolean).join(" ") };
+}
 
 /** The plan the status rail follows: the active one, then still that one (`last`) once it ends — so a
  * plan restored already ended never gets a rail. */
@@ -268,7 +321,8 @@ export function runAgainItems(items: ChatItem[], id: string, newCardId: string, 
 /** What the user changed on a card before its tap. */
 export type CardEdit =
   | { kind: "note"; title: string; body: string } | { kind: "skill"; name: string; body: string } | { kind: "send"; pick: string }
-  | { kind: "delegate"; prompt: string; projectPath: string; cli?: CliName; model?: string; effort?: string };
+  | { kind: "delegate"; prompt: string; projectPath: string; cli?: CliName; model?: string; effort?: string }
+  | { kind: "offer"; cli: LiveCli; projectPath: string; model?: string; effort?: string };
 
 /** The card with the user's edits; the same card when it takes none (used already, another kind, a pick it doesn't offer). */
 export function editCard(it: ChatItem, edits: CardEdit): ChatItem {
@@ -277,6 +331,7 @@ export function editCard(it: ChatItem, edits: CardEdit): ChatItem {
   if (it.kind === "skill" && edits.kind === "skill") return { ...it, skill: { ...it.skill, name: edits.name, body: edits.body } };
   if (it.kind === "send" && edits.kind === "send") return it.card.options.some((o) => o.id === edits.pick) ? { ...it, card: { ...it.card, pick: edits.pick } } : it;
   if (it.kind === "delegate" && edits.kind === "delegate") return commitDelegateStart([it], it.id, edits.prompt, edits)[0]!;
+  if (it.kind === "offer" && edits.kind === "offer") return { ...it, offer: { ...it.offer, cli: edits.cli, projectPath: edits.projectPath, model: edits.model } };
   return it;
 }
 

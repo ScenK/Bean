@@ -63,6 +63,7 @@ export function DelegateCard({
   onReturnFocus,
   onPreview,
   notSaved,
+  onEdited,
 }: {
   item: DelegateItem;
   /** Why this core can't start it. */
@@ -102,6 +103,8 @@ export function DelegateCard({
   onPreview?: (img: LoadedImage) => void;
   /** The chat is off the record, or was: its runs end with it. */
   notSaved?: boolean;
+  /** The prompt or a choice differs from the proposal: only this window has that until Start. */
+  onEdited?: () => void;
 }) {
   const [showDetail, setShowDetail] = useState(false);
   // The composed prompt is rarely edited: folded behind "Edit prompt", the task line stands in for it —
@@ -117,6 +120,9 @@ export function DelegateCard({
   const [effortChoice, setEffortChoice] = useState<string | undefined>(item.effort);
   const [cliChoice, setCliChoice] = useState<CliName | undefined>(item.proposal.cli);
   const [projectPath, setProjectPath] = useState(item.proposal.projectPath);
+  const edited = pending && (prompt !== item.proposal.composedPrompt || projectPath !== item.proposal.projectPath
+    || cliChoice !== item.proposal.cli || modelChoice !== item.proposal.model || effortChoice !== item.effort);
+  useEffect(() => { if (edited) onEdited?.(); }, [edited]);
   const startRef = useRef<HTMLButtonElement>(null);
   const models = modelOptions ?? [];
   const clis = cliOptions ?? [];

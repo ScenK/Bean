@@ -15,6 +15,7 @@
    or a latch closed in its gap reads idle. Plus one `message` item ("waiting for Bean", never the words or a
    chat's title) per queued Bean message that isn't `unsent` and per run outcome Bean is still owed a turn for (#1922),
    also in a chat that can't take one now: owed is memory only, so the update would lose it. Forcing is the way past one that stays.
+   Chat plans are two items, running and waiting for approval (#1948): the grant is memory only, so an update ends both.
    Busy and not forced → reopen the latch, return the list. Any failure also reopens it.
 4. **Flip** `previous` ← `current` ← `versions/<new>` (temp link + rename), answer, then `shutdown(0)`;
    launchd `KeepAlive` / systemd `Restart=always` start the new version. The latch stays closed.

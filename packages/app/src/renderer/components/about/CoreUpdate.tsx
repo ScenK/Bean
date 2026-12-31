@@ -32,7 +32,8 @@ export function busySummary(busy: readonly string[]): string {
     const kind = b.split(" ", 1)[0]!;
     kinds.set(kind, [...(kinds.get(kind) ?? []), b]);
   }
-  return [...kinds].map(([kind, items]) => (items.length > 1 ? `${items.length} ${kind}s` : items[0]!)).join(", ");
+  // A plan's line already says how many, running or waiting.
+  return [...kinds].map(([kind, items]) => (items.length > 1 && kind !== "plan" ? `${items.length} ${kind}s` : items.join(", "))).join(", ");
 }
 
 export function CoreUpdate() {
