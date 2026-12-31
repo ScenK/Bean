@@ -145,6 +145,7 @@ describe("continuing an expired plan in the chat window", () => {
     expect(shown().textContent).toContain("Step 2 may already have done some of this.");
     await click(button("Continue from step 2"));
     expect(button("Continue from step 2")).toBeUndefined();
+    expect([...shown().querySelectorAll(".bean-plan-card")].at(-1)!.textContent).toContain("Step 1 may already have done some of this."); // it counts from 1
     expect(bean.planStart).toHaveBeenCalledTimes(1); // the first plan's own
     await click(button("Start"));
     expect(bean.planStart).toHaveBeenLastCalledWith({ ...plan, steps: [plan.steps[1]] }, mountId, expect.any(String));

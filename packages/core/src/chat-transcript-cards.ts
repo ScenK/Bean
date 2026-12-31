@@ -170,8 +170,9 @@ export const planCardFor = (items: readonly ChatItem[], e: PlanUpdate): PlanItem
   return of(e.planId) ?? (e.replaces === undefined ? undefined : of(e.replaces));
 };
 
-/** A new plan that goes on from an interrupted one (#1793). `label` = its button, `note` = what to know first. */
-export interface PlanAgain { plan: InteractivePlan; label: string; note: string }
+/** A new plan that goes on from an interrupted one (#1793). `label` = its button, `note` = what to know first, `newNote` = the same on
+ * the new card, whose steps count from 1. */
+export interface PlanAgain { plan: InteractivePlan; label: string; note: string; newNote: string }
 
 /** What `it` offers: only the chat's last plan, once it was cut off, and not when its card can still be picked up as it is.
  * The saved progress must be of exactly this card's steps. */
@@ -183,10 +184,11 @@ export function planAgain(it: PlanItem, items: readonly ChatItem[], p: PlanProgr
   const at = items.findIndex((x) => x.id === it.id);
   if (items.some((x, i) => i > at && x.kind === "plan" && x.state !== "cancelled" && x.state !== "expired")) return undefined;
   const { plan, why } = restOfPlan(it.plan, p.current);
-  const step = `step ${p.current + 1}`;
   // A step that only waited for approval never ran.
-  const partly = p.statuses[p.current] === "pending" ? undefined : `S${step.slice(1)} may already have done some of this.`;
-  return { plan, label: why ? "Run the whole plan again" : `Continue from ${step}`, note: [why, partly].filter(Boolean).join(" ") };
+  const noteFor = (step: number): string =>
+    [why, p.statuses[p.current] === "pending" ? undefined : `Step ${step} may already have done some of this.`].filter(Boolean).join(" ");
+  const step = p.current + 1;
+  return { plan, label: why ? "Run the whole plan again" : `Continue from step ${step}`, note: noteFor(step), newNote: noteFor(why ? step : 1) };
 }
 
 /** The plan the status rail follows: the active one, then still that one (`last`) once it ends — so a

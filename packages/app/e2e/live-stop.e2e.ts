@@ -240,7 +240,7 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await expect(card.locator(".bean-plan-step-state")).toHaveText(["done", "done", "interrupted"]);
     await card.getByRole("button", { name: "Continue from step 3" }).click();
     await expect(card).toHaveCount(2);
-    await expect(card.last()).toContainText("Step 3 may already have done some of this.");
+    await expect(card.last()).toContainText("Step 1 may already have done some of this.");
     await expect(card.last().locator(".bean-plan-step")).toHaveCount(1);
     await expect(card.last().getByRole("button", { name: "Start" })).toBeVisible();
     expect(await planRuns()).toBe("run\n"); // nothing ran by itself
