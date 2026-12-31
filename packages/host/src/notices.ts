@@ -1,5 +1,5 @@
 import {
-  hasPendingCard, latestPlanNotice, LIVE_AGENT_NAMES, planClock, planNoticeOf, HOME_THREAD_ID,
+  getDispatch, getTodo, hasPendingCard, latestPlanNotice, loadRoutineStates, NOTHING_NEW, LIVE_AGENT_NAMES, planClock, planNoticeOf, HOME_THREAD_ID,
   type ChatItem, type ConverseResult, type HomePosted, type LiveCli, type MissedSprout, type PlanNotice, type PlanUpdate, type SproutDigest,
 } from "@bean/core";
 import type { Attachments } from "./attachments.js";
@@ -81,8 +81,8 @@ export interface NoticesDeps {
   privateOwner: (chatId: string) => string | undefined;
   /** The chat as it is now, `items` while it is open; undefined = there is none any more. */
   chat: (chatId: string) => { title: string; items?: readonly ChatItem[] } | undefined;
-  /** How a sprout run a chat asked for went. */
-  dispatch: (jobId: string) => { runIds: string[]; status?: string } | undefined;
+  /** How a sprout run a chat asked for went (`jobNews`); undefined = no sprout's. */
+  job: (jobId: string) => Promise<JobNews | undefined>;
   now?: () => number;
 }
 
@@ -93,6 +93,26 @@ interface News { keys: string[]; title: string; body: string; open: { kind: "hom
 const TOLD_MAX = 5_000;
 const ALARM_BUCKET_MS = 3_600_000;
 export const runKey = (runId: string): string => `run:${runId}`;
+const todoKey = (todoId: string): string => `todo:${todoId}`;
+/** A sprout cut off when Bean stopped: the dispatch it leaves open has no run. */
+export const cutKey = (sprout: string): string => `cut:${sprout}`;
+
+/** `keys` = the runs and the todo it tells of, as their report does; none = they had nothing new. */
+export interface JobNews { keys: string[]; failed: boolean }
+
+/** What a chat's sprout run has to tell. A drain's run is quiet only when every todo was, so a todo's own result counts first. */
+export async function jobNews(db: string, stateFile: string, jobId: string): Promise<JobNews | undefined> {
+  const d = getDispatch(db, jobId);
+  if (!d) return undefined;
+  if (d.status === "interrupted") return { keys: [cutKey(d.routine)], failed: true };
+  const failed = d.status === "failed";
+  if (d.todoId !== undefined && d.status === "ok" && getTodo(db, d.todoId)?.resultSummary?.startsWith(NOTHING_NEW)) return { keys: [], failed };
+  const quiet = new Set(Object.values(await loadRoutineStates(stateFile)).flatMap((s) => s.history.flatMap((r) => (r.quiet !== undefined && r.id !== undefined ? [r.id] : []))));
+  const runs = d.runIds.filter((id) => !quiet.has(id));
+  if (d.runIds.length > 0 && runs.length === 0) return { keys: [], failed };
+  const keys = [...runs.map(runKey), ...(d.todoId !== undefined ? [todoKey(d.todoId)] : [])];
+  return { keys: keys.length > 0 ? keys : [`job:${jobId}`], failed };
+}
 
 export function createNotices(deps: NoticesDeps) {
   const { phones, view } = deps;
@@ -148,8 +168,8 @@ export function createNotices(deps: NoticesDeps) {
     homePosted: (p: HomePosted, keys = [p.runId !== undefined ? runKey(p.runId) : `post:${p.postId}`]): void =>
       all({ keys, title: p.title, body: p.preview, open: { kind: "home", itemId: p.postId }, skip: inHome }),
     /** A sprout's report, for its `notify` sink. */
-    digest: ({ sprout, runId, at, digest }: SproutDigest): void => all({
-      keys: [runId !== undefined ? runKey(runId) : `ended:${sprout}:${at}`], title: `Sprout: ${sprout}`, body: digest,
+    digest: ({ sprout, runId, at, digest, todoIds }: SproutDigest): void => all({
+      keys: [runId !== undefined ? runKey(runId) : `ended:${sprout}:${at}`, ...todoIds.map(todoKey)], title: `Sprout: ${sprout}`, body: digest,
       open: runId !== undefined ? { kind: "report", id: runId } : { kind: "home" },
       skip: (p) => (runId !== undefined ? view.shellViewingReport(p.shellId, runId) : inHome(p)),
     }),
@@ -172,10 +192,10 @@ export function createNotices(deps: NoticesDeps) {
         return;
       }
       if (outcomeOf !== undefined) { // never a word of the run's
-        const run = deps.dispatch(outcomeOf);
-        const failed = run ? run.status === "failed" || run.status === "interrupted"
-          : deps.chat(chatId)?.items?.some((it) => it.kind === "delegate" && it.taskId === outcomeOf && it.state === "failed");
-        inChat(chatId, { key: run?.runIds.length ? run.runIds.map(runKey) : [rowId], body: failed ? "An agent failed" : "An agent finished", needs: false });
+        const failed = deps.chat(chatId)?.items?.some((it) => it.kind === "delegate" && it.taskId === outcomeOf && it.state === "failed") === true;
+        void deps.job(outcomeOf).then((job = { keys: [rowId], failed }) => {
+          if (job.keys.length > 0) inChat(chatId, { key: job.keys, body: job.failed ? "An agent failed" : "An agent finished", needs: false });
+        }).catch((err: unknown) => console.error("bean: couldn't tell the phones how a run ended:", err instanceof Error ? err.message : String(err)));
         return;
       }
       const reply = added.find((it) => it.kind === "reply");

@@ -1,10 +1,10 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { HOME_THREAD_ID, type ChatItem, type ConverseResult, type PlanUpdate } from "@bean/core";
+import { addTodo, closeDispatch, HOME_THREAD_ID, interruptOpenDispatches, NOTHING_NEW, openDispatch, updateTodoStatus, type ChatItem, type ConverseResult, type PlanUpdate } from "@bean/core";
 import { createAttachments } from "../src/attachments.js";
-import { createNotices, missedKey, preview, runKey, type Notices } from "../src/notices.js";
+import { createNotices, cutKey, jobNews, missedKey, preview, runKey, type JobNews, type Notices } from "../src/notices.js";
 import { createPhonePush, type Phone } from "../src/phones.js";
 import { fakeApple, writeKey } from "./apple.js";
 
@@ -20,7 +20,7 @@ let out: Sent[]; // every push made up, whether or not it still goes
 let phones: Phone[];
 let chats: Map<string, { title: string; items?: ChatItem[] }>;
 let privateOf: Map<string, string>;
-let runs: Map<string, { runIds: string[]; status?: string }>;
+let runs: Map<string, JobNews>;
 let view: ReturnType<typeof createAttachments>;
 let notices: Notices;
 let clock: number;
@@ -46,8 +46,10 @@ const over = (text: string, more: { chatId?: string; added?: ChatItem[]; res?: P
   if (chat) chat.items = [...(chat.items ?? []), ...added];
   notices.turnOver(more.chatId ?? CHAT, { op: more.op ?? `op${++n}`, rowId: `outcome:${more.outcomeOf}`, added, res: { reply: text, ...more.res }, ...(more.outcomeOf ? { outcomeOf: more.outcomeOf } : {}) });
 };
+/** A run's outcome turn, and what it looks up. */
+const ended = async (outcomeOf: string): Promise<void> => { over("secret output", { outcomeOf, added: [reply("secret output", outcomeOf)] }); await vi.advanceTimersByTimeAsync(0); };
 const post = (postId = "p1", runId?: string): void => notices.homePosted({ postId, kind: "reminder", title: "Bean", preview: "stretch", ...(runId ? { runId } : {}) });
-const digest = (runId?: string): void => notices.digest({ sprout: "brief", at: "2026-12-30T09:00:00Z", digest: "the news", ...(runId ? { runId } : {}) });
+const digest = (runId?: string, todoIds: string[] = []): void => notices.digest({ sprout: "brief", at: "2026-12-30T09:00:00Z", digest: "the news", todoIds, ...(runId ? { runId } : {}) });
 const plan = (over: Partial<PlanUpdate> = {}): PlanUpdate => ({
   planId: "x", generation: 1, state: "checkpoint", stepIndex: 0, cause: "system", steps: [{ id: "impl", status: "running", rounds: 0 }], ...over,
 }) as PlanUpdate;
@@ -64,7 +66,7 @@ beforeEach(() => {
   });
   notices = createNotices({
     phones: { reachable: () => phones, tell: async (p, payload, still) => { out.push({ to: p.shellId, payload: payload as Sent["payload"], still }); } },
-    view, privateOwner: (id) => privateOf.get(id), chat: (id) => chats.get(id), dispatch: (id) => runs.get(id), now: () => clock,
+    view, privateOwner: (id) => privateOf.get(id), chat: (id) => chats.get(id), job: async (id) => runs.get(id), now: () => clock,
   });
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -165,7 +167,7 @@ describe("asked again as it goes out", () => {
     const push = createPhonePush({ dir, role: "desktop", allowed: () => on, apns: { origin: apple.origin } });
     const who = { shellId: A, device: "ios" as const };
     push.register(who, { token: "ab".repeat(32), mac: MAC });
-    const real = createNotices({ phones: push, view, privateOwner: () => undefined, chat: (id) => chats.get(id), dispatch: () => undefined });
+    const real = createNotices({ phones: push, view, privateOwner: () => undefined, chat: (id) => chats.get(id), job: async () => undefined });
     const held: (() => void)[] = [];
     apple.answer = (s) => { held.push(() => { s.respond({ ":status": 200 }); s.end(); }); };
     try {
@@ -180,15 +182,82 @@ describe("asked again as it goes out", () => {
 });
 
 describe("each thing once", () => {
-  test("a run's report, its Home post, its cut-off notice and the chat that asked for it are one", () => {
+  test("a run's report, its Home post, its cut-off notice and the chat that asked for it are one", async () => {
     digest(RUN);
     post("p1", RUN);
     notices.owner([runKey(RUN)], "Bean", "cut off");
-    runs.set("job", { runIds: [RUN], status: "done" });
-    over("told", { outcomeOf: "job" });
+    runs.set("job", { keys: [runKey(RUN)], failed: false });
+    await ended("job");
     expect(out.map((s) => s.to)).toEqual([A, B]);
     notices.owner([runKey(RUN), runKey("another")], "Bean", "cut off"); // one of them is new
     expect(out).toHaveLength(4);
+  });
+
+  describe("a sprout a chat asked for, by its saved rows", () => {
+    let db: string;
+    let states: string;
+    beforeEach(() => {
+      const dir = mkdtempSync(join(tmpdir(), "bean-notices-"));
+      [db, states] = [join(dir, "bean.db"), join(dir, "state.json")];
+    });
+    const saved = (...quiet: string[]): void => writeFileSync(states, JSON.stringify({ brief: { history: quiet.map((id) => ({ id, status: "ok", quiet: "nothing", steps: [] })) } }));
+    const tell = async (job: string): Promise<void> => {
+      const news = await jobNews(db, states, job);
+      if (news) runs.set(job, news);
+      await ended(job);
+    };
+    /** A task a chat asked for, done by `runId`. */
+    const task = async (text: string, runId: string, summary = "did it"): Promise<{ id: string; job: string }> => {
+      const { id } = await addTodo(db, "brief", text);
+      const job = openDispatch(db, { surface: "desktop", conversation: CHAT, routine: "brief", todoId: id });
+      await updateTodoStatus(db, id, "done", summary, undefined, { runId });
+      return { id, job };
+    };
+
+    test("a task is told once, by the report or the chat, whichever is first; two chats' tasks of one run are two", async () => {
+      const a = await task("a", RUN);
+      digest(RUN, [a.id]);
+      await tell(a.job);
+      expect(out.map((s) => s.payload.aps.alert.body)).toEqual(["the news", "the news"]);
+      out = [];
+      const b = await task("b", "run-2");
+      await tell(b.job);
+      digest("run-2", [b.id]);
+      expect(out.map((s) => s.payload.aps.alert.body)).toEqual(["An agent finished", "An agent finished"]);
+      out = [];
+      const [c, d] = [await task("c", "run-3"), await task("d", "run-3")]; // no notify sink: no report
+      await tell(c.job);
+      await tell(d.job);
+      expect(out).toHaveLength(4);
+    });
+
+    test("one with nothing new says nothing: a run, a task, and a quiet task beside one with news", async () => {
+      saved("q1");
+      const job = openDispatch(db, { surface: "desktop", conversation: CHAT, routine: "brief" });
+      closeDispatch(db, job, { status: "ok", runIds: ["q1"] });
+      await tell(job);
+      await tell((await task("a", "q1")).job); // an answer a quiet run took
+      const [quiet, news] = [await task("b", "mixed", `${NOTHING_NEW}same as before`), await task("c", "mixed")];
+      await tell(quiet.job);
+      expect(out).toEqual([]);
+      await tell(news.job);
+      expect(out).toHaveLength(2);
+      const two = openDispatch(db, { surface: "desktop", conversation: CHAT, routine: "brief" });
+      closeDispatch(db, two, { status: "ok", runIds: ["q1", "told"] });
+      digest("told");
+      out = [];
+      await tell(two); // its only news was the report
+      expect(out).toEqual([]);
+    });
+
+    test("one cut off when Bean stopped is told by the notice of it", async () => {
+      const job = openDispatch(db, { surface: "desktop", conversation: CHAT, routine: "brief" });
+      interruptOpenDispatches(db);
+      notices.owner([runKey(RUN), cutKey("brief")], "Bean", "cut off");
+      await tell(job);
+      expect(out).toHaveLength(2);
+      expect(await jobNews(db, states, "a delegate's")).toBeUndefined();
+    });
   });
 
   test("what has no run: a post, an hour of a sprout's alarm, a batch of missed ones, a turn", () => {
@@ -231,10 +300,11 @@ describe("the words", () => {
     expect(body()).toBe("A plan is ready to review");
   });
 
-  test("how a run ended is said in fixed words, never its own", () => {
+  test("how a run ended is said in fixed words, never its own", async () => {
     chats.get(CHAT)!.items = [{ ...card("done", "d1"), taskId: "t1" } as ChatItem, { ...card("failed", "d2"), taskId: "t2" } as ChatItem];
-    runs.set("job", { runIds: [], status: "failed" });
-    const said = ["t1", "t2", "job"].map((outcomeOf) => { over("secret output", { outcomeOf, added: [reply("secret output", outcomeOf)] }); return body(); });
+    runs.set("job", { keys: ["job:job"], failed: true });
+    const said: unknown[] = [];
+    for (const id of ["t1", "t2", "job"]) { await ended(id); said.push(body()); }
     expect(said).toEqual(["An agent finished", "An agent failed", "An agent failed"]);
     expect(JSON.stringify(out)).not.toContain("secret");
   });

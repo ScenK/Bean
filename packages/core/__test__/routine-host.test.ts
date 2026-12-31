@@ -260,7 +260,9 @@ describe("createRoutineHost", () => {
     await h.deliverDigest(routine([], { sinks: { notify: true } }), { digest: "hello", results: [], record, stopped: true });
     expect(onDigest).not.toHaveBeenCalled();
     await h.deliverDigest(routine([], { sinks: { notify: true } }), { digest: "hello", results: [], record });
-    expect(onDigest).toHaveBeenCalledExactlyOnceWith({ sprout: "r", runId: "run-1", at: "2026-10-23T06:00:00.000Z", digest: "hello" });
+    expect(onDigest).toHaveBeenCalledExactlyOnceWith({ sprout: "r", runId: "run-1", at: "2026-10-23T06:00:00.000Z", digest: "hello", todoIds: [] });
+    await h.deliverDigest(routine([], { sinks: { notify: true } }), { digest: "hello", results: [], record, todoIds: ["t1"], answerIds: ["a1"] });
+    expect(onDigest).toHaveBeenLastCalledWith(expect.objectContaining({ todoIds: ["t1", "a1"] }));
   });
 
   it("a failed or needs-attention digest asks for a diagnosis turn (#1136) — never an ok, stopped or member-DM one", async () => {

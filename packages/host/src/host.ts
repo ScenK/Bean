@@ -76,7 +76,7 @@ import { buildRoomTurnHandlers } from "./room-turns.js";
 import { buildRoomHandlers, ChatRoomStore, coreName, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createPhonePush, pairedPhone, PHONE_ONLY } from "./phones.js";
-import { createNotices, missedKey, runKey } from "./notices.js";
+import { createNotices, cutKey, jobNews, missedKey, runKey } from "./notices.js";
 import { createRemoteAccess } from "./remote-access.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, LEASE_LOST, UPDATING, type CoreLatch } from "./core-update.js";
@@ -238,7 +238,7 @@ export async function createHost(deps: HostDeps) {
     endPrivateTurns: () => { for (const { chatId } of chatRooms.remotePrivates()) roomAdapters?.turns.abort(chatId); },
   });
   const notices = createNotices({
-    phones: phonePush, view: attachments, privateOwner: (id) => chatRooms.privateOwner(id), dispatch: (id) => getDispatch(db, id),
+    phones: phonePush, view: attachments, privateOwner: (id) => chatRooms.privateOwner(id), job: (id) => jobNews(db, routineStateFile(dir), id),
     chat: (id) => {
       const room = chatRooms.peek(id);
       const title = id === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : room?.title;
@@ -664,8 +664,8 @@ export async function createHost(deps: HostDeps) {
       : (missed) => postHomeNotice(missedHomeNotice(missed, new Date()), [missedKey(missed)]),
     // Runs the last Bean died in the middle of: told the same way, once.
     onInterrupted: deps.headless
-      ? (cut) => dmNotice(interruptedNotice(cut), cut.map((c) => runKey(c.runId)))
-      : (cut) => postHomeNotice(interruptedHomeNotice(cut, new Date()), cut.map((c) => runKey(c.runId))),
+      ? (cut) => dmNotice(interruptedNotice(cut), cut.flatMap((c) => [runKey(c.runId), cutKey(c.name)]))
+      : (cut) => postHomeNotice(interruptedHomeNotice(cut, new Date()), cut.flatMap((c) => [runKey(c.runId), cutKey(c.name)])),
     runOnce: {
       start: (name, origin) => startSproutOnce(name, origin),
       skipped: (skip) => {

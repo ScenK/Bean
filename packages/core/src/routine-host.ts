@@ -89,8 +89,8 @@ export interface RoutineHostDeps {
   onFeedBrainRun?: (routine: Routine, result: RoutineRunResult) => void;
 }
 
-/** `runId` = its run record; an expired sprout's last word has none. `at` = when it started (ISO). */
-export interface SproutDigest { sprout: string; runId?: string; at: string; digest: string }
+/** `runId` = its run record; an expired sprout's last word has none. `at` = when it started (ISO). `todoIds` = the todos it reports on. */
+export interface SproutDigest { sprout: string; runId?: string; at: string; digest: string; todoIds: string[] }
 
 export interface RoutineHost {
   /** `todo` (already claimed): run just that todo, as its own bubble/record/digest. `signal` =
@@ -350,7 +350,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     if (result.record.quiet !== undefined) return brief ? result.digest : undefined;
     if (routine.sinks.notify && !result.stopped) {
       const { id, startedAt } = result.record;
-      deps.onDigest?.({ sprout: routine.name, ...(id !== undefined ? { runId: id } : {}), at: startedAt, digest: result.digest });
+      deps.onDigest?.({ sprout: routine.name, ...(id !== undefined ? { runId: id } : {}), at: startedAt, digest: result.digest, todoIds: [...(result.todoIds ?? []), ...(result.answerIds ?? [])] });
     }
     if (routine.sinks.note) {
       await saveNote(dbFile(dir), {
