@@ -26,7 +26,7 @@ connection, never reused: that is what keeps a late frame of an old connection a
 
 - **`shellId` is the install's**, made once and kept; one `Attachment` at a time per Mac, each with the next `Connection.generation`. Hand every frame
   and answer over with the generation it came on: `RoomReplica` drops those of an older one.
-- **Before replacing an attachment**, read its `acks` once it is over and give them to the next. Same `shellId` + `acks` + mounts = the same client goes on.
+- **Before replacing an attachment**, take the `acks` of what was handled of it and give them to the next (the app's `Shell` counts them itself; the attachment's own are right only once it is over and all its frames were taken). Same `shellId` + `acks` + mounts = the same client goes on.
 - **To the foreground:** new link, `attach`, `replica.connected`, then `openRoom`. **To the background:** `link.close()`, `replica.disconnected()`, `outbox.disconnected()`.
 - **`RoomReplica` is pure** and hands back requests; run them outside `onFrame`, and give each answer back under its ticket. It follows `room-view.ts`: a gap →
   subscribe with what is held; a reset, another incarnation, or a change it can't place → afresh. `rowChanges` only ever moves a row up,

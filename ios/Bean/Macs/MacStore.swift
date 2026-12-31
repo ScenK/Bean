@@ -32,7 +32,7 @@ final class MacStore {
 
     private let root: URL
     private var saved = Saved()
-    private var mounts: [UUID: UUID] = [:]
+    private var libraries: [UUID: Library] = [:]
     /// Why nothing could be read. Until `load` works nothing is written either: what is there stays.
     private(set) var problem: Unreadable?
 
@@ -102,16 +102,16 @@ final class MacStore {
         return folder
     }
 
-    /// Home's view on that Mac, the same on every connection while the app runs.
-    func mount(of id: UUID) -> UUID {
-        if let mount = mounts[id] { return mount }
-        let mount = UUID()
-        mounts[id] = mount
-        return mount
+    /// What is kept of its chats, in that folder.
+    func library(of id: UUID) -> Library {
+        if let library = libraries[id] { return library }
+        let library = Library(folder: root.appending(path: id.uuidString))
+        libraries[id] = library
+        return library
     }
 
     private func purge(_ id: UUID) throws {
-        mounts[id] = nil
+        libraries.removeValue(forKey: id)?.shut() // first: whoever still has it can't make the folder again
         try FileManager.default.removeItem(at: folder(of: id))
     }
 

@@ -3,6 +3,7 @@ import Foundation
 // The core's ops a phone uses (`REMOTE_OPS` in packages/host/src/remote.ts), typed. packages/host/__test__/fixtures/wire/frames.txt has a call and an answer
 // of each, which both sides check. Every one throws `Unsupported` when this core doesn't have it, else as `call` does.
 
+/// Home is in the list only once something in it was saved.
 public struct ChatListing: Decodable, Equatable, Sendable {
     public var id: String, title: String, updatedAt: String
     public var agents: [String]

@@ -35,19 +35,14 @@ final class MacStoreTests: XCTestCase {
         ])
         XCTAssertEqual(try kept(one, in: again), "One")
         XCTAssertEqual(try kept(two, in: again), "Two")
-        XCTAssertNotEqual(store.mount(of: one.id), store.mount(of: two.id))
-        XCTAssertEqual(store.mount(of: one.id), store.mount(of: one.id))
     }
 
     func testPairingAgainForgetsWhatWasKeptOfThatMacAlone() throws {
         let store = try both()
-        let mounts = [one, two].map { store.mount(of: $0.id) }
         try store.pairAgain(one.id, fingerprint: "SHA256:new")
         XCTAssertEqual(store.macs.map(\.fingerprint), ["SHA256:new", "SHA256:two"])
         XCTAssertNil(try kept(one, in: store))
         XCTAssertEqual(try kept(two, in: store), "Two")
-        XCTAssertNotEqual(store.mount(of: one.id), mounts[0])
-        XCTAssertEqual(store.mount(of: two.id), mounts[1])
     }
 
     func testEditingKeepsThePinAndTheState() throws {

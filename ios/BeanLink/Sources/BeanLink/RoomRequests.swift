@@ -20,13 +20,13 @@ extension JSON {
 }
 
 /// How a chat that doesn't exist yet starts. Only its first request has one.
-public struct RoomCreate: Equatable, Sendable {
+public struct RoomCreate: Codable, Equatable, Sendable {
     public var incognito: Bool?
     public var notSaved: Bool?
     public var noteSlug: String?
     public var spinOff: SpinOff?
 
-    public struct SpinOff: Equatable, Sendable {
+    public struct SpinOff: Codable, Equatable, Sendable {
         public var title: String?
         public var brief: String?
         public init(title: String? = nil, brief: String? = nil) {
@@ -50,7 +50,7 @@ public struct RoomCreate: Equatable, Sendable {
     }
 }
 
-public struct RoomQuote: Equatable, Sendable {
+public struct RoomQuote: Codable, Equatable, Sendable {
     public var id: String, from: String, text: String
     public var excerpt: String?
     public init(id: String, from: String, text: String, excerpt: String? = nil) {
@@ -63,7 +63,7 @@ public struct RoomQuote: Equatable, Sendable {
     var json: JSON { .fields(["id": .string(id), "from": .string(from), "text": .string(text), "excerpt": excerpt.map(JSON.string)]) }
 }
 
-public struct ImageData: Equatable, Sendable {
+public struct ImageData: Codable, Equatable, Sendable {
     public var data: Data
     public var mimeType: String
     public init(data: Data, mimeType: String) {
@@ -76,8 +76,8 @@ public struct ImageData: Equatable, Sendable {
 
 /// A message to Bean alone; one that agents get too is a `RoomAgentSend`. Ask with the same `clientMsgId` and the same words for the same
 /// message: the core runs it once.
-public struct RoomSend: Equatable, Sendable {
-    public enum Source: String, Sendable { case typed, skill }
+public struct RoomSend: Codable, Equatable, Sendable {
+    public enum Source: String, Codable, Sendable { case typed, skill }
 
     public var chatId: UUID, mountId: UUID, clientMsgId: UUID
     public var message: String

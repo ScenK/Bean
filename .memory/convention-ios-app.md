@@ -10,14 +10,34 @@ Pure SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.m
   `fingerprint`, `wanted`): same bundle id, so its values are still there.
 - **Test hooks are `#if DEBUG && targetEnvironment(simulator)`** and named `BEAN_TEST_…`: `BEAN_TEST_DEVICE_KEY` (a PEM) is the key a stub core lets in. CI looks for
   that prefix in the Release binary, so keep the name over 15 letters: Swift puts shorter strings in the code, where a search misses them.
-- **A Mac's state goes by its own UUID, never its address** (`MacStore`, #2000): two may share one. Its files go in `folder(of:)` and its views in `mount(of:)`, the two things
-  `remove` and `pairAgain` drop, so keep anything new for one Mac there. There is no Mac without a pin; `edit` keeps the pin, only `pairAgain` changes it. A `macs.json` that can't be
+- **A Mac's state goes by its own UUID, never its address** (`MacStore`, #2000): two may share one. Its files go in `folder(of:)`, which `library(of:)` keeps, the thing
+  `remove` and `pairAgain` drop, and what is in memory in `Shell.Session`. There is no Mac without a pin; `edit` keeps the pin, only `pairAgain` changes it. A `macs.json` that can't be
   read is never written over, and it isn't in backups (`shellId` is one install's).
-- **`Connection` is the one link:** switching closes it (`close`, no `detach`: the other Mac keeps this device's notifications). Only `leave`, before a removal, does `pushUnregister` + `detach`,
-  and what it can't confirm the person is told. `Trouble` shows `LinkEnd.message(host:)` as it is; its own hints go below. No tries by itself yet: that is #2001's.
+- **`Shell` is the one coordinator** (#2001), on the MainActor: the selected Mac's link and its chats' `RoomReplica`s. The transport (`Attachment`) and the disk (`Library`) are actors of their own.
+  Each connection and each end of one raises `attempt`; after every `await` check `isCurrent`, and drop what came for another. `acks` are the Shell's own count of the pushes it took, not the attachment's, which also
+  counts those that came too late. A chat keeps its one mount across connections. `Wire` is where a test puts its own core.
+- **Switching Macs closes the link** (`close`, no `detach`: the other Mac keeps this device's notifications). Only `leave`, before a removal, does `pushUnregister` + `detach`,
+  and what it can't confirm the person is told. An end that `mayRetry` is tried again after 1 to 15 s while the app is in front; the page stays `ended` meanwhile, so it doesn't flicker.
+  `Trouble` shows `LinkEnd.message(host:)` as it is; its own hints go below.
 - **What the accessibility audit wants:** no words in a toolbar (their size is capped; an X or a chevron is fine), keys and fingerprints with a zero-width space between
   characters and the plain text as the label, and in a `List` row with two things to tap a style on each (`.plain`, `.borderless`), never a `NavigationLink` beside a button.
 - **Nothing from the web:** `BeanTests/SourceTests` fails on `WKWebView`, `WebShell`, `AsyncImage`, `URLSession` or `LPMetadataProvider` anywhere in `ios/Bean`, comments too.
+
+## What is kept on the device (`Library`, `Drafts.swift`, #2001)
+
+- **Nothing of a chat that is `incognito` or `meta.notSaved` is ever written:** no rows, thumbnail, draft, outbox entry, mark or temporary file. `View.isPrivate` is true when the core doesn't say.
+  A chat that starts so needs `Shell.keepNothing(of:)` before anything else.
+- **All there is of a chat is in its own folder** (`chats/<id>/`), so one removal forgets it, also on a locked device. Anything new for one chat (its listing, search text, translations) goes in there or
+  stays in memory: a file for several chats can't be purged while locked.
+- **`forget` comes before any `await`** when a chat is deleted or goes off the record (`Frame.lostChat`). It voids each `Pass`; a write needs one, taken together with what it writes, and runs under the same lock, so it is
+  over before the removal or refused. It never touches the replica: the owner of a chat that went off the record goes on seeing it, also with `saveError`.
+- **A purge that fails is marked** by an empty folder, `forgotten/<id>` (a locked device can't make a protected file, but should a folder), and is done before that chat is read or written again, after a restart too.
+- **A failed read is never corruption:** only bytes that were read and don't decode are removed. A locked device's `NSFileReadNoPermissionError` throws, and the file stays.
+- **Missing from `chatThreadList` = gone, only when the whole list came**, and only for chats `known` before it was asked. Kept: Home, which isn't listed until something in it is saved, chats open and confirmed on this
+  connection, and a new chat's draft (no `known` file yet).
+- **Two budgets of 32 MiB a Mac,** oldest use first: rows with the Sprouts and Notes shelves, and thumbnails, never the full picture. Drafts, outbox and read marks are never dropped to make room.
+- Rows are the last 80 with their cursor in one file; `View.tail` works out `newestAtBefore` for what it cuts. An `Unsent` has only words: with pictures it can't be made.
+- A simulator doesn't report a file's protection: the tests check what `Disk` is asked for. Every file gets `.completeFileProtection` and is kept out of backups before its rename.
 
 ## Tests (`ios/ui-test.sh`, CI's `ios-ui`)
 

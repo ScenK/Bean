@@ -121,9 +121,9 @@ final class MacsTests: XCTestCase {
             XCTAssertEqual(app.staticTexts["trouble"].label, LinkEnd(reason).message(host: "One"))
         }
         try audit()
+        try expect(element("try-again").exists)
         try await one.control("reset")
-        try press(element("try-again"))
-        try connected(one)
+        try connected(one) // by itself
     }
 
     // MARK: -
