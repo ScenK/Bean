@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
   ASK_LIMIT, LABEL_LIMIT, LIVE_SESSION_CAP, createLiveTasks, liveSpawnFn, mergeDelta, stripFileLinks,
   type HandoffItem, type LiveBinding, type LiveEvent, type ThreadAgentState,
 } from "../src/live-tasks.js";
+import { createPrivateRuns } from "../src/private-runs.js";
 import type { TaskJob } from "../src/task-status.js";
 
 const A = { chatId: "chat-1", clientId: 1, mountId: "m1" };
@@ -40,7 +41,7 @@ function harness(opts: {
   /** #1582: each chat's binding (by chat id), and the bindings still active. */
   bound?: Map<string, LiveBinding>;
   active?: Set<string>;
-  offRecord?: (mountId: string) => boolean;
+  offRecord?: (chatId: string) => boolean;
   titleOf?: (chatId: string) => string | undefined;
   onChange?: (chatId: string) => void;
 } = {}) {
@@ -59,8 +60,9 @@ function harness(opts: {
   let stops = 0;
   let interrupts = 0;
   let n = 0;
+  const privateRuns = createPrivateRuns();
   const live = createLiveTasks({
-    dir,
+    dir, privateRuns,
     enabledClis: () => opts.clis ?? ["claude", "codex", "opencode"],
     cliModels: () => opts.cliModels ?? [
       { provider: "claude", models: ["opus", "--danger"] },
@@ -107,7 +109,7 @@ function harness(opts: {
     },
   });
   const dispatch = (i = 0): void => { const t = queued[i]!.splice(0).join("\n\n"); sent.push(frames[i]?.(t) ?? t); };
-  return { live, dir, events, reqs, cbs, raw, sent, dispatch, logged, agents, rendered, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
+  return { live, dir, privateRuns, events, reqs, cbs, raw, sent, dispatch, logged, agents, rendered, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
 }
 
 describe("createLiveTasks", () => {
@@ -530,19 +532,30 @@ describe("createLiveTasks CLI session ids", () => {
     expect(findDelegateRun(join(h2.dir, "bean.db"), "sess-a", () => true, "desktop")).toMatchObject({ run: { instruction: "fix the bug" } });
   });
 
-  it("off the record from the start: the row has no instruction, a /skill label neither (#1840)", async () => {
-    const h = harness({ offRecord: (m) => m === "m1" });
+  const records = (dir: string): string[] => (existsSync(join(dir, "runs")) ? readdirSync(join(dir, "runs")) : []);
+
+  it("off the record from the start: nothing on disk, and only its own chat finds the session (#1971)", async () => {
+    const h = harness({ offRecord: (c) => c === "chat-1" });
     await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "secret", label: "▶ review-pr — secret" });
     h.cbs[0]!.onSessionId!("sess-a");
-    expect(rows(h.dir)).toMatchObject({ run: { instruction: "", projectPath: "/proj" } });
+    expect(h.events.at(-1)!.e).toMatchObject({ type: "session", receipt: { sessionId: "sess-a" } });
+    expect(records(h.dir)).toEqual([]);
+    expect(existsSync(join(h.dir, "bean.db"))).toBe(false);
+    expect(h.privateRuns.find("chat-1", "sess-a")).toMatchObject({ projectPath: "/proj", instruction: "" });
+    expect(h.privateRuns.find("chat-2", "sess-a")).toBeUndefined();
   });
 
-  it("off the record switched on later: no instruction stays, before or after the session id, open or ended (#1840)", async () => {
-    const early = harness();
+  it("off the record switched on later: no row stays, before or after the session id, open or ended (#1840)", async () => {
+    let dark = false;
+    const early = harness({ offRecord: () => dark });
     await early.live.start(A, { agent: "claude", projectPath: "/proj", ask: "secret" });
+    expect(records(early.dir)).toHaveLength(1);
+    dark = true;
     early.live.forgetChat("chat-1");
+    expect(records(early.dir)).toEqual([]);
     early.cbs[0]!.onSessionId!("sess-a");
-    expect(rows(early.dir)).toMatchObject({ run: { instruction: "" } });
+    expect(rows(early.dir)).toMatchObject({ refusal: expect.any(String) });
+    expect(early.privateRuns.find("chat-1", "sess-a")).toBeDefined();
 
     for (const ended of [false, true]) {
       const h = harness();
@@ -552,7 +565,8 @@ describe("createLiveTasks CLI session ids", () => {
       h.live.forgetChat("chat-2");
       expect(rows(h.dir)).toMatchObject({ run: { instruction: "secret" } });
       h.live.forgetChat("chat-1");
-      expect(rows(h.dir)).toMatchObject({ run: { instruction: "" } });
+      expect(rows(h.dir)).toMatchObject({ refusal: expect.any(String) });
+      expect(h.privateRuns.find("chat-1", "sess-a")).toBeDefined();
     }
   });
 

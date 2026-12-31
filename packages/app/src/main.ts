@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { buildHandshake, createHost, HOME_JOB_ID, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
+import { buildHandshake, createHost, HOME_JOB_ID, homeJob, LOCAL_SHELL, shellClientId, visibleJobs, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
@@ -222,7 +222,7 @@ app.whenReady().then(async () => {
   let remoteJobs: RemoteJobs | undefined;
   // A remote core's tray rows (#1542): the menu is built synchronously, so it reads this cache.
   let remoteTray: RemoteTray | undefined;
-  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
+  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.visibleFor(LOCAL_SHELL) ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
   const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
   const isReportClient = (clientId: number): boolean => (["routines", "dashboard"] as const).some((k) => componentWindows.get(k)?.webContents.id === clientId);
   const push = createPush({
@@ -641,7 +641,7 @@ app.whenReady().then(async () => {
       });
       // A dead renderer can't answer a close: destroyed, its cleanup below.
       win.webContents.on("render-process-gone", (_e, d) => {
-        offRecord = host ? host.chatRooms.hasPrivate() : remoteIpc?.hasPrivate() ?? false;
+        offRecord = host ? host.chatRooms.hasPrivate(LOCAL_SHELL) : remoteIpc?.hasPrivate() ?? false;
         close.renderGone(d.reason);
       });
       // A reload (Cmd+R) keeps this webContents but drops the page without its unmount releases: free
@@ -836,14 +836,14 @@ app.whenReady().then(async () => {
           hostPush(push)(mountId, kind, payload);
         },
         chatRooms: roomPush(push),
-        onPlan: (chatId, e) => {
+        onPlan: (chatId, e, hidden) => {
           keepAwake.setPlan(chatId, e.state === "running" || e.active !== undefined);
-          planNotices.moved(chatId, e);
+          if (!hidden) planNotices.moved(chatId, e);
         },
         onJobs: (jobs) => {
-          keepAwake.setJobs(jobs); // before the avatar check: the hold must track work even without a window
+          keepAwake.setJobs(jobs); // every job, and before the avatar check: the hold must track work even without a window
           // Mid-reload the old document is gone; the finished reload replays the current list.
-          if (!avatarControls.reloading()) broadcastJobs(jobs);
+          if (!avatarControls.reloading()) broadcastJobs(visibleJobs(jobs, LOCAL_SHELL));
         },
         notification: notificationTransport,
         isChatClient,

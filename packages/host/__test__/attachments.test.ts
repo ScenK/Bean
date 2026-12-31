@@ -30,7 +30,7 @@ function setup() {
   };
   const local = vi.fn();
   const attachments = createAttachments({
-    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c),
+    holder: (id) => sessions.holder(id), clientOf: (id) => sessions.clientOf(id), ofClient: (c) => sessions.ofClient(c),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // As createHost wires it.
     working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id)),
@@ -190,6 +190,43 @@ describe("attachments", () => {
     expect(t.local).toHaveBeenCalledWith(L, "plan", { saved: [] });
     t.sessions.releaseClient(LOCAL); // window close still releases at once
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledWith(L);
+  });
+
+  it("what comes late for a chat a remote shell let go of is dropped, never shown here (#1971)", () => {
+    const t = setup();
+    t.sessions.attach(LOCAL, L);
+    const a = t.inbox();
+    const { generation, clientId } = ok(t.attachments.attach(SHELL_A, a.send));
+    t.attachments.resume(generation, {});
+    t.sessions.attach(clientId, R);
+    const row = { type: "room", chatId: "c", sync: { ops: [] } } as never;
+    expect(t.attachments.room(R, row)).toBe(true);
+    t.sessions.release(clientId, R);
+    const n = a.msgs.length;
+    t.push(R, "delegate", { taskId: "t1", type: "done", result: "secret" });
+    t.push(R, "plan", { saved: [] });
+    expect(t.attachments.room(R, row)).toBe(false);
+    expect(t.local).not.toHaveBeenCalled();
+    expect(a.msgs).toHaveLength(n);
+    // A window of this computer that closed still gets its notices here.
+    t.sessions.releaseClient(LOCAL);
+    t.push(L, "plan", { saved: [] });
+    expect(t.attachments.room(L, row)).toBeUndefined();
+    expect(t.local.mock.calls).toEqual([[L, "plan", { saved: [] }]]);
+  });
+
+  it("what waits for a replay goes when its chat goes off the record elsewhere; the count runs on (#1971)", () => {
+    const t = setup();
+    const { generation, clientId } = ok(t.attachments.attach(SHELL_A, t.inbox().send));
+    t.attachments.resume(generation, {});
+    t.sessions.attach(clientId, R);
+    vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS);
+    t.push(R, "delegate", { taskId: "t1", type: "done", result: "secret" });
+    t.attachments.dropReplay(R);
+    t.push(R, "plan", { saved: [] });
+    const back = t.inbox();
+    t.attachments.resume(ok(t.attachments.attach(SHELL_A, back.send)).generation, {});
+    expect(back.msgs.filter((m) => m.type === "push")).toMatchObject([{ seq: 2, kind: "plan" }]);
   });
 
   describe("safe attach (#1378)", () => {

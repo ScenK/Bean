@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import {
   activePlan, conversationKeys, createDesktopChat, cursorForSave, continuedTo, DEFAULT_PERSONA, deleteDesktopChat, desktopChatListing, executingPlan, getBinding, getDesktopChat, hasActiveDelegates, hasPendingCard, hasRunningSprouts,
   holdsWork, HOME_THREAD_ID, hydrateTranscript, isTypedItem, latestPlanNotice, newestConversationalId, normalizeForSave, ownsSchedulerLease, reduceTranscript, unseenHomePosts, updateDesktopChat, waitingPlan, withSchedulerLease, withUnfinishedTurn,
-  type ChatItem, type DeviceKind, type LiveCli, type TranscriptAction, type TranscriptEffect, type TranscriptState,
+  type ChatItem, type DelegateRunRow, type DeviceKind, type LiveCli, type TranscriptAction, type TranscriptEffect, type TranscriptState,
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import {
@@ -13,7 +13,7 @@ import {
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
 import { clientItems, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
-import type { ClientId } from "./shell-ops.js";
+import { LOCAL_SHELL, type ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
 // Clients read a room through `buildRoomHandlers` (#1885) and never change one: `apply` is host-internal.
@@ -28,8 +28,6 @@ export const ROOM_RING = 256;
 // What the ring may add up to: a catch-up over it wouldn't fit its answer's frame, so those revs are no use.
 const RING_MAX_BYTES = MAX_FRAME_BYTES - 1024;
 
-/** The shell id of this computer's own chat windows. */
-export const LOCAL_SHELL = "local";
 export const ROOM_GONE = "That chat isn't here any more.";
 export const OTHER_CHAT = "This window's chat is a different one.";
 
@@ -78,6 +76,8 @@ export interface ChatRoomDeps {
   projectView?: (path: string) => { path: string; name: string };
   /** The agent whose session the Discord bot runs in that thread now. */
   botHeldOf?: (conversationId: string) => LiveCli | undefined;
+  /** The runs that left the run log with a chat's saved row, as it went off the record. */
+  forgot?: (chatId: string, runs: DelegateRunRow[]) => void;
   /** A saved chat's conversation went on; `typed` = with words the user typed (#1888). */
   talked?: (chatId: string, typed: boolean) => void;
 }
@@ -391,7 +391,8 @@ export class ChatRoom {
       this.ring.push({ delta, bytes: Buffer.byteLength(JSON.stringify({ type: "room", ...delta }), "utf8") });
       let bytes = this.ring.reduce((sum, r) => sum + r.bytes, 0);
       while (this.ring.length > ROOM_RING || bytes > RING_MAX_BYTES) bytes -= this.ring.shift()!.bytes;
-      for (const mountId of this.viewers.keys()) this.send(mountId);
+      // One on another shell is about to be dropped (`ChatRoomStore.goPrivate`): it hears nothing more.
+      for (const mountId of this.viewers.keys()) if (this.owner === undefined || (this.deps.shellOf?.(mountId) ?? LOCAL_SHELL) === this.owner) this.send(mountId);
     }
     if (relisted) this.events.listed();
   }
@@ -539,6 +540,9 @@ export class ChatRoomStore {
   private lost = false;
   /** Deleted chats, and off-the-record ones that were left: a late message can't start one again under its id. */
   private readonly gone = new Set<string>();
+  /** Every off-the-record chat's shell, from the moment it is one and for as long as this process runs: what is written, listed
+   * or told about a chat asks here, as its room may be closed by then, or its saved row left when that couldn't be deleted. */
+  private readonly privates = new Map<string, string>();
 
   constructor(private readonly deps: ChatRoomDeps) {}
 
@@ -560,9 +564,14 @@ export class ChatRoomStore {
     return room.owner === undefined || room.owner === shell;
   }
 
-  /** Whether an off-the-record chat is open: it ends with its last window. */
-  hasPrivate(): boolean {
-    return [...this.rooms.values()].some((r) => r.ephemeral);
+  /** The shell whose off-the-record chat this is, or was; undefined = it is a saved one. */
+  privateOwner(chatId: string): string | undefined {
+    return this.privates.get(chatId);
+  }
+
+  /** Whether `shell` has an off-the-record chat open: it ends with its last window. */
+  hasPrivate(shell: string): boolean {
+    return [...this.rooms.values()].some((r) => r.owner === shell);
   }
 
   /** What `mountId`'s shell runs on, when it said. */
@@ -571,7 +580,7 @@ export class ChatRoomStore {
   }
 
   /** What to call a chat window's device. */
-  private device(shell: string): string {
+  device(shell: string): string {
     if (shell === LOCAL_SHELL) return coreName();
     const kind = this.deps.deviceOf?.(shell);
     return kind ? DEVICE_NAMES[kind] : "another device";
@@ -583,6 +592,7 @@ export class ChatRoomStore {
     const open = this.rooms.get(chatId);
     // One opened while another process owned the data dir may be out of date by now: read it again.
     if (open?.ephemeral || (open && !(owned && open.readOnly && !open.dirty))) return open;
+    if (!open && this.privates.has(chatId)) return undefined; // over, whatever row is left of it
     open?.close();
     const row = getDesktopChat(this.deps.dbFile, chatId);
     if (!row && chatId !== HOME_THREAD_ID) return undefined;
@@ -599,6 +609,7 @@ export class ChatRoomStore {
   create(chatId: string, chat: { title: string; noteSlug?: string | null; owner?: string }): ChatRoom {
     if (this.gone.has(chatId)) throw new Error(ROOM_GONE);
     if (this.rooms.has(chatId) || getDesktopChat(this.deps.dbFile, chatId)) throw new Error("that chat already exists");
+    if (chat.owner !== undefined) this.privates.set(chatId, chat.owner);
     return this.add(chatId, {
       title: chat.title, noteSlug: chat.noteSlug ?? null, stored: false, state: { items: [], queue: [] }, unreadable: false,
       readOnly: !this.owned(), ...(chat.owner !== undefined ? { owner: chat.owner } : {}),
@@ -638,7 +649,7 @@ export class ChatRoomStore {
 
   /** The chat's sidebar row changed. One with no saved row (yet) has none. */
   listed(chatId: string): void {
-    if (!this.deps.listChanged || this.rooms.get(chatId)?.ephemeral) return;
+    if (!this.deps.listChanged || this.privates.has(chatId)) return;
     try {
       const row = desktopChatListing(this.deps.dbFile, chatId);
       if (!row) return;
@@ -697,6 +708,7 @@ export class ChatRoomStore {
     if (binding && !binding.ended) return "This chat is linked to a Discord thread. Unlink it first.";
     const shell = this.shellOf(by);
     room.goPrivate(shell);
+    this.privates.set(room.chatId, shell); // before anything asks
     let failed: string | undefined;
     try {
       latch();
@@ -705,6 +717,7 @@ export class ChatRoomStore {
     } catch (err) {
       failed = room.saveError = `Couldn't delete the saved copy of this chat: ${err instanceof Error ? err.message : String(err)}`;
       console.error("bean: chat going off the record failed", room.chatId, err);
+      this.deps.listChanged?.({ kind: "delete", id: room.chatId }); // its row is still there, and shown nowhere
     }
     // Another shell never sees more of it, even while its row couldn't be deleted.
     for (const m of room.viewerIds()) if (!this.allows(room, m)) room.drop(m, failed === undefined ? { reason: "private", device: this.device(shell) } : undefined);
@@ -716,7 +729,8 @@ export class ChatRoomStore {
   private forget(room: ChatRoom): void {
     if (!room.stored) return;
     if (!this.owned()) throw new Error("another Bean runs this data directory");
-    deleteDesktopChat(this.deps.dbFile, room.chatId, true);
+    const runs = deleteDesktopChat(this.deps.dbFile, room.chatId, true);
+    this.deps.forgot?.(room.chatId, runs);
     room.stored = false;
     this.deps.listChanged?.({ kind: "delete", id: room.chatId });
   }
@@ -732,7 +746,10 @@ export class ChatRoomStore {
   discard(room: ChatRoom): void {
     this.deps.unmade?.(room.chatId);
     room.close();
-    if (room.ephemeral) return;
+    if (room.ephemeral) {
+      this.privates.delete(room.chatId); // so its first message can be sent again
+      return;
+    }
     if (room.stored && this.owned()) deleteDesktopChat(this.deps.dbFile, room.chatId);
     this.deps.listChanged?.({ kind: "delete", id: room.chatId });
   }

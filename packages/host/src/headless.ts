@@ -69,6 +69,7 @@ export function jobLogger(log: (line: string) => void = console.log): (jobs: Tas
       const key = `${j.state}|${j.line}|${j.count ?? 1}`;
       next.set(j.id, key);
       if (seen.get(j.id) === key) continue;
+      if (j.private) { log(`bean-core: a private chat ${j.state}`); continue; }
       const detail = j.state === "failed" && j.detail && j.detail !== j.line ? ` — ${j.detail}` : "";
       log(`bean-core: ${j.name} ${j.state}: ${j.line}${detail}`);
     }

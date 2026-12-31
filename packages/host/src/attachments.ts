@@ -1,8 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import { LOCAL_SHELL } from "./chat-rooms.js";
 import type { DeviceKind, RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
-import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
+import { LOCAL_SHELL, type ClientId, type HostPush, type MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
 // revokes the first before it is acknowledged — unless it asked only if the core is free (#1378): then
@@ -73,6 +72,8 @@ export type AttachResult = { ok: true; generation: number; clientId: ClientId } 
 export interface AttachmentsDeps {
   /** The client a chat is attached to now (never a released chat). */
   holder: (mountId: string) => ClientId | undefined;
+  /** The same, or the client that held it last. */
+  clientOf: (mountId: string) => ClientId | undefined;
   ofClient: (clientId: ClientId) => string[];
   /** Grace ran out: release every chat of the client (ends its off-the-record ones). */
   expire: (clientId: ClientId) => void;
@@ -118,6 +119,11 @@ export function createAttachments(deps: AttachmentsDeps) {
   const shellOf = (clientId: ClientId): Shell | undefined => [...shells.values()].find((s) => s.clientId === clientId);
   /** The install a client is: LOCAL_SHELL for this computer's own windows. */
   const installOf = (clientId: ClientId): string => [...shells].find(([, s]) => s.clientId === clientId)?.[0] ?? LOCAL_SHELL;
+  /** A remote shell's chat it has let go of: what still comes for it is nobody's, never this computer's (#1971). */
+  const left = (mountId: string): boolean => {
+    const last = deps.holder(mountId) === undefined ? deps.clientOf(mountId) : undefined;
+    return last !== undefined && shellOf(last) !== undefined;
+  };
   const live = (gen: unknown): Shell => {
     if (current?.conn === undefined || current.conn.generation !== gen) throw new StaleAttachmentError();
     return current;
@@ -226,11 +232,11 @@ export function createAttachments(deps: AttachmentsDeps) {
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
     event: (kind: AttachmentEventKind, payload: unknown): void => { current?.conn?.send({ type: "event", kind, payload }); },
-    /** A chat room's push to the shell holding `mountId`: false = it isn't connected now; undefined = no remote shell's chat. */
+    /** A chat room's push to the shell holding `mountId`: false = it isn't connected now, or let the chat go; undefined = no remote shell's chat. */
     room: (mountId: string, m: RoomPush | RoomGone): boolean | undefined => {
       const clientId = deps.holder(mountId);
       const shell = clientId === undefined ? undefined : shellOf(clientId);
-      if (!shell) return undefined;
+      if (!shell) return left(mountId) ? false : undefined;
       shell.conn?.send(m);
       return shell.conn !== undefined;
     },
@@ -248,12 +254,20 @@ export function createAttachments(deps: AttachmentsDeps) {
     },
     /** What an install runs on; undefined = it didn't say. Only the Mac app has windows of its own. */
     deviceOf: (install: string): DeviceKind | undefined => (install === LOCAL_SHELL ? "mac" : shells.get(install)?.device),
-    /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
-     * goes to `local` unchanged. */
+    /** Its chat went off the record on another shell: what waits for a replay to `mountId` goes. The count runs on. */
+    dropReplay: (mountId: string): void => {
+      const b = buffers.get(mountId);
+      if (b) b.events = [];
+    },
+    /** Wraps the host's push: a remote shell's chats get numbered, buffered events, and one it let go of none; everything
+     * else goes to `local` unchanged. */
     push: (local: HostPush): HostPush => (mountId, kind, payload) => {
       const clientId = deps.holder(mountId);
       const shell = clientId === undefined ? undefined : shellOf(clientId);
-      if (!shell) { local(mountId, kind, payload); return; }
+      if (!shell) {
+        if (!left(mountId)) local(mountId, kind, payload);
+        return;
+      }
       const b = buffers.get(mountId) ?? { seq: 0, events: [] };
       buffers.set(mountId, b);
       const e = { type: "push" as const, mountId, seq: ++b.seq, kind, payload };

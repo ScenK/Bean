@@ -30,6 +30,14 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
   (`chatOf`; a new chat has one from its first save, `tagChats`), a remote shell learns it from the saves and loads passing through
   (`remote-core.ts`); both remember it after the release, as a quick run can end before its chat's first save. With one, the click (and a plan/run notification's, `showChatOf` in `main.ts`) is a stored target the window claims, so it works in a window
   opened by that click; the mount still wins while the window holds it. Off-the-record chats never get one. Guard: `e2e/task-bubbles.e2e.ts`. No mountId and no chatId = the old expand behavior; a chatId alone (a remote chat no window here has, #1926) opens that chat; when only its plan waits there, the bubble rests (`waiting`) on "Waiting for approval" / "Plan paused" (`activity.plan`, #1948) and holds no keep-awake. A delegate's bubble outlives its window, as the run does. Guard: the hidden-delegate step in `e2e/chat-history.e2e.ts`.
+- **A job says whose it is (#1971).** `TaskJob.ownerShellId` / `private` are set as a job starts and again, for all of a chat's
+  jobs at once, when it goes off the record (`taskStatus.goPrivate`; what is already over goes). `taskStatus.list()` and `onJobs` hold
+  **every** job, for keep-awake and `busyWork` only; whatever shows jobs takes `visibleFor(shell)` / `visibleJobs(jobs, LOCAL_SHELL)`, on
+  a push and on an avatar (re)load alike. Where another shell or a log must know that something runs, it is "chat (private, on <device>)"
+  with an id that says nothing (`core-update.ts`), and `jobLogger` prints "a private chat <state>" — this Mac's own private chats too. Another shell's private failure isn't sticky:
+  no bubble here could be clicked away. What such a chat's runs leave on disk: nothing (project-durable-run-queue).
+  A new source of jobs passes `jobOwner` (`host.ts`); a new place that writes about a chat's run asks `isPrivate(chatId)` when it writes, not when the run began.
+  Guard: `host/__test__/private-leaks.test.ts`, a real host with a marker in everything a run says.
 - **Failures are sticky; done lingers 10s.** `finish(..., "failed")` keeps the bubble until the
   user clicks it open then clicks again (`bean:dismiss-task` → `dismiss()`); a user Stop passes
   `sticky=false`. Standalone errors go through `error(id, …)` with a stable id (`bot:discord`,

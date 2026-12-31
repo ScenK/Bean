@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { busyWork, coreUpdateStatus, isInstalledCore, RELEASES_URL, updateCore, type BusyItem, type CoreUpdateDeps } from "../src/core-update.js";
+import { busyLabel, busyWork, coreUpdateStatus, isInstalledCore, RELEASES_URL, updateCore, type BusyItem, type CoreUpdateDeps } from "../src/core-update.js";
 import type { TaskJob } from "../src/task-status.js";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -154,6 +154,14 @@ test("busyWork: running jobs plus live run records the host doesn't already list
   // A sprout admitted to a slot shows before its bubble does, and once (not twice) after.
   const bubble = { ...job("routine:a", "routine", "Morning"), routine: "a" };
   expect(busyWork([bubble], [], ["a", "b"])).toEqual([{ kind: "routine", name: "Morning", ids: ["routine:a@0"] }, { kind: "routine", name: "b", ids: ["slot:b"] }]);
+});
+
+test("busyWork: an off-the-record chat's work is counted, never named (#1971)", () => {
+  const job = (over: Partial<TaskJob>): TaskJob => ({ id: "live:u1", kind: "live", name: "walrus", line: "walrus", detail: "walrus", startedAt: 0, state: "running", private: true, ...over });
+  const busy = busyWork([job({ ownerShellId: "s1" }), job({ id: "t2", kind: "delegate", ownerShellId: "local" }), job({ id: "x", kind: "chat" })], [], [], (s) => (s === "local" ? "Mac Studio" : "an iPhone"));
+  expect(busy.map(busyLabel)).toEqual(["chat (private, on an iPhone)", "chat (private, on Mac Studio)", "chat (private, on another device)"]);
+  expect(busy.map((b) => b.ids)).toEqual([["private:u1@0"], ["private:t2@0"], ["private:x@0"]]);
+  expect(JSON.stringify(busy)).not.toContain("walrus");
 });
 
 test("coreUpdateStatus (#838): version, a newer release and the busy list — nothing downloaded, latch untouched", async () => {
