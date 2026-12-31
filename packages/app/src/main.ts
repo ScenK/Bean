@@ -803,9 +803,7 @@ app.whenReady().then(async () => {
       const { foreground, activeChatId } = attention.current();
       if (!foreground || componentWindows.get("chat")?.isFocused() !== true) return false;
       const chat = chatId ?? (mountId === undefined ? undefined : chatOf(mountId));
-      if (chat === undefined) return true;
-      // An unsaved or off-the-record chat on screen has no id to name: then any chat the window holds counts.
-      return activeChatId !== undefined ? activeChatId === chat : host ? host.chatOpen(chat) : remoteIpc?.holds(chat) === true;
+      return chat === undefined || activeChatId === chat;
     },
     show: ({ chatId, mountId }: NoticeChat, body: string) => {
       if (!Notification.isSupported()) return;

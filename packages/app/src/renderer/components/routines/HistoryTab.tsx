@@ -134,7 +134,7 @@ export function HistoryTab({ routine, state, orphan, zone, beanName, landed, ref
   useOnAttached(() => setAttemptErrors({}));
   useEffect(() => {
     if (!landed) return;
-    setOpened((prev) => (prev.includes(landed.key) ? prev : [...prev, landed.key]));
+    setOpened((prev) => [...prev.filter((k) => k !== landed.key), landed.key]); // last: the one being read
     [...root.current!.querySelectorAll<HTMLElement>("[data-run]")].find((r) => r.dataset.run === landed.key)?.scrollIntoView?.({ block: "center" });
   }, [landed]);
   // A run of it is going: Run again / Retry last step wait for it (a todo's Retry only re-queues).

@@ -35,7 +35,7 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   Missing or bad fields, or another shell's off-the-record chat, clear that connection's snapshot and never its `acks`. It goes with the connection, is stale at 30 s
   (`ATTENTION_STALE_MS`), and nobody is looking once `idleS` + the time since reaches 120 s (`VIEWING_IDLE_S`). In memory only: never log, save or broadcast it. Ask `isViewingChat` (any device),
   `shellViewingHome` / `shellViewingReport` (one shell). In the app the renderer only names what it shows (`deviceAttention`); `device-attention.ts` in main decides
-  whether it is seen (focus, visibility, lock, sleep). An off-the-record chat isn't named by the desktop.
+  whether it is seen (focus, visibility, lock, sleep). The chat window names the room it views (`onRoom`), off the record or not; `activeId` is a saved chat only.
 - **Catch-up gap:** the host's close transcript holds only Bean `chat()` turns; agent-mode input isn't
   in it (live sends carry no typed-vs-skill provenance).
 - **Loopback dedupe** is in the core: it sends the outcome turns itself, claimed once per run ([project-chat-rooms](project-chat-rooms.md)). A replayed

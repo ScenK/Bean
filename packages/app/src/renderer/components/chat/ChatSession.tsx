@@ -42,7 +42,7 @@ import { useAgentSends, type AgentSend } from "./agent-sends.js";
 import { addresseeOf, keepAddressee } from "./room-list.js";
 import { useBeanSends, type BeanSend } from "./bean-sends.js";
 import { DEVICES } from "./card-draft.js";
-import { createRoomLink, forgetRoomMount, keepRoomMount, roomGone, stepTranscript, type RoomItems, type RoomLink, type RoomView } from "./room-view.js";
+import { createRoomLink, forgetRoomMount, keepRoomMount, roomGone, stepTranscript, useRoomMeta, type RoomItems, type RoomLink, type RoomView } from "./room-view.js";
 import { leadOf, useLocalRows, withLocalRows } from "./local-rows.js";
 import { useHomeSeen } from "./home-seen.js";
 import { useCapabilities } from "../../shared/capabilities.js";
@@ -60,7 +60,7 @@ import type { DelegateEvent, LiveRef, RoomCard, RoomIntent, RoomMeta, RoomPlanDo
 /** One chat inside the chat window. A switch evicts an idle one —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
 export function ChatSession({
-  mountId, restoreId, startIncognito, handover, kept, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, discordBot, outdatedCore, onOpenSynced,
+  mountId, restoreId, startIncognito, handover, kept, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onRoom, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, discordBot, outdatedCore, onOpenSynced,
   spinOff, onSpinOff, onFirstSave, onOpenThread, onAdoptFailed, onRelinked,
 }: ChatSessionProps) {
   const threadRef = useRef<{ id: string; title: string } | undefined>(undefined);
@@ -69,8 +69,7 @@ export function ChatSession({
   // This window's own rows: never in `items`.
   const { local, localRef, addLocal, patchLocal, dropLocal } = useLocalRows(itemsRef);
   // The chat is the core's (#1890, room-view.ts): the room holds the transcript; this window shows it and asks for changes.
-  const [roomMeta, setRoomMeta] = useState<RoomMeta | undefined>(undefined);
-  const roomMetaRef = useRef<RoomMeta | undefined>(undefined);
+  const { roomMeta, roomMetaRef, keepMeta } = useRoomMeta();
   // #1588: the Discord bot runs the linked thread's session, so the pill is read-only. #1589: `botEnded` = it let it go, until it's reopened here.
   const botHeld = roomMeta?.botHeld?.ended ? undefined : roomMeta?.botHeld?.agent;
   const botEnded = roomMeta?.botHeld?.ended && roomMeta.botHeld.agent;
@@ -424,8 +423,7 @@ export function ChatSession({
   const takeRoomMeta = (m: RoomMeta): void => {
     const before = roomMetaRef.current;
     const noted = before?.noteSlug;
-    roomMetaRef.current = m;
-    setRoomMeta(m);
+    keepMeta(m);
     // The core let the note go (it was archived or deleted): so does this window, unless it is linking one now.
     if (noted && m.noteSlug === null && !noteToldRef.current) {
       if (unresolvedNoteSlugRef.current === noted) unresolvedNoteSlugRef.current = undefined;
@@ -444,11 +442,10 @@ export function ChatSession({
     if (goneRef.current || isConnectionLost(err)) return; // the next attach views it again
     if (/unknown chat session/.test(String(err))) { mountGone(); return; }
     if (!roomGone(err)) { addLocalStatus(`Couldn't refresh this chat: ${stripIpcPrefix(err)}`, "error"); return; }
-    roomMetaRef.current = undefined;
+    keepMeta(undefined);
     bean.rejoined(undefined);
     // Its first message was refused, so it is unsaved again: its draft parks like any other, and the next send reuses the id the core has for this mount.
     dispatch({ type: "room", items: [] });
-    setRoomMeta(undefined);
     rowRef.current = false;
     if (threadRef.current && !homeRef.current) { offRecordThreadRef.current = threadRef.current.id; threadRef.current = undefined; onActive(undefined); park(); }
   };
@@ -1207,6 +1204,8 @@ export function ChatSession({
       ...(activePlan(itemsRef.current) ? { plan: true as const } : {}),
     };
   };
+  const viewed = roomMeta && room.view()?.cursor.chatId;
+  useEffect(() => { onRoom(viewed); return () => onRoom(undefined); }, [viewed]);
   // The sidebar spinner follows the same work, from state — a live session only while its turn runs
   // (the green bar says it's open; bar without spinner = waiting for you).
   const lives = livesOf(roomMeta);

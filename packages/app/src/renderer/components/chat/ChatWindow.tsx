@@ -116,6 +116,7 @@ export function ChatWindow() {
   const [unread, setUnread] = useState<Set<string>>(new Set());
   const [live, setLive] = useState<Record<string, string>>({}); // mount → thread with an open agent session
   const [awaiting, setAwaiting] = useState<Record<string, string>>({}); // mount → thread whose latest card waits on you
+  const [viewed, setViewed] = useState<Record<string, string>>({}); // mount → the room it views
   const [shells, setShells] = useState<Set<string>>(new Set()); // mounts with a live terminal shell
   // Other computers have the chat open: deleting it closes it there, so ask first (#1890).
   const [deleting, setDeleting] = useState<{ id: string; openOn: string[] } | null>(null);
@@ -495,8 +496,8 @@ export function ChatWindow() {
   useEffect(() => {
     if (newestShown?.newestConversationalId !== undefined && viewing(newestShown.id)) markRead(newestShown.id, newestShown.newestConversationalId);
   }, [newestShown?.id, newestShown?.newestConversationalId, syncedShown]);
-  // The chat on screen, for the core's pushes (#1975); a Discord/Teams chat over it hides it.
-  const onScreen = syncedListing ? undefined : homeActive ? HOME_THREAD_ID : activeId;
+  // The chat on screen, off the record or not, for the core's pushes (#1975); a Discord/Teams chat over it hides it.
+  const onScreen = syncedListing ? undefined : viewed[shown];
   useEffect(() => { window.bean.deviceAttention(onScreen === undefined ? {} : { activeChatId: onScreen }); }, [onScreen]);
   // A chat deleted, or taken off the record, on another device: what was typed here moves to a new chat.
   const onRoomGone = (e: RoomDeleted): void => {
@@ -805,6 +806,7 @@ export function ChatWindow() {
             setActiveId(id);
             setHomeActive(home === true);
           }}
+          onRoom={(id) => setViewed(({ [mountId]: _, ...rest }) => (id === undefined ? rest : { ...rest, [mountId]: id }))}
           onWorking={(thread) => setWorking(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
           onLive={(thread) => setLive(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
           onAwaiting={(thread) => setAwaiting(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}

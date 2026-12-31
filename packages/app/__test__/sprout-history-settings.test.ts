@@ -16,6 +16,7 @@ const run = (day: number, status: "ok" | "failed" | "needs-attention"): RoutineS
 });
 let routines: Routine[] = [];
 let states: Record<string, RoutineStateView> = {};
+let attention: unknown;
 const opened: unknown[] = [];
 const deleted: string[] = [];
 const saved: Routine[] = [];
@@ -31,6 +32,7 @@ const stubBean = (): void => {
       if (key in t) return t[key as keyof typeof t];
       if (key === "routinesList") return async () => routines;
       if (key === "routinesState") return async () => ({ ...states }); // a new object each read, as over IPC
+      if (key === "deviceAttention") return (shown: unknown) => { attention = shown; };
       if (key === "openComponent") return async (kind: string, payload: unknown) => { opened.push([kind, payload]); };
       if (key === "routinesSave") return async (r: Routine) => { saved.push(r); routines = routines.map((x) => (x.name === r.name ? r : x)); };
       if (key === "onSproutsTarget") return (cb: (t: SproutsTarget) => void) => { push = cb; };
@@ -110,6 +112,11 @@ describe("History tab", () => {
     await link({ run: { routine: "zeta", startedAt: "2026-12-18T09:00:00.000Z" } });
     expect(entries(root).map((e) => e.open)).toEqual([true, true]);
     expect(root.textContent).not.toContain("This run has no work.");
+    expect(attention).toEqual({ activeReportId: "run-18" });
+    // Back to one still open: that is the report being read (#1975).
+    await link({ run: { runId: "run-17" } });
+    expect(entries(root).map((e) => e.open)).toEqual([true, true]);
+    expect(attention).toEqual({ activeReportId: "run-17" });
   });
 
   it("a link waits two polls for a run that isn't recorded yet, then says it's gone; the owner going elsewhere ends the wait", async () => {
