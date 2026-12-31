@@ -19,7 +19,7 @@ import type { ClientId } from "./shell-ops.js";
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
 //   shell → core: {type:"attach", shellId, contract, minContract?, maxContract?, features?, device?} first, then
-//                 {type:"call", id, op, args}, {type:"heartbeat", acks?}, {type:"resume", acks}, {type:"detach"}
+//                 {type:"call", id, op, args}, {type:"heartbeat", acks?, …Attention}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
 //                 the attachment's {type:"push"…} / {type:"event"…} / {type:"room"…}, and {type:"error", message, code?} before a close
 //
@@ -31,7 +31,7 @@ import type { ClientId } from "./shell-ops.js";
 //
 // Several shells are attached at once (#1972), up to MAX_REMOTE_SHELLS: one more gets {type:"error", code:"shell_limit"}.
 // The same install reattaching replaces its old socket. Fields this core doesn't know are ignored: an older app still
-// sends `ifFree` / `takeoverGeneration` on attach and `idleS` on a heartbeat.
+// sends `ifFree` / `takeoverGeneration` on attach.
 //
 // `bean-core update` (#837) sends {type:"update", force} as its first frame instead — no attachment,
 // so it takes no shell's place — and gets one {type:"update", result} back before the close. An
@@ -588,7 +588,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     if (!isObj(msg)) return fail("malformed frame");
     switch (msg.type) {
       case "call": return call(msg, a);
-      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks));
+      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg));
       case "resume": return lifecycle(() => deps.attachments.resume(a.generation, msg.acks));
       case "detach":
         lifecycle(() => deps.attachments.detach(a.generation));

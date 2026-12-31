@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { HOME_THREAD_ID } from "@bean/core";
+import { isLooking, parseAttention, type AttentionSnapshot } from "./attention.js";
 import { SHELL_FEATURES, type DeviceKind, type RoomDeleted, type RoomPush, type ShellFeature } from "./contract.js";
 import { LOCAL_SHELL, UNKNOWN_SHELL, type ClientId, type HostPush, type MountPushKind, type TurnOrigin } from "./shell-ops.js";
 
@@ -73,6 +75,8 @@ export interface AttachmentsDeps {
   expire: (clientId: ClientId) => void;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;
+  /** Whether an install may see a chat: an off-the-record one is its own shell's only. */
+  mayView: (shellId: string, chatId: string) => boolean;
 }
 
 interface Shell {
@@ -86,6 +90,8 @@ interface Shell {
     /** What the shell announced on this attach: replaced on every attach, so an upgraded or downgraded
      * shell never keeps its previous build's features. */
     features: ReadonlySet<ShellFeature>;
+    /** What its last heartbeat said its person looks at (#1975); goes with the connection. */
+    attention?: AttentionSnapshot;
   };
   grace?: ReturnType<typeof setTimeout>;
 }
@@ -110,6 +116,21 @@ export function createAttachments(deps: AttachmentsDeps) {
   let generation = 0;
   // Negative: never a webContents id, so an attached shell can't collide with a local window.
   let nextClientId = -1;
+  /** The same for this computer's own windows. */
+  let localAttention: AttentionSnapshot | undefined;
+  /** Monotonic: a clock set back must not keep a snapshot fresh. */
+  const clock = (): number => performance.now();
+  /** Anything malformed, or a chat that isn't this shell's to see, leaves nothing. */
+  const attend = (shellId: string, raw: unknown): AttentionSnapshot | undefined => {
+    const a = parseAttention(raw);
+    if (!a || (a.activeChatId !== undefined && !deps.mayView(shellId, a.activeChatId))) return undefined;
+    return { ...a, at: clock() };
+  };
+  const attentionOf = (shellId: string): AttentionSnapshot | undefined => (shellId === LOCAL_SHELL ? localAttention : shells.get(shellId)?.conn?.attention);
+  const shellLooksAt = (shellId: string, now: number, at: (a: AttentionSnapshot) => boolean): boolean => {
+    const a = attentionOf(shellId);
+    return isLooking(a, now) && at(a);
+  };
   /** The generation whose request is running (`run`), across its awaits. */
   const calling = new AsyncLocalStorage<unknown>();
 
@@ -209,14 +230,23 @@ export function createAttachments(deps: AttachmentsDeps) {
       const gen = calling.getStore();
       if (gen !== undefined) live(gen);
     },
-    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers. */
-    heartbeat: (gen: unknown, acks?: unknown): void => {
+    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers. `attention` = the frame's own
+     * fields: a bad or missing one only clears what this connection said before. */
+    heartbeat: (gen: unknown, acks?: unknown, attention?: unknown): void => {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn!.beat = watchdog(shell);
+      shell.conn!.attention = attend(shell.id, attention);
       trim(shell, acks);
       sweep();
     },
+    /** What this computer's own windows show, from its shell: like a heartbeat's, it goes stale unless said again. */
+    localAttention: (attention: unknown): void => { localAttention = attend(LOCAL_SHELL, attention); },
+    /** Someone looks at this chat, on any device. `now` = `performance.now()`'s clock. */
+    isViewingChat: (chatId: string, now = clock()): boolean =>
+      [LOCAL_SHELL, ...shells.keys()].some((id) => shellLooksAt(id, now, (a) => a.activeChatId === chatId)),
+    shellViewingHome: (shellId: string, now = clock()): boolean => shellLooksAt(shellId, now, (a) => a.activeChatId === HOME_THREAD_ID),
+    shellViewingReport: (shellId: string, reportId: string, now = clock()): boolean => shellLooksAt(shellId, now, (a) => a.activeReportId === reportId),
     /** After attach: replays each chat's events past the shell's acks, once, then delivers live. */
     resume: (gen: unknown, acks: unknown): void => {
       const shell = live(gen);

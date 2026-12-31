@@ -69,6 +69,8 @@ declare global {
       /** Recording started (Bean lets go of its shortcut) or was cancelled (it takes it back). */
       recordChatShortcut(on: boolean): void;
       onChatFocusComposer(cb: () => void): void;
+      /** The chat, or the sprout report (run id), this window shows now; {} = none that has an id. */
+      deviceAttention(shown: { activeChatId?: string; activeReportId?: string }): void;
       openComponent(kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void>;
       onComponentDroppedUrl(cb: (drop: ChatDrop) => void): void;
       getPendingDroppedUrl(): Promise<ChatDrop | undefined>;

@@ -338,6 +338,8 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   shell: ShellOps;
   /** Open chat from anywhere (#1733); `set` checks its unchecked argument. */
   chatShortcut: { state: () => ChatShortcutState; set: (next: unknown) => ChatShortcutResult; release: () => void; restore: () => void };
+  /** What a window says it shows (#1975); the argument is unchecked here. */
+  deviceAttention: (senderId: number, shown: unknown) => void;
   openComponent: (kind: ComponentKind, payload?: ComponentPayload) => void;
   getPendingDroppedUrl: () => ChatDrop | undefined;
   getPendingDashboardTarget: () => DashboardTarget | undefined;
@@ -666,6 +668,8 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.handle(IPC.getChatShortcut, () => deps.chatShortcut.state());
   ipcMain.handle(IPC.setChatShortcut, (_e, next: unknown) => deps.chatShortcut.set(next));
   ipcMain.on(IPC.recordChatShortcut, (_e, on: unknown) => (on === true ? deps.chatShortcut.release() : deps.chatShortcut.restore()));
+
+  ipcMain.on(IPC.deviceAttention, (e, shown: unknown) => deps.deviceAttention(e.sender.id, shown));
 
   const updateHandlers = buildUpdateHandlers(deps);
   ipcMain.handle(IPC.checkForUpdate, () => updateHandlers.check());

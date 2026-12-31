@@ -6,6 +6,7 @@ import {
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
+import type { ShownNow } from "./device-attention.js";
 import type { Push } from "./push.js";
 
 // The shell side of a remote attach (#811): one `ssh <host> bean-core attach` child carries every window's
@@ -53,8 +54,11 @@ export interface RemoteCoreDeps {
   /** A core-owned chat changed, or is gone (#1890): never replayed, the chat subscribes again on attach. */
   onRoom?: (m: RoomMessage) => void;
   onStatus: (status: CoreStatus) => void;
-  /** This machine's OS idle time (s), sent with each heartbeat: a core from before #1972 decides by it whether another shell may take it. */
+  /** This machine's OS idle time (s), sent with each heartbeat: with `attention` it says whether someone is looking, and a core from
+   * before #1972 decides by it whether another shell may take it. */
   idleSeconds?: () => number | undefined;
+  /** What the person here looks at (#1975), sent with each heartbeat. */
+  attention?: () => ShownNow;
   /** Reconnect backoff (tests shorten it). */
   retryMs?: readonly number[];
 }
@@ -147,6 +151,12 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     pending.clear();
     for (const q of [...urgent.splice(0), ...queued.splice(0)]) q.reject(new Error(why)); // never sent, so never run
   };
+  const heartbeat = (c: SshChild): void => {
+    let idleS: number | undefined;
+    try { idleS = deps.idleSeconds?.(); } catch { idleS = undefined; }
+    const known = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0;
+    write(c, { type: "heartbeat", acks, ...(known ? { idleS } : {}), ...deps.attention?.() });
+  };
   /** Ends the current child: its late frames and exit are ignored from here on. */
   const drop = (): void => {
     clearInterval(beat);
@@ -190,13 +200,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         everAttached = true;
         failures = 0;
         write(c, { type: "resume", acks });
-        beat = setInterval(() => {
-          if (child !== c) return;
-          let idleS: number | undefined;
-          try { idleS = deps.idleSeconds?.(); } catch { idleS = undefined; }
-          const known = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0;
-          write(c, { type: "heartbeat", acks, ...(known ? { idleS } : {}) });
-        }, HEARTBEAT_MS);
+        beat = setInterval(() => { if (child === c) heartbeat(c); }, HEARTBEAT_MS);
+        if (deps.attention) heartbeat(c); // a new connection knows nothing of what is on screen
         return setState("attached");
       }
       case "result": {
@@ -311,6 +316,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         else lane.push({ op, args, send, reject });
       });
     },
+    /** What is on screen changed: said now, not at the next beat. Nothing while not attached. */
+    heartbeat: (): void => { if (child && generation !== undefined) heartbeat(child); },
     /** Quit or switch: a deliberate detach — the core releases this shell's chats now. */
     detach: (): void => {
       if (child && generation !== undefined) write(child, { type: "detach" });

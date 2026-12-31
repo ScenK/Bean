@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachStdio, buildHandshake, checkHandshake, createAttachments, encodeFrame, frameReader, listenRemote, MAX_IN_FLIGHT, type HostHandlers } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
 import { IPC } from "../src/channels.js";
+import type { ShownNow } from "../src/device-attention.js";
 import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, registerRemoteIpc, SHELL_DEVICE, type SshChild } from "../src/remote-core.js";
 
 const SHELL_A = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
@@ -52,6 +53,7 @@ describe("remote core over the attach bridge (#811)", () => {
       holder: (id) => mounts.get(id), clientOf: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
       disconnected: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      mayView: () => true,
     });
     const push = attachments.push(() => {});
     const released: string[] = [];
@@ -691,10 +693,38 @@ describe("remote Home count (#961)", () => {
 });
 
 describe("attaching beside other shells (#1379, #1973)", () => {
-  const make = (spawn: () => SshChild, extra: { idleSeconds?: () => number | undefined; onStatus?: (s: CoreStatus) => void } = {}) => createRemoteCore({
+  const make = (spawn: () => SshChild, extra: { idleSeconds?: () => number | undefined; attention?: () => ShownNow; onStatus?: (s: CoreStatus) => void } = {}) => createRemoteCore({
     label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1], ...extra,
   });
   const attachOf = (k: { frames: Record<string, unknown>[] }) => k.frames.find((f) => f.type === "attach");
+
+  it("heartbeats say what is on screen (#1975): on attach, every 10 s, and at once when it changes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      const { kids, spawn, attached } = scripted();
+      let shown: ShownNow = { foreground: true, activeChatId: MOUNT };
+      const core = make(spawn, { idleSeconds: () => 3, attention: () => shown });
+      core.connect();
+      await vi.advanceTimersByTimeAsync(1);
+      core.heartbeat(); // not attached yet: nothing goes out
+      kids[0]!.send(attached);
+      await vi.advanceTimersByTimeAsync(1);
+      const beats = () => kids[0]!.frames.filter((f) => f.type === "heartbeat").map(({ type: _t, ...f }) => f);
+      expect(beats()).toEqual([{ acks: {}, idleS: 3, foreground: true, activeChatId: MOUNT }]);
+      shown = { foreground: false };
+      core.heartbeat();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(beats()[1]).toEqual({ acks: {}, idleS: 3, foreground: false });
+      shown = { foreground: true, activeReportId: MOUNT };
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      expect(beats()[2]).toEqual({ acks: {}, idleS: 3, foreground: true, activeReportId: MOUNT });
+      core.detach();
+      core.heartbeat();
+      expect(beats()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("every automatic attach is safe; heartbeats carry idleS, omitted when it can't be read", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });

@@ -107,6 +107,17 @@ describe("ChatWindow Home", () => {
     expect(shownChat().querySelector(".bean-quote-draft")?.textContent).toContain("PRs merged");
   });
 
+  it("tells main which chat is on screen (#1975): none, then Home, and none under a Discord chat", async () => {
+    bean.deviceAttention = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    expect(bean.deviceAttention).toHaveBeenLastCalledWith({});
+    await click(homeRow());
+    expect(bean.deviceAttention).toHaveBeenLastCalledWith({ activeChatId: HOME_THREAD_ID });
+    await click([...root.querySelectorAll(".bean-chat-sidebar-row .bean-chat-sidebar-open")].find((r) => r.textContent!.includes("DM")));
+    expect(bean.deviceAttention).toHaveBeenLastCalledWith({});
+  });
+
   it("opens Home from the pinned row: posts appear once as one block and start no turn", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();

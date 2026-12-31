@@ -388,3 +388,13 @@ test("staged images go with the chat: abandoned, its room closed, off the record
   expect(existsSync(dirname(last))).toBe(false);
   vi.unstubAllEnvs();
 });
+
+test("a shell can't say it looks at another one's off-the-record chat (#1975)", async () => {
+  await say("psst", { incognito: true });
+  const { generation } = shell();
+  const looks = { foreground: true, idleS: 0, activeChatId: A };
+  host.attachments.heartbeat(generation, {}, looks);
+  expect(host.attachments.isViewingChat(A)).toBe(false);
+  host.attachments.localAttention(looks);
+  expect(host.attachments.isViewingChat(A)).toBe(true);
+});

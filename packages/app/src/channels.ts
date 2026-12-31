@@ -139,6 +139,8 @@ export const IPC = {
   setChatShortcut: "bean:set-chat-shortcut",
   recordChatShortcut: "bean:record-chat-shortcut",
   chatFocusComposer: "bean:chat-focus-composer",
+  // The chat or sprout report a window shows (#1975); main adds whether anyone can see it (device-attention.ts).
+  deviceAttention: "bean:device-attention",
   openComponent: "bean:open-component",
   componentDroppedUrl: "bean:component-dropped-url",
   getPendingDroppedUrl: "bean:get-pending-dropped-url",

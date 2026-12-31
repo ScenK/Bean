@@ -410,6 +410,7 @@ describe("remote attach over the unix socket", () => {
       holder: (id) => mounts.get(id), clientOf: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
       expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      mayView: () => true,
     });
     const send = attachments.push(() => {});
     push = send;
@@ -555,6 +556,18 @@ describe("remote attach over the unix socket", () => {
       expect(await updating).toEqual({ status: "up-to-date", version: "1.0.0" });
       expect((await attachAs(path, OTHER)).hello.type).toBe("attached"); // room again
     } finally { vi.useRealTimers(); }
+  });
+
+  it("a heartbeat says what is on screen (#1975); a malformed one keeps the connection", async () => {
+    const { path, attachments } = await serve();
+    const { shell } = await attachAs(path, SHELL);
+    const chat = "c0000000-0000-4000-8000-000000000001";
+    shell.send({ type: "heartbeat", acks: {}, idleS: 10, foreground: true, activeChatId: chat });
+    await shell.call("getModel");
+    expect(attachments.isViewingChat(chat)).toBe(true);
+    shell.send({ type: "heartbeat", acks: {}, idleS: "10", foreground: true, activeChatId: chat });
+    expect(await shell.call("getModel")).toMatchObject({ ok: true });
+    expect(attachments.isViewingChat(chat)).toBe(false);
   });
 
   it("close drops every connection, attached or not, once, and leaves a successor's socket alone (#1972)", async () => {

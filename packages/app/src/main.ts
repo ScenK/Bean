@@ -21,7 +21,8 @@ import { registerIpc, registerShellIpc, buildDroppedUrlStore, buildTargetDeliver
 import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
-import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
+import { createDeviceAttention } from "./device-attention.js";
+import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
 import { createRemoteJobs, type RemoteJobs } from "./remote-jobs.js";
 import { createRemoteTray, type RemoteBotRow, type RemoteTray } from "./remote-tray.js";
 import { coreSupportsOp, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
@@ -501,6 +502,13 @@ app.whenReady().then(async () => {
   // Chat terminals' shells and their jobs.
   onQuitTeardown(() => killAllTerminals());
   const componentWindows = new Map<ComponentKind, BrowserWindow>();
+  const idleSeconds = (): number | undefined => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } };
+  // What the person here looks at (#1975): the local core is told, a remote one gets it with a heartbeat.
+  const attention = createDeviceAttention({
+    isChatClient, isReportClient, power: powerMonitor,
+    send: (shown) => { if (remote) remote.heartbeat(); else host?.attachments.localAttention({ ...shown, idleS: idleSeconds() }); },
+    ...(localCore ? { refreshMs: HEARTBEAT_MS } : {}),
+  });
   // Each chat window's close requests (chat-close.ts), answered only by its own renderer.
   const chatCloses = new WeakMap<BrowserWindow, ChatClose<number>>();
   const chatClose = (): ChatClose<number> | undefined => {
@@ -611,6 +619,7 @@ app.whenReady().then(async () => {
     const anchor = avatar.isDestroyed() ? undefined : avatar.getBounds();
     const win = createComponentWindow(kind, anchor, hidden);
     trackComponentWindow(componentWindows, kind, win);
+    if (kind === "chat" || kind === "routines" || kind === "dashboard") attention.watch(win);
     if (kind === "chat") {
       // Captured now: the webContents is destroyed by the time `closed` fires.
       const clientId = win.webContents.id;
@@ -787,12 +796,17 @@ app.whenReady().then(async () => {
   };
   // A chat plan's finish, unasked pause or expiry (#1456, #1948) or a chat delegate run's end (#1561): raised here from
   // the plan's own moves, a remote chat's sidebar row, or the `delegate` push; fixed wording, not while the chat
-  // is open in the focused chat window; a click shows that chat, open in a window or not.
-  // shortcut: "focused" = open in that window, not the chat it shows; ask the renderer if a hidden chat ever needs it.
+  // is the one the focused chat window shows; a click shows that chat, open in a window or not.
   const chatOf = (mountId: string): string | undefined => (host ? host.chatOf(mountId) : remoteIpc?.threadOf(mountId));
   const chatNoticeDeps = {
-    focused: ({ chatId }: NoticeChat) => componentWindows.get("chat")?.isFocused() === true
-      && (chatId === undefined || (host ? host.chatOpen(chatId) : remoteIpc?.holds(chatId) === true)),
+    focused: ({ chatId, mountId }: NoticeChat) => {
+      const { foreground, activeChatId } = attention.current();
+      if (!foreground || componentWindows.get("chat")?.isFocused() !== true) return false;
+      const chat = chatId ?? (mountId === undefined ? undefined : chatOf(mountId));
+      if (chat === undefined) return true;
+      // An unsaved or off-the-record chat on screen has no id to name: then any chat the window holds counts.
+      return activeChatId !== undefined ? activeChatId === chat : host ? host.chatOpen(chat) : remoteIpc?.holds(chat) === true;
+    },
     show: ({ chatId, mountId }: NoticeChat, body: string) => {
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: personaTitle(), body });
@@ -933,8 +947,8 @@ app.whenReady().then(async () => {
         setupCommand: oneTimeCommand(remoteTarget),
         cli: coreCli(remoteTarget),
         target: { host: remoteTarget.host, ...(remoteTarget.container ? { container: remoteTarget.container } : {}) },
-        // The core's safe attach asks how long this machine's user has been away.
-        idleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } },
+        idleSeconds,
+        attention: attention.current,
         onPush: (mountId, kind, payload) => {
           // A chat this shell already released gets no bubble: nothing would ever end it.
           if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
@@ -1060,6 +1074,7 @@ app.whenReady().then(async () => {
       cleanupStagedUpdate: (stagedUpdatePath: string) => cleanupStagedUpdate(stagedUpdatePath),
       openReleasesPage: () => { void shell.openExternal("https://github.com/ScenK/Bean/releases"); },
       getCurrentTheme, setCurrentTheme,
+      deviceAttention: attention.report,
       // Opening chat from the avatar lands on the main conversation (#1001) — unless the chat window is
       // tucked, which comes back on the chat it was hidden on; a drop still opens its chat.
       openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()

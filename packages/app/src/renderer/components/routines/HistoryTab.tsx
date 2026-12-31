@@ -141,6 +141,10 @@ export function HistoryTab({ routine, state, orphan, zone, beanName, landed, ref
   const running = Boolean(state?.running);
   // The run it started has ended: its notice goes (a refusal's reason stays).
   useEffect(() => { if (!running) setNotice((n) => (n === STARTED ? "" : n)); }, [running]);
+  // The report on screen, for the core's pushes (#1975): of several open runs, the one opened last.
+  const reading = history.find((r) => runKey(r) === opened.at(-1))?.id;
+  useEffect(() => { window.bean.deviceAttention(reading === undefined ? {} : { activeReportId: reading }); }, [reading]);
+  useEffect(() => () => window.bean.deviceAttention({}), []);
   // Gate and NEEDS YOU cards show a step's text, which the record cuts at 200 characters; the
   // full output lives with the attempts.
   useEffect(() => {

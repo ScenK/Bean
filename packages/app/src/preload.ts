@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld("bean", {
   setChatShortcut: (next: string | null): Promise<ChatShortcutResult> => ipcRenderer.invoke(IPC.setChatShortcut, next),
   recordChatShortcut: (on: boolean): void => ipcRenderer.send(IPC.recordChatShortcut, on),
   onChatFocusComposer: (cb: () => void) => ipcRenderer.on(IPC.chatFocusComposer, () => cb()),
+  deviceAttention: (shown: { activeChatId?: string; activeReportId?: string }): void => ipcRenderer.send(IPC.deviceAttention, shown),
   openComponent: (kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void> =>
     ipcRenderer.invoke(IPC.openComponent, kind, payload),
   onComponentDroppedUrl: (cb: (drop: ChatDrop) => void) =>

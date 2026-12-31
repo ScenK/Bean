@@ -215,6 +215,7 @@ export async function createHost(deps: HostDeps) {
   const attachments = createAttachments({
     holder: (id) => sessions.holder(id), clientOf: (id) => sessions.clientOf(id), ofClient: (c) => sessions.ofClient(c),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
+    mayView: (shell, chatId) => (chatRooms.privateOwner(chatId) ?? shell) === shell,
   });
   let roomAdapters: RoomAdapters | undefined;
   let roomIngest: RoomIngest | undefined;

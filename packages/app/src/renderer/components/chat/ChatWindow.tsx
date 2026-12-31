@@ -495,6 +495,9 @@ export function ChatWindow() {
   useEffect(() => {
     if (newestShown?.newestConversationalId !== undefined && viewing(newestShown.id)) markRead(newestShown.id, newestShown.newestConversationalId);
   }, [newestShown?.id, newestShown?.newestConversationalId, syncedShown]);
+  // The chat on screen, for the core's pushes (#1975); a Discord/Teams chat over it hides it.
+  const onScreen = syncedListing ? undefined : homeActive ? HOME_THREAD_ID : activeId;
+  useEffect(() => { window.bean.deviceAttention(onScreen === undefined ? {} : { activeChatId: onScreen }); }, [onScreen]);
   // A chat deleted, or taken off the record, on another device: what was typed here moves to a new chat.
   const onRoomGone = (e: RoomDeleted): void => {
     setThreads((prev) => prev.filter((t) => t.id !== e.chatId));
