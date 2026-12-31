@@ -9,8 +9,8 @@ import {
   roomListChangeGuard, roomPageGuard, roomPushGuard, roomSubscribedGuard,
   type RoomChange, type RoomCursor, type RoomListChange, type RoomMeta, type RoomPush, type WireRow,
 } from "../src/contract.js";
-import { MAX_FRAME_BYTES } from "../src/remote.js";
-import { clientItems, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow } from "../src/room-wire.js";
+import { encodeFrame, MAX_FRAME_BYTES } from "../src/remote.js";
+import { clientItems, framedBytes, pageBefore, ROOM_PAGE_BYTES, ROOM_TOO_BIG, rowBudget, rowChanges, wireRow } from "../src/room-wire.js";
 
 const A = "a0000000-0000-4000-8000-000000000001";
 const B = "a0000000-0000-4000-8000-000000000002";
@@ -278,7 +278,9 @@ test("a page keeps to its count and bytes, says what came before it, and never s
   expect(pageBefore(big, 5, 5).items.map((r) => r.id)).toEqual(["u3", "u4"]);
   // A row over the bytes on its own says so in its place, and still pages on.
   const huge = [user("a"), user("huge", { text: "x".repeat(ROOM_PAGE_BYTES * 2) })];
-  expect(pageBefore(huge, 2, 5).items).toEqual([{ id: "huge", kind: "status", tone: "error", text: expect.stringMatching(/too long/) }]);
+  const stand = { id: "huge", kind: "status", tone: "error", text: expect.stringMatching(/too long/) };
+  expect(pageBefore(huge, 2, 1)).toMatchObject({ items: [stand], hasMoreBefore: true });
+  expect(pageBefore(huge, 2, 5)).toEqual({ items: [wireRow(huge[0] as never), stand], hasMoreBefore: false }); // it counts as what is sent
   expect(pageBefore(huge, 1, 5).items).toMatchObject([{ id: "a" }]);
 });
 
@@ -333,6 +335,89 @@ test("a cut batch leaves room for its notice", () => {
   const page = pageBefore([post("p0", "b"), post("p1", "b", "x".repeat(half)), post("p2", "b", "x".repeat(half))], 3, 1);
   expect(page.items.map((r) => r.id)).toEqual(["trim:p2", "p2"]);
   expect(Buffer.byteLength(JSON.stringify(page.items))).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+});
+
+/** An answer's frame as remote.ts sends it, with either longest call id. */
+const framed = (value: unknown): number =>
+  Math.max(...[Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER].map((id) => encodeFrame({ type: "result", id, ok: true, value })!.length));
+
+test("a 2 MB chat goes out in frames of at most 1 MiB, and paging back gets every row once", () => {
+  const texts = ["x".repeat(20_000), "é🏔️".repeat(2000), "\u0001\"\\\n".repeat(1500), "cut \ud83d".repeat(2000)];
+  const items = Array.from({ length: 140 }, (_, i) => (i % 20 < 3
+    ? post(`r${i}`, `b${Math.floor(i / 20)}`, "p".repeat(i < 20 ? 400_000 : 9000)) // the first batch has to be split
+    : user(`r${i}`, { at: AT, text: i === 70 ? "x".repeat(ROOM_PAGE_BYTES) : texts[i % 4] })));
+  expect(JSON.stringify(items).length).toBeGreaterThan(2_000_000);
+  store.create(A, { title: "x" }).apply({ type: "restore", id: "r", items });
+  const room = store.peek(A)!;
+  const all = canonical(room).map((r) => r.id);
+  const first = store.subscribe(A, { mountId: "m", tailLimit: 80 });
+  if (first.mode !== "snapshot") throw new Error("no snapshot");
+  expect(framed(first)).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+  expect(framed(first)).toBeGreaterThan(ROOM_PAGE_BYTES * 0.8);
+  let rows = first.items;
+  let more = first.hasMoreBefore;
+  const notices: string[] = [];
+  for (let pages = 0; more; pages++) {
+    expect(pages).toBeLessThan(20);
+    const page = room.loadOlder(room.cursor, rows[0]!.id, 80);
+    if (page.mode !== "page") throw new Error("no page");
+    expect(framed(page)).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+    expect(page.items.length).toBeGreaterThan(0);
+    notices.push(...page.items.filter((r) => r.id.startsWith("trim:")).map((r) => r.id));
+    rows = [...page.items, ...rows.filter((r) => !r.id.startsWith("trim:"))];
+    more = page.hasMoreBefore;
+  }
+  expect(notices).toEqual(["trim:r1"]);
+  expect(rows.map((r) => r.id)).toEqual(all);
+  expect(rows.filter((r) => r.text === "This message is too long to show here.").map((r) => r.id)).toEqual(["r70"]);
+});
+
+test("rows fill a frame to the byte and no further", () => {
+  const rest = { mode: "page", cursor: { chatId: A, incarnation: B, rev: 1 } };
+  const page = (n: number) => ({ ...rest, ...pageBefore([user("a", { at: AT }), user("b", { text: "x".repeat(n) })] as never, 2, 1, rowBudget(rest)) });
+  const spare = ROOM_PAGE_BYTES - framedBytes(page(1000));
+  const most = 1000 + spare - 10; // the envelope is counted with the longest date there is, `false`, and a comma
+  expect(page(most).items[0]).toMatchObject({ kind: "user" });
+  expect(framed(page(most))).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+  expect(page(most + 11).items[0]).toMatchObject({ id: "b", kind: "status" });
+});
+
+test("a tail's catch-up is changes only while their whole frame fits a page; the full view's stays as it was", () => {
+  seed(A, [user("a")]);
+  const room = store.open(A)!;
+  const start = { sinceIncarnation: room.incarnation, sinceRev: room.rev };
+  room.apply(say("b", ""));
+  const empty = store.subscribe(A, { mountId: "m", ...start, tailLimit: 80 });
+  expect(empty.mode).toBe("delta");
+  const before = { sinceIncarnation: room.incarnation, sinceRev: room.rev };
+  room.apply(say("c", "x".repeat(1000)));
+  const small = store.subscribe(A, { mountId: "m", ...before, tailLimit: 80 });
+  // The next change is as big as that one but for its text, its ids' and revs' digits.
+  const n = 1000 + ROOM_PAGE_BYTES - framedBytes(small);
+  const at = (text: string) => {
+    const since = { sinceIncarnation: room.incarnation, sinceRev: room.rev };
+    room.apply(say(`d${text.length}`, text));
+    return { tail: store.subscribe(A, { mountId: "m", ...since, tailLimit: 80 }), full: store.subscribe(A, { mountId: "f", ...since }) };
+  };
+  const fits = at("x".repeat(n - 100));
+  expect(fits.tail.mode).toBe("delta");
+  expect(framed(fits.tail)).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+  const over = at("x".repeat(n + 1)); // its row alone would still fit
+  expect(framed(over.full)).toBeGreaterThan(ROOM_PAGE_BYTES);
+  expect([over.tail.mode, over.full.mode]).toEqual(["snapshot", "delta"]);
+  expect(framed(over.tail)).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+  const whole = store.subscribe(A, { mountId: "f" });
+  expect(whole).toMatchObject({ mode: "snapshot", items: canonical(room), hasMoreBefore: false });
+  expect(framed(whole)).toBeGreaterThan(ROOM_PAGE_BYTES);
+});
+
+test("a chat whose details alone are over a page is refused to a tail, not cut, and still opens whole", () => {
+  for (const [id, items] of [[A, [user("a")]], [B, []]] as const) {
+    createDesktopChat(file, { id, title: "Chat", itemsJson: JSON.stringify(items), noteSlug: "n".repeat(ROOM_PAGE_BYTES) }, new Date(AT));
+    expect(() => store.subscribe(id, { mountId: `t${id}`, tailLimit: 80 })).toThrow(ROOM_TOO_BIG);
+    expect(store.peek(id)!.viewerIds()).toEqual([]);
+    expect(store.subscribe(id, { mountId: `f${id}` })).toMatchObject({ mode: "snapshot", meta: { noteSlug: expect.stringMatching(/^n+$/) } });
+  }
 });
 
 test("moves, inserts and removals come out as few changes that rebuild the order", () => {

@@ -11,6 +11,7 @@ import { encodeFrame } from "../src/remote.js";
 import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
 import { buildRoomIntents } from "../src/room-intents.js";
 import { buildRoomTurnHandlers } from "../src/room-turns.js";
+import { jsonBytes, ROOM_PAGE_BYTES, ROOM_QUEUE_BYTES } from "../src/room-wire.js";
 import type { TurnOrigin } from "../src/shell-ops.js";
 
 // Bean's turns as the core runs them (#1921).
@@ -177,6 +178,28 @@ test("what waits is held to what fits a frame: each message, all of them, and te
   await answer();
   expect(say(big)).toMatchObject({ state: "queued" }); // there is room again
   expect(say("\u0001".repeat(14 * 1024 * 1024))).toEqual(refused); // 84 MB as JSON
+});
+
+test("a full queue leaves a tail its rows, also once none of it was sent", async () => {
+  await chat();
+  say("y".repeat(100 * 1024));
+  const most = (): void => { for (let n = 400 * 1024; n >= 1; ) if ("refused" in say("x".repeat(n))) n = Math.floor(n / 2); };
+  most();
+  const tail = () => {
+    const r = room().subscribe({ mountId: M, tailLimit: 50 });
+    for (const id of [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) expect(encodeFrame({ type: "result", id, ok: true, value: r })!.length).toBeLessThanOrEqual(ROOM_PAGE_BYTES);
+    return r.mode === "snapshot" ? r : undefined;
+  };
+  const waiting = queue().length;
+  expect(jsonBytes(queue())).toBeGreaterThan(ROOM_QUEUE_BYTES - 1024);
+  expect(tail()!.items.filter((r) => r.kind === "user")).toHaveLength(2);
+  runs.at(-1)!.reject(new Error("offline"));
+  await flush();
+  expect(queue().filter((m) => m.unsent)).toHaveLength(waiting);
+  expect(jsonBytes(queue())).toBeLessThanOrEqual(ROOM_QUEUE_BYTES);
+  const r = tail()!;
+  expect(r.items.find((it) => it.kind === "user" && String(it.text).startsWith("y"))).toBeDefined();
+  expect(r.items.some((it) => it.text === "This message is too long to show here.")).toBe(false);
 });
 
 test("a message that still waits is answered as before however many came after it", () => {

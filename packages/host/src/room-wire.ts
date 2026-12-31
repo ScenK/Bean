@@ -3,8 +3,10 @@ import type { RoomChange, RoomQueued, RoomRows, WireRow } from "./contract.js";
 
 // A chat room's transcript as clients get it (#1885): rows, the changes between two states, and pages. Pure.
 
-/** The most a page (or a tail subscriber's catch-up) holds as JSON, well under a frame: a phone fetches it. */
+/** The most a page (or a tail subscriber's answer) takes on the wire, its whole frame counted, well under the frame cap: a phone fetches it. */
 export const ROOM_PAGE_BYTES = 1024 * 1024;
+/** The most a room's waiting messages hold as clients get them: the rest is for the other `meta`, the envelope and at least 128 KiB of rows. */
+export const ROOM_QUEUE_BYTES = ROOM_PAGE_BYTES - 192 * 1024;
 
 /** What of a transcript clients know of: all but the rolling summaries, which are the model history's alone (#1953). Every row,
  * change, page and count is made from this, so a place never names a row a client can't have. */
@@ -72,11 +74,20 @@ export function rowChanges(prev: readonly ClientItem[], next: readonly ClientIte
   return ops;
 }
 
-/** The waiting messages as clients see them. They ride whole in every `meta`, so together they stay under ROOM_PAGE_BYTES. */
+/** The waiting messages as clients see them. They ride whole in every `meta`, so together they stay under ROOM_QUEUE_BYTES. */
 export const wireQueue = (queue: readonly QueuedMessage[]): RoomQueued[] =>
   queue.map(({ images, ...m }) => ({ ...m, ...(images?.length ? { imageCount: images.length } : {}) }));
 
 export const jsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
+
+/** What an op's answer takes on the wire at most: remote.ts's result message with the longest call id, and the frame's 4-byte
+ * header. `encodeFrame` may only make it shorter (half an emoji). */
+export const framedBytes = (value: unknown): number => 4 + jsonBytes({ type: "result", id: Number.MIN_SAFE_INTEGER, ok: true, value });
+/** What is left for rows (as a JSON array) in an answer that is `rest` beside them. */
+export const rowBudget = (rest: object): number =>
+  ROOM_PAGE_BYTES - framedBytes({ ...rest, items: [], hasMoreBefore: false, newestAtBefore: new Date(8.64e15).toISOString() }) + 2;
+
+export const ROOM_TOO_BIG = "This chat's details are too long to send to this device.";
 
 const TRIM_ID = "trim:";
 const trimRow = (before: string): WireRow =>
@@ -86,13 +97,13 @@ const tooBigRow = (it: ClientItem): WireRow => ({ id: it.id, kind: "status", ton
 /** The row a page's first row stands for, for a client asking what is before it. */
 export const pageAnchor = (id: string): string => (id.startsWith(TRIM_ID) ? id.slice(TRIM_ID.length) : id);
 
-/** The rows just before index `end`, at most `limit` and ROOM_PAGE_BYTES. Posts drained together (`batch`) stay together, even
+/** The rows just before index `end`, at most `limit` and `budget` bytes as JSON. Posts drained together (`batch`) stay together, even
  * past `limit`; only a batch over the bytes is cut, its oldest left for the next page under a notice row (dropped by the
- * client once that page is in). */
-export function pageBefore(items: readonly ClientItem[], end: number, limit: number): RoomRows {
+ * client once that page is in). With rows before `end` it holds at least one of them; throws when `budget` can't take even that. */
+export function pageBefore(items: readonly ClientItem[], end: number, limit: number, budget = ROOM_PAGE_BYTES): RoomRows {
   let start = end;
   let count = 0;
-  let bytes = 0;
+  let bytes = 2; // the array's brackets
   let rows: WireRow[] = [];
   while (start > 0) {
     let from = start - 1;
@@ -100,13 +111,16 @@ export function pageBefore(items: readonly ClientItem[], end: number, limit: num
     while (batch !== undefined && batchOf(items[from - 1]) === batch) from--;
     let unit = items.slice(from, start);
     let wire = unit.map(wireRow);
-    let size = jsonBytes(wire);
+    let size = jsonBytes(wire) - 1; // brackets off, a comma on
     const whole = unit.length;
-    if ((count > 0 && count + whole > limit) || (start < end && bytes + size > ROOM_PAGE_BYTES)) break;
+    if ((count > 0 && count + whole > limit) || (start < end && bytes + size > budget)) break;
     const notice = (): WireRow[] => (unit.length < whole ? [trimRow(unit[0]!.id)] : []);
-    while (size + jsonBytes(notice()) > ROOM_PAGE_BYTES) {
+    const noticeSize = (): number => (unit.length < whole ? jsonBytes(notice()) - 1 : 0);
+    while (bytes + size + noticeSize() > budget) {
       if (unit.length === 1) {
         wire = [tooBigRow(unit[0]!)];
+        size = jsonBytes(wire) - 1;
+        if (bytes + size + noticeSize() > budget) throw new Error(ROOM_TOO_BIG);
         break;
       }
       size -= jsonBytes(wire[0]) + 1;
@@ -116,7 +130,7 @@ export function pageBefore(items: readonly ClientItem[], end: number, limit: num
     rows = [...notice(), ...wire, ...rows];
     start -= unit.length;
     count += whole;
-    bytes += size;
+    bytes += size + noticeSize();
     if (unit.length < whole) break;
   }
   const at = newestAt(items.slice(0, start));

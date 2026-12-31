@@ -8,7 +8,7 @@ import {
   argsOk, roomDocumentGuard, roomQueueGuard, roomSendGuard, roomStopGuard,
   type RoomDocument, type RoomDocumentReply, type RoomDocumentRequest, type RoomDone, type RoomQueue, type RoomSend, type RoomSendReply, type RoomStop,
 } from "./contract.js";
-import { jsonBytes, ROOM_PAGE_BYTES, wireQueue } from "./room-wire.js";
+import { jsonBytes, ROOM_QUEUE_BYTES, wireQueue } from "./room-wire.js";
 import { roomScope, type ClientId, type TurnOrigin } from "./shell-ops.js";
 
 // Bean's turns as the core runs them (#1921): `roomSend` admits a message at once (it runs, or waits its turn in the room's
@@ -305,7 +305,8 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
       id, rowId: again && keepTurn ? again.turn.id : id, k, origin, bytes, text: req.message, source: outcome ? "loopback" : req.source, ...(req.display ? { display: req.display } : {}), ...(quote ? { quote } : {}),
       ...(images ? { images } : {}), ...(req.effort ? { effort: req.effort } : {}), ...(to?.length ? { coRecipients: to } : {}), ...(generation ? { bindingGeneration: generation } : {}), ...(doc ? { doc } : {}),
     };
-    if (waits && jsonBytes(wireQueue([...room.state.queue, queued(e)])) > ROOM_PAGE_BYTES) return { refused: TOO_MUCH };
+    // Counted as if none of them went: a failed turn marks them all `unsent`.
+    if (waits && jsonBytes(wireQueue([...room.state.queue, queued(e)]).map((m) => ({ ...m, unsent: true }))) > ROOM_QUEUE_BYTES) return { refused: TOO_MUCH };
     try {
       if (waits) enqueue(room, s, e);
       else start(room, s, e);

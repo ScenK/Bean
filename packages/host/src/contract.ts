@@ -431,6 +431,8 @@ const nat: Guard = (v) => Number.isSafeInteger(v) && (v as number) >= 0;
 export const roomLimitGuard: Guard = (v) => nat(v) && (v as number) >= 1 && (v as number) <= ROOM_PAGE_MAX;
 /** A row, card or conversation id. */
 export const roomIdGuard: Guard = (v) => typeof v === "string" && v.length > 0 && v.length <= 200;
+/** A linked note rides in every `meta` of its chat, so its name is held short. */
+const noteSlugGuard: Guard = (v) => typeof v === "string" && v.length <= 256;
 const { exact, nullable } = guard;
 // Which chat, card or row a call is about, for a host with core-owned rooms (#1886). One set for the IPC contract and REMOTE_OPS.
 const quoteGuard: Guard = shape({ id: str, from: str, text: str, excerpt: opt(str) });
@@ -538,7 +540,7 @@ const cardEditGuard = either(
   exact({ kind: oneOf("offer"), cli: isLiveCli, projectPath: str, model: opt(str), effort: opt(str) }),
 );
 export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGuard, intent: either(
-  exact({ type: oneOf("setNote"), noteSlug: nullable(str) }), exact({ type: oneOf("setIncognito"), on: bool }),
+  exact({ type: oneOf("setNote"), noteSlug: nullable(noteSlugGuard) }), exact({ type: oneOf("setIncognito"), on: bool }),
   exact({ type: oneOf("react"), target: roomIdGuard, reaction: (v) => validReactions([v]) !== undefined, removed: opt(bool) }),
   exact({ type: oneOf("cardDismiss", "planCancel"), cardId: roomIdGuard }), exact({ type: oneOf("cardEdit"), cardId: roomIdGuard, edits: cardEditGuard }),
   exact({ type: oneOf("retrySave") }), exact({ type: oneOf("retryDismiss", "memoryUndo", "forgotUndo"), rowId: roomIdGuard }),
@@ -546,7 +548,7 @@ export const roomIntentGuard: Guard = exact({ ...roomCursor, clientMsgId: uuidGu
   exact({ type: oneOf("continuedPointer"), surface: oneOf("discord"), conversationId: roomIdGuard, title: str, partial: bool }),
 ) });
 export const roomIntentReplyGuard: Guard = shape({ ...roomCursor, accepted: bool, reason: opt(str) });
-const roomCreateGuard: Guard = exact({ ...offRecordFields, noteSlug: opt(str), spinOff: opt(spinOffGuard) });
+const roomCreateGuard: Guard = exact({ ...offRecordFields, noteSlug: opt(noteSlugGuard), spinOff: opt(spinOffGuard) });
 /** `exact`: a client can't name a history, a settled task or an outcome turn. */
 export const roomSendGuard: Guard = exact({
   chatId: uuidGuard, mountId: str, clientMsgId: uuidGuard, message: str, source: oneOf("typed", "skill"), display: opt(str), quote: opt(quoteGuard),
@@ -598,7 +600,7 @@ const agentSendFields = { chatId: uuidGuard, mountId: str, clientMsgId: uuidGuar
 export const roomAgentSendGuard: Guard = either(
   exact({
     ...agentSendFields, incarnation: opt(uuidGuard), message: str, agentText: opt(str), display: opt(str), to: (v) => coRecipientsGuard(v) && (v as unknown[]).length > 0, bean: opt(bool), projectPath: opt(str),
-    picks: opt(exact({ claude: pickGuard, codex: pickGuard, opencode: pickGuard, agy: pickGuard })), quote: opt(quoteGuard), skill: opt(exact({ name: str, rest: str })), noteSlug: opt(nullable(str)),
+    picks: opt(exact({ claude: pickGuard, codex: pickGuard, opencode: pickGuard, agy: pickGuard })), quote: opt(quoteGuard), skill: opt(exact({ name: str, rest: str })), noteSlug: opt(nullable(noteSlugGuard)),
     images: opt(arr(shape({ data: str, mimeType: str }))), staged: opt(stagedGuard), documentId: opt(roomIdGuard), effort: opt(str), bindingGeneration: opt(str), create: opt(roomCreateGuard),
   }),
   exact({ ...agentSendFields, incarnation: uuidGuard, retry: exact({ rowId: roomIdGuard, agent: (v) => v === "bean" || isLiveCli(v) }) }),
