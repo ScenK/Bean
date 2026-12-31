@@ -23,6 +23,210 @@ result-no-value 00000022 {"type":"result","id":4,"ok":true}
 result-null 0000002f {"type":"result","id":5,"ok":true,"value":null}
 result-error 0000004f {"type":"result","id":6,"ok":false,"error":"Malformed arguments for roomSend."}
 
+# Each op the phone's typed helpers have (BeanLink's Ops.swift and Attachment.swift), as they send it, and an answer. A name = the op, and which form of it
+call-chatAttach 00000059 {"type":"call","id":10,"op":"chatAttach","args":["6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"]}
+result-chatAttach 00000023 {"type":"result","id":10,"ok":true}
+call-roomSubscribe 000000e6 {"type":"call","id":11,"op":"roomSubscribe","args":["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",{"mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","sinceIncarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","sinceRev":42,"tailLimit":80}]}
+result-roomSubscribe 000000b6 {"type":"result","id":11,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"mode":"delta","deltas":[]}}
+call-roomSend 000000f8 {"type":"call","id":12,"op":"roomSend","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","message":"周六去哪儿？","source":"typed"}]}
+result-roomSend 000000ad {"type":"result","id":12,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"state":"running"}}
+result-roomSend.queued 000000ac {"type":"result","id":12,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"state":"queued"}}
+result-roomSend.refused 00000058 {"type":"result","id":12,"ok":true,"value":{"refused":"That message was already sent."}}
+result-roomSend.used 00000063 {"type":"result","id":12,"ok":true,"value":{"refused":"Already done on your Mac.","actedBy":"mac"}}
+call-roomSend.full 000001e7 {"type":"call","id":13,"op":"roomSend","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","message":"/plan 周末","source":"skill","display":"周末 🗓️","quote":{"id":"r1","from":"Bean","text":"去海边","excerpt":"海"},"images":[{"data":"iVBORw0KGgo=","mimeType":"image/png"}],"effort":"high","bindingGeneration":"g1","cardId":"c1","retryRowId":"u1","documentId":"d1"}]}
+result-roomSend.full 000000ac {"type":"result","id":13,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"state":"queued"}}
+call-roomSend.create 00000156 {"type":"call","id":14,"op":"roomSend","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","message":"psst","source":"typed","create":{"incognito":true,"notSaved":true,"noteSlug":"trip","spinOff":{"title":"Trip","brief":"Where to"}}}]}
+result-roomSend.create 000000ac {"type":"result","id":14,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":1,"state":"running"}}
+call-roomLoadOlder 000000ad {"type":"call","id":15,"op":"roomLoadOlder","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42},"u1",80]}
+result-roomLoadOlder 00000126 {"type":"result","id":15,"ok":true,"value":{"mode":"page","cursor":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42},"items":[{"id":"u0","kind":"user","text":"早"}],"hasMoreBefore":true,"newestAtBefore":"2026-12-29T22:10:00.000Z"}}
+result-roomLoadOlder.snapshotRequired 000000c1 {"type":"result","id":15,"ok":true,"value":{"mode":"snapshotRequired","cursor":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":900}}}
+call-roomUnsubscribe 000000c5 {"type":"call","id":16,"op":"roomUnsubscribe","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"},"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"]}
+result-roomUnsubscribe 00000037 {"type":"result","id":16,"ok":true,"value":{"ok":true}}
+call-roomCard 000000e5 {"type":"call","id":17,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c1","do":"confirm"}]}
+result-roomCard 000000ab {"type":"result","id":17,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+result-roomCard.refused 00000073 {"type":"result","id":17,"ok":true,"value":{"accepted":false,"reason":"Already done on your Mac.","actedBy":"mac"}}
+call-roomCard.edited 000001b5 {"type":"call","id":18,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c2","do":"queue","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","edits":{"kind":"delegate","prompt":"Fix it","projectPath":"/p","cli":"claude","model":"claude-opus-5-6","effort":"high"},"asNew":true,"includeImages":false}]}
+result-roomCard.edited 000000ab {"type":"result","id":18,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+call-roomCard.local 0000012d {"type":"call","id":19,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c3","do":"force","local":{"skillName":"plan","rest":"周末"},"create":{"incognito":false}}]}
+result-roomCard.local 000000ab {"type":"result","id":19,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+call-roomCard.rest 00000101 {"type":"call","id":20,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c4","do":"confirm","local":{"fromCardId":"c1"}}]}
+result-roomCard.rest 000000ab {"type":"result","id":20,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+call-roomCard.note 0000011a {"type":"call","id":21,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c5","do":"confirm","edits":{"kind":"note","title":"Trip","body":"Pack"}}]}
+result-roomCard.note 000000ab {"type":"result","id":21,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+call-roomCard.skill 0000011a {"type":"call","id":22,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c5","do":"confirm","edits":{"kind":"skill","name":"trip","body":"Pack"}}]}
+result-roomCard.skill 000000ab {"type":"result","id":22,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+call-roomCard.send 00000109 {"type":"call","id":23,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c5","do":"confirm","edits":{"kind":"send","pick":"p1"}}]}
+result-roomCard.send 000000ab {"type":"result","id":23,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+call-roomCard.offer 0000011f {"type":"call","id":24,"op":"roomCard","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","cardId":"c5","do":"confirm","edits":{"kind":"offer","cli":"codex","projectPath":"/p"}}]}
+result-roomCard.offer 000000ab {"type":"result","id":24,"ok":true,"value":{"accepted":true,"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42}}
+call-roomIntent.react 00000121 {"type":"call","id":25,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"react","target":"r1","reaction":"heart","removed":true}}]}
+result-roomIntent.react 000000ab {"type":"result","id":25,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+result-roomIntent.refused 000000cd {"type":"result","id":25,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"accepted":false,"reason":"That message is gone."}}
+call-roomIntent.setNote 00000103 {"type":"call","id":26,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"setNote","noteSlug":null}}]}
+result-roomIntent.setNote 000000ab {"type":"result","id":26,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.setIncognito 00000102 {"type":"call","id":27,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"setIncognito","on":true}}]}
+result-roomIntent.setIncognito 000000ab {"type":"result","id":27,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.cardDismiss 00000105 {"type":"call","id":28,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"cardDismiss","cardId":"c1"}}]}
+result-roomIntent.cardDismiss 000000ab {"type":"result","id":28,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.cardEdit 00000126 {"type":"call","id":29,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"cardEdit","cardId":"c1","edits":{"kind":"send","pick":"p1"}}}]}
+result-roomIntent.cardEdit 000000ab {"type":"result","id":29,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.planCancel 00000104 {"type":"call","id":30,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"planCancel","cardId":"c1"}}]}
+result-roomIntent.planCancel 000000ab {"type":"result","id":30,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.retryDismiss 00000105 {"type":"call","id":31,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"retryDismiss","rowId":"u1"}}]}
+result-roomIntent.retryDismiss 000000ab {"type":"result","id":31,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.delegateRetry 00000118 {"type":"call","id":32,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"delegateRetry","cardId":"c1","newCardId":"c9"}}]}
+result-roomIntent.delegateRetry 000000ab {"type":"result","id":32,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.retrySave 000000f5 {"type":"call","id":33,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"retrySave"}}]}
+result-roomIntent.retrySave 000000ab {"type":"result","id":33,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.memoryUndo 00000103 {"type":"call","id":34,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"memoryUndo","rowId":"m1"}}]}
+result-roomIntent.memoryUndo 000000ab {"type":"result","id":34,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.forgotUndo 00000103 {"type":"call","id":35,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"forgotUndo","rowId":"m2"}}]}
+result-roomIntent.forgotUndo 000000ab {"type":"result","id":35,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomIntent.continuedPointer 00000148 {"type":"call","id":36,"op":"roomIntent","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","intent":{"type":"continuedPointer","surface":"discord","conversationId":"123","title":"周末","partial":false}}]}
+result-roomIntent.continuedPointer 000000ab {"type":"result","id":36,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"accepted":true}}
+call-roomAgentSend 0000012b {"type":"call","id":37,"op":"roomAgentSend","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","message":"@claude look","to":["claude"],"incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"}]}
+result-roomAgentSend 000000ca {"type":"result","id":37,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"legs":[{"agent":"claude","state":"starting"}]}}
+result-roomAgentSend.refused 00000060 {"type":"result","id":37,"ok":true,"value":{"refused":"Pick a project first.","code":"project"}}
+call-roomAgentSend.full 0000036c {"type":"call","id":38,"op":"roomAgentSend","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","message":"look","to":["claude","codex"],"incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","bean":true,"display":"@bean @claude @codex look","projectPath":"/p","picks":{"claude":{"model":"claude-opus-5-6","effort":"high","fresh":true},"codex":{}},"quote":{"id":"r1","from":"Bean","text":"去海边"},"skill":{"name":"plan","rest":"周末"},"noteSlug":"trip","images":[{"data":"iVBORw0KGgo=","mimeType":"image/png"}],"staged":[{"id":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","label":1,"agent":"claude"},{"id":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","label":2}],"documentId":"d1","agentText":"look here","effort":"high","bindingGeneration":"g1","create":{"incognito":false}}]}
+result-roomAgentSend.full 0000012b {"type":"result","id":38,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"legs":[{"agent":"claude","state":"sent"},{"agent":"codex","state":"refused","reason":"It isn't signed in."},{"agent":"bean","state":"queued"}]}}
+call-roomAgentSend.retry 00000128 {"type":"call","id":39,"op":"roomAgentSend","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","retry":{"rowId":"u1","agent":"bean"}}]}
+result-roomAgentSend.retry 000000c4 {"type":"result","id":39,"ok":true,"value":{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":42,"legs":[{"agent":"bean","state":"sent"}]}}
+call-roomLive.end 00000121 {"type":"call","id":40,"op":"roomLive","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"end","sessionIds":["s1","s2"]}]}
+result-roomLive.end 00000037 {"type":"result","id":40,"ok":true,"value":{"ok":true}}
+result-roomLive.refused 00000058 {"type":"result","id":40,"ok":true,"value":{"refused":"A bot has it.","code":"botHeld"}}
+call-roomLive.interrupt 00000129 {"type":"call","id":41,"op":"roomLive","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"interrupt","sessionId":"s1","turns":3}]}
+result-roomLive.interrupt 00000037 {"type":"result","id":41,"ok":true,"value":{"ok":true}}
+call-roomLive.resume 00000118 {"type":"call","id":42,"op":"roomLive","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"resume","rowId":"e1"}]}
+result-roomLive.resume 00000037 {"type":"result","id":42,"ok":true,"value":{"ok":true}}
+call-roomLive.steerDiscord 00000134 {"type":"call","id":43,"op":"roomLive","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"steerDiscord","sessionId":"s1","generation":"g1"}]}
+result-roomLive.steerDiscord 00000037 {"type":"result","id":43,"ok":true,"value":{"ok":true}}
+call-roomLive.botSteer 00000133 {"type":"call","id":44,"op":"roomLive","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"botSteer","text":"stop there","generation":"g1"}]}
+result-roomLive.botSteer 00000037 {"type":"result","id":44,"ok":true,"value":{"ok":true}}
+call-roomPlan.stop 00000117 {"type":"call","id":45,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"stop","planId":"p1"}]}
+result-roomPlan.stop 00000037 {"type":"result","id":45,"ok":true,"value":{"ok":true}}
+result-roomPlan.refused 00000063 {"type":"result","id":45,"ok":true,"value":{"refused":"Already done on your Mac.","actedBy":"mac"}}
+call-roomPlan.stopCard 00000117 {"type":"call","id":46,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"stop","cardId":"c1"}]}
+result-roomPlan.stopCard 00000037 {"type":"result","id":46,"ok":true,"value":{"ok":true}}
+call-roomPlan.pause 00000147 {"type":"call","id":47,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"pause","planId":"p1","generation":2,"state":"running","stepId":null}]}
+result-roomPlan.pause 00000037 {"type":"result","id":47,"ok":true,"value":{"ok":true}}
+call-roomPlan.approve 00000137 {"type":"call","id":48,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"approve","planId":"p1","stepId":"s1","generation":2}]}
+result-roomPlan.approve 00000037 {"type":"result","id":48,"ok":true,"value":{"ok":true}}
+call-roomPlan.resume 00000128 {"type":"call","id":49,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"resume","planId":"p1","generation":2}]}
+result-roomPlan.resume 00000037 {"type":"result","id":49,"ok":true,"value":{"ok":true}}
+call-roomPlan.retry 00000127 {"type":"call","id":50,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"retry","planId":"p1","generation":2}]}
+result-roomPlan.retry 00000037 {"type":"result","id":50,"ok":true,"value":{"ok":true}}
+call-roomPlan.skip 00000126 {"type":"call","id":51,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"skip","planId":"p1","generation":2}]}
+result-roomPlan.skip 00000037 {"type":"result","id":51,"ok":true,"value":{"ok":true}}
+call-roomPlan.oneMore 00000129 {"type":"call","id":52,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"oneMore","planId":"p1","generation":2}]}
+result-roomPlan.oneMore 00000037 {"type":"result","id":52,"ok":true,"value":{"ok":true}}
+call-roomPlan.continueExpired 00000131 {"type":"call","id":53,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"continueExpired","planId":"p1","generation":2}]}
+result-roomPlan.continueExpired 00000037 {"type":"result","id":53,"ok":true,"value":{"ok":true}}
+call-roomPlan.reassign 00000146 {"type":"call","id":54,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"reassign","planId":"p1","stepId":"s1","cli":"codex","generation":2}]}
+result-roomPlan.reassign 00000037 {"type":"result","id":54,"ok":true,"value":{"ok":true}}
+call-roomPlan.graduate 00000129 {"type":"call","id":55,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"graduate","planId":"p1","name":"trip"}]}
+result-roomPlan.graduate 00000037 {"type":"result","id":55,"ok":true,"value":{"ok":true}}
+call-roomPlan.undoNote 00000127 {"type":"call","id":56,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"undoNote","planId":"p1","version":4}]}
+result-roomPlan.undoNote 00000037 {"type":"result","id":56,"ok":true,"value":{"ok":true}}
+call-roomPlan.status 00000119 {"type":"call","id":57,"op":"roomPlan","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"status","planId":"p1"}]}
+result-roomPlan.status 00000037 {"type":"result","id":57,"ok":true,"value":{"ok":true}}
+call-roomStageImage 00000154 {"type":"call","id":58,"op":"roomStageImage","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"stage","image":{"data":"iVBORw0KGgo=","mimeType":"image/png"},"incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","minLabel":2}]}
+result-roomStageImage 0000006d {"type":"result","id":58,"ok":true,"value":{"ok":true,"id":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","label":2}}
+result-roomStageImage.refused 00000050 {"type":"result","id":58,"ok":true,"value":{"refused":"That image is too big."}}
+call-roomStageImage.create 0000012d {"type":"call","id":59,"op":"roomStageImage","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"stage","image":{"data":"iVBORw0KGgo=","mimeType":"image/png"},"create":{"notSaved":true}}]}
+result-roomStageImage.create 0000006d {"type":"result","id":59,"ok":true,"value":{"ok":true,"id":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","label":1}}
+call-roomStageImage.invalidate 0000012a {"type":"call","id":60,"op":"roomStageImage","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","clientMsgId":"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e","do":"invalidate","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","stickyPrivate":true}]}
+result-roomStageImage.invalidate 00000037 {"type":"result","id":60,"ok":true,"value":{"ok":true}}
+call-roomStop.turn 00000070 {"type":"call","id":61,"op":"roomStop","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","turnId":"u1"}]}
+result-roomStop.turn 00000037 {"type":"result","id":61,"ok":true,"value":{"ok":true}}
+call-roomStop.task 00000070 {"type":"call","id":62,"op":"roomStop","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","taskId":"t1"}]}
+result-roomStop.task 00000047 {"type":"result","id":62,"ok":true,"value":{"refused":"That is over."}}
+call-roomQueue.cancel 0000007b {"type":"call","id":63,"op":"roomQueue","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","id":"u1","do":"cancel"}]}
+result-roomQueue.cancel 00000037 {"type":"result","id":63,"ok":true,"value":{"ok":true}}
+call-roomQueue.resend 0000007b {"type":"call","id":64,"op":"roomQueue","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","id":"u1","do":"resend"}]}
+result-roomQueue.resend 00000037 {"type":"result","id":64,"ok":true,"value":{"ok":true}}
+call-roomDocument 000000cb {"type":"call","id":65,"op":"roomDocument","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","pin":{"data":"JVBERi0=","filename":"票 🎫.pdf"}}]}
+result-roomDocument 0000006d {"type":"result","id":65,"ok":true,"value":{"ok":true,"document":{"id":"d1","name":"票 🎫.pdf","size":5}}}
+result-roomDocument.refused 0000004b {"type":"result","id":65,"ok":true,"value":{"refused":"That isn't a PDF."}}
+call-roomDocument.off 000000a2 {"type":"call","id":66,"op":"roomDocument","args":[{"chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","mountId":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c","pin":null}]}
+result-roomDocument.off 00000037 {"type":"result","id":66,"ok":true,"value":{"ok":true}}
+call-chatPreviewFile 0000006a {"type":"call","id":67,"op":"chatPreviewFile","args":["/p/a.ts:3","6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"]}
+result-chatPreviewFile 000000b3 {"type":"result","id":67,"ok":true,"value":{"kind":"text","path":"/p/a.ts","name":"a.ts","ext":"ts","size":4,"content":"a\nb\n","truncated":false,"lineRange":{"start":3,"end":3}}}
+result-chatPreviewFile.image 000000a1 {"type":"result","id":67,"ok":true,"value":{"kind":"image","path":"/p/a.png","name":"a.png","ext":"png","size":8,"dataUrl":"data:image/png;base64,iVBORw0KGgo="}}
+result-chatPreviewFile.error 00000056 {"type":"result","id":67,"ok":true,"value":{"kind":"error","message":"No such file."}}
+call-homeMarkSeen 0000003d {"type":"call","id":68,"op":"homeMarkSeen","args":["post-1"]}
+result-homeMarkSeen 00000039 {"type":"result","id":68,"ok":true,"value":{"pending":2}}
+call-homePending 00000034 {"type":"call","id":69,"op":"homePending","args":[]}
+result-homePending 0000002d {"type":"result","id":69,"ok":true,"value":3}
+call-chatRelease 0000005a {"type":"call","id":70,"op":"chatRelease","args":["6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"]}
+result-chatRelease 00000023 {"type":"result","id":70,"ok":true}
+call-chatAdopt 0000005e {"type":"call","id":71,"op":"chatAdopt","args":["123","6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"]}
+result-chatAdopt 00000078 {"type":"result","id":71,"ok":true,"value":{"id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","title":"周末计划 🗓️"}}
+result-chatAdopt.missing 0000003c {"type":"result","id":71,"ok":true,"value":{"missing":true}}
+call-chatThreadList 00000037 {"type":"call","id":72,"op":"chatThreadList","args":[]}
+result-chatThreadList 000000ef {"type":"result","id":72,"ok":true,"value":[{"id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","title":"周末计划 🗓️","updatedAt":"2026-12-30T10:00:00.000Z","agents":["claude"],"starred":true,"groupName":null,"home":true,"linkedTo":""}]}
+call-chatThreadSearch 00000041 {"type":"call","id":73,"op":"chatThreadSearch","args":["周末"]}
+result-chatThreadSearch 00000074 {"type":"result","id":73,"ok":true,"value":[{"id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","excerpt":"…周末…"}]}
+call-chatThreadStar 00000062 {"type":"call","id":74,"op":"chatThreadStar","args":["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",true]}
+result-chatThreadStar 00000046 {"type":"result","id":74,"ok":true,"value":"2026-12-30T10:00:00.000Z"}
+result-chatThreadStar.gone 00000023 {"type":"result","id":74,"ok":true}
+call-chatThreadRename 00000068 {"type":"call","id":75,"op":"chatThreadRename","args":["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","周末"]}
+result-chatThreadRename 00000034 {"type":"result","id":75,"ok":true,"value":"周末"}
+result-chatThreadRename.gone 00000023 {"type":"result","id":75,"ok":true}
+call-chatThreadDelete 0000005f {"type":"call","id":76,"op":"chatThreadDelete","args":["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"]}
+result-chatThreadDelete 0000003e {"type":"result","id":76,"ok":true,"value":{"openOn":["mac"]}}
+result-chatThreadDelete.running 00000064 {"type":"result","id":76,"ok":true,"value":{"running":true,"reason":"Bean is still working in it."}}
+call-chatThreadDelete.force 0000006e {"type":"call","id":77,"op":"chatThreadDelete","args":["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",{"force":true}]}
+result-chatThreadDelete.force 0000003c {"type":"result","id":77,"ok":true,"value":{"deleted":true}}
+call-syncedChatList 00000037 {"type":"call","id":78,"op":"syncedChatList","args":[]}
+result-syncedChatList 0000012c {"type":"result","id":78,"ok":true,"value":[{"surface":"discord","conversationId":"123","kind":"thread","title":"周末","updatedAt":"2026-12-30T10:00:00.000Z","live":true,"liveCli":"claude","resumable":true,"archived":false,"adoptable":true,"boundDesktopId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}]}
+call-pushRegister 000000ae {"type":"call","id":79,"op":"pushRegister","args":[{"token":"abababababababababababababababababababababababababababababababab","mac":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"}]}
+result-pushRegister 00000023 {"type":"result","id":79,"ok":true}
+call-pushUnregister 00000037 {"type":"call","id":80,"op":"pushUnregister","args":[]}
+result-pushUnregister 00000023 {"type":"result","id":80,"ok":true}
+call-listSkills 00000033 {"type":"call","id":81,"op":"listSkills","args":[]}
+result-listSkills 00000084 {"type":"result","id":81,"ok":true,"value":[{"name":"plan","description":"Plans","body":"Plan it.","enabled":true,"target":"chat"}]}
+call-listProjects 00000035 {"type":"call","id":82,"op":"listProjects","args":[]}
+result-listProjects 0000005b {"type":"result","id":82,"ok":true,"value":[{"name":"Bean","path":"/p","skills":["plan"]}]}
+call-availableClis 00000036 {"type":"call","id":83,"op":"availableClis","args":[]}
+result-availableClis 0000003e {"type":"result","id":83,"ok":true,"value":["claude","codex"]}
+call-availableModels 00000038 {"type":"call","id":84,"op":"availableModels","args":[]}
+result-availableModels 000000c5 {"type":"result","id":84,"ok":true,"value":[{"id":"claude-opus-5-6","label":"claude-opus-5-6","availableOn":["claude"],"effortsByCli":{"claude":{"efforts":["low","high"],"defaultEffort":"high"}}}]}
+call-getPersona 00000033 {"type":"call","id":85,"op":"getPersona","args":[]}
+result-getPersona 0000004b {"type":"result","id":85,"ok":true,"value":{"name":"Bean","tags":["Warm"]}}
+call-translate 0000003d {"type":"call","id":86,"op":"translate","args":["去海边"]}
+result-translate 00000038 {"type":"result","id":86,"ok":true,"value":"To the sea"}
+call-routinesList 00000035 {"type":"call","id":87,"op":"routinesList","args":[]}
+result-routinesList 00000111 {"type":"result","id":87,"ok":true,"value":[{"name":"mail","description":"Reads mail","enabled":true,"cron":"0 9 * * *","todoDriven":false,"projects":["/p"],"steps":[{"kind":"command","command":"true"}],"watch":{"kind":"feed","url":"https://example.com/feed"},"sinks":{}}]}
+call-routinesState 00000036 {"type":"call","id":88,"op":"routinesState","args":[]}
+result-routinesState 0000025e {"type":"result","id":88,"ok":true,"value":{"mail":{"running":true,"runningCount":1,"history":[{"id":"run-1","startedAt":"2026-12-30T09:00:00.000Z","finishedAt":"2026-12-30T09:01:00.000Z","status":"ok","digest":"Two mails","steps":[{"kind":"command","ok":true,"summary":"Two mails"}]}],"lastRun":"2026-12-30T09:00:00.000Z","queue":{"pending":2,"running":1},"runOnce":{"at":"2026-12-31T09:00:00.000Z"},"ended":{"archived":false,"text":"Until Friday"},"sinkProblems":["Discord is off"]},"/r/bad.json":{"running":false,"runningCount":0,"history":[],"unreadable":{"file":"bad.json","error":"Unexpected end"}}}}
+call-routinesRunNow 0000003d {"type":"call","id":89,"op":"routinesRunNow","args":["mail"]}
+result-routinesRunNow 0000003c {"type":"result","id":89,"ok":true,"value":{"started":true}}
+call-routinesRunNow.force 00000042 {"type":"call","id":90,"op":"routinesRunNow","args":["mail",true]}
+result-routinesRunNow.force 00000057 {"type":"result","id":90,"ok":true,"value":{"started":false,"reason":"It is running."}}
+call-routineStop 0000003a {"type":"call","id":91,"op":"routineStop","args":["mail"]}
+result-routineStop 00000023 {"type":"result","id":91,"ok":true}
+call-routineStop.run 00000042 {"type":"call","id":92,"op":"routineStop","args":["mail","run-1"]}
+result-routineStop.run 00000023 {"type":"result","id":92,"ok":true}
+call-routinesAttempts 00000040 {"type":"call","id":93,"op":"routinesAttempts","args":["run-1"]}
+result-routinesAttempts 000000b9 {"type":"result","id":93,"ok":true,"value":[{"stepIndex":0,"stepId":"read","round":1,"kind":"delegate","cli":"claude","ok":true,"verdict":"done","output":"Two mails","truncated":true}]}
+call-listNotes 00000032 {"type":"call","id":94,"op":"listNotes","args":[]}
+result-listNotes 000000f4 {"type":"result","id":94,"ok":true,"value":[{"slug":"trip","title":"Trip","body":"- [ ] Pack","project":"/p","updated":"2026-12-30T10:00:00.000Z","created":"2026-12-29T10:00:00.000Z","version":4,"source":"manual","openCount":1,"starred":true}]}
+call-listNotes.archived 0000004a {"type":"call","id":95,"op":"listNotes","args":[{"includeArchived":true}]}
+result-listNotes.archived 0000002e {"type":"result","id":95,"ok":true,"value":[]}
+call-saveNote 00000066 {"type":"call","id":96,"op":"saveNote","args":[{"title":"Trip","body":"Pack 🎒","source":"manual"}]}
+result-saveNote 00000032 {"type":"result","id":96,"ok":true,"value":"trip"}
+call-saveNote.changed 00000092 {"type":"call","id":97,"op":"saveNote","args":[{"title":"Trip","body":"Pack","project":"/p","source":"manual","slug":"trip","expectedVersion":4}]}
+result-saveNote.changed 00000032 {"type":"result","id":97,"ok":true,"value":"trip"}
+call-archiveNote 0000003a {"type":"call","id":98,"op":"archiveNote","args":["trip"]}
+result-archiveNote 00000023 {"type":"result","id":98,"ok":true}
+call-starNote 0000003c {"type":"call","id":99,"op":"starNote","args":["trip",true]}
+result-starNote 00000023 {"type":"result","id":99,"ok":true}
+call-noteImage 0000003a {"type":"call","id":100,"op":"noteImage","args":["a.png"]}
+result-noteImage 00000051 {"type":"result","id":100,"ok":true,"value":"data:image/png;base64,iVBORw0KGgo="}
+result-noteImage.none 00000024 {"type":"result","id":100,"ok":true}
+call-saveNoteImage 00000045 {"type":"call","id":101,"op":"saveNoteImage","args":["iVBORw0KGgo="]}
+result-saveNoteImage 00000034 {"type":"result","id":101,"ok":true,"value":"b.png"}
+
 # `bean-core update`
 update-request 0000001e {"type":"update","force":true}
 update-result 00000049 {"type":"update","result":{"status":"up-to-date","version":"3.261230.1"}}

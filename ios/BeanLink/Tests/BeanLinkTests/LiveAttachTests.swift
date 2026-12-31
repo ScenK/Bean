@@ -44,7 +44,7 @@ final class LiveAttachTests: XCTestCase {
                     return command.send(.result(id: id, value: .object(["refused": .string("Not now.")])))
                 }
                 command.send(.event(kind: "threads", payload: nil))
-                command.send(.result(id: id, value: .object(["state": .string("running")])))
+                command.send(.result(id: id, value: .object(["chatId": o["chatId"]!, "incarnation": .string("i"), "rev": .number(2), "state": .string("running")])))
             case .call(_, "slow", _): break
             case .call(let id, "bad", _): command.send(.failed(id: id, error: "bad is not allowed over a remote attach."))
             case .call(let id, _, _): command.send(.result(id: id, value: nil))
@@ -188,5 +188,18 @@ final class LiveAttachTests: XCTestCase {
             } catch { XCTAssertTrue(left && error is Attachment.CallFailed, "\(error)") }
             await next.detach()
         }
+
+        // An app that knows only its old mount gets another, and one that knows none lets go of what it left.
+        let again = SSHLink(target: target, key: key), back = attachment(again, Heard(), shellId: shellId)
+        _ = try await back.attach()
+        let (rotated, _) = try await back.openRoom(chatId: home, mountId: mount, tailLimit: 5)
+        XCTAssertNotEqual(rotated, mount)
+        again.close()
+        try await Attachment.detachLeftovers(over: SSHLink(target: target, key: key), shellId: shellId, device: .ios)
+        let fresh = attachment(SSHLink(target: target, key: key), Heard(), shellId: shellId)
+        _ = try await fresh.attach()
+        let (another, _) = try await fresh.openRoom(chatId: home, mountId: rotated, tailLimit: 5)
+        XCTAssertNotEqual(another, rotated)
+        await fresh.detach()
     }
 }

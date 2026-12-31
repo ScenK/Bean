@@ -32,6 +32,9 @@ final class FakeServer: @unchecked Sendable {
             channel.close(promise: nil)
         }
 
+        /// The connection breaks: no status, no goodbye.
+        func cut() { channel.parent!.close(promise: nil) }
+
         func read(_ on: Bool) {
             try! channel.syncOptions!.setOption(.autoRead, value: on)
             if on { channel.read() }
