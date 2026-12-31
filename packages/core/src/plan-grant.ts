@@ -25,7 +25,8 @@ export interface InteractivePlan {
 
 export const MAX_PLAN_STEPS = 10;
 export const NOTE_FINALE_TITLE_MAX = 120;
-export const PLAN_IDLE_MS = 30 * 60_000;
+/** How long a plan waits for the user, at a checkpoint or paused. */
+export const PLAN_IDLE_MS = 24 * 60 * 60_000;
 
 /** Characters a reviewer can't see on the card: C0/C1 controls (tab and newline aside), DEL, every
  * Unicode default-ignorable and format character (bidi controls, zero-width, tags, variation
@@ -110,7 +111,7 @@ export interface PlanGrant {
   /** Canonical, set by the host at confirm time — always equals `plan.projectPath`. */
   readonly projectPath: string;
   readonly actorId: string;
-  /** The desktop chat mount id. */
+  /** The chat the plan runs in. */
   readonly scopeKey: string;
   readonly generation: number;
   readonly createdAt: number;

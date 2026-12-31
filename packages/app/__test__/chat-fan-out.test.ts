@@ -39,8 +39,8 @@ describe("fan-out (#1512)", () => {
     expect(retryWarning(items, "gone", "codex")).toBe("");
   });
 
-  it("pre-flight holds the whole send: bare, disabled, /skill compatibility, pathless PDF, stopping, too long (#1513)", () => {
-    const base = { to: ["claude", "codex"] as const, bare: false, images: false, enabled: ["claude", "codex"], exiting: () => false, askFor: () => "go" };
+  it("pre-flight holds the whole send: bare, disabled, /skill compatibility, pathless PDF, too long (#1513)", () => {
+    const base = { to: ["claude", "codex"] as const, bare: false, images: false, enabled: ["claude", "codex"], askFor: () => "go" };
     expect(fanBlocker({ ...base, to: [...base.to] })).toBeUndefined();
     // Bean beside agents, images and a compatible /skill all go now.
     expect(fanBlocker({ ...base, to: ["bean", "claude"] })).toBeUndefined();
@@ -58,12 +58,9 @@ describe("fan-out (#1512)", () => {
     expect(fanBlocker({ ...base, to: [...base.to], images: true, skill: { kind: "skill", name: "review" } })).toMatch(/without images/);
     // A pending PDF with no path while Bean is a recipient: the agents would get nothing.
     expect(fanBlocker({ ...base, to: ["bean", "claude"], pdfNoPath: true })).toMatch(/no file path/);
-    expect(fanBlocker({ ...base, to: [...base.to], exiting: (a) => a === "codex" })).toMatch(/^Codex is still stopping/);
     expect(fanBlocker({ ...base, to: [...base.to], askFor: (a) => (a === "codex" ? "x".repeat(ASK_LIMIT + 1) : "go") })).toMatch(/too long/);
-    // One agent gets the same stopping / length checks; an ask not composed yet (a /skill) isn't measured.
-    expect(liveBlocker({ to: ["claude"], exiting: () => true, askFor: () => "go" })).toMatch(/^Claude Code is still stopping/);
-    expect(liveBlocker({ to: ["claude"], exiting: () => false, askFor: () => "x".repeat(ASK_LIMIT + 1) })).toMatch(/too long/);
-    expect(liveBlocker({ to: ["claude"], exiting: () => false, askFor: () => undefined })).toBeUndefined();
+    // One agent gets the same length check.
+    expect(liveBlocker({ to: ["claude"], askFor: () => "x".repeat(ASK_LIMIT + 1) })).toMatch(/too long/);
   });
 
 

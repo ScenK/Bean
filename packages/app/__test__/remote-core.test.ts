@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachStdio, buildHandshake, checkHandshake, createAttachments, encodeFrame, frameReader, listenRemote, MAX_IN_FLIGHT, type HostHandlers } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
 import { IPC } from "../src/channels.js";
-import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, ORPHAN_START_MS, registerRemoteIpc, SHELL_DEVICE, type SshChild } from "../src/remote-core.js";
+import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, registerRemoteIpc, SHELL_DEVICE, type SshChild } from "../src/remote-core.js";
 
 const SHELL_A = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const SHELL_B = "4a2d3c5b-6e7f-4a81-9bac-1d2e3f4a5b6c";
@@ -304,12 +304,12 @@ const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 const started = (seq: number, taskId: string) =>
   ({ type: "push", mountId: MOUNT, seq, kind: "delegate", payload: { taskId, type: "started", projectPath: "/p", instruction: "do it", mountId: MOUNT } });
 
-describe("a start whose reply a drop lost (#811 review)", () => {
+describe("calls in flight when the connection drops (#811 review)", () => {
   const make = (spawn: () => SshChild) => createRemoteCore({
     label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
   });
 
-  it("other in-flight calls fail at once, a card's tap too (its room tells, #1926); a start the core never ran fails after the grace", async () => {
+  it("fail at once, a card's tap too (its room tells, #1926)", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     try {
       const { kids, spawn, attached } = scripted();
@@ -317,18 +317,12 @@ describe("a start whose reply a drop lost (#811 review)", () => {
       core.connect();
       kids[0]!.send(attached);
       await vi.advanceTimersByTimeAsync(5);
-      const start = core.call("liveStart", [{ agent: "codex", projectPath: "/p", ask: "go", requestId: "req-1" }, MOUNT]);
       const card = core.call("roomCard", [{ ...SAID, cardId: "c", do: "confirm" }]);
       card.catch(() => {});
       const model = core.call("getModel", []);
-      start.catch(() => {});
       kids[0]!.exit();
       await expect(model).rejects.toThrow(/Lost the connection/);
       await expect(card).rejects.toThrow(/Lost the connection/);
-      await vi.advanceTimersByTimeAsync(5);
-      kids[1]!.send(attached);
-      await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
-      await expect(start).rejects.toThrow(/never confirmed/);
       core.detach();
     } finally { vi.useRealTimers(); }
   });
@@ -364,11 +358,10 @@ it("roomLive's End goes out though every slot reads are allowed is taken, and dr
   await tick();
   const calls = () => kids[0]!.frames.filter((f) => f.type === "call").slice(MAX_IN_FLIGHT - 1);
   for (let i = 0; i < MAX_IN_FLIGHT + 1; i++) void core.call("getModel", []).catch(() => {});
-  const start = (requestId: string, agent: string) => core.call("liveStart", [{ chatId: "A", agent, projectPath: "/p", ask: "go", requestId }, MOUNT]);
   const live = (what: object, clientMsgId = "c1") => core.call("roomLive", [{ chatId: "A", incarnation: "I", mountId: MOUNT, clientMsgId, ...what }]);
   const ask = (clientMsgId: string, to = ["claude"]) => core.call("roomAgentSend", [{ chatId: "A", incarnation: "I", mountId: MOUNT, clientMsgId, message: "go", to }]);
-  const ended = [start("k1", "claude"), live({ do: "resume", rowId: "r1" }, "k2"), ask("k5")];
-  const kept = [start("k3", "codex"), core.call("roomSend", [{ chatId: "A", mountId: MOUNT, clientMsgId: "m1", message: "hi", source: "typed" }]), live({ do: "resume", rowId: "r2" }, "k4"), ask("k6"), ask("k7", ["claude", "codex"])]; // k7: the other agent still gets it (#1946)
+  const ended = [ask("k1"), live({ do: "resume", rowId: "r1" }, "k2"), ask("k5")];
+  const kept = [ask("k3", ["codex"]), core.call("roomSend", [{ chatId: "A", mountId: MOUNT, clientMsgId: "m1", message: "hi", source: "typed" }]), live({ do: "resume", rowId: "r2" }, "k4"), ask("k6"), ask("k7", ["claude", "codex"])]; // k7: the other agent still gets it (#1946)
   for (const p of kept) p.catch(() => {});
   const dropped = Promise.all(ended.map((p) => expect(p).rejects.toThrow(/Stopped before it was sent/)));
   void live({ do: "end", sessionIds: ["s1", "k1", "k2", "k5", "k7"] }, "e1").catch(() => {});
@@ -377,8 +370,8 @@ it("roomLive's End goes out though every slot reads are allowed is taken, and dr
   expect(calls().map((f) => (f.args as { do?: string }[])[0]?.do)).toEqual(["end"]); // sent at once
   for (let id = 1; id <= 9; id++) kids[0]!.send({ type: "result", id, ok: true, value: "m" });
   await tick();
-  expect(calls().slice(1).map((f) => f.op)).toEqual(["getModel", "getModel", "liveStart", "roomSend", "roomLive", "roomAgentSend", "roomAgentSend"]);
-  expect(calls()[3]!.args).toMatchObject([{ requestId: "k3" }, MOUNT]);
+  expect(calls().slice(1).map((f) => f.op)).toEqual(["getModel", "getModel", "roomAgentSend", "roomSend", "roomLive", "roomAgentSend", "roomAgentSend"]);
+  expect(calls()[3]!.args).toMatchObject([{ clientMsgId: "k3" }]);
   core.detach();
 });
 
@@ -473,9 +466,10 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     const call = vi.fn(async () => undefined);
     const { handles, mounts } = setup(call);
     const other = { sender: { id: 9 } };
-    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.liveStop, ["s", MOUNT]], [IPC.planReassign, ["p", "fix", "codex", 2, MOUNT]],
+    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.roomAgentSend, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, message: "hi", to: ["claude"] }]],
       [IPC.roomSend, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, message: "hi", source: "typed" }]], [IPC.roomStop, [{ chatId: MOUNT, turnId: "t" }]],
       [IPC.roomQueue, [{ chatId: MOUNT, id: "t", do: "cancel" }]], [IPC.roomDocument, [{ chatId: MOUNT, mountId: MOUNT, pin: null }]], [IPC.roomCard, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, cardId: "c", do: "confirm" }]],
+      [IPC.roomPlan, [{ chatId: MOUNT, incarnation: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, do: "stop", planId: "p" }]],
       [IPC.roomStageImage, [{ chatId: MOUNT, mountId: MOUNT, clientMsgId: MOUNT, do: "invalidate" }]]] as const) {
       await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args))).rejects.toThrow(/only for the chat window/);
     }
@@ -486,15 +480,13 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     expect(call).toHaveBeenCalledWith("getModel", []);
   });
 
-  it("refuses the 9 chat-only ops of #1539 (history sidebar, saving a plan, staging) from any other window", async () => {
+  it("refuses the 7 history-sidebar ops of #1539 from any other window", async () => {
     const call = vi.fn(async () => undefined);
     const { handles } = setup(call);
     const other = { sender: { id: 9 } };
     const cases = [
       [IPC.chatThreadList, []], [IPC.chatThreadSearch, ["q"]], [IPC.chatThreadDelete, ["t"]], [IPC.chatThreadStar, ["t", true]],
       [IPC.chatThreadRename, ["t", "x"]], [IPC.chatThreadGroup, [["t"], null]], [IPC.chatThreadGroupRename, ["a", "b"]],
-      [IPC.planGraduate, ["p", "n", MOUNT]],
-      [IPC.chatStageImage, ["aGk=", "image/png", false, MOUNT]],
     ] as const;
     for (const [ch, args] of cases) {
       await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args)), ch).rejects.toThrow(/only for the chat window/);
@@ -649,58 +641,6 @@ describe("translate against an older core (#1322)", () => {
     kids[0]!.send({ type: "result", id: frame!.id, ok: false, error: "translate is not allowed over a remote attach." });
     await expect(res).rejects.toThrow("translate is not allowed over a remote attach.");
     core.detach();
-  });
-});
-
-describe("a live session start whose reply a drop lost (#1451)", () => {
-  const make = (spawn: () => SshChild) => createRemoteCore({
-    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
-  });
-  const REQ = { agent: "codex", projectPath: "/p", ask: "go", requestId: "req-a" };
-  const liveStarted = (seq: number, sessionId: string, requestId?: string) => ({
-    type: "push", mountId: MOUNT, seq, kind: "live",
-    payload: { sessionId, agent: "codex", mountId: MOUNT, seq, type: "started", projectPath: "/p", handedOver: 2, ...(requestId ? { requestId } : {}) },
-  });
-
-  it("resolves from the replayed `started` carrying its requestId, never re-sending the start", async () => {
-    const { kids, spawn, attached } = scripted();
-    const core = make(spawn);
-    core.connect();
-    kids[0]!.send(attached);
-    await tick();
-    const start = core.call("liveStart", [REQ, MOUNT]);
-    await tick();
-    kids[0]!.exit();
-    await new Promise((r) => setTimeout(r, 20));
-    kids[1]!.send(attached);
-    kids[1]!.send(liveStarted(1, "s-other", "req-b")); // a newer same-agent start: not this one
-    kids[1]!.send(liveStarted(2, "s-a", "req-a"));
-    await expect(start).resolves.toEqual({ sessionId: "s-a", handedOver: 2 });
-    expect(kids[1]!.frames.some((f) => f.type === "call")).toBe(false);
-    core.detach();
-  });
-
-  it("a start with no requestId, or a `started` without one, isn't recovered: it fails at once or after the grace", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      const { kids, spawn, attached } = scripted();
-      const core = make(spawn);
-      core.connect();
-      kids[0]!.send(attached);
-      await vi.advanceTimersByTimeAsync(5);
-      const bare = core.call("liveStart", [{ ...REQ, requestId: undefined }, MOUNT]);
-      const start = core.call("liveStart", [REQ, MOUNT]);
-      bare.catch(() => {});
-      start.catch(() => {});
-      kids[0]!.exit();
-      await expect(bare).rejects.toThrow(/Lost the connection/);
-      await vi.advanceTimersByTimeAsync(5);
-      kids[1]!.send(attached);
-      kids[1]!.send(liveStarted(1, "s-a")); // same agent and project, no requestId
-      await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
-      await expect(start).rejects.toThrow(/never confirmed/);
-      core.detach();
-    } finally { vi.useRealTimers(); }
   });
 });
 

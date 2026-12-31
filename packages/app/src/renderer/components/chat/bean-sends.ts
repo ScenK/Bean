@@ -346,6 +346,8 @@ export function useBeanSends(on: {
       return documentId === undefined ? {} : { documentId };
     },
     send, stop, takeBack, rows, act, cancelAll, left, turn, busy,
+    /** Something typed here isn't with the core yet: it would go with the window. */
+    unaccepted: (): boolean => [...mine.values()].some((m) => m.state !== "sent"),
     /** Something here still has to go, or come back. */
     waiting: (): boolean => mine.size > 0 || queue().length > 0,
     checking: (): boolean => [...mine.values()].some((m) => m.state === "checking"),
@@ -354,7 +356,14 @@ export function useBeanSends(on: {
       settle(v);
     },
     /** The chat was asked for afresh after a lost connection: `view` = what it is now; none = there is no such chat. */
-    rejoined: (view: RoomView | undefined): void => settle(view, true),
+    rejoined: async (view: RoomView | undefined): Promise<void> => {
+      // Of a tail, a message it doesn't show may be further up: look there before calling it lost. Can't tell = still "Checking…".
+      for (const m of view?.hasMoreBefore ? [...mine.values()] : []) {
+        if (m.state !== "checking" || queue().some((q) => q.id === m.id)) continue;
+        if (await on.room.reach(m.id).catch(() => undefined) === undefined) { settle(on.room.view()); return; }
+      }
+      settle(view && on.room.view(), true);
+    },
     pdf, pdfRef, setPdf, attach, unpin,
   };
 }

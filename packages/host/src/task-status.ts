@@ -170,19 +170,20 @@ export function applyDelegateJob(status: TaskStatus, event: DelegateEvent): void
 
 /** #1588: a linked chat's session bubble names its Discord thread and opens through it, never its mount — the
  * chat it started in may be gone by the click (a detached session has none). The window shows the bound chat. */
-export function applyBoundLiveJob(status: TaskStatus, sessionId: string, agent: LiveCli, title: string, conversationId: string): void {
-  status.upsert(`live:${sessionId}`, { name: `${LIVE_AGENT_NAMES[agent]} · #${title} · on this Mac`, mountId: undefined, synced: { surface: "discord", conversationId } });
+export function applyBoundLiveJob(status: TaskStatus, sessionId: string, agent: LiveCli, title: string, conversationId: string, coreName: string): void {
+  status.upsert(`live:${sessionId}`, { name: `${LIVE_AGENT_NAMES[agent]} · #${title} · on ${coreName}`, mountId: undefined, synced: { surface: "discord", conversationId } });
 }
 
-/** A desktop live session's events onto its bubble. Between turns it stays running but `waiting`. */
-export function applyLiveJob(status: TaskStatus, event: LiveEvent): void {
+/** A desktop live session's events onto its bubble. Between turns it stays running but `waiting`. `chatId` = what the bubble of one no
+ * window holds opens. */
+export function applyLiveJob(status: TaskStatus, event: LiveEvent, chatId?: string): void {
   const id = `live:${event.sessionId}`;
   if (event.type === "started") {
     const waiting = event.waiting === true; // a lazy resume: nothing runs until the user sends
     status.upsert(id, {
       kind: "live", agent: event.agent, name: `${LIVE_AGENT_NAMES[event.agent]} · ${pathTail(event.projectPath) || "scratch"}`,
       line: waiting ? "Waiting for you" : "Starting…", detail: event.projectPath, startedAt: Date.now(), state: "running",
-      mountId: event.mountId, waiting,
+      ...(event.mountId ? { mountId: event.mountId } : { mountId: undefined, ...(chatId !== undefined ? { chatId } : {}) }), waiting,
     });
   } else if (event.type === "turn-start") status.upsert(id, { line: "Working…", waiting: false });
   else if (event.type === "output") {

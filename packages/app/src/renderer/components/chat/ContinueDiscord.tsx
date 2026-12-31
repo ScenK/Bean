@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { coreNameOf, useCoreStatus } from "../../shared/core-status.js";
 import type { LiveCli } from "@bean/core";
 import type { DestinationView } from "@bean/host";
 
@@ -14,8 +15,8 @@ export const continueChannels = (rows: readonly DestinationView[]): DestinationV
 /** The plain chat's link copy (#1579): it stays here, linked. */
 export const LINK_COPY = "Your recent messages go along as context. This chat stays here — reply from either side. Messages you send here also post to the thread.";
 /** An agent chat's link copy (#1587): its session keeps running here, the thread steers it. */
-export const agentLinkCopy = (agent: LiveCli): string =>
-  `Your ${AGENT_NAMES[agent]} session keeps running on this Mac. The thread can steer it and shows its replies.`;
+export const agentLinkCopy = (agent: LiveCli, coreName: string): string =>
+  `Your ${AGENT_NAMES[agent]} session keeps running on ${coreName}. The thread can steer it and shows its replies.`;
 /** A chat with a plan links all the same (#1587): the plan stays off the thread. */
 export const LINK_PLAN_NOTE = "The plan keeps running here; its steps aren't posted to the thread.";
 export const LINK_RECALL = "While linked, Bean only uses what's shared in that channel — not your private memories.";
@@ -30,6 +31,7 @@ export function ContinueDiscord({ disabled, title, agent, plan, onContinue }: {
   plan?: boolean;
   onContinue: (channelId: string, title: string) => Promise<string | undefined>;
 }) {
+  const coreName = coreNameOf(useCoreStatus());
   const [open, setOpen] = useState(false);
   const [channels, setChannels] = useState<DestinationView[] | undefined>(undefined);
   const [pick, setPick] = useState("");
@@ -104,7 +106,7 @@ export function ContinueDiscord({ disabled, title, agent, plan, onContinue }: {
                     onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
                   />
                 </label>
-                <div class="bean-offer-ask">{agent ? agentLinkCopy(agent) : LINK_COPY}</div>
+                <div class="bean-offer-ask">{agent ? agentLinkCopy(agent, coreName) : LINK_COPY}</div>
                 <div class="bean-offer-ask" role="note">{LINK_RECALL}</div>
                 {plan ? <div class="bean-offer-ask" role="note">{LINK_PLAN_NOTE}</div> : null}
                 <div class="bean-offer-ask" role="note">Bean opens a public thread — anyone in the channel can read it.</div>

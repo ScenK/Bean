@@ -318,7 +318,6 @@ describe("ChatWindow synced chats", () => {
     beforeEach(() => {
       bean.syncedChatList!.mockResolvedValue([dm, thread]);
       bean.chatAdopt = vi.fn(async () => adopted);
-      bean.liveBoundAttach = vi.fn(async () => ({ sessions: [] }));
       bean.savedChat = vi.fn(async () => adopted);
     });
     const shownChat = (): Element => root.querySelector(".bean-chat:not([hidden]):not(.bean-chat--synced)")!;

@@ -26,14 +26,14 @@
   An app from before ranges (≤ 3.261228.3: `attach` with no `minContract`/`maxContract`) prints its own "Update the older one" unless the refusal's
   handshake names *its* version, so that one `error` frame carries a substitute handshake and `PRE_RANGE_REFUSAL` (#1914); never send it in `attached`.
 - **Additive discovery (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
-  `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740), `workRows` (#1786), `liveEnd` (#1925); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
+  `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740), `workRows` (#1786); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
   `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
   attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.
 - **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
   them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
-  calls under `MAX_IN_FLIGHT`; the last slot is theirs alone, so slow calls never hold a Stop (#1944). A `roomLive` End also drops the unsent `liveStart` / Continue live
-  of the sessions it names, nothing else. A `roomStop` whose `roomSend` is still queued drops that turn unsent and rejects it; never queue the
+  calls under `MAX_IN_FLIGHT`; the last slot is theirs alone, so slow calls never hold a Stop (#1944). A `roomLive` End also drops the unsent `roomAgentSend` / Continue live
+  it names by `clientMsgId`, nothing else. A `roomStop` whose `roomSend` is still queued drops that turn unsent and rejects it; never queue the
   Stop behind it — the turn would run first.
 - **Long work answers on admission, big reads are bounded (#1534):** an op never awaits a run — `routinesRunNow` /
   `routinesRetryLast` return `{ started }` (host `admit()`: `track()` spans admission through the run's end so a core
@@ -84,6 +84,6 @@
   their confirm off. Its guard is `exact`, and `actedBy` comes from the attachment, never the request.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
-- **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace
+- **A socket close is not a detach:** the heartbeat watchdog disconnects and the mounts get the grace; shared work goes on without it (#1951)
   ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
 - A live socket isn't replaced (a second core on the same dir runs without one); a stale one is.

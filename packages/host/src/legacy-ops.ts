@@ -16,10 +16,12 @@ export const LEGACY_V9_OPS: readonly string[] = Object.freeze([
   "listReminders", "cancelReminder", "coreUpdateStatus", "coreUpdateApply",
 ]);
 
-/** v9 ops gone since v11: the core saves every chat itself (#1891) and runs its turns, cards and delegates (#1928). */
+/** v9 ops gone since v11: the core saves every chat itself (#1891) and runs its turns, cards and delegates (#1928), and its agent
+ * sessions, plans and links (#1952). */
 const RETIRED_OPS: ReadonlySet<string> = new Set([
   "chatThreadSave", "chatMainSince", "rememberOnClose", "chatIncognito",
   "chat", "chatStop", "delegateStart", "delegateCancel", "delegateRevoke", "chatSproutRun", "chatTodoDispatch",
+  "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "planStart", "planControl", "deskContinue",
 ]);
 
 /** The ops this build's shell can dispatch: exactly the keys of this build's REMOTE_OPS (a test holds
@@ -40,12 +42,6 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "chatReconnect",
   // Open an owner's Discord live thread as a desk chat (#1588).
   "chatAdopt",
-  // Steer the session the Discord bot holds in an adopted thread (#1589).
-  "liveBotSteer",
-  // A linked chat's mount takes back its detached agent sessions (#1582).
-  "liveBoundAttach",
-  // Steer from Discord picks a linked chat's thread agent (#1583).
-  "liveBoundSelect",
   // Continue in Discord links a plain chat (#1579).
   "deskContinueLink", "deskContinueRelink",
   // Skills, proposals and Settings destinations (#1537).
@@ -53,10 +49,9 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "destinationsName", "destinationsClear", "destinationsRetarget", "destinationsNameRaw",
   // Chat bot Start/Stop (#1538).
   "chatopsStart", "chatopsStop",
-  // Chat history sidebar, model preferences, mount-owned cards and image staging (#1539).
+  // Chat history sidebar and model preferences (#1539).
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup",
-  "chatThreadGroupRename", "planGraduate", "chatStageImage", "getModelMemory",
-  "setModelMemory",
+  "chatThreadGroupRename", "getModelMemory", "setModelMemory",
   // Persona, memories and notes (#1541).
   "savePersona", "listMemories", "appendMemories", "updateMemory", "deleteMemories", "updateMemoryCategory",
   "renameMemoryCategory", "memoryOwnerIds", "getMemoryBatch", "undoMemoryBatch", "getLastDream", "undoLastDream", "dreamDetails",
@@ -73,12 +68,10 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "routinesRunOnce",
   // Reading and closing work (#1784).
   "workList", "workGet", "workAct", "workFile",
-  // Another agent for a failed plan step (#1849).
-  "planReassign",
   // Core-owned chat rooms (#1890).
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
   // Bean's turns, run by the core (#1921).
-  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend",
+  "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend", "roomRelay", "roomPlan",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

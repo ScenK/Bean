@@ -106,19 +106,6 @@ describe("useCapabilities().support", () => {
     expect(caps.handoffCheck).toBe("yes");
   });
 
-  it("liveEnd (#1925): having roomCard doesn't mean the core takes the user's End", async () => {
-    answerStatus({ kind: "remote", host: "me@box", state: "attached" });
-    await flush();
-    handshakes[0]!(hs("1.0.0", ["roomCard", "liveStop"]));
-    await flush();
-    expect([caps.support("roomCard"), caps.liveEnd]).toEqual(["yes", "no"]);
-    await act(async () => { statusCb!({ kind: "remote", host: "me@box", state: "reconnecting" }); });
-    await act(async () => { statusCb!({ kind: "remote", host: "me@box", state: "attached" }); });
-    handshakes.at(-1)!({ ...hs("2.0.0", ["roomCard", "liveStop"]), liveEnd: true });
-    await flush();
-    expect(caps.liveEnd).toBe("yes");
-  });
-
   it("a stale handshake answer is dropped; a local core runs everything", async () => {
     answerStatus({ kind: "remote", host: "me@box", state: "attached" });
     await flush();

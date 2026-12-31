@@ -130,7 +130,7 @@ export function findDelegateRun(
   if (surface === "desktop") {
     if (row.surface !== "desktop") return { refusal: "I have no record of that run." };
   } else if (row.surface === "desktop") return { refusal: "That run started in Bean's desktop chat — continue it there." };
-  if (!exists(row.project_path)) return { refusal: "That project folder no longer exists on this Mac." };
+  if (!exists(row.project_path)) return { refusal: "That project folder no longer exists." };
   return { run: {
     surface: row.surface, cli, sessionId: row.session_id, projectPath: row.project_path, instruction: row.instruction,
     ...(row.model ? { model: row.model } : {}),

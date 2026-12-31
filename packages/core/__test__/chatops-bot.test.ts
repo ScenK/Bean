@@ -2413,14 +2413,14 @@ test("a resumed Start without an authenticated starter id refuses", async () => 
 
 test("Start re-checks eligibility: a run that became ineligible while the card sat is refused", async () => {
   let gone = false;
-  const { deps, reqs } = resumeDeps(() => (gone ? { refusal: "That project folder no longer exists on this Mac." } : RECORDED));
+  const { deps, reqs } = resumeDeps(() => (gone ? { refusal: "That project folder no longer exists." } : RECORDED));
   const bot = buildTeamsBot(deps);
   const effects = fx();
   await bot.onCardAction({ conversationId: "c1", fromId: "u", fromName: "sam", value: { beanAction: "resume-live", proposalId: "sess-1" } }, effects);
   gone = true;
   await bot.onCardAction({ conversationId: "c1", fromId: "u", fromName: "sam", value: { beanAction: "start-live", proposalId: latestLiveProposalId(effects.cards) } }, effects);
   expect(reqs).toHaveLength(0);
-  expect(effects.posted.at(-1)).toBe("That project folder no longer exists on this Mac.");
+  expect(effects.posted.at(-1)).toBe("That project folder no longer exists.");
 });
 
 test("a finished Claude run offers Continue live; the ended resumed session re-offers it", async () => {
@@ -2530,7 +2530,7 @@ test("a resumed codex Start refuses when codex is no longer detected — claude 
   detected = ["claude"];
   await bot.onCardAction({ conversationId: "c1", fromId: "u", fromName: "sam", value: { beanAction: "start-live", proposalId: latestLiveProposalId(effects.cards) } }, effects);
   expect(reqs).toHaveLength(0);
-  expect(effects.posted.at(-1)).toBe("codex isn't installed on this Mac any more.");
+  expect(effects.posted.at(-1)).toBe("codex isn't installed any more.");
 });
 
 test("a fresh live card picks codex on Teams and resolves the model within that CLI", async () => {

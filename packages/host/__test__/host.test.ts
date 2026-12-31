@@ -318,7 +318,7 @@ test("a closed update latch refuses new chat turns, delegates, live sessions and
     const run = host.handlers.routines.runNow("demo");
     const delegate = chats.runDelegate(L, { projectPath: "/not/configured", prompt: "p", instruction: "i" });
     host.coreUpdate.close();
-    expect(host.coreUpdate.busy()).toEqual([{ kind: "request", name: "2 start request(s) in progress" }]);
+    expect(host.coreUpdate.busy()).toEqual([{ kind: "request", name: "2 start request(s) in progress", ids: [expect.any(String), expect.any(String)] }]);
     await Promise.all([run, delegate]);
     expect(host.coreUpdate.busy()).toEqual([]);
     const msg = /Bean is updating/;
@@ -426,7 +426,7 @@ test("retryLast answers on admission; the core stays busy until the retried run 
     expect(await host.handlers.routines.retryLast("pair", runId)).toEqual({ started: true }); // the step is still blocked
     expect(host.coreUpdate.busy().length).toBeGreaterThan(0);
     await new Promise((r) => setTimeout(r, 200));
-    expect(host.coreUpdate.busy().length).toBeGreaterThan(0); // still running: an update waits for it
+    expect(host.coreUpdate.busy().map((b) => b.kind)).toEqual(["routine"]); // still running: an update waits for it — listed once, not beside its own request
     writeFileSync(release, "");
     await vi.waitFor(() => expect(host.coreUpdate.busy()).toEqual([]), { timeout: 5000 });
     const run = (await host.handlers.routines.state()).pair?.history[0];
