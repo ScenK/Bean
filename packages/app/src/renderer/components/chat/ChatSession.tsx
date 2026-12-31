@@ -616,9 +616,11 @@ export function ChatSession({
   };
   // End on the core: these sessions, and the chat's delegate task with them, so follow-ups get a card again. The room says each ended,
   // with Continue live, once its child is gone.
+  const endingRef = useRef(new Set<string>()); // sessions asked to end: the room says so later
   const endOnCore = (ids: readonly string[]): void => {
     if (noLiveControl()) return;
-    void room.live({ do: "end", sessionIds: [...ids] }).then((no) => { if (no && no.code !== "gone" && !goneRef.current) addLocalStatus(no.refused, "error"); });
+    for (const id of ids) endingRef.current.add(id);
+    void room.live({ do: "end", sessionIds: [...ids] }).then((no) => { if (no) ids.forEach((id) => endingRef.current.delete(id)); if (no && no.code !== "gone" && !goneRef.current) addLocalStatus(no.refused, "error"); });
   };
   const endAll = (list = openLives()): void => { if (list.length) endOnCore(list.map((l) => l.sessionId)); };
 
@@ -684,7 +686,7 @@ export function ChatSession({
     if (unsentPdf() !== pending) return held("The attached document changed while the images were attached — nothing was sent. Send again to include what's attached now.");
     const text = pending?.path ? `${pending.path} ${own}` : own;
     if (!withBean) takePendingPdf(); // the PDF leaves Bean (its path, said once)
-    if (routeOf(typed, modeRef.current).switches) switchMode(agents[0]!);
+    if (routeOf(typed, modeRef.current).switches) setTimeout(() => switchMode(agents[0]!)); // once the composer let go of its images: a switch stages what it holds
     agentSends.send({
       to: agents, text, typed, staged: stagedRefs(own, images.labels, shared), ...(quote ? { quote } : {}),
       ...(skill ? { skill: { name: skill.name, rest: withBean ? skill.rest : text }, display: `▶ ${skill.name}${skill.rest ? ` — ${skill.rest}` : ""}` } : {}),
@@ -812,8 +814,7 @@ export function ChatSession({
       if (st.status === "unset" && st.suggestion === undefined) project.suggest(validProject(projects, picksRef.current[starting[0]!]?.project));
       return { kind: "held", reason: "gate" };
     }
-    // Several recipients: one shared row, each agent sent it at once; an agent you're addressing stays. Its
-    // thread starts only once the send is prepared (a held one names nothing).
+    // Several recipients: one shared row. Its thread starts only once the send is prepared (a held one names nothing).
     if (route.to.length > 1) return fanOut(route.to, route.ask, raw, quote, images);
     // One `@agent` anywhere (#1450, #1512) switches the addressee first; what's left may be a `/skill`.
     if (one !== undefined) {
@@ -1251,12 +1252,11 @@ export function ChatSession({
   // End from the banner or a roster chip: the addressee's End hands the chat to another open agent, else back to Bean.
   const endAgent = (agent: LiveCli): void => {
     endAll(openLives().filter((l) => l.agent === agent));
-    if (modeRef.current === agent) switchMode(openLives().find((o) => o.agent !== agent && !o.stopping)?.agent ?? "bean");
+    if (modeRef.current === agent) switchMode(openLives().find((o) => o.agent !== agent && !endingRef.current.has(o.sessionId))?.agent ?? "bean");
   };
   const endEvery = (): void => {
-    const focused = isLiveAgent(modeRef.current) && livesNow()[modeRef.current] !== undefined;
+    if (isLiveAgent(modeRef.current) && livesNow()[modeRef.current] !== undefined) setMode("bean");
     endAll();
-    if (focused) setMode("bean");
   };
   useEffect(() => onLive(isLive ? threadRef.current?.id : undefined), [isLive]);
   const awaiting = hasPendingCard(items) || waitingPlan(items) !== undefined;
