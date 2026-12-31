@@ -47,18 +47,19 @@ test("a DB failure is swallowed and logged without the row's values", () => {
 const MINE = "b0000000-0000-4000-8000-000000000001";
 const OTHER = "b0000000-0000-4000-8000-000000000002";
 
-test("taking a chat's runs removes its own desktop rows; one another chat names, or a bot's copy, only loses what was asked (#1971)", () => {
+test("taking a chat's runs removes its own desktop rows; a session another chat names or a bot has too stays, without what was asked (#1971)", () => {
   const file = join(mkdtempSync(join(tmpdir(), "bean-dr-")), "bean.db");
   recordDelegateSession(file, { ...row, sessionId: "a", model: "opus" });
-  recordDelegateSession(file, { ...row, sessionId: "a", surface: "discord" });
+  recordDelegateSession(file, { ...row, sessionId: "handed" });
+  recordDelegateSession(file, { ...row, sessionId: "handed", surface: "discord" });
   recordDelegateSession(file, { ...row, sessionId: "b" });
   recordDelegateSession(file, { ...row, sessionId: "shared" });
   saveDesktopChat(file, { id: MINE, title: "m", itemsJson: JSON.stringify([{ kind: "delegate", receipt: { sessionId: "a" } }]) });
   saveDesktopChat(file, { id: OTHER, title: "o", itemsJson: JSON.stringify([{ kind: "delegate", receipt: { sessionId: "shared" } }]) });
   expect(takeChatRuns(file, MINE, [])).toEqual([]);
-  expect(takeChatRuns(file, MINE, ["a", "shared"])).toEqual([{ ...row, sessionId: "a", model: "opus", instruction: "" }]);
+  expect(takeChatRuns(file, MINE, ["a", "handed", "shared"])).toEqual([{ ...row, sessionId: "a", model: "opus", instruction: "" }]);
   const rows = openDb(file).prepare("SELECT session_id AS id, surface, instruction FROM delegate_runs").all().map((r) => `${r.id}:${r.surface}:${r.instruction}`);
-  expect(rows.sort()).toEqual(["a:discord:", "b:desktop:fix it", "shared:desktop:"]);
+  expect(rows.sort()).toEqual(["b:desktop:fix it", "handed:desktop:", "handed:discord:", "shared:desktop:"]);
   expect(findDelegateRun(file, "shared", () => true, "desktop")).toEqual({ run: { ...row, sessionId: "shared", instruction: "" } });
   closeDb(file);
 });

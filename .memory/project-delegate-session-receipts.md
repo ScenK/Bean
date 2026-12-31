@@ -11,8 +11,9 @@ No retention job. A failed write is logged without values and never alters the r
 Off the record (#1971): a run or live session of an off-the-record chat gets **no row**. Its receipt is kept in the core's memory by
 chat (`host/private-runs.ts`), so Continue live works in that chat until it closes, and only for its own sessions: a private chat
 can't continue one the table has, nor any other chat a private one's. The core decides it by chat, never the renderer's request.
-Switched on **later**: the rows of the chat's sessions move from the table to that memory (`takeDelegateRuns`); a row another saved
-chat or another chat's work also names stays, with `instruction` = `""`. Rows have no chat id, so the sessions come from the saved transcript (receipts, session stamps,
+Switched on **later**: the rows of the chat's sessions move from the table to that memory (`takeDelegateRuns`); a session another saved
+chat or another chat's work also names, or a bot or sprout has a row of (Unlink hands one to Discord), keeps its rows, with `instruction` = `""`:
+the private chat can't continue it, and one still open there ends, or what is said off the record would reach a session Discord can resume. Rows have no chat id, so the sessions come from the saved transcript (receipts, session stamps,
 reply cursors) and the work legs' `sessionId` (a delegate or plan step cut off by a quit leaves no receipt), both read in
 `deleteDesktopChat(…, forget)`'s transaction, plus each registry's `forgetChat` for what isn't saved yet or has no id yet. Not
 covered: the CLI's own transcript, and `bean.db`'s free pages.

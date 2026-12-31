@@ -873,7 +873,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     },
 
     /** A chat went off the record (#1840): what its sessions left on disk goes, ended ones' too. `offRecord` keeps what still
-     * runs there from writing more. */
+     * runs there from writing more. One whose session the run log still has is someone else's too (a Discord thread could resume
+     * it), so it ends: nothing said from here on may reach it. */
     forgetChat(chatId: string): void {
       const ids = new Set(recorded.get(chatId));
       for (const [sessionId, s] of inChat(chatId)) {
@@ -883,6 +884,11 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       }
       deps.privateRuns?.add(chatId, takeChatRuns(dbFile(deps.dir), chatId, [...ids]));
       recorded.delete(chatId);
+      for (const [, s] of inChat(chatId)) {
+        const id = s.cliId ?? s.resumeId;
+        const left = id === undefined ? undefined : deps.findRun?.(id);
+        if (left && "run" in left) stopSession(s);
+      }
     },
 
     /** liveBoundAttach (#1582): a mount takes back the chat's detached sessions (a linked chat's: under its binding), then
