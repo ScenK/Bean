@@ -166,7 +166,7 @@ describe("a live session's turns", () => {
     const bound = { desktopId: CHAT, generation: "g1" };
     const { cbs, start, tasks } = live("codex", bound);
     const r = await start() as { sessionId: string };
-    tasks.stopMount("m1"); // the window (a remote shell) went away mid-turn
+    tasks.releaseMount("m1"); // the window (a remote shell) went away mid-turn
     work.release("m1");
     pins.clear();
     done(cbs[0]!);

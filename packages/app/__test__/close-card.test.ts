@@ -54,12 +54,12 @@ describe("close and leave cards", () => {
     expect(closeCard([{ delegates: 0, turn: true, queued: 1 }]).title).toBe("Closing stops 2 tasks in 1 chat.");
   });
 
-  it("detaching from a remote core says what goes on there (#1926)", () => {
+  it("detaching from a remote core says what goes on there (#1951)", () => {
     const more = "Bean's other work continues on me@box.";
     expect(closeCard([{ delegates: 0, live: ["claude"], terminal: ["pnpm"] }], "me@box"))
       .toEqual({ title: `Closing stops 2 tasks in 1 chat. ${more}`, stop: "Stop & close" });
     expect(closeCard([{ delegates: 0, plan: true }], "me@box").title).toContain(more);
-    expect(closeCard([{ delegates: 1 }], "me@box").title).not.toContain(more); // a private chat's
+    expect(closeCard([{ delegates: 1 }], "me@box").title).toContain(more); // a private chat's
     expect(closeCard([{ delegates: 0, live: ["claude"] }]).title).not.toContain("continues");
   });
 

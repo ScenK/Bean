@@ -43,7 +43,7 @@ import {
 import { createLiveTasks, type LiveOwner } from "./live-tasks.js";
 import { answerBoundRequest, answerBoundStart } from "./bound-steer.js";
 import { createPlanTasks, type PlanStateEvent, type PlanTasks } from "./plan-tasks.js";
-import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
+import { buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { createMemoryEpisodes } from "./memory-episodes.js";
@@ -72,10 +72,10 @@ import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
 import type { RoomSubscribed } from "./contract.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
-import { buildRoomHandlers, ChatRoomStore, type ChatRoomDeps } from "./chat-rooms.js";
+import { buildRoomHandlers, ChatRoomStore, coreName, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
-import { busyWork, UPDATING, type CoreLatch } from "./core-update.js";
+import { busyWork, LEASE_LOST, UPDATING, type CoreLatch } from "./core-update.js";
 
 export interface HostDeps {
   /** The data directory (`~/.bean`), already created private. */
@@ -183,7 +183,9 @@ export async function createHost(deps: HostDeps) {
   // A core update's admission latch (#837, core-update.ts): closed from its busy check until the
   // process exits (or the update is refused / fails). Closed = no new starts, no scheduled fires.
   let updating = false;
-  const refuseStart = (): string | undefined => (updating ? UPDATING : undefined);
+  // The scheduler lease is lost, for good: another Bean may be running this data directory.
+  let leaseLost = false;
+  const refuseStart = (): string | undefined => (updating ? UPDATING : leaseLost ? LEASE_LOST : undefined);
   // Starts admitted while open whose work isn't a running job yet (async checks before a delegate or
   // live session registers, a sprout run before its bubble, a builder agent that never gets one):
   // busy until they settle, or a latch closed in that gap would read idle.
@@ -207,8 +209,6 @@ export async function createHost(deps: HostDeps) {
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
   const attachments = createAttachments({
     holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c),
-    // Another window on the chat may still be connected: its plan goes on.
-    disconnected: (id) => { if (!threads.holdersOf(sessions.chatOf(id)).some(attachments.connected)) sessions.disconnected(id); },
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
     working: (c) => liveTasks.hasWorkingClient(c, sessions.ofClient(c).map(sessions.chatOf)) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
@@ -248,6 +248,7 @@ export async function createHost(deps: HostDeps) {
   let episodes: ReturnType<typeof createMemoryEpisodes> | undefined;
   let startScheduler: (() => void) | undefined;
   let stopScheduler: (() => void) | undefined;
+  let stopChatWork: (() => void) | undefined; // set once the chats' registries exist
   let chatClosed: ((chatId: string, gone: boolean) => void) | undefined; // set once `sessions` exists
   let grantOf: ((chatId: string) => string | undefined) | undefined; // this too
   let roomLives: Pick<ChatRoomDeps, "liveOf" | "projectOf" | "projectView" | "botHeldOf"> | undefined; // set once `liveTasks` exists
@@ -266,8 +267,9 @@ export async function createHost(deps: HostDeps) {
     }),
     onLost: (by) => {
       schedulerLeaseHeld = false;
+      leaseLost = true;
       stopScheduler?.();
-      roomAdapters?.relay.stopAll("Let them talk is off: another Bean may be running this data directory."); // before the rooms lock
+      stopChatWork?.(); // before the rooms lock
       chatRooms.leaseLost();
       taskStatus.error("scheduler:lease", {
         kind: "routine", name: "Sprouts", line: by ? "Sprouts and reminders stopped: another Bean took over" : "Sprouts and reminders stopped: couldn't renew the scheduler lease",
@@ -399,7 +401,7 @@ export async function createHost(deps: HostDeps) {
   const boundBubble = (sessionId: string, agent: LiveCli, b: { desktopId: string } | undefined): void => {
     const row = b && getBinding(db, b.desktopId);
     const title = row && new ConversationCatalog(db, "discord").get(row.conversationId)?.title;
-    if (row && title !== undefined) applyBoundLiveJob(taskStatus, sessionId, agent, title, row.conversationId);
+    if (row && title !== undefined) applyBoundLiveJob(taskStatus, sessionId, agent, title, row.conversationId, coreName());
   };
   /** The CLI whose session the Discord bot runs in a thread now. `botLives` = the bots, which start last (below). */
   let botLives: ReadonlySet<string> | undefined;
@@ -431,7 +433,7 @@ export async function createHost(deps: HostDeps) {
       return room?.ephemeral ? undefined : chatId === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : room?.title ?? getDesktopChat(db, chatId)?.title;
     },
     send: (event, chatId) => {
-      applyLiveJob(taskStatus, event);
+      applyLiveJob(taskStatus, event, chatId);
       // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.
       if (event.type === "started") boundBubble(event.sessionId, event.agent, liveTasks.bindingOfSession(event.sessionId));
       // The room and the plans first, held by a window or not; a detached session (#1582) has none to push to.
@@ -487,7 +489,7 @@ export async function createHost(deps: HostDeps) {
   // relaunch (which skips before-quit). Synchronous on purpose (see delegate-tasks.ts's
   // interruptAll): no preventDefault-then-requeue.
   const killChildren = (): void => {
-    plans?.releaseAll();
+    plans?.releaseAll("Bean stopped.");
     delegateTasks.interruptAll();
     // Live agent sessions run permissions-bypassed in their own process groups: SIGKILL every
     // tree now (no outbox notice — the next boot's sweepDeadRuns clears their records silently).
@@ -984,6 +986,13 @@ export async function createHost(deps: HostDeps) {
       sproutOnce: (name, once): Promise<SproutRunOnceResult> => track(handlers.routines.runOnce(name, once, { surface: "desktop" })),
     },
   });
+  // Whoever took over may work in the same folders and chats: nothing of them runs on here, one still starting included.
+  stopChatWork = () => {
+    plans?.releaseAll(LEASE_LOST);
+    roomCalls.relay.stopAll("Let them talk is off: another Bean may be running this data directory.");
+    delegateTasks.cancelAll();
+    liveTasks.stopAll();
+  };
   // After the adapters: this opens Home, and a run that ended while Bean was closed gets its outcome turn there.
   homeBubble = createHomeBubble({
     drain: roomIngest.home,
@@ -999,11 +1008,6 @@ export async function createHost(deps: HostDeps) {
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
-    deskContinue: buildDeskContinueHandler({
-      listDestinations: () => listDestinations(db),
-      deskContinue: (body) => bots.deskContinue("discord", body),
-      planHandover: (k) => plans?.handover(sessions.chatOf(k)) ?? Promise.resolve(undefined),
-    }),
     deskLink: buildDeskLinkHandlers({
       listDestinations: () => listDestinations(db),
       send: (body) => bots.deskContinueLink("discord", body),
@@ -1087,7 +1091,6 @@ export async function createHost(deps: HostDeps) {
 
   chatClosed = sessions.chatClosed;
   grantOf = sessions.grantCardOf;
-  deps.onQuit(sessions.dropAllStaged);
   deps.onQuit(roomCalls.images.dropAll);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
@@ -1149,7 +1152,7 @@ export async function createHost(deps: HostDeps) {
     /** Core-owned chat rooms, as clients read them. */
     rooms: {
       ...roomViews,
-      /** A window that views a linked chat takes back the sessions left running under its link (#1582). */
+      /** A window that views a chat takes back the sessions left running in it (#1582, #1951). */
       subscribe: (...[client, chatId, opts]: Parameters<typeof roomViews.subscribe>): RoomSubscribed | Promise<RoomSubscribed> => {
         const view = (): RoomSubscribed => {
           const answer = roomViews.subscribe(client, chatId, opts);
@@ -1385,8 +1388,9 @@ export async function createHost(deps: HostDeps) {
     onBoundRequest: (req) => req.type === "bound-start"
       ? answerBoundStart(req, {
         binding: boundBinding, turnAt: boundTurnAt, skills: loadSkills,
-        // In the chat holding the linked desk chat when one does (its pill reads "on this Mac"), else detached.
+        // In the chat holding the linked desk chat when one does (its window hears the pushes), else detached.
         start: async (b, r) => {
+          if (refuseStart()) return { refused: "no-session" };
           // A forwarded `/continue` (#1589) while the bot runs the thread's session: it moves here first.
           const conv = getBinding(db, b.desktopId)?.conversationId;
           const held = conv && r.action === "resume" && r.cliId === undefined && bots.liveIds("discord").has(conv)

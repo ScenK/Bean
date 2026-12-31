@@ -158,7 +158,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
         const label = row.display ?? (text === row.text ? undefined : row.text.slice(0, LABEL_MAX));
         out = true;
         const r = await sessions.liveStart(client, mountId, {
-          ...ref, agent, projectPath: leg.project, ask: text, requestId: rowId, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+          ...ref, agent, projectPath: leg.project, ask: text, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}),
         });
         return "error" in r ? no(r.error, "code" in r ? r.code : undefined) : { agent, state: "starting" };
       }

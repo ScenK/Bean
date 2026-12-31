@@ -6,9 +6,9 @@ import { AgentAvatar } from "../../shared/AgentAvatar.js";
 type Agent = Parameters<typeof AgentAvatar>[0]["agent"];
 
 /** Every chat card sits in a reply row behind its asker's avatar, like a reply bubble (#1417). */
-export function CardRow({ agent = "bean", children }: { agent?: Agent; children: ComponentChildren }) {
+export function CardRow({ agent = "bean", onInput, children }: { agent?: Agent; /** Something in the card was edited here. */ onInput?: () => void; children: ComponentChildren }) {
   return (
-    <div class="bean-chat-row bean-delegate-row">
+    <div class="bean-chat-row bean-delegate-row" onInput={onInput}>
       <span class="bean-chat-row-avatar"><AgentAvatar agent={agent} /></span>
       <div class="bean-chat-stack">{children}</div>
     </div>

@@ -93,7 +93,9 @@ test("chat history: incognito removes the chat and blocks the close write", { ta
     await chat.locator(".bean-input--composer").fill("still here");
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("Second!");
-    await closeChat(app, chat);
+    // Cmd+W would end it: the window is tucked instead (#1951).
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))?.isVisible())).toBe(false);
     expect(listDesktopChats(file)).toEqual([]);
     await app.close(); // the quit's last look at unread chats has nothing of this one
     expect(await loadMemories(file)).toEqual([]);

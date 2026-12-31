@@ -99,20 +99,8 @@ export const IPC = {
   handshake: "bean:handshake",
   launch: "bean:launch",
   delegateEvent: "bean:delegate-event",
-  liveStart: "bean:live-start",
-  liveSend: "bean:live-send",
-  liveStop: "bean:live-stop",
-  liveInterrupt: "bean:live-interrupt",
-  liveBotSteer: "bean:live-bot-steer",
-  liveResume: "bean:live-resume",
-  liveBoundAttach: "bean:live-bound-attach",
-  liveBoundSelect: "bean:live-bound-select",
   liveEvent: "bean:live-event",
-  // chat window ⇄ main: an interactive plan (#1455, plan-tasks.ts) — host-run, mount-tagged state pushes.
-  planStart: "bean:plan-start",
-  planControl: "bean:plan-control",
-  planReassign: "bean:plan-reassign",
-  planGraduate: "bean:plan-graduate",
+  // main → chat window: an interactive plan (#1455, plan-tasks.ts) moved.
   planState: "bean:plan-state",
   // chat window ⇄ main: the chat's own terminal (terminal-tasks.ts), mount-tagged both ways.
   terminalStart: "bean:terminal-start",
@@ -132,8 +120,6 @@ export const IPC = {
   cliAvailabilityChanged: "bean:cli-availability-changed",
   getModelMemory: "bean:get-model-memory",
   setModelMemory: "bean:set-model-memory",
-  // chat window → main: Stop / Esc Esc for Bean's own running turn (that mount + turnId only).
-  chatStageImage: "bean:chat-stage-image",
   listSkills: "bean:list-skills",
   listProjects: "bean:list-projects",
   saveProjects: "bean:save-projects",
@@ -256,8 +242,6 @@ export const IPC = {
   syncedChatSend: "bean:synced-chat-send",
   syncedChatResume: "bean:synced-chat-resume",
   syncedChatEvent: "bean:synced-chat-event",
-  // chat window → main: Continue in Discord (desk-continue.ts) — open a thread and move this chat there.
-  deskContinue: "bean:desk-continue",
   // chat window → main: Continue in Discord from a plain chat (#1579) — link it to a thread, then retry.
   deskContinueLink: "bean:desk-continue-link",
   deskContinueRelink: "bean:desk-continue-relink",

@@ -3,7 +3,7 @@ import {
   agentDelta, buildDelta, buildHandoff, CARD_LEAD, chatQuoteBlock, cursorOf, HOME_THREAD_ID, isLiveCli, isTextDocument, keyedTurns,
   LIVE_AGENT_NAMES, liveHandoff, mirrorQuote, modelHistory, planCardFor, planEnded, planRows, resumesAfterGap, sproutLoopback,
   userLiveFor, userTargets, validQuote, withReassigned,
-  type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type InteractivePlan, type LiveCli, type LiveUpdate,
+  type BindingEndView, type ChatItem, type ChatQuote, type ChatRequest, type ConverseResult, type DelegateUpdate, type LiveCli, type LiveUpdate,
   type LoopbackClaim, type PlanUpdate, type SproutEnd, type SproutRunOnceResult, type StatusRow, type TranscriptAction, type TranscriptEffect, type WatchCheckResult,
 } from "@bean/core";
 import { threadTitle } from "@bean/core/chat-transcript";
@@ -35,7 +35,7 @@ export interface LiveRef extends RoomRef, OffRecord {
   /** The words as typed; absent = the text the agent gets. */
   row?: { text: string; display?: string; quote?: ChatQuote; skill?: boolean };
   spinOff?: ChatRequest["spinOff"];
-  /** Whose reply "Let them talk" passes on with this send: it has no user row. Only apps from before #1947 ask; the core passes them on itself. */
+  /** Whose reply "Let them talk" passes on with this send: it has no user row. */
   relayed?: LiveCli;
   /** The images its user's own words name (room-images.ts): the agent gets their paths. */
   staged?: StagedRef[];
@@ -858,8 +858,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       const req = raw as (LiveRef & { agent?: unknown; ask?: unknown; label?: unknown; projectPath?: unknown }) | null;
       const agent = req?.agent;
       if (!req || !isLiveCli(agent) || typeof req.ask !== "string" || typeof req.projectPath !== "string") return run(raw);
-      // An app from before #1946 took up an offer card this way; the card's own confirm checks and claims it now.
-      if (req.cardId !== undefined) return { error: "Update this app to start from that card." };
       const row = req.row ?? { text: req.ask };
       let room: ChatRoom | undefined;
       const rowId = req.userRowId ?? newId();
@@ -925,14 +923,6 @@ export function createRoomAdapters(deps: RoomAdapterDeps) {
       }
     },
 
-    /** Start from an app before `roomPlan`: only ever the plan on the chat's own pending card `cardId`, never one the app sends. */
-    async planStart(k: string, cardId: string | undefined, run: (plan: InteractivePlan, cardId: string) => Promise<{ planId: string } | { error: string }>): Promise<{ planId: string } | { error: string }> {
-      const room = roomOf(k);
-      const card = room && cardId !== undefined ? cardIn(room, "plan", (it) => it.state === "pending" && it.id === cardId) : undefined;
-      if (!room || !card) return { error: "That plan isn't in this chat any more — ask Bean for a new one." };
-      const { id, plan } = card;
-      return tap(room, { type: "plan", step: "starting", id }, () => run(plan, id), (r) => ends.planStarted(id, r), (error) => ends.planFailed(id, error));
-    },
     /** A control on a plan the core holds no more: its card is over. */
     async planControl(k: string, planId: unknown, run: () => Promise<PlanAnswer>): Promise<PlanAnswer> {
       const r = await run();

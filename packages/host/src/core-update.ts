@@ -23,6 +23,9 @@ const ENTRY = "packages/host/dist/bean-core.js";
 /** What a start gets while the latch is closed. */
 export const UPDATING = "Bean is updating — try again in a minute.";
 
+/** What a start gets once this process lost the scheduler lease: that is for good. */
+export const LEASE_LOST = "Another Bean may be running this data directory. Relaunch Bean to go on here.";
+
 /** install.sh's install root. */
 export const installRoot = (home: string = homedir()): string => join(home, ".local", "share", "bean-core");
 

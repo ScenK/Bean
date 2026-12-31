@@ -60,7 +60,7 @@ test("after a takeover both computers can send in the chat, and the first one's 
   room.apply({ type: "delegate", step: "starting", id: "d1", prompt: "fix", choice: { projectPath: "/p" } });
   room.apply({ type: "delegate", step: "attachTaskId", id: "d1", taskId: "t1", instruction: "fix", buffered: [] });
   const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
-  const stopLive = vi.spyOn(host.liveTasks, "stopMount");
+  const stopLive = vi.spyOn(host.liveTasks, "releaseMount");
 
   const two = attach(TWO);
   open(two.client, M2);

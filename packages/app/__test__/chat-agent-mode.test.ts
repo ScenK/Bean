@@ -865,9 +865,10 @@ describe("ChatWindow agent mode", () => {
     expect(chatCalls().at(-1)).toMatchObject({ message: "ok", source: "typed" });
   });
 
-  it("closing mid-session asks first, then ends the session and closes", async () => {
+  it("closing an off-the-record chat mid-session asks first, then ends the session and closes; a saved chat's runs on (#1951)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
+    await click("Off the record");
     await send("@claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
@@ -887,17 +888,17 @@ describe("ChatWindow agent mode", () => {
     };
     const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
 
-    it("mid-session hides the window: no card, the session keeps running", async () => {
+    it("mid-session closes the window: no card, the session keeps running in the core (#1951)", async () => {
       bean.hideChat = vi.fn();
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
       await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
       await tuck(4);
-      expect(bean.hideChat).toHaveBeenCalledWith(4);
+      expect(bean.hideChat).not.toHaveBeenCalled();
       expect(root.textContent).not.toContain("Claude Code is still running");
       expect(bean.liveStop).not.toHaveBeenCalled();
-      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).toHaveBeenCalledWith(4);
     });
 
     it("an idle chat closes", async () => {
@@ -910,7 +911,7 @@ describe("ChatWindow agent mode", () => {
       expect(bean.allowChatClose).toHaveBeenCalledWith(2);
     });
 
-    it("an unsent draft in a fresh chat or a card still waiting on you hides it", async () => {
+    it("an unsent draft in a fresh chat or edits in a card hide it", async () => {
       bean.hideChat = vi.fn();
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
@@ -919,11 +920,57 @@ describe("ChatWindow agent mode", () => {
       expect(bean.hideChat).toHaveBeenLastCalledWith(1);
 
       composer().value = "";
-      // Unsaved (this harness's saves don't ack): the pending card alone holds it.
+      bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+      await send("audit");
+      const prompt = root.querySelector(".bean-card textarea") as HTMLTextAreaElement;
+      await act(async () => { prompt.value = "audit it all"; prompt.dispatchEvent(new Event("input", { bubbles: true })); });
+      await tuck(2);
+      expect(bean.hideChat).toHaveBeenLastCalledWith(2);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+    });
+
+    it("a choice picked on a card hides it, until that card settles: another untouched one doesn't", async () => {
+      bean.hideChat = vi.fn();
+      const audit = { reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } };
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      bean.chat!.mockResolvedValueOnce(audit);
+      await send("audit");
+      await act(async () => { (root.querySelector(".bean-delegate .bean-chip-menu button") as HTMLElement).click(); });
+      await act(async () => { (root.querySelector(".bean-chip-menu-row--no-project") as HTMLElement).click(); });
+      await flush();
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+
+      await click("Dismiss");
+      bean.chat!.mockResolvedValueOnce(audit);
+      await send("audit again");
+      expect(root.querySelector(".bean-delegate .bean-chip-menu")).not.toBeNull();
+      await tuck(2);
+      expect(bean.hideChat).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).toHaveBeenCalledWith(2);
+    });
+
+    it("a card still waiting on you closes: the core holds it (#1951)", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
       bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
       await send("audit");
       await tuck(2);
-      expect(bean.hideChat).toHaveBeenLastCalledWith(2);
+      expect(bean.hideChat).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).toHaveBeenCalledWith(2);
+    });
+
+    it("an off-the-record chat with something said in it hides the window: a close would end it (#1951)", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await click("Off the record");
+      await send("between us");
+      await tuck(3);
+      expect(bean.hideChat).toHaveBeenCalledWith(3);
       expect(bean.allowChatClose).not.toHaveBeenCalled();
     });
 
@@ -979,6 +1026,7 @@ describe("ChatWindow agent mode", () => {
     bean.delegateRefusal = vi.fn(() => new Promise<void>((r) => { checked = r; }));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
+    await click("Off the record"); // its work ends with the window
     bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
     await send("audit");
     await click("Delegate"); // its check hangs: the stop waits on it
@@ -1005,6 +1053,7 @@ describe("ChatWindow agent mode", () => {
     bean.claimChatClose = vi.fn(() => new Promise<boolean>((r) => { claimed = r; }));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
+    await click("Off the record"); // its work ends with the window
     bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
     await send("audit");
     await click("Delegate");
@@ -1041,6 +1090,7 @@ describe("ChatWindow agent mode", () => {
     bean.chatCloseKept = vi.fn();
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
+    await click("Off the record");
     await send("@claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
@@ -1110,16 +1160,17 @@ describe("ChatWindow agent mode", () => {
     expect(btn().disabled).toBe(false);
   });
 
-  it("End on a core with neither roomLive nor the End flag still stops the session (#1925)", async () => {
+  it("End on a core without roomLive says so, and stops nothing (#1952)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("@claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     try {
-      await act(async () => { bean.handshake = (async () => ({ ...await LOCAL_CORE.handshake(), ops: ["roomSend"] })) as never; listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); }); // no liveEnd either
+      await act(async () => { bean.handshake = (async () => ({ ...await LOCAL_CORE.handshake(), ops: ["roomSend"] })) as never; listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
       await flush();
       await click("End");
-      expect(bean.liveStop!.mock.calls).toEqual([["s1", expect.any(String)]]);
+      expect(bean.liveStop).not.toHaveBeenCalled();
+      expect(root.textContent).toContain("That isn't available on remote cores yet.");
     } finally {
       bean.handshake = LOCAL_CORE.handshake as never;
       await act(async () => { listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "local" }); });
@@ -3441,7 +3492,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { listeners.onLiveEvent!({ seq: 1, sessionId: `s-${agent}`, agent, ...e }); });
       await flush();
     };
-    const starts = (): Array<{ agent: string; ask: string; requestId: string }> => bean.liveStart!.mock.calls.map((c) => c[0]);
+    const starts = (): Array<{ agent: string; ask: string }> => bean.liveStart!.mock.calls.map((c) => c[0]);
     // What Bean's history (the shared transcript) holds after one more Bean turn.
     const sharedUser = async (): Promise<string[]> => {
       await send("@bean ok?");
@@ -3462,7 +3513,6 @@ describe("ChatWindow agent mode", () => {
       await send("帮我拟定5条例子 ,@claude,@codex,@agy");
       expect(starts().map((s) => s.agent)).toEqual(["claude", "codex", "agy"]);
       expect(starts()[1]!.ask).toMatch(/^帮我拟定5条例子\n\n\(Also sent to Claude Code, .+ — each replies separately\.\)$/);
-      expect(new Set(starts().map((s) => s.requestId))).toEqual(new Set([bean.roomAgentSend!.mock.calls[0]![0].clientMsgId])); // one send
       expect(bean.roomAgentSend).toHaveBeenCalledTimes(1);
       expect(bean.chat).not.toHaveBeenCalled(); // no Bean turn
       expect(composer().value).toBe("");

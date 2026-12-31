@@ -25,12 +25,12 @@ function setup() {
   };
   const delegateTasks = { start: vi.fn(async () => "t"), cancelMount: vi.fn(), hasMount: vi.fn((_id: string) => false) };
   const liveTasks = {
-    start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn(),
+    start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), releaseMount: vi.fn(),
     hasWorkingClient: vi.fn((_c: number) => false),
   };
   const local = vi.fn();
   const attachments = createAttachments({
-    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), disconnected: (id) => sessions.disconnected(id),
+    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // As createHost wires it.
     working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id)),
@@ -112,7 +112,7 @@ describe("attachments", () => {
 
     vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
     expect(t.delegateTasks.cancelMount.mock.calls).toEqual([[R]]);
-    expect(t.liveTasks.stopMount.mock.calls).toEqual([[R]]);
+    expect(t.liveTasks.releaseMount.mock.calls).toEqual([[R]]);
     expect(() => t.sessions.key(clientId, R)).toThrow(/unknown chat session/);
     expect(t.sessions.key(LOCAL, L)).toBe(L); // the local window's chat is untouched
   });

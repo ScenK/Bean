@@ -179,6 +179,9 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, blocked,
       </ol>
       {item.state === "pending" && item.note ? <div class="bean-offer-ask" role="note">{item.note}</div> : null}
       {item.state === "pending" ? (
+        <div class="bean-offer-ask" role="note">Keeps running if you close this window. Waits up to 24 hours at each approval.</div>
+      ) : null}
+      {item.state === "pending" ? (
         <div class="bean-offer-ask" role="note">
           Live agents run with permissions bypassed and may edit the repo's scripts before a command runs. To change the plan, reply to Bean.
         </div>

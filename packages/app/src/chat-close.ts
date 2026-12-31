@@ -154,7 +154,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
       runSettled();
     },
     /** `render-process-gone`: a crash is never Stop/Switch consent — the waiting switch is kept, the
-     * window destroyed (its `closed` cleanup stops the chats' work) and a bubble says so. */
+     * window destroyed (its `closed` cleanup lets go of its chats, whose work goes on in the core) and a bubble says so. */
     renderGone(reason: string): void {
       if (deps.quitting() || reason === "clean-exit") return;
       if (!allowed) keptAfter();

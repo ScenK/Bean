@@ -181,8 +181,6 @@ it("a passed-on reply never steers a plan, writes no user row and starts no memo
   expect(users()).toBe(before);
   expect(talked.mock.calls.length).toBeGreaterThan(0);
   expect(talked.mock.calls.every(([, typed]) => typed === false)).toBe(true); // only typed words start one
-  sessions.liveSend(1, M1, idOf("codex"), "Claude Code said:", undefined, { relayed: "claude" }); // an older app's own
-  expect(steer).not.toHaveBeenCalled();
   send("claude", "mine");
   expect(steer).toHaveBeenCalledTimes(1);
 });

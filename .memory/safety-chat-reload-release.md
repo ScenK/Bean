@@ -8,6 +8,7 @@ old mount keeps its thread pin and the new page's Home restore fails "that chat 
 - Hook `did-navigate` (a committed navigation), **not** `did-start-navigation`: a clicked http(s)
   link starts a navigation that `will-navigate` then cancels, and releasing there would orphan every
   chat on a page that stays up ("unknown chat session").
+- Release never stops a saved chat's work (#1951); it ends an off-the-record chat's with its last window.
 - e2e: `home-arrival.e2e.ts` "home: reopens after the chat window reloads".
 - A reload keeps the room of a chat with a pinned document though nothing else holds it (`reloadMount`): the file is nowhere else. The window's end lets it go.
 - A core-owned chat (#1890) is the exception: `chat.reloadClient` takes only its view, and the new page asks for the same mount

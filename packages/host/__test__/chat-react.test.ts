@@ -219,7 +219,7 @@ describe("chat sessions' react (#1286)", () => {
         renameDesktopChatGroup: () => [], listDesktopChats: () => [],
       }),
       delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
-      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
+      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), releaseMount: vi.fn() } as never,
       push: vi.fn(),
       react,
     });
