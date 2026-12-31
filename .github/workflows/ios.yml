@@ -27,6 +27,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      # Whether this runner has the iOS 27 SDK the app will need (#1875).
+      # The iOS 27 SDK the app needs isn't on this runner yet (Xcode 26.5, 2026-12-31), so nothing here builds ios/BeanLinkProbe.
+      # Once this lists it, #1875 can build the app here.
       - run: xcodebuild -showsdks
       - run: swift test --package-path ios/BeanLink

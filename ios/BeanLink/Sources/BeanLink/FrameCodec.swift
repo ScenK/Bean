@@ -22,6 +22,9 @@ public struct FrameCodec: Sendable {
     private var buffer = Data()
     private var failure: Failure?
 
+    /// Bytes held that `next` hasn't given yet.
+    var unread: Int { buffer.count }
+
     public init() {}
 
     public static func encode(_ frame: Frame) throws -> Data {
