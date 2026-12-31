@@ -56,6 +56,7 @@ let takes: boolean; // what an engine's send answers
 let latch: string | undefined;
 const steer = vi.fn();
 const talked = vi.fn();
+const agentWaits = vi.fn();
 
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 const room = () => rooms.peek(C)!;
@@ -88,6 +89,7 @@ const planOver = async (): Promise<void> => {
 };
 
 beforeEach(async () => {
+  agentWaits.mockClear();
   const dir = mkdtempSync(join(tmpdir(), "bean-room-relay-"));
   dbFile = join(dir, "bean.db");
   ownsSchedulerLease(dbFile, "me"); // makes the tables
@@ -109,7 +111,7 @@ beforeEach(async () => {
     starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [], renameDesktopChatGroup: () => [], listDesktopChats: () => [],
   });
   adapters = createRoomAdapters({
-    rooms, threads, livesIn: live.openIn, beanName: () => "Bean", isIncognito: () => false, setIncognito: () => {},
+    notices: { turnOver: vi.fn(), agentWaits }, rooms, threads, livesIn: live.openIn, beanName: () => "Bean", isIncognito: () => false, setIncognito: () => {},
     relaySend: (chatId, id, text, delta) => live.send({ chatId, clientId: -1, mountId: "" }, id, text, delta),
   });
   sessions = createChatSessions({
@@ -311,4 +313,26 @@ it("is off after a restart, and its lines are still there", async () => {
   rooms = new ChatRoomStore({ dbFile, leaseHolder: () => "me" });
   expect(rooms.open(C)!.meta.relay).toBeUndefined();
   expect(said().at(-1)).toMatch(/over to you/);
+});
+
+it("an agent is said to wait for the user only when nothing goes on without them (#1979)", async () => {
+  agentWaits.mockClear();
+  await send("claude", "look");
+  await reply("claude", "done");
+  expect(agentWaits.mock.calls).toEqual([[C, "claude", `${idOf("claude")}:${live.liveOf(C).find((l) => l.agent === "claude")!.turns}`]]);
+  await send("claude", "stop");
+  await reply("claude", "", { interrupted: true });
+  expect(agentWaits).toHaveBeenCalledOnce();
+  await send("codex", "look too");
+  await reply("codex", "seen");
+  expect(agentWaits).toHaveBeenCalledTimes(2);
+  await send("claude", "a step");
+  plan("running"); // its steps' turns: the plan tells of itself
+  await reply("claude", "step done");
+  expect(agentWaits).toHaveBeenCalledTimes(2);
+  plan("done");
+  await flip();
+  await send("claude", "talk");
+  await reply("claude", "and you, codex?");
+  expect(agentWaits).toHaveBeenCalledTimes(2); // passed on to codex
 });

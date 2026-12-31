@@ -1,5 +1,6 @@
-import type { RoutineChatopsSink, RoutineSinks } from "@bean/core";
+import type { NotifyVia, RoutineChatopsSink, RoutineSinks } from "@bean/core";
 import type { SinkRecipients } from "@bean/host";
+import type { Capabilities } from "../../shared/capabilities.js";
 
 const LABEL = { discord: "Discord", teams: "Teams" } as const;
 const ROOM = { discord: "channel", teams: "conversation" } as const;
@@ -51,21 +52,21 @@ export function dmProblem(transport: "discord" | "teams", recipients: SinkRecipi
   return undefined;
 }
 
-/** Whether the core raises a desktop notification on this machine: a local one does; a headless one (or an
- * older remote whose handshake doesn't say) can't (#1536). */
-export const canDesktopNotify = (caps: { desktopNotify: boolean | undefined; host: string | undefined }): boolean =>
-  caps.desktopNotify ?? caps.host === undefined;
+/** How the core delivers a `notify` sink: a Mac on its own screen (and its phones), a headless one only to the phones registered
+ * with it (#1979); undefined = an older headless one, which can't (#1536). */
+export const notifyVia = (caps: Pick<Capabilities, "desktopNotify" | "host" | "support">): NotifyVia | undefined =>
+  (caps.desktopNotify ?? caps.host === undefined) ? "desktop" : caps.support("pushStatus") === "yes" ? "phone" : undefined;
 
 /** The builder review's destination list — "for you" first, then every chat entry (not just the
  * first per transport). */
-export function destinations(sinks: RoutineSinks, feedBrain = false, beanName = "Bean", desktopNotify = true): { on: string[]; off: string[] } {
+export function destinations(sinks: RoutineSinks, feedBrain = false, beanName = "Bean", via: NotifyVia | "none" = "desktop"): { on: string[]; off: string[] } {
   const on: string[] = [];
   const off: string[] = [];
   if (feedBrain) on.push(`${beanName} watches what this finds — Seeds & check-ins`);
   if (sinks.note) on.push("Saved as a note on your Daily Dashboard"); else off.push("no note");
-  // A headless core can't raise one (#1536): a saved one is named as unreachable, an absent one not offered.
-  if (sinks.notify) on.push(desktopNotify ? "Desktop notification" : "Desktop notification — this core can't raise one; uncheck it in the editor");
-  else if (desktopNotify) off.push("no desktop notification");
+  // A core that can't (#1536): a saved one is named as unreachable, an absent one not offered.
+  if (sinks.notify) on.push(via === "none" ? "Notification — this core can't send one; uncheck it in the editor" : `${via === "phone" ? "Phone" : "Desktop"} notification`);
+  else if (via !== "none") off.push(`no ${via} notification`);
   for (const transport of ["discord", "teams"] as const) {
     const label = LABEL[transport];
     const entries = (sinks.chatops ?? []).filter((c) => c.transport === transport);

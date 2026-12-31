@@ -103,6 +103,8 @@ export interface ChatSessionProps {
   prefillUrl?: ChatDrop;
   setThreads: (update: (prev: DesktopChatListing[]) => DesktopChatListing[]) => void;
   onActive: (id: string | undefined, home?: boolean) => void;
+  /** The room it views, saved or off the record (`onActive` names only a saved one); undefined = none yet, or no more. */
+  onRoom: (chatId: string | undefined) => void;
   /** Its thread while it has work in flight (the sidebar spinner), undefined once idle. */
   onWorking: (threadId: string | undefined) => void;
   /** Its thread while an agent (live) session is open — the sidebar's green bar; undefined = none. */

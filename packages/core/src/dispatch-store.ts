@@ -82,11 +82,11 @@ export function closeDispatch(file: string, id: string, end: { status: DispatchS
   return changed.changes > 0;
 }
 
-/** A todo finished: closes the open dispatches that follow it, with the todo's own result. */
-export function closeTodoDispatches(file: string, todoId: string, status: RunStatus, brief: string | undefined, now: () => Date = () => new Date()): void {
+/** A todo finished: closes the open dispatches that follow it, with the todo's own result. `runId` = the run that took it. */
+export function closeTodoDispatches(file: string, todoId: string, status: RunStatus, brief: string | undefined, now: () => Date = () => new Date(), runId?: string): void {
   openDb(file).prepare(
-    "UPDATE sprout_dispatches SET status = ?, brief = CASE WHEN keep_brief = 1 THEN ? END, finished_at = ? WHERE todo_id = ? AND status IS NULL",
-  ).run(status, brief ?? null, now().toISOString(), todoId);
+    "UPDATE sprout_dispatches SET status = ?, run_ids = ?, brief = CASE WHEN keep_brief = 1 THEN ? END, finished_at = ? WHERE todo_id = ? AND status IS NULL",
+  ).run(status, runId === undefined ? null : JSON.stringify([runId]), brief ?? null, now().toISOString(), todoId);
 }
 
 /** Scheduler start (lease holder only): every dispatch still open lost its run to the restart —

@@ -1,22 +1,22 @@
 import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
-  checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
-  type DeviceKind, type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomMeta, type RoomPush, type ShellFeature,
+  checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, MAX_REMOTE_SHELLS, PHONE_ONLY, PHONE_OPS, REMOTE_OPS,
+  type DeviceKind, type Handshake, type HandshakeCheck, type MountPushKind, type RoomDeleted, type RoomKey, type RoomMeta, type RoomPush, type ShellFeature,
 } from "@bean/host";
-import { IPC, type CoreStatus } from "./channels.js";
+import { APP_CORE, IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
+import type { ShownNow } from "./device-attention.js";
 import type { Push } from "./push.js";
 
 // The shell side of a remote attach (#811): one `ssh <host> bean-core attach` child carries every window's
 // calls and the core's pushes as length-prefixed JSON frames (@bean/host remote.ts). The core is the
 // gate (default-deny REMOTE_OPS, generation checks); this side only keeps the connection: attach →
 // resume past its acks → heartbeat every 10 s. A lost connection retries with backoff (the core keeps
-// the chats for its 30-minute grace, and their work past it, and replays what was missed); a takeover, a `busy` core
-// (another machine is using it) or a contract version mismatch stops for good until the user acts.
-// Every attach is a safe one (`ifFree: true`: the core refuses if the other machine is in use) except
-// the one right after Take over, which names the `busy` generation the user saw — once, so a retry
-// after a drop is safe again.
+// the chats for its 30-minute grace, and their work past it, and replays what was missed), and so does a full
+// core (`shell_limit`); a contract version mismatch stops for good until the user acts. Several shells share a
+// core (#1972). One from before that takes a single shell: every attach says `ifFree: true`, so this shell never
+// pushes another off it, and its `busy` / `revoked` stop here like a mismatch.
 
 /** Same beat the core's watchdog expects (HEARTBEAT_TIMEOUT_MS is 30 s). */
 export const HEARTBEAT_MS = 10_000;
@@ -27,7 +27,8 @@ export interface SshChild {
   stdout: Readable;
   stderr: Readable;
   on(event: "error", fn: (err: Error) => void): unknown;
-  on(event: "close", fn: () => void): unknown;
+  /** `code` = ssh's exit code, which is the remote command's own; null = killed. */
+  on(event: "close", fn: (code: number | null) => void): unknown;
   kill(): unknown;
 }
 
@@ -54,8 +55,11 @@ export interface RemoteCoreDeps {
   /** A core-owned chat changed, or is gone (#1890): never replayed, the chat subscribes again on attach. */
   onRoom?: (m: RoomMessage) => void;
   onStatus: (status: CoreStatus) => void;
-  /** This machine's OS idle time (s), sent with each heartbeat for the core's safe attach. */
+  /** This machine's OS idle time (s), sent with each heartbeat: with `attention` it says whether someone is looking, and a core from
+   * before #1972 decides by it whether another shell may take it. */
   idleSeconds?: () => number | undefined;
+  /** What the person here looks at (#1975), sent with each heartbeat. */
+  attention?: () => ShownNow;
   /** Reconnect backoff (tests shorten it). */
   retryMs?: readonly number[];
 }
@@ -83,17 +87,36 @@ export function trimTrailingUndefined(args: readonly unknown[]): unknown[] {
   return args.slice(0, n);
 }
 
+/** What the bridge on the core's machine exits with (attach-bridge.ts), and a shell that can't run it (126, 127). ssh worked, so
+ * the setup command wouldn't help. */
+const exitCopy = (code: number | null, host: string): string | undefined => {
+  switch (code) {
+    case 78: return `Device access is off on ${host}. Turn it on there in Settings → Other devices.`;
+    case 79: return `Bean isn't available on ${host}. Open it there, and check that it's using its own core.`;
+    case 77: return `Bean on ${host} can't take connections right now. Check Settings → Other devices there.`;
+    case 126:
+    case 127: return "Bean isn't where this device expects it. On that Mac, open Settings → Other devices and set this device up again.";
+    default: return undefined;
+  }
+};
+
 const lastLine = (s: string): string | undefined => s.trim().split("\n").filter(Boolean).pop()?.slice(0, 300);
 
 export function createRemoteCore(deps: RemoteCoreDeps) {
   type State = Extract<CoreStatus, { kind: "remote" }>["state"];
   let state: State = "connecting";
   let message: string | undefined;
-  /** The core answered that it is full: ssh works, so the setup command wouldn't help. */
-  let full = false;
+  /** The last try got as far as Bean's side of ssh (a full core, `exitCopy`): the setup command wouldn't help, and `message` is
+   * only true of that try. */
+  let reached = false;
+  const FULL = `${MAX_REMOTE_SHELLS} devices are already connected to ${deps.label}. Disconnect one to continue.`;
   /** A mismatch where this shell is the older side: updating the core wouldn't help. */
   let shellOlder = false;
+  /** The core is Bean's Mac app (#1977). */
+  let app = false;
   let child: SshChild | undefined;
+  /** Why the core refused the current connection, from its `error` frame. */
+  let refused: string | undefined;
   let handshake: Handshake | undefined;
   let generation: number | undefined;
   let everAttached = false;
@@ -102,13 +125,6 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   let beat: ReturnType<typeof setInterval> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let nextId = 1;
-  // A `busy` core: the generation a Take over must name (main-only), what the renderer shows.
-  let busyGeneration: number | undefined;
-  let busyInfo: { working: boolean; activeAt?: number; staleTakeover?: boolean } | undefined;
-  /** Take over's one-shot: the next attach names this generation. */
-  let takeover: number | undefined;
-  /** The current connection was a Take over (its `busy` = the other machine changed meanwhile). */
-  let tookOver = false;
   type Settle = { resolve: (v: unknown) => void; reject: (e: Error) => void };
   const pending = new Map<number, Settle>();
   /** Calls past the core's MAX_IN_FLIGHT wait here (a window opening fires dozens at once); sent as answers
@@ -132,18 +148,17 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     kind: "remote", host: deps.label, state,
     ...(message ? { message } : {}),
     // The setup hint only while ssh has never attached: after that, a drop is the network, not the keys.
-    ...(!everAttached && !full && state === "reconnecting" ? { command: deps.setupCommand } : {}),
+    ...(!everAttached && !reached && state === "reconnecting" ? { command: deps.setupCommand } : {}),
     // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery,
     // unless this shell is the older side (#1883).
-    ...(state === "mismatch" && !shellOlder && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
+    ...(app && !(state === "mismatch" && shellOlder) ? { app: true as const } : {}),
+    ...(state === "mismatch" && !shellOlder && !app && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
     ...(deps.cli ? { cli: deps.cli } : {}),
     ...(deps.target ? { target: deps.target } : {}),
-    ...(state === "busy" ? busyInfo : {}),
   });
   const setState = (next: State, msg?: string): void => {
     state = next;
     message = msg;
-    if (next !== "busy") { busyGeneration = undefined; busyInfo = undefined; }
     deps.onStatus(status());
   };
   const write = (c: SshChild, m: unknown): boolean => {
@@ -157,6 +172,12 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     pending.clear();
     for (const q of [...urgent.splice(0), ...queued.splice(0)]) q.reject(new Error(why)); // never sent, so never run
   };
+  const heartbeat = (c: SshChild): void => {
+    let idleS: number | undefined;
+    try { idleS = deps.idleSeconds?.(); } catch { idleS = undefined; }
+    const known = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0;
+    write(c, { type: "heartbeat", acks, ...(known ? { idleS } : {}), ...deps.attention?.() });
+  };
   /** Ends the current child: its late frames and exit are ignored from here on. */
   const drop = (): void => {
     clearInterval(beat);
@@ -167,28 +188,36 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     if (c) { c.stdin.end(); c.kill(); }
     failPending(`Lost the connection to ${deps.label}.`);
   };
-  const stopFor = (next: State, msg?: string): void => {
+  const mismatch = (msg: string, older?: "core" | "shell"): void => {
+    shellOlder = older === "shell";
     stopped = true;
     clearTimeout(retry);
     drop();
-    setState(next, msg);
+    setState("mismatch", msg);
   };
-  const mismatch = (msg: string, older?: "core" | "shell"): void => {
-    shellOlder = older === "shell";
-    stopFor("mismatch", msg);
+  /** The core's handshake is no good here. */
+  const refuse = (check: Exclude<HandshakeCheck, { ok: true }>, msg = check.message): void => {
+    if (check.reason !== "version") return mismatch(msg);
+    app = check.app === true;
+    mismatch(app && check.older === "core" ? `${msg} ${APP_CORE}` : msg, check.older);
   };
-  const retryLater = (why: string | undefined): void => {
+  const retryLater = (why: string | undefined, got = false): void => {
     if (stopped) return;
     const steps = deps.retryMs ?? RETRY_MS;
     const delay = steps[Math.min(failures, steps.length - 1)]!;
     failures++;
-    setState("reconnecting", why ?? message);
+    const next = why ?? (reached ? undefined : message);
+    reached = got;
+    setState("reconnecting", next);
     retry = setTimeout(connect, delay);
   };
-  const lost = (c: SshChild, stderr: string): void => {
+  const lost = (c: SshChild, stderr: string, code: number | null = null): void => {
     if (child !== c) return;
     drop();
-    retryLater(lastLine(stderr));
+    const copy = exitCopy(code, deps.label);
+    // The bridge exits 79 whenever the core hangs up: if the core said why, that is the better reason.
+    if (copy) retryLater(code === 79 ? refused ?? copy : copy, true);
+    else retryLater(lastLine(stderr));
   };
 
   const onFrame = (c: SshChild, m: unknown): void => {
@@ -196,20 +225,17 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     switch (m.type) {
       case "attached": {
         const check = checkHandshake(m.handshake);
-        if (!check.ok) return mismatch(check.message, check.reason === "version" ? check.older : undefined);
+        if (!check.ok) return refuse(check);
         if (typeof m.generation !== "number") return mismatch("The core sent a malformed attach reply.");
         handshake = check.handshake;
+        app = handshake.app === true;
         generation = m.generation;
         everAttached = true;
         failures = 0;
+        reached = false;
         write(c, { type: "resume", acks });
-        beat = setInterval(() => {
-          if (child !== c) return;
-          let idleS: number | undefined;
-          try { idleS = deps.idleSeconds?.(); } catch { idleS = undefined; }
-          const known = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0;
-          write(c, { type: "heartbeat", acks, ...(known ? { idleS } : {}) });
-        }, HEARTBEAT_MS);
+        beat = setInterval(() => { if (child === c) heartbeat(c); }, HEARTBEAT_MS);
+        if (deps.attention) heartbeat(c); // a new connection knows nothing of what is on screen
         return setState("attached");
       }
       case "result": {
@@ -233,32 +259,26 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       case "roomDeleted":
         if (typeof m.chatId === "string") deps.onRoom?.(m as unknown as RoomMessage); // the push's contract check drops a malformed one
         return;
+      // Only a core from before #1972 sends these: it takes one shell at a time.
+      case "busy":
       case "revoked":
-        return stopFor("revoked");
-      case "busy": {
-        // Malformed = a bad frame (retried with a safe attach), never a generation to take over with.
-        if (!(Number.isSafeInteger(m.generation) && (m.generation as number) > 0 && typeof m.working === "boolean")) {
-          message = "The core sent a malformed busy reply.";
-          return lost(c, "");
-        }
-        const idleS = m.idleS;
-        const activeAt = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0 ? Date.now() - idleS * 1000 : undefined;
-        busyGeneration = m.generation as number;
-        busyInfo = { working: m.working, ...(activeAt !== undefined ? { activeAt } : {}), ...(tookOver ? { staleTakeover: true } : {}) };
-        return stopFor("busy");
-      }
+        return mismatch(`Another machine is using ${deps.label}, and the core there is too old to share. Update it (that stops what's running there), then reopen Bean.`);
       case "error": {
         const why = typeof m.message === "string" ? m.message.slice(0, 300) : "The core closed the connection.";
         // A refused contract version comes with the core's handshake: blocking, no retry.
         if (m.handshake !== undefined) {
           const check = checkHandshake(m.handshake);
           if (check.ok) return mismatch(why);
-          if (check.reason !== "version") return mismatch(check.message);
+          if (check.reason !== "version") return refuse(check);
           // A newer core's own words are kept; the advice is added when they aren't already ours.
-          return mismatch(check.older === "shell" && why !== check.message ? `${why} ${check.message}` : check.message, check.older);
+          return refuse(check, check.older === "shell" && why !== check.message ? `${why} ${check.message}` : check.message);
         }
-        full = m.code === "shell_limit";
-        message = why; // shown once the close lands
+        if (m.code === "shell_limit") { // ended here, so nothing ssh prints as it closes replaces the reason
+          drop();
+          return retryLater(FULL, true);
+        }
+        message = refused = why; // shown once the close lands
+        reached = false;
         return;
       }
     }
@@ -268,23 +288,27 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     clearTimeout(retry);
     if (stopped || child) return;
     if (state !== "connecting") setState(everAttached ? "reconnecting" : state, message);
-    // Consumed before the spawn: a failed one retries safely, like a drop.
-    tookOver = takeover !== undefined;
-    const how = tookOver ? { ifFree: false, takeoverGeneration: takeover } : { ifFree: true };
-    takeover = undefined; // one shot: a retry after a drop attaches safely again
     let c: SshChild;
     try { c = deps.spawn(); } catch (err) {
       return retryLater(lastLine(err instanceof Error ? err.message : "") ?? "Couldn't start ssh.");
     }
     child = c;
-    full = false;
+    refused = undefined;
     let stderr = "";
     c.stderr.on("data", (d: Buffer) => { stderr = (stderr + d.toString("utf8")).slice(-4000); });
-    c.stdout.on("data", frameReader((m) => onFrame(c, m), (why) => { message = `The core sent a bad frame: ${why}`; lost(c, ""); }));
+    let ended = false;
+    const read = frameReader((m) => onFrame(c, m), (why) => {
+      if (child !== c) return;
+      message = `The core sent a bad frame: ${why}`;
+      if (!ended) lost(c, "");
+    });
+    c.stdout.on("data", read);
+    // Cut off inside a frame: its close comes next, and ssh's own words or the bridge's exit code say more than this.
+    c.stdout.on("end", () => { ended = true; read.end(); });
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
-    c.on("close", () => lost(c, stderr));
-    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ...how, features: SHELL_ATTACH_FEATURES, ...SHELL_DEVICE });
+    c.on("close", (code) => lost(c, stderr, code));
+    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ifFree: true, features: SHELL_ATTACH_FEATURES, ...SHELL_DEVICE });
   }
 
   return {
@@ -296,9 +320,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       const args = trimTrailingUndefined(rawArgs);
       const c = child;
       if (!c || generation === undefined) {
-        const why = state === "busy" ? `Another machine is using ${deps.label}.`
-          : state === "revoked" ? `${deps.label} was taken over by another machine.`
-          : state === "mismatch" ? message ?? `${deps.label} runs a different contract version.`
+        const why = state === "mismatch" ? message ?? `${deps.label} runs a different contract version.`
           : `Not connected to ${deps.label} — reconnecting.`;
         return Promise.reject(new Error(why));
       }
@@ -338,26 +360,9 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         else lane.push({ op, args, send, reject });
       });
     },
-    /** "Take back" after a takeover, "Check again" while busy: a safe attach — the core gives it the
-     * core only if the other machine is free, else answers `busy`. */
-    takeBack: (): void => {
-      if (state !== "revoked" && state !== "busy") return;
-      stopped = false;
-      failures = 0;
-      setState("connecting");
-      connect();
-    },
-    /** "Take over" while busy: one attach naming the generation the user saw. */
-    takeOver: (): void => {
-      if (state !== "busy" || busyGeneration === undefined) return;
-      takeover = busyGeneration;
-      stopped = false;
-      failures = 0;
-      setState("connecting");
-      connect();
-    },
-    /** Quit or switch: a deliberate detach — the core releases this shell's chats now. Busy or revoked
-     * there's no connection, so nothing is sent (the other machine's chats aren't this shell's). */
+    /** What is on screen changed: said now, not at the next beat. Nothing while not attached. */
+    heartbeat: (): void => { if (child && generation !== undefined) heartbeat(child); },
+    /** Quit or switch: a deliberate detach — the core releases this shell's chats now. */
     detach: (): void => {
       if (child && generation !== undefined) write(child, { type: "detach" });
       stopped = true;
@@ -503,12 +508,13 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   };
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
     if (CHAT_WINDOW_OPS.has(key) && !deps.isChatClient(sender)) return Promise.reject(new Error(`${key} is only for the chat window.`));
-    // The live handshake (#1531): not attached = the call's own offline/busy/revoked error wins (and a
+    if (PHONE_OPS.has(key)) return Promise.reject(new Error(PHONE_ONLY));
+    // The live handshake (#1531): not attached = the call's own offline error wins (and a
     // chat's mount is still recorded for the reattach); attached to a core without the op = refused here.
     const h = deps.core.handshake();
     if (h !== undefined && !coreSupportsOp(h, key, SHELL_OPS)) {
       const behind = deps.shellVersion !== undefined && compareVersions(h.core, deps.shellVersion) < 0;
-      return Promise.reject(new Error(behind ? `${key} needs a newer core — update the core in About.` : `${key} isn't available on remote cores yet.`));
+      return Promise.reject(new Error(behind ? `${key} needs a newer core — ${h.app ? "update Bean on that Mac" : "update the core in About"}.` : `${key} isn't available on remote cores yet.`));
     }
     const mountId = args[0];
     // Recorded before the call: a chat opened while reconnecting is attached again once the core is back.

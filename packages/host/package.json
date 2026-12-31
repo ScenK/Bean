@@ -12,6 +12,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./attach-stdio": {
+      "types": "./dist/attach-stdio.d.ts",
+      "default": "./dist/attach-stdio.js"
+    },
     "./legacy-ops": {
       "types": "./dist/legacy-ops.d.ts",
       "default": "./dist/legacy-ops.js"

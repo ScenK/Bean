@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { watchWindowText } from "@bean/core/watch-window";
 import { MOD_LABEL, modKey } from "../../shared/mod-key.js";
-import type { AvailableModel, CliName, Proactivity, Project, Routine, RoutineChatopsSink, RoutineWatch, Skill, WatchWindow } from "@bean/core";
+import type { AvailableModel, CliName, NotifyVia, Proactivity, Project, Routine, RoutineChatopsSink, RoutineWatch, Skill, WatchWindow } from "@bean/core";
 import { homeDmNames, type HomeDms } from "@bean/core/sprout-trigger";
 import type { DestinationView, RoutineStateView } from "@bean/host";
 import type { Capabilities } from "../../shared/capabilities.js";
@@ -17,7 +17,7 @@ import { nextRunView, UNKNOWN_TZ, type ScheduleZone } from "./core-zone.js";
 import { buildCron, DAY_OPTIONS, TIME_OPTIONS, timeLabel, toSentence, type DaySel } from "./cadence.js";
 
 export const NO_NOTIFY = (host: string | undefined): string =>
-  `${host ?? "this core"} can't raise a desktop notification — uncheck it`;
+  `${host ?? "this core"} can't send notifications — uncheck it`;
 
 export type TriggerKind = "schedule" | "watch" | "after";
 
@@ -49,7 +49,7 @@ export interface RecipeTabProps {
   beanName: string;
   proactivity: Proactivity;
   homeDms: HomeDms | undefined;
-  canNotify: boolean;
+  canNotify: NotifyVia | undefined;
   chatDestinations: DestinationView[];
   routines: Routine[];
   sinkId: (c: RoutineChatopsSink) => number;
@@ -114,7 +114,7 @@ export function RecipeTab(props: RecipeTabProps) {
   const brief = chatTargetList.length > 0 && !draft.sinks.chatopsVerbatim && !quiet && !stepless;
   if (quiet) sinkTargets.push(`${chatTargetList.join(" and ")} only when a run needs you`);
   else if (!brief) sinkTargets.push(...chatTargetList);
-  if (draft.sinks.notify && canNotify) sinkTargets.push("a desktop notification");
+  if (draft.sinks.notify && canNotify) sinkTargets.push(`a ${canNotify} notification`);
   const briefTargets = brief ? [...chatTargetList] : [];
   // No chat sink left = the only-on-problems and verbatim rules have nothing to govern; drop them.
   const setChatops = (chatops: RoutineChatopsSink[]): void => {
@@ -453,7 +453,7 @@ export function RecipeTab(props: RecipeTabProps) {
             />
             Save digest as a note
           </label>
-          {/* A headless core can't raise one: offered only to uncheck a saved one (#1536). */}
+          {/* A core that can't send one: offered only to uncheck a saved one (#1536). */}
           {canNotify || draft.sinks.notify ? (
             <label class="bean-routines-sink-row">
               <input
@@ -461,7 +461,7 @@ export function RecipeTab(props: RecipeTabProps) {
                 checked={draft.sinks.notify === true}
                 onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, notify: (e.target as HTMLInputElement).checked || undefined } })}
               />
-              {canNotify ? "Send a desktop notification" : `Send a desktop notification — ${NO_NOTIFY(caps.host)}`}
+              {canNotify ? `Send a ${canNotify} notification` : `Send a notification — ${NO_NOTIFY(caps.host)}`}
             </label>
           ) : null}
           {draft.sinks.home !== undefined ? (

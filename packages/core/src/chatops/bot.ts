@@ -18,7 +18,7 @@ import { searchMemoriesTool } from "../memory/search.js";
 import { HOME_THREAD_ID } from "../desktop-chats.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  caseClash, chatRoutineProblem, definitionSnapshot, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, unreadableNameProblem, type Routine, type RoutineState,
+  caseClash, chatRoutineProblem, definitionSnapshot, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, unreadableNameProblem, type Routine, type RoutineState, type NotifyVia,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
@@ -62,7 +62,8 @@ import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
 import { bindingFor, getBinding, insertBinding, type Binding } from "../conversation-bindings.js";
 import { openDb } from "../db.js";
 import { MAX_DESK_TEXT, liveImagesDirFor, type BoundLive, type BoundLiveEvent, type BoundAnswer, type HostBoundClient, type DeskAckResult, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type DeskRefusal, type ReleaseAckResult } from "./desk.js";
-import { deskExcerpt, quoteBlock } from "./quote-block.js";
+import type { DeviceKind } from "../chat-transcript.js";
+import { deskExcerpt, deskHeader, quoteBlock } from "./quote-block.js";
 import { boundMainLog, formatSummaryBlock, maybeCompact } from "./compact.js";
 import { MAX_INSTRUCTION_CHARS, type PendingProposal, type ProposalStore } from "./proposals.js";
 import type { NoteProposalStore } from "./note-proposals.js";
@@ -397,9 +398,8 @@ export interface TeamsBotDeps {
     destinations?: () => Destination[];
     /** Cards name the owner DMs a Home post is copied to (#1069), read live; absent = none. */
     homeDms?: () => Promise<HomeDms | undefined>;
-    /** The core that spawned this bot raises desktop notifications (absent headless or standalone):
-     * the owner's 1:1 may draft `sinks.notify` (#1222). */
-    notify?: boolean;
+    /** How the core that spawned this bot notifies the owner (absent standalone): their 1:1 may draft `sinks.notify` (#1222). */
+    notify?: NotifyVia;
     /** Settings' proactivity, read per card so a feedBrain draft can say check-ins are off (#1222). */
     proactivity?: () => Promise<Proactivity | undefined>;
     proposals: RoutineProposalStore;
@@ -548,7 +548,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * turn's work); the promise settles when the turn is done. `effects` resolves the platform's
    * proactive effects for the conversation, and is only called once the request is eligible. */
   onDeskTurn: (
-    req: { conversationId: string; text: string; generation?: string },
+    req: { conversationId: string; text: string; generation?: string; device?: DeviceKind },
     effects: () => Promise<{ fx: BotEffects; scopeId?: string }>,
     ack: (r: DeskAckResult) => void,
   ) => Promise<void>;
@@ -1341,7 +1341,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       recipients: isOwner ? await deps.routines.recipients() : [],
       ...(at.direct || !at.scopeId ? {} : { channelId: at.scopeId }),
       ...(isOwner && at.direct === true ? { home: true } : {}),
-      ...(isOwner && at.direct === true && deps.routines.notify ? { notify: true } : {}),
+      ...(isOwner && at.direct === true && deps.routines.notify ? { notify: deps.routines.notify } : {}),
       cliModels: deps.cliModels,
       ...(deps.routines.destinations ? { destinations: deps.routines.destinations() } : {}),
       ...(deps.roles.ownerId ? { ownerIds: [deps.roles.ownerId] } : {}),
@@ -1432,7 +1432,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (!proposal.problem && at.direct !== true && target?.feedBrain) proposal = { ...proposal, problem: feedBrainChannelEdit(target.name) };
       const context = {
         ...(proposal.routine.feedBrain && (await deps.routines.proactivity?.()) === "off" ? { checkInsOff: true } : {}),
-        ...(proposal.routine.sinks?.notify && !deps.routines.notify ? { noNotify: true } : {}),
+        ...(proposal.routine.sinks?.notify ? (deps.routines.notify ? { notify: deps.routines.notify } : { noNotify: true }) : {}),
       };
       const { proposals } = deps.routines;
       const draft = {
@@ -3111,7 +3111,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         try {
           target = await effects();
           if (stale()) return ack({ refused: "stale-generation" });
-          await target.fx.post(quoteBlock({ emoji: "🖥", label: `${fromName} · from the desk` }, text));
+          await target.fx.post(quoteBlock(deskHeader(req.device, fromName), text));
         } catch (err) {
           console.warn("bean: desk echo failed:", err instanceof Error ? err.name : "error");
           return ack({ refused: "post-failed" });

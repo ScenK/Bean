@@ -52,7 +52,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     delegateTasks,
     liveTasks,
     push: vi.fn(),
-    ...(botHeld ? { botHeld } : {}),
+    ...(botHeld ? { botHeld } : {}), deviceOf: (k) => (k === A ? "windows" : undefined),
     now: () => clock,
   });
   sessions.attach(CLIENT, A);
@@ -189,7 +189,7 @@ describe("desktop cardless continuation (#1113)", () => {
       release: vi.fn(), isDesktopRun: () => false, deskTurn,
     }));
     expect(await t.sessions.liveBotSteer(CLIENT, A, "stop")).toEqual({ ok: true });
-    expect(deskTurn).toHaveBeenCalledWith("th1", "stop", "g1");
+    expect(deskTurn).toHaveBeenCalledWith("th1", "stop", "g1", "windows");
     expect(await t.sessions.liveBotSteer(CLIENT, A, "go on", "g0")).toEqual({ error: expect.any(String) }); // typed under an earlier link (#1944)
     deskTurn.mockResolvedValueOnce({ refused: "no-session" });
     expect(await t.sessions.liveBotSteer(CLIENT, A, "go on")).toEqual({ error: expect.stringMatching(/ended in Discord/) });

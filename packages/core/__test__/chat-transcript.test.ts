@@ -746,7 +746,7 @@ it("the newest message and time skip a reply still streaming and rows without on
 
 it("boundDisplay keeps a dash in a card's name and stays linear on a long run of them", () => {
   const card: ChatItem = { kind: "note", id: "n", note: { title: "T", body: "B" }, state: "saved" };
-  expect(core.boundDisplay(card, '[card: sprout "a — b" — finished]')).toBe('✅ sprout "a — b" (at the desk)');
+  expect(core.boundDisplay(card, '[card: sprout "a — b" — finished]')).toBe('✅ sprout "a — b" (in Bean)');
   const t = performance.now();
   expect(core.boundDisplay(card, "[card: a — " + "\\ — \\".repeat(32_000))).toBeUndefined();
   expect(performance.now() - t).toBeLessThan(500);

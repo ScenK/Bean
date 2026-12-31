@@ -82,7 +82,7 @@ const transcribe = makeOpenAITranscribe(beanConfig.openaiApiKey);
 const speak = makeOpenAISpeak(beanConfig.openaiApiKey);
 
 const shared = sharedBotDeps({
-  dir, builtinDir, surface: "discord", config: beanConfig, desktopNotify: process.env.BEAN_DESKTOP_NOTIFY === "1",
+  dir, builtinDir, surface: "discord", config: beanConfig, notify: process.env.BEAN_NOTIFY,
 });
 const bot = buildTeamsBot({
   ...shared,

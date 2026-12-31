@@ -142,7 +142,7 @@ export {
   coordinationSaveProblem, caseClash, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, unreadableNameProblem, unreadableRoutineFiles,
 } from "./routine-store.js";
 export type {
-  Routine, RoutineSave, RoutineChatopsSink, RoutineSinks, RoutineState, RunOnce, RunOnceOrigin, SinkPolicyContext, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,
+  NotifyVia, Routine, RoutineSave, RoutineChatopsSink, RoutineSinks, RoutineState, RunOnce, RunOnceOrigin, SinkPolicyContext, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,
 } from "./routine-store.js";
 export * from "./command-step.js";
 export * from "./routine-graph.js";

@@ -96,7 +96,7 @@ describe("createRemoteJobs (#1440)", () => {
     jobs.onPush(M, "live", live({ type: "started", projectPath: "/p" }));
     jobs.setHome(homeJob(2, "Bean"));
     expect(ids()).toEqual(["home:posts", "live:s1"]);
-    jobs.onStatus(remote("revoked"));
+    jobs.onStatus(remote("mismatch"));
     expect(ids()).toEqual(["home:posts"]);
     jobs.setHome(homeJob(1, "Bean"));
     expect(ids()).toEqual(["home:posts"]);
@@ -104,18 +104,16 @@ describe("createRemoteJobs (#1440)", () => {
     expect(ids()).toEqual([]);
   });
 
-  it("clears every work bubble at once on revoked, busy or mismatch", () => {
-    for (const state of ["revoked", "busy", "mismatch"] as const) {
-      jobs.onStatus(remote("attached")); // Take back / Check again
-      jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
-      jobs.beanTurn(M, undefined, true);
-      expect(jobs.list().length).toBe(2);
-      jobs.beanTurn(M, { id: "t1" });
-      jobs.onStatus(remote(state));
-      expect(jobs.list()).toEqual([]);
-      jobs.beanTurn(M, undefined, true); // told right after the drop
-      expect(jobs.list()).toEqual([]);
-    }
+  it("clears every work bubble at once on a mismatch", () => {
+    jobs.onStatus(remote("attached"));
+    jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
+    jobs.beanTurn(M, undefined, true);
+    expect(jobs.list().length).toBe(2);
+    jobs.beanTurn(M, { id: "t1" });
+    jobs.onStatus(remote("mismatch"));
+    expect(jobs.list()).toEqual([]);
+    jobs.beanTurn(M, undefined, true); // told right after the drop
+    expect(jobs.list()).toEqual([]);
     jobs.onStatus(remote("attached"));
     jobs.beanTurn(M, undefined, true);
     expect(jobs.list().length).toBe(1);
@@ -198,7 +196,7 @@ describe("createRemoteJobs (#1440)", () => {
       tell(false);
       expect(awake.at(-1)).toBe(false);
       tell(true);
-      jobs.onStatus(remote("revoked"));
+      jobs.onStatus(remote("mismatch"));
       expect(awake.at(-1)).toBe(false);
     });
 
@@ -245,9 +243,9 @@ describe("createRemoteJobs (#1440)", () => {
       expect(ids()).toEqual(["t1"]);
     });
 
-    it("goes at once when another machine takes the core", () => {
+    it("goes at once when the core is lost for good", () => {
       tell(true, C2);
-      jobs.onStatus(remote("revoked"));
+      jobs.onStatus(remote("mismatch"));
       expect(sent.at(-1)).toEqual([]);
     });
   });

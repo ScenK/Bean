@@ -5,8 +5,8 @@ import type {
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest, DeviceAccess } from "../channels.js";
+import type { DeviceKind, PushStatus, PushTestResult, Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -69,6 +69,8 @@ declare global {
       /** Recording started (Bean lets go of its shortcut) or was cancelled (it takes it back). */
       recordChatShortcut(on: boolean): void;
       onChatFocusComposer(cb: () => void): void;
+      /** The chat, or the sprout report (run id), this window shows now; {} = none that has an id. */
+      deviceAttention(shown: { activeChatId?: string; activeReportId?: string }): void;
       openComponent(kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void>;
       onComponentDroppedUrl(cb: (drop: ChatDrop) => void): void;
       getPendingDroppedUrl(): Promise<ChatDrop | undefined>;
@@ -135,15 +137,11 @@ declare global {
       coreRemove(id: string): Promise<void>;
       /** Switch to a core ("local" = this Mac): the chat window's Keep/Stop review, then Bean restarts. */
       coreSwitch(id: string): Promise<CoreSwitchOutcome>;
-      /** The attachment's state: host badge, reconnect bar, takeover and version banners. */
+      /** The attachment's state: host badge, reconnect bar, version banner. */
       coreStatus(): Promise<CoreStatus>;
       onCoreStatus(cb: (s: CoreStatus) => void): void;
       /** The surfaces with the owner's away mode on (local core only) — the avatar's away pills. */
       onAwayChanged(cb: (bots: ChatopsBot[]) => void): void;
-      /** Revoked or busy: attach again, only if the other machine is free (Take back / Check again). */
-      coreTakeBack(): void;
-      /** Busy: take the core from the other machine anyway, once (Take over). */
-      coreTakeOver(): void;
       /** A remote core (#838): its version, a newer release if any, and what an update would stop. */
       coreUpdateStatus(): Promise<CoreUpdateStatus>;
       /** Update the remote core; `force` stops its busy work. "updated" = it's restarting. */
@@ -317,6 +315,15 @@ declare global {
       chatCloseKept(requestId: number): void;
       /** Before anything stops: false = don't (a newer review is coming, or the switch failed). */
       chatCloseStopping(requestId: number): Promise<boolean>;
+      /** Settings → Other devices (#1977), on this Mac's own core only. */
+      deviceAccessStatus(): Promise<DeviceAccess>;
+      /** `error` = what to tell the person; switched off, the devices are gone either way. */
+      deviceAccessSet(enabled: boolean): Promise<{ error?: string }>;
+      /** The Terminal command that lets a device's SSH key in. */
+      devicePairingCommand(publicKey: string, device: DeviceKind): Promise<{ command: string } | { error: string }>;
+      /** Settings → Phone notifications (#1978): the core's own phones. */
+      pushStatus(): Promise<PushStatus>;
+      pushTest(): Promise<PushTestResult>;
       chatopsStatus(): Promise<Record<ChatopsBot, ChatopsState>>;
       /** Settings → ChatOps → Destinations: every conversation the bots have seen. */
       destinationsList(): Promise<DestinationView[]>;

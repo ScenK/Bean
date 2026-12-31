@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import type { DeviceKind, RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
-import { LOCAL_SHELL, UNKNOWN_SHELL, type ClientId, type HostPush, type MountPushKind } from "./shell-ops.js";
+import { HOME_THREAD_ID } from "@bean/core";
+import { isLooking, parseAttention, type AttentionSnapshot } from "./attention.js";
+import { SHELL_FEATURES, type DeviceKind, type RoomDeleted, type RoomPush, type ShellFeature } from "./contract.js";
+import { LOCAL_SHELL, UNKNOWN_SHELL, type ClientId, type HostPush, type MountPushKind, type TurnOrigin } from "./shell-ops.js";
 
 // The attachment lifecycle of remote shells (#808). Up to MAX_REMOTE_SHELLS are attached at once (#1972), beside this
 // computer's own windows, and none displaces another. A reconnect from the same install replaces its old connection
@@ -59,6 +61,8 @@ export interface AttachOptions {
   features?: ReadonlySet<ShellFeature>;
   /** What the shell runs on; an older one doesn't say. */
   device?: { kind: DeviceKind };
+  /** The SSH key a paired device came in with (#1976): it is the install, whatever `shellId` the device sends. */
+  keyId?: string;
 }
 
 export type AttachResult = { ok: true; generation: number; clientId: ClientId } | { ok: false; code: "shell_limit"; message: string };
@@ -73,6 +77,8 @@ export interface AttachmentsDeps {
   expire: (clientId: ClientId) => void;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;
+  /** Whether an install may see a chat: an off-the-record one is its own shell's only. */
+  mayView: (shellId: string, chatId: string) => boolean;
 }
 
 interface Shell {
@@ -86,6 +92,8 @@ interface Shell {
     /** What the shell announced on this attach: replaced on every attach, so an upgraded or downgraded
      * shell never keeps its previous build's features. */
     features: ReadonlySet<ShellFeature>;
+    /** What its last heartbeat said its person looks at (#1975); goes with the connection. */
+    attention?: AttentionSnapshot;
   };
   grace?: ReturnType<typeof setTimeout>;
 }
@@ -100,12 +108,33 @@ const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown
 
 const SHELL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** What a turn's window can show: as it was when its message was admitted, else (a run's outcome, which nobody sent) as its client is now. */
+export const shellAt = (attachments: Pick<Attachments, "isClient" | "hasFeature">, origin: TurnOrigin | undefined): Pick<Attachments, "isClient" | "hasFeature"> =>
+  (origin ? { isClient: () => true, hasFeature: (_c, f) => origin.features.has(f) } : attachments);
+
 export function createAttachments(deps: AttachmentsDeps) {
   const shells = new Map<string, Shell>(); // per-install shell id → its client; the disconnected ones in the order they left
+  /** Every install that was here, the last MAX_RETAINED_SHELLS of them, and when it left. For the Mac app's list of devices; gone with the process. */
+  const seen = new Map<string, { device?: DeviceKind; leftAt?: number }>();
   const buffers = new Map<string, Replay>(); // per chat (mount id)
   let generation = 0;
   // Negative: never a webContents id, so an attached shell can't collide with a local window.
   let nextClientId = -1;
+  /** The same for this computer's own windows. */
+  let localAttention: AttentionSnapshot | undefined;
+  /** Monotonic: a clock set back must not keep a snapshot fresh. */
+  const clock = (): number => performance.now();
+  /** Anything malformed, or a chat that isn't this shell's to see, leaves nothing. */
+  const attend = (shellId: string, raw: unknown): AttentionSnapshot | undefined => {
+    const a = parseAttention(raw);
+    if (!a || (a.activeChatId !== undefined && !deps.mayView(shellId, a.activeChatId))) return undefined;
+    return { ...a, at: clock() };
+  };
+  const attentionOf = (shellId: string): AttentionSnapshot | undefined => (shellId === LOCAL_SHELL ? localAttention : shells.get(shellId)?.conn?.attention);
+  const shellLooksAt = (shellId: string, now: number, at: (a: AttentionSnapshot) => boolean): boolean => {
+    const a = attentionOf(shellId);
+    return isLooking(a, now) && at(a);
+  };
   /** The generation whose request is running (`run`), across its awaits. */
   const calling = new AsyncLocalStorage<unknown>();
 
@@ -154,6 +183,7 @@ export function createAttachments(deps: AttachmentsDeps) {
     if (!shell.conn) return;
     clearTimeout(shell.conn.beat);
     shell.conn = undefined;
+    seen.set(shell.id, { ...seen.get(shell.id), leftAt: Date.now() });
     shells.delete(shell.id);
     shells.set(shell.id, shell);
     shell.grace = setTimeout(() => forget(shell, deps.expire), DISCONNECT_GRACE_MS);
@@ -165,8 +195,10 @@ export function createAttachments(deps: AttachmentsDeps) {
     /** Attach a shell (its persistent per-install id) beside those that are. With MAX_REMOTE_SHELLS connected another one is
      * refused, and nothing is kept of it. A reconnect from the same install keeps its client and chats, however many
      * there are; the shell then calls `resume`. */
-    attach: (shellId: unknown, send: (m: AttachmentMessage) => void, opts: AttachOptions = {}): AttachResult => {
-      if (typeof shellId !== "string" || !SHELL_ID.test(shellId)) throw new Error("malformed shell id");
+    attach: (sentId: unknown, send: (m: AttachmentMessage) => void, opts: AttachOptions = {}): AttachResult => {
+      if (typeof sentId !== "string" || !SHELL_ID.test(sentId)) throw new Error("malformed shell id");
+      // `key:` is no UUID, so a shell without a pinned key can't name a paired device's install.
+      const shellId = opts.keyId === undefined ? sentId : `key:${opts.keyId.toLowerCase()}`;
       let shell = shells.get(shellId);
       if (!shell?.conn && connected().length >= MAX_REMOTE_SHELLS) {
         return { ok: false, code: "shell_limit", message: `${MAX_REMOTE_SHELLS} devices are already connected.` };
@@ -177,6 +209,9 @@ export function createAttachments(deps: AttachmentsDeps) {
       clearTimeout(shell.grace);
       shell.grace = undefined;
       shell.device = opts.device?.kind;
+      seen.delete(shellId);
+      seen.set(shellId, shell.device ? { device: shell.device } : {});
+      if (seen.size > MAX_RETAINED_SHELLS) seen.delete(seen.keys().next().value!);
       generation += 1;
       shell.conn = {
         generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell),
@@ -205,14 +240,23 @@ export function createAttachments(deps: AttachmentsDeps) {
       const gen = calling.getStore();
       if (gen !== undefined) live(gen);
     },
-    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers. */
-    heartbeat: (gen: unknown, acks?: unknown): void => {
+    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers. `attention` = the frame's own
+     * fields: a bad or missing one only clears what this connection said before. */
+    heartbeat: (gen: unknown, acks?: unknown, attention?: unknown): void => {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn!.beat = watchdog(shell);
+      shell.conn!.attention = attend(shell.id, attention);
       trim(shell, acks);
       sweep();
     },
+    /** What this computer's own windows show, from its shell: like a heartbeat's, it goes stale unless said again. */
+    localAttention: (attention: unknown): void => { localAttention = attend(LOCAL_SHELL, attention); },
+    /** Someone looks at this chat, on any device. `now` = `performance.now()`'s clock. */
+    isViewingChat: (chatId: string, now = clock()): boolean =>
+      [LOCAL_SHELL, ...shells.keys()].some((id) => shellLooksAt(id, now, (a) => a.activeChatId === chatId)),
+    shellViewingHome: (shellId: string, now = clock()): boolean => shellLooksAt(shellId, now, (a) => a.activeChatId === HOME_THREAD_ID),
+    shellViewingReport: (shellId: string, reportId: string, now = clock()): boolean => shellLooksAt(shellId, now, (a) => a.activeReportId === reportId),
     /** After attach: replays each chat's events past the shell's acks, once, then delivers live. */
     resume: (gen: unknown, acks: unknown): void => {
       const shell = live(gen);
@@ -227,7 +271,19 @@ export function createAttachments(deps: AttachmentsDeps) {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn = undefined;
+      seen.set(shell.id, { ...seen.get(shell.id), leftAt: Date.now() });
       forget(shell, deps.release);
+    },
+    /** The remote shells that are here, and those that were: `leftAt` = when. */
+    seen: (): { id: string; device?: DeviceKind; connected: boolean; leftAt?: number }[] =>
+      [...seen].map(([id, s]) => ({ id, ...s, connected: shells.get(id)?.conn !== undefined })),
+    /** Every one of them is let go now, no grace. Their sockets are the caller's to end. */
+    releaseAll: (): void => {
+      for (const shell of [...shells.values()]) {
+        clearTimeout(shell.conn?.beat);
+        shell.conn = undefined;
+        forget(shell, deps.release);
+      }
     },
     /** Whether a client's current connection announced `feature`; false while it isn't connected. */
     hasFeature: (clientId: ClientId, feature: ShellFeature): boolean => shellOf(clientId)?.conn?.features.has(feature) === true,
@@ -256,6 +312,8 @@ export function createAttachments(deps: AttachmentsDeps) {
     },
     /** What an install runs on; undefined = it didn't say. Only the Mac app has windows of its own. */
     deviceOf: (install: string): DeviceKind | undefined => (install === LOCAL_SHELL ? "mac" : shells.get(install)?.device),
+    /** What an install's window can show now: everything on this computer, what a connected remote shell announced. */
+    featuresOf: (install: string): ReadonlySet<ShellFeature> => (install === LOCAL_SHELL ? new Set(SHELL_FEATURES) : shells.get(install)?.conn?.features ?? new Set()),
     /** Its chat went off the record on another shell: what waits for a replay to `mountId` goes. The count runs on. */
     dropReplay: (mountId: string): void => {
       const b = buffers.get(mountId);
@@ -273,7 +331,10 @@ export function createAttachments(deps: AttachmentsDeps) {
       const b = buffers.get(mountId) ?? { seq: 0, events: [] };
       buffers.set(mountId, b);
       const push: Push = { type: "push", mountId, seq: ++b.seq, kind, payload };
-      b.events.push({ push, bytes: isOutputLine(payload) ? 0 : Buffer.byteLength(JSON.stringify(payload) ?? "") });
+      const size = Buffer.byteLength(JSON.stringify(payload) ?? "");
+      // An output line that big isn't kept either: one over the frame cap would end every connection that replays it.
+      if (!isOutputLine(payload)) b.events.push({ push, bytes: size });
+      else if (size <= REPLAY_MAX_BYTES) b.events.push({ push, bytes: 0 });
       // Bounded: the oldest output lines go past REPLAY_LIMIT, the oldest of the rest past REPLAY_MAX_BYTES.
       for (let i = 0; b.events.length > REPLAY_LIMIT && i < b.events.length;) {
         if (b.events[i]!.bytes > 0) i++;

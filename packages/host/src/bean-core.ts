@@ -3,6 +3,8 @@
 // reminders under the bean.db lease, plus the Discord / Teams bots whose config files exist.
 // Native (launchd / systemd) and in the container; setup in docs/headless.md.
 // `bean-core attach` (#809) instead pipes stdio to a running bean-core's socket, for a shell over SSH.
+// With `--key-id <uuid> --device <kind>` (an SSH key's forced command, #1976) the connection is that key's device, and
+// the client may only ask for `attach` or `--version`.
 // `bean-core --version` (#835) prints the core and contract versions and touches nothing (no ~/.bean,
 // TZ or config): it is the installer's preflight.
 // `bean-core update [--yes]` (#837) asks the running core to update itself (it does the busy check);
@@ -14,24 +16,42 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname } from "node:path";
+import { parseArgs } from "node:util";
 import { buildHandshake, CONTRACT_RANGE } from "./contract.js";
 import { askRunningCore, busyWork, coreUpdateStatus, heldByOther, installRoot, isInstalledCore, updateCore, type BusyItem, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
 import { auditCommand, botLogger, CHATOPS_BOTS, cliAuthPresent, jobLogger, ownerNotices, seedChatopsEnabled, tzProblem } from "./headless.js";
-import { attachStdio, createRemoteListener, listenRemote, NOT_HELD, REMOTE_OPS, requestUpdate } from "./remote.js";
+import { attachStdio, pairedBridge, sshCommand } from "./attach-stdio.js";
+import { createRemoteListener, listenRemote, NOT_HELD, REMOTE_OPS, requestUpdate } from "./remote.js";
 
 // Set by the esbuild bundle (the app's version, so a shell and a core from one release match).
 const version = process.env.BEAN_CORE_VERSION ?? "dev";
 
+const versionLine = `bean-core ${version} contract ${contractText(CONTRACT_RANGE)}`;
+
 if (process.argv[2] === "--version") {
-  console.log(`bean-core ${version} contract ${contractText(CONTRACT_RANGE)}`);
+  console.log(versionLine);
   process.exit(0);
 }
 
 if (process.argv[2] === "attach") {
   const path = coreSocketFile(beanDir());
   try {
-    await attachStdio(path, process.stdin, process.stdout);
+    const { values } = parseArgs({ args: process.argv.slice(3), options: { "key-id": { type: "string" }, device: { type: "string" } } });
+    const keyBound = Object.keys(values).length > 0;
+    const preface = keyBound ? pairedBridge(values["key-id"], values.device, "headless") : undefined;
+    if (keyBound && !preface) throw new Error("--key-id takes a UUID and --device one of mac, windows, ios, ipad");
+    // Unset when the forced command is `docker exec`: the environment stays outside the container.
+    const asked = process.env.SSH_ORIGINAL_COMMAND;
+    if (keyBound && asked !== undefined) {
+      const command = sshCommand(asked);
+      if (!command) throw new Error("this key only runs `bean-core attach` and `bean-core --version`");
+      if (command === "--version") {
+        console.log(versionLine);
+        process.exit(0);
+      }
+    }
+    await attachStdio(path, process.stdin, process.stdout, preface);
     process.exit(0);
   } catch (err) {
     const { code, message } = err as NodeJS.ErrnoException;

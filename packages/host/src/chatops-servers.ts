@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseBindingEnded, parseBoundReady, parseBoundStart, parseBoundSteer, parseBoundStop, type BoundAck, type BoundAckResult, type BoundLive, type BoundLiveEvent, type BoundStart, type BoundSteer, type BoundStop, parseChatopsActivity, parseDeskAck, parseDeskSaved, parseReleaseAck, type ReleaseAckResult, type ReleaseLive, parseMirrorStatus, type BindingEnded, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
-  type ChatopsActivity, type DeskAckResult, type DeskContinueLink, type DeskContinueLinkBody, type DeskContinueResult, type DeskResume, type DeskTurn, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
+  type ChatopsActivity, type DeskAckResult, type DeskContinueLink, type DeskContinueLinkBody, type DeskContinueResult, type DeskResume, type DeskTurn, type DeviceKind, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
 } from "@bean/core";
 
 export type ChatopsBot = "discord" | "teams";
@@ -328,11 +328,11 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
       if (child) child.kill(); else emit(bot);
     },
 
-    /** Sends a turn the owner typed at the desktop into a catalogued conversation. Resolves with
+    /** Sends a turn the owner typed in Bean (on `device`) into a catalogued conversation. Resolves with
      * the bot's ack (ok, or a refusal code); rejects when the bot isn't running, exits, or doesn't
      * ack in time. */
-    deskTurn(bot: ChatopsBot, conversationId: string, text: string, generation?: string): Promise<DeskAckResult> {
-      return deskRequest(bot, (requestId) => ({ type: "desk-turn", requestId, conversationId, text, ...(generation ? { generation } : {}) }));
+    deskTurn(bot: ChatopsBot, conversationId: string, text: string, generation?: string, device?: DeviceKind): Promise<DeskAckResult> {
+      return deskRequest(bot, (requestId) => ({ type: "desk-turn", requestId, conversationId, text, ...(generation ? { generation } : {}), ...(device ? { device } : {}) }));
     },
 
     /** Hand-over (#1589): asks the Discord bot to give up the session it holds in a linked thread. Same ack
