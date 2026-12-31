@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import {
-  composePrompt, delegateOutcomeRecord, delegateOutcomeTurn, DELEGATE_FINAL_MAX, DESKTOP_DELEGATE_FINAL_MAX, HOST_DELEGATE_FINAL_MAX, trimDelegateFinal,
+  composePrompt, delegateOutcomeRecord, delegateOutcomeTurn, DELEGATE_FINAL_MAX, DESKTOP_DELEGATE_FINAL_MAX, HOST_DELEGATE_FINAL_MAX, labelNoteImages, trimDelegateFinal,
 } from "../src/prompt.js";
 import type { Skill } from "../src/types.js";
 
@@ -98,4 +98,16 @@ test("chatops default stays head-only at 4,000 chars (#1507)", () => {
   const final = "c".repeat(DELEGATE_FINAL_MAX + 1);
   expect(trimDelegateFinal(final)).toBe(`${"c".repeat(DELEGATE_FINAL_MAX)}\n…(trimmed)`);
   expect(quoted(delegateOutcomeRecord("x", { type: "cancelled", final, originalLength: 30_000 }))).toBe(`${"c".repeat(DELEGATE_FINAL_MAX)}\n…(trimmed)`);
+});
+
+test("labelNoteImages is linear on a huge run of image openers (#1967)", async () => {
+  const body = "![".repeat(50_000);
+  const t = performance.now();
+  expect(await labelNoteImages(body, 4, async () => "[Image #1]")).toEqual({ text: body, failed: 0, over: 0 });
+  expect(performance.now() - t).toBeLessThan(500);
+});
+
+test("labelNoteImages labels a ref that follows an unclosed opener", async () => {
+  const body = "![x ![a](bean-image:abcdef12-2222-4333-8444-555555555555)";
+  expect((await labelNoteImages(body, 4, async () => "[Image #1]")).text).toBe("![x [Image #1]");
 });

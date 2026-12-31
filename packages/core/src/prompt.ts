@@ -126,7 +126,8 @@ export const sproutFailureAsk = (sprout: string): string =>
 /** Text the user didn't write (a note), with its own `[Image #N]`s made plain: here one could name an image of this chat. */
 export const plainImageLabels = (text: string): string => text.replace(/\[Image #(\d+)\]/g, "[Image $1]");
 
-const REF = /!\[[^\]\n]*\]\(bean-image:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/g;
+// `[` is excluded from the alt text so a long run of `![` stays linear.
+const REF = /!\[[^[\]\n]*\]\(bean-image:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/g;
 
 /** A note handed to a live agent (#950): the first `cap` distinct image ids, in body order, are
  * passed to `label` one at a time (it stages the image and returns its `[Image #N]`), and every
