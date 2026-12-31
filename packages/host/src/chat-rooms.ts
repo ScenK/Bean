@@ -12,7 +12,7 @@ import {
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
-import { countRows, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
+import { clientItems, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
 import type { ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
@@ -375,7 +375,7 @@ export class ChatRoom {
     this.pushTimer = undefined;
     if (this.closed) return;
     this.readBotHeld();
-    const ops = rowChanges(this.shown.items, this.state.items);
+    const ops = this.shown.items === this.state.items ? [] : rowChanges(clientItems(this.shown.items), clientItems(this.state.items));
     const rev = this.rev + 1;
     if (ops.length > 0) this.rowsRev = rev;
     if (!this.dirty) this.savedRev = this.rowsRev;
@@ -421,15 +421,15 @@ export class ChatRoom {
     if (missed && (tailLimit === undefined || missed.reduce((sum, r) => sum + r.bytes, 0) <= ROOM_PAGE_BYTES)) {
       return { ...this.cursor, mode: "delta", deltas: missed.map((r) => r.delta) };
     }
-    const { items } = this.state;
+    const items = clientItems(this.state.items);
     const rows = tailLimit === undefined ? { items: items.map(wireRow), hasMoreBefore: false } : pageBefore(items, items.length, tailLimit);
-    return { ...this.cursor, mode: "snapshot", meta: this.meta, totalCount: countRows(items), ...rows };
+    return { ...this.cursor, mode: "snapshot", meta: this.meta, totalCount: items.length, ...rows };
   }
 
   /** The rows before `beforeItemId`; `snapshotRequired` when the client's view is too old to add them to. */
   loadOlder(cursor: RoomCursor, beforeItemId: string, limit: number): RoomPage {
     this.publish();
-    const { items } = this.state;
+    const items = clientItems(this.state.items);
     const end = items.findIndex((it) => it.id === pageAnchor(beforeItemId));
     if (cursor.incarnation !== this.incarnation || !this.since(cursor.rev) || end < 0) return { mode: "snapshotRequired", cursor: this.cursor };
     return { mode: "page", cursor: this.cursor, ...pageBefore(items, end, limit) };

@@ -145,6 +145,7 @@ export function ChatPanel({
   homePosts = false,
   mountId,
   room,
+  newestAtBefore,
   onRetrySave,
   nearBottomRef,
   draftImagesRef,
@@ -368,6 +369,8 @@ export function ChatPanel({
   notSaved?: boolean;
   /** A core-owned chat (#1890): what its room says of it. */
   room?: RoomMeta;
+  /** The newest time among rows above `items` that aren't loaded: the first divider needs it. */
+  newestAtBefore?: string;
   onRetrySave?: () => void;
   /** Kept true while the transcript's end is in view. */
   nearBottomRef?: { current: boolean };
@@ -473,7 +476,7 @@ export function ChatPanel({
   const scrollRef = useRef<HTMLDivElement>(null);
   const caps = useCapabilities();
   // A time divider (#977) above each item the chat resumed at after a quiet spell — restored chats too.
-  const dividers = timeDividers(items);
+  const dividers = timeDividers(items, newestAtBefore);
   const divider = (id: string): ComponentChildren => {
     const at = dividers.get(id);
     return at ? <div key={`gap-${id}`} class="bean-chat-divider">{dividerLabel(at)}</div> : null;
