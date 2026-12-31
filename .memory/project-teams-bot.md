@@ -112,8 +112,8 @@ Bean has two chat adapters over one shared brain:
   After the header and before any session starts, `deskExcerpt` quotes them (ask ≤ 400, both ≤ 1,800
   chars, trimmed separately) through the surface's `quiet` send (`allowedMentions: { parse: [] }`).
   Display only — never a history turn or CLI input; a failed excerpt just logs.
-  **Desktop side** (#697, `host/src/desk-continue.ts` behind `host.chat.deskContinue` since #1330, IPC
-  and the `deskContinue` remote op): the chat header's Continue in Discord (`ContinueDiscord.tsx`) picks
+  **Desktop side** (#697, `host/src/desk-continue.ts` behind `chat.deskContinueLink`, IPC
+  and remote op; the older move, `deskContinue`, went with #1952): the chat header's Continue in Discord (`ContinueDiscord.tsx`) picks
   a labelled Discord `channel` destination (last pick in `localStorage`); the host checks the mount,
   refuses Home (pinned `HOME_THREAD_ID`) and off-the-record chats, re-checks the channel against
   `listDestinations`, and serializes per mount — one path for a local window and a remote shell. A

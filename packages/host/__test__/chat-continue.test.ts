@@ -31,7 +31,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     busy: (id: string) => busy.has(id),
   };
   const regranted = vi.fn();
-  const liveTasks = { stop: vi.fn(), stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
+  const liveTasks = { stop: vi.fn(), releaseMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
   const threads = buildChatThreadHandlers({
     blocksDelete: () => undefined,
     dbFile: "x", getDesktopChat: () => undefined, deleteDesktopChat: () => {},

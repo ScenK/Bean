@@ -39,7 +39,7 @@ A run is read in its sprout's History, in the Sprouts window (#1797): [[conventi
 - **A work's `summary` is Markdown**: show it with `<Markdown>`, or `<PlainText>` in a one-line preview, never raw. A leg's `problem`, questions and what the owner typed are plain text.
 - **Answers (#1791)** (`AnswerForm.tsx`, pure `answers.ts`): drafts live by question id while the window is open. A question settled some other way stays
   on the page, locked, while it has a draft that isn't the answer that settled it (`wasSent`: a send whose reply was lost did go through).
-- **Chats (#1792)**: the chat window sends `seen`, from `ChatSession` `readWork`, only while that chat is shown and the window visible. `workGet` takes a chat's id too.
+- **Chats (#1792)**: the chat window sends `seen`, from `chat-work.ts`, only while that chat is shown and the window visible. `workGet` takes a chat's id too.
   Open chat is `openChatSynced("desktop", id)`: a stored target the chat window claims, so it needs no live mount. Chats idle for a day fold (`idleChat`).
 - **How it got here (#1788)** (`WorkPath.tsx`, pure `work-path.ts`): nodes go by start time (`WorkRow.createdAt` for a child), so children made with
   nothing between them share a column. The lines need no measuring: all grid rows are equal and the SVG's viewBox counts half rows; `COL`/`GAP` repeat the CSS

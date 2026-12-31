@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimSchedulerLease, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, saveDesktopChat, type ConverseResult } from "@bean/core";
-import { buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
+import { buildProjectGate, buildRoomAgentSendHandler, buildRoomCardHandler, buildRoomHandlers, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, CONTRACT_VERSION, createRoomAdapters } from "@bean/host";
 import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { CLIP } from "./fixtures/bean-home.js";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -23,8 +23,8 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // `other` ({generation, working, idleS}) is another machine on the core (#1379): an attach that doesn't name
 // its generation gets `busy`, one that does takes the core over. Each attach frame goes to `<log>.attach`.
 // `adopt` lists an owner's live thread that opens as a desk chat (chatAdopt, #1588).
-// `dests` lists that channel in Settings without running the bot (#1537). `clis` = the core's enabled CLIs. A live start whose ask begins "orphan" (#1514) is started on the core but
-// never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
+// `dests` lists that channel in Settings without running the bot (#1537). `clis` = the core's enabled CLIs. The agents a message goes to (#1514) are started on the
+// core but it is never answered: the second start drops the tunnel, and the next attach's resume replays their `started`.
 // #1532: strict like a real core — an op it doesn't run is refused, never answered `undefined`. A current
 // core advertises its ops in the handshake; mode "old" omits them (the shell assumes the v9 set) and runs
 // that set minus the update ops it predates. Mode "no-check" runs every op but doesn't know `then: check` (#1741), and its work rows
@@ -56,6 +56,7 @@ const sendTo = (c: Socket | undefined, m: object, then?: () => void): boolean =>
 const threads = (e: object): void => void sendTo(conn, { type: "event", kind: "threads", payload: e });
 const rooms: ChatRoomStore = new ChatRoomStore({
   dbFile, leaseHolder: () => "me", effects: (room, e) => adapters.effects(room, e), homeName: () => persona.name, listChanged: threads,
+  liveOf: (id) => [...sessions].flatMap(([sessionId, s]) => (s.chatId === id ? [{ sessionId, agent: s.agent, project: "", state: "open" as const, turns: 1 }] : [])),
   push: (_m, change) => sendTo(conn, change), roomDeleted: (_m, e) => void sendTo(conn, { type: "roomDeleted", ...e }),
 });
 const off = new Set<string>();
@@ -80,6 +81,25 @@ const control = buildRoomLiveHandler({
 });
 const turns = buildRoomTurnHandlers(rooms, adapters.turns, { key: (_c, k) => k as string, mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0] });
 const handlers = buildRoomHandlers(rooms, { key: (_c, k) => k as string, holder: () => 1, view: adapters.view });
+const view = (path: string): { path: string; name: string } => ({ path, name: path });
+// Both sessions start, then the tunnel dies before the answer.
+const agentSend = buildRoomAgentSendHandler({
+  rooms, adapters, refuseStart: () => undefined, pickRefusal: () => undefined, sessionOf: () => undefined, projectOf: () => undefined,
+  skills: async () => [], note: async () => undefined, noteImage: async () => undefined, beanName: () => persona.name,
+  gate: buildProjectGate({ sessionsIn: () => undefined, planIn: () => undefined, openRefusal: () => undefined, projectAllowed: async () => true, isFolder: () => true, projectView: view }),
+  sessions: {
+    key: (_c: unknown, k: unknown) => k as string,
+    liveStart: (_c: unknown, mountId: string, req: { agent: string }) => adapters.liveStart(mountId, req, async () => {
+      const id = `s-${req.agent}`;
+      const live = (type: string, extra: object): void => void orphans.push(observe("live", mountId, { sessionId: id, agent: req.agent, type, ...extra }));
+      live("started", { projectPath: "/srv/scratch", scratch: true, handedOver: 0 });
+      live("consumed", { count: 1 });
+      live("turn", { result: `recovered ${req.agent}` });
+      if (++orphaned === 2) setTimeout(() => conn?.destroy(), 0);
+      return { sessionId: id, handedOver: 0 };
+    }),
+  } as never,
+});
 const intent = buildRoomIntents({
   rooms, holder: () => 1, incognito: (_c, k, on) => adapters.setIncognito(k, on, () => false), revokeGrant: () => {}, cancelChange: () => {},
   react: (async () => ({ outcome: "logged" })) as never, mainLogOn: () => false, deleteMemories: async () => {}, restoreMemory: async () => {},
@@ -108,8 +128,11 @@ const reply = async (mountId: string, text: string): Promise<ConverseResult> => 
   if (text === "drop") { conn?.destroy(); return { reply: "answered while you were away" }; }
   if (text === "drop later") { await wait(300); conn?.destroy(); await wait(100); return { reply: "answered while you were away" }; }
   if (text === "takeover") { const c = conn; sendTo(c, { type: "revoked" }, () => c?.end()); return { reply: "" }; }
-  // #1440: a failed turn's reply carries its error. The delegate "work" started is done: nothing left for a quit's Keep/Stop card.
-  if (text === "fail") { setTimeout(() => push("delegate", { taskId: "t1", type: "done", result: "ok" }), 0); return { reply: "", error: "The model refused." }; }
+  // #1440: a failed turn's reply carries its error. What "work" started is over: nothing left for a quit's Keep/Stop card.
+  if (text === "fail") { setTimeout(() => {
+    push("delegate", { taskId: "t1", type: "done", result: "ok" });
+    if (sessions.has("s1")) push("live", { sessionId: "s1", agent: "claude", type: "ended", reason: "stopped" });
+  }, 0); return { reply: "", error: "The model refused." }; }
   if (text === "signal") return { reply: "Here:", coordinationCard: { id: `c-${++pushSeq}`, kind: "signal", action: "clear", title: "Clear ci", change: "red → not set", lines: ["Lets 1 sprout run: nightly"] } };
   // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
   // on the core — a live session (one turn, then waiting) and a delegate.
@@ -185,19 +208,7 @@ shell.on("data", (d: Buffer) => {
       continue;
     }
     if (m.op === "syncedChatSend" && m.args[2] === "drop") { shell.destroy(); return; }
-    if (m.op === "liveStart" && String(m.args[0].ask).startsWith("orphan")) {
-      const [req, mountId] = m.args;
-      void adapters.liveStart(mountId, req, async () => {
-        const id = `s-${req.agent}`;
-        const live = (type: string, extra: object): void => void orphans.push(observe("live", mountId, { sessionId: id, agent: req.agent, type, ...extra }));
-        live("started", { projectPath: "/srv/scratch", scratch: true, requestId: req.requestId, handedOver: 0 });
-        live("consumed", { count: 1 });
-        live("turn", { result: `recovered ${req.agent}` });
-        if (++orphaned === 2) setTimeout(() => shell.destroy(), 0);
-        return { sessionId: id, handedOver: 0 };
-      });
-      continue;
-    }
+    if (m.op === "roomAgentSend") { answer(m.id, agentSend(1, m.args[0])); continue; }
     // Bean's turns are the core's own (#1923): the answer to a send only says it was taken.
     if (m.op === "roomSend" || m.op === "roomStop" || m.op === "roomQueue" || m.op === "roomDocument") {
       const act = { roomSend: turns.send, roomStop: turns.stop, roomQueue: turns.queue, roomDocument: turns.document }[m.op as "roomSend"];
@@ -363,10 +374,8 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("remote echo: again");
 
-    // #1514: a fan-out's two live starts (no projects on the core: scratch, no picker) reach the core, then
-    // the tunnel drops before either reply. Each
-    // waits as an orphan and is paired by its own requestId with the `started` the resume replays — both
-    // sessions open, nothing re-sent, no "never confirmed".
+    // #1514, #1946: a fan-out is one message to the core, which starts both agents (no projects there: scratch, no picker); then the
+    // tunnel drops before its answer. The room says who got it: both sessions open, nothing re-sent, no "never confirmed".
     await composer.fill("orphan check @claude @codex");
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-core-bar")).toBeVisible();
@@ -379,10 +388,8 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect(shownChat.locator(".bean-bubble--user").last()).toContainText("Codex ✓");
     await expect(shownChat).not.toContainText("never confirmed");
     await expect(shownChat).not.toContainText("Lost the connection");
-    const starts = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<{ agent?: string; requestId?: string }> })
-      .filter((c) => c.op === "liveStart").map((c) => c.args[0]!);
-    expect(starts.map((s) => s.agent).sort()).toEqual(["claude", "codex"]);
-    expect(new Set(starts.map((s) => s.requestId)).size).toBe(2);
+    const sends = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<{ to?: string[]; message?: string }> });
+    expect(sends.filter((c) => c.op === "roomAgentSend").map((c) => c.args[0])).toEqual([expect.objectContaining({ to: ["claude", "codex"], message: "orphan check" })]);
     // The core's own row says the same, and there is one of it.
     const asked = [...fake.rooms.activeIds()].flatMap((id) => fake.rooms.peek(id)!.state.items).filter((it) => it.kind === "user" && it.text.startsWith("orphan check"));
     expect(asked.map((it) => it.kind === "user" && [...it.targets ?? []].sort())).toEqual([["claude", "codex"]]);
@@ -391,7 +398,6 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect(shownChat.getByRole("button", { name: "Continue live" })).toHaveCount(0); // neither had a CLI session to reopen
     const controls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<Record<string, unknown>> });
     expect(controls.filter((c) => c.op === "roomLive").map((c) => ({ ...c.args[0], sessionIds: [...c.args[0]!.sessionIds as string[]].sort() }))).toEqual([expect.objectContaining({ do: "end", sessionIds: ["s-claude", "s-codex"] })]);
-    expect(controls.some((c) => c.op === "liveStop")).toBe(false);
 
     // Another machine takes over: the banner stays (no reconnect of its own) until Take back.
     await composer.fill("takeover");
@@ -411,7 +417,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
     await bar.getByRole("button", { name: "Take back" }).click();
     await expect(bar).toContainText("Another machine has work running on this core (last active at ");
-    await expect(bar).toContainText("taking over stops its live agents and plans after 30 min.");
+    await expect(bar).not.toContainText("stops its live agents");
     await expect(composer).toHaveAttribute("readonly", "");
     await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
     expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
@@ -467,7 +473,6 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     const send = (await ops()).find((c) => c.op === "syncedChatSend");
     expect(send?.args.slice(0, 3)).toEqual(["discord", "th-1", "from the desk"]);
     expect((await ops()).find((c) => c.op === "deskContinueLink")?.args[0]).toEqual({ channelId: "c1", title: expect.any(String) }); // the core reads the history (#1944)
-    expect((await ops()).some((c) => c.op === "deskContinue")).toBe(false);
     // The core drops: the synced composer is read-only until it's back (#1379), like the chat's.
     const syncedComposer = synced.locator(".bean-input--composer");
     await syncedComposer.fill("drop");
@@ -716,8 +721,8 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await expect(avatar.locator(".bean-orb-badge")).toBeVisible();
     await expect(avatar.locator('.bean-bubble[data-id="t1"]')).toContainText("api");
     await expect(avatar.locator(".bean-bubble-stack")).not.toContainText("secret");
-    // Back on Home: the close tucks the window (the task chat's delegate runs, #1439), and the bubble
-    // brings it back on the task chat.
+    // Back on Home, a draft left in the task chat: the close tucks the window, and the bubble brings it back on that chat.
+    await shown.locator(".bean-input--composer").fill("half a thought");
     await chat.locator(".bean-chat-sidebar-home").click();
     await expect(chat.locator(".bean-chat-sidebar-home")).toHaveClass(/bean-chat-sidebar-home--active/);
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });
@@ -748,7 +753,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await shown.locator(".bean-input--composer").fill("work");
     await shown.locator(".bean-send").click();
     await expect(shown.locator(".bean-bubble--bean", { hasText: "remote echo: work" })).toHaveCount(2);
-    await shown.locator(".bean-input--composer").fill("fail"); // ends the delegate: a quit then has no Keep/Stop card
+    await shown.locator(".bean-input--composer").fill("fail"); // ends the delegate and the session: a quit then has no Keep/Stop card
     await shown.locator(".bean-send").click();
     await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
     await expect(liveBubble).toBeVisible();

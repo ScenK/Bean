@@ -4,6 +4,8 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { expirePending } from "../src/renderer/components/chat/ChatSession.js";
+import { agentLinkCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
+import { coreNameOf, otherMachineText } from "../src/renderer/shared/core-status.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
@@ -14,7 +16,6 @@ describe("Continue in Discord", () => {
   let bean: Record<string, ReturnType<typeof vi.fn>>;
   let chats: ReturnType<typeof roomBean>;
   let root: HTMLDivElement;
-  let ack!: (r: unknown) => void;
 
   const flush = async (): Promise<void> => { await act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); }); };
   const shownChat = (): Element => root.querySelector(".bean-chat:not([hidden])")!;
@@ -42,7 +43,6 @@ describe("Continue in Discord", () => {
       chatThreadList: vi.fn(async () => []),
       chatopsStatus: vi.fn(async () => ({ discord: { running: true }, teams: { running: false } })),
       destinationsList: vi.fn(async () => [{ surface: "discord", conversationId: "c1", kind: "channel", label: "general", usedBy: [], lastSeen: "" }]),
-      deskContinue: vi.fn(() => new Promise((r) => { ack = r; })),
       syncedChatList: vi.fn(async () => []),
       allowChatClose: vi.fn(),
       claimChatClose: vi.fn(async () => true),
@@ -67,7 +67,6 @@ describe("Continue in Discord", () => {
     expect(root.querySelector(".bean-continue-card")!.textContent).toContain("This chat stays here — reply from either side.");
     expect(root.querySelector(".bean-continue-card")!.textContent).toContain("not your private memories");
     await click(go());
-    expect(bean.deskContinue).not.toHaveBeenCalled();
     expect(bean.deskContinueLink).toHaveBeenCalledTimes(1);
     expect(bean.deskContinueLink!.mock.calls[0]![0]).toEqual({ channelId: "c1", title: "audit the repo" }); // what goes along is the core's to read (#1944)
 
@@ -142,6 +141,8 @@ describe("Continue in Discord", () => {
     const button = shownChat().querySelector(".bean-chat-continue") as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(button.title).toBe("Update the core on me@box to continue in Discord.");
+    expect(agentLinkCopy("claude", coreNameOf(remote as never))).toContain("keeps running on me@box.");
+    expect(otherMachineText({ ...remote, state: "busy", working: true } as never)).toBe("Another machine has work running on this core.");
     await act(async () => { listeners.onCoreStatus?.({ kind: "local" }); });
   });
 
@@ -178,7 +179,6 @@ describe("Continue in Discord", () => {
     await click(button());
     expect(root.querySelector(".bean-continue-card")!.textContent).toContain("Your Codex session keeps running on this Mac. The thread can steer it and shows its replies.");
     await click(go());
-    expect(bean.deskContinue).not.toHaveBeenCalled();
     expect(bean.deskContinueLink!.mock.calls[0]![0]).toEqual({ channelId: "c1", title: "plan the fix", threadAgent: "codex" });
     await act(async () => { chats.bind(chats.room().chatId, linkedView as never); answer({ linked: linkedView }); });
     await flush();

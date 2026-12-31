@@ -73,7 +73,7 @@ describe("createTaskStatus", () => {
     threads.set("m2", "t2");
     s.upsert("a", { mountId: "m2" });
     expect(s.list()[0]!.chatId).toBe("t2");
-    applyBoundLiveJob(s, "s1", "claude", "general", "c1");
+    applyBoundLiveJob(s, "s1", "claude", "general", "c1", "studio");
     s.upsert("a", { mountId: undefined });
     expect(s.list()[0]!.chatId).toBeUndefined();
   });
@@ -171,12 +171,12 @@ describe("job projections", () => {
   it("a linked chat's session bubble names its thread and opens through it, not the mount it started in (#1588)", () => {
     const s = createTaskStatus(() => {});
     live(s, { type: "started", projectPath: "/work/repo", handedOver: 0 });
-    applyBoundLiveJob(s, "s1", "claude", "Fix CI", "th-1");
+    applyBoundLiveJob(s, "s1", "claude", "Fix CI", "th-1", "studio");
     const [job] = s.list();
-    expect(job).toMatchObject({ name: "Claude Code · #Fix CI · on this Mac", synced: { surface: "discord", conversationId: "th-1" } });
+    expect(job).toMatchObject({ name: "Claude Code · #Fix CI · on studio", synced: { surface: "discord", conversationId: "th-1" } });
     expect(job!.mountId).toBeUndefined(); // the chat may be gone (detached) by the click
     live(s, { type: "turn-start" });
-    expect(s.list()[0]).toMatchObject({ line: "Working…", name: "Claude Code · #Fix CI · on this Mac" });
+    expect(s.list()[0]).toMatchObject({ line: "Working…", name: "Claude Code · #Fix CI · on studio" });
     expect(s.list()[0]!.mountId).toBeUndefined();
   });
 

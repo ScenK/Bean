@@ -64,7 +64,7 @@ const MAX_ID = 200;
 const MAX_WIRE_TEXT = 64_000;
 /** A continued thread's name (Discord's thread-name limit). */
 export const MAX_CONTINUE_TITLE = 100;
-/** The carried tail: host's CARRY_CHARS plus its summary and separator lines. */
+/** The carried tail, with its summary and separator lines. */
 export const MAX_CONTINUE_TAIL = 42_000;
 const MAX_CONTINUE_COUNT = 200;
 /** A link seed's ceilings (#1579): turns, and summary + turn text together (the carried tail's budget). */

@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activePlan, ASK_LIMIT, claimSchedulerLease, HOME_THREAD_ID, ownsSchedulerLease, saveDesktopChat, type ChatItem, type ConverseResult, type LiveCli, type LiveSessionCallbacks, type LiveSessionRequest } from "@bean/core";
+import { activePlan, ASK_LIMIT, claimSchedulerLease, HOME_THREAD_ID, ownsSchedulerLease, RETRY_GONE, saveDesktopChat, type ChatItem, type ConverseResult, type LiveCli, type LiveSessionCallbacks, type LiveSessionRequest } from "@bean/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatRoomStore, ROOM_GONE } from "../src/chat-rooms.js";
 import { roomAgentSendGuard, type RoomAgentSend, type RoomAgentSendReply, type RoomCard } from "../src/contract.js";
 import { createLiveTasks } from "../src/live-tasks.js";
 import { createRoomAdapters } from "../src/room-adapters.js";
-import { buildProjectGate, buildRoomAgentSendHandler, RETRY_GONE } from "../src/room-agent-send.js";
+import { buildProjectGate, buildRoomAgentSendHandler } from "../src/room-agent-send.js";
 import { buildRoomCardHandler } from "../src/room-cards.js";
 
 // A message to a chat's agents (#1945), on real rooms and a real session registry; only the CLIs are fake.
@@ -25,6 +25,7 @@ let started: LiveSessionRequest[];
 let sent: string[];
 let cbs: LiveSessionCallbacks[];
 let turns: ((r: ConverseResult) => void)[];
+let beanAsked: unknown;
 let takes: boolean; // what an engine's send answers
 let allowed: (path: string) => Promise<boolean>;
 let missing: string | undefined; // a configured project whose folder is gone
@@ -65,7 +66,7 @@ beforeEach(() => {
   adapters = createRoomAdapters({
     rooms, livesIn: live.openIn, beanName: () => "Bean", isIncognito: () => false, setIncognito: () => {},
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn() } as never,
-    runner: { run: () => new Promise((done) => turns.push(done)), refuse: () => beanLatch, cancelTask: () => {} },
+    runner: { run: (_k, req) => { beanAsked = req; return new Promise((done) => turns.push(done)); }, refuse: () => beanLatch, cancelTask: () => {} },
     cards: {
       offerRefusal: async (chatId, { cli, projectPath }) => gate.taken(chatId, projectPath)?.refused ?? (await gate.unusable(projectPath) ?? gate.refusal(chatId, cli, projectPath))?.refused,
       offer: async (_c, k, chatId, { cli, projectPath }, ask) => sessions.liveStart(1, k, { chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask }),
@@ -290,6 +291,16 @@ it("Bean and agents share one row; what is sent again never runs a leg twice", a
   const next = randomUUID();
   expect(legs(await ask({ clientMsgId: next, bean: true, to: ["codex"] }))).toEqual(["bean:queued", "codex:queued"]);
   expect(row(next)).toMatchObject({ targets: ["bean", "codex"], beanQueued: true });
+});
+
+it("the agents' own words go to them alone, and the effort to Bean; the row says Bean's (#1946)", async () => {
+  const id = randomUUID();
+  await ask({ clientMsgId: id, message: "sum it up", agentText: "/x/r.pdf sum it up", bean: true, effort: "high" });
+  expect(started[0]!.prompt).toContain("/x/r.pdf sum it up\n\n(Also sent to Bean");
+  expect(beanAsked).toMatchObject({ message: "sum it up", effort: "high" });
+  expect(row(id)).toMatchObject({ text: "sum it up" });
+  await ask({ message: "ignored", skill: { name: "audit", rest: "it" }, agentText: "/x/r.pdf it", to: ["codex"] });
+  expect(started[1]!.prompt).toMatch(/Audit it\.[^]*\/x\/r\.pdf it/);
 });
 
 it("a refused agent leg keeps the row for the others, and its Retry sends it once", async () => {

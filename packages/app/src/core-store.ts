@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** A core on another machine, reached over SSH (#811): `ssh <host> bean-core attach`, or through
@@ -57,9 +57,12 @@ export async function loadCoreChoice(file: string, platform: NodeJS.Platform): P
   return { selected: platform === "darwin" ? "local" : null, cores: [] };
 }
 
+/** Write-then-rename: a failed save leaves the last one. Callers chain writes, so the fixed temp name is safe. */
 export async function saveCoreChoice(file: string, choice: CoreChoice): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(choice), "utf8");
+  const tmp = `${file}.tmp`;
+  await writeFile(tmp, JSON.stringify(choice), "utf8");
+  await rename(tmp, file);
 }
 
 /** Adds a core (an identical one is reused) and returns it with the new choice; selection unchanged. */

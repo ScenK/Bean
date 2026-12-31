@@ -1,39 +1,10 @@
 import type { LiveCli } from "@bean/core";
 import { ASK_LIMIT } from "@bean/core/handoff";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import { userTargets, withTargets, type AgentId, type ChatItem } from "../../shared/chat-types.js";
+import { userTargets, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { isLiveAgent } from "./agent-mode.js";
 
-export { fanFrame, stampLive, withTargets } from "@bean/core/chat-transcript";
-
-// Multi-`@` fan-out (#1512): one shared user row, one delivery ("leg") per live agent. Pure, so the
-// acceptance rules test without a DOM; ChatSession owns the refs and the IPC.
-
-export type DeliveryPhase = "awaiting" | "delivered" | "accepted" | "refused" | "unknown";
-/** One agent's delivery of a fan-out row. `attempt` = this try (a Retry is a new one: anything the old
- * try answers late is ignored); `sessionKey` = the LiveState it rode on. `delivered` = a resumed
- * session acked the send but hasn't confirmed its receipt yet. `unknown` = the send's answer was lost
- * (a remote reconnect): never retried, refused or refilled automatically. */
-export interface DeliveryState { attempt: string; sessionKey?: string; requestId?: string; phase: DeliveryPhase; reason?: string }
-export type Legs = ReadonlyMap<LiveCli, DeliveryState>;
-
-const NEXT: Record<DeliveryPhase, readonly DeliveryPhase[]> = {
-  awaiting: ["delivered", "accepted", "refused", "unknown"],
-  delivered: ["accepted", "refused"],
-  accepted: [], refused: [], unknown: [],
-};
-
-/** `legs` with `agent`'s leg moved to `phase` — undefined when the answer is stale (another attempt's)
- * or the leg already settled (accepted / refused / unknown never move again). */
-export function settleLeg(legs: Legs, agent: LiveCli, attempt: string, phase: DeliveryPhase, reason?: string): Map<LiveCli, DeliveryState> | undefined {
-  const leg = legs.get(agent);
-  if (!leg || leg.attempt !== attempt || !NEXT[leg.phase].includes(phase)) return undefined;
-  return new Map(legs).set(agent, { ...leg, phase, ...(reason !== undefined ? { reason } : {}) });
-}
-
-/** Every leg definitively refused: the row leaves the transcript and the draft comes back. */
-export const allRefused = (legs: Legs): boolean => legs.size > 0 && [...legs.values()].every((l) => l.phase === "refused");
-export const accepted = (legs: Legs): LiveCli[] => [...legs].flatMap(([a, l]) => (l.phase === "accepted" ? [a] : []));
+// Multi-`@` fan-out (#1512): what holds a send to several, checked before it goes; the core does the rest (agent-sends.ts, #1946).
 
 const names = (agents: readonly AgentId[]): string => agents.map((a) => AGENT_NAMES[a]).join(", ");
 
@@ -47,7 +18,7 @@ export type FanSkill = { kind: "unknown"; slug: string } | { kind: "ambiguous"; 
  * while Bean is a recipient (the agents would get nothing); `askFor` = the composed text one leg sends. */
 export function fanBlocker(input: {
   to: readonly AgentId[]; bare: boolean; skill?: FanSkill; images: boolean; pdfNoPath?: boolean; enabled: readonly string[];
-  exiting: (a: LiveCli) => boolean; askFor: (a: LiveCli) => string;
+  askFor: (a: LiveCli) => string;
 }): string | undefined {
   const { to, skill } = input;
   const live = to.filter(isLiveAgent);
@@ -62,31 +33,13 @@ export function fanBlocker(input: {
     if (input.images) return "Send /skills without images — attach them in the next message.";
   }
   if (input.pdfNoPath) return `That document has no file path ${names(live)} can open — message ${AGENT_NAMES.bean} on its own.`;
-  return liveBlocker({ to: live, exiting: input.exiting, askFor: input.askFor });
+  return liveBlocker({ to: live, askFor: input.askFor });
 }
 
-/** What holds any send to live agents (one or several) before it goes: one still stopping, or a
- * composed ask past ASK_LIMIT (`askFor` undefined = not known yet, e.g. a /skill composed later). */
-export function liveBlocker(input: { to: readonly LiveCli[]; exiting: (a: LiveCli) => boolean; askFor: (a: LiveCli) => string | undefined }): string | undefined {
-  const stopping = input.to.filter(input.exiting);
-  if (stopping.length) return `${names(stopping)} ${stopping.length === 1 ? "is" : "are"} still stopping — send that again in a moment.`;
-  const long = input.to.map((a) => input.askFor(a)?.length ?? 0).find((n) => n > ASK_LIMIT);
+/** What holds any send to live agents (one or several) before it goes: a composed ask past ASK_LIMIT. */
+export function liveBlocker(input: { to: readonly LiveCli[]; askFor: (a: LiveCli) => string }): string | undefined {
+  const long = input.to.map((a) => input.askFor(a).length).find((n) => n > ASK_LIMIT);
   return long ? `That message is too long to send (${long} of ${ASK_LIMIT} characters).` : undefined;
-}
-
-/** What the shared transcript (Bean's history, handoffs, the save) sees of a fan-out row: Bean (its own
- * turn, #1513) and the agents that accepted it — none yet = not there at all. */
-export function projectFan(it: ChatItem, legs: Legs | undefined): ChatItem[] {
-  if (!legs || it.kind !== "user") return [it];
-  const took = userTargets(it).filter((a) => a === "bean" || (isLiveAgent(a) && legs.get(a)?.phase === "accepted"));
-  if (!took.length) return [];
-  return took.length === userTargets(it).length ? [it] : [withTargets(it, took)];
-}
-
-/** A refused leg's status line. */
-export function refusalText(agent: LiveCli, reason: string): string {
-  const why = reason.trim().replace(/(?<![.\s])[.\s]+$/, "") || "no details";
-  return `${AGENT_NAMES[agent]} didn't get this: ${why}`;
 }
 
 /** Retry's warning, derived from the transcript as it is now: the row's other recipients that have

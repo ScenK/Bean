@@ -30,10 +30,11 @@ component window just clears its entry from `main.ts`'s `componentWindows` map; 
 
 **Cmd+W tucks a busy chat window (#1439) — hide, never minimize.** Main holds every chat close
 and asks the renderer with `{ mode, requestId }` (`chat-close.ts`): `tuck` (Cmd+W / red button) →
-the renderer calls `hideChat` when any chat `shouldTuck()` (work, an unsent draft incl. unsaved,
-off-the-record and synced ones, a card waiting on you, a terminal starting), else saves, re-checks
+the renderer calls `hideChat` when any chat `shouldTuck()` — only what closing would lose (#1951): terminals (starting ones too),
+unsent drafts incl. synced ones, sends the core hasn't accepted, a confirming or edited card, an off-the-record chat with
+content; never the core's shared turns, agents, plans or delegates — else saves, re-checks
 and `allowChatClose`; `review` (core switch, remote quit) → `showChatForReview` + the Keep/Stop card
-only for busy `tasks()`; `quit` (local quit) → close, no card. `win.hide()` leaves no Dock tile or
+only for busy `tasks()` (the shell's own: terminals, private chats' work); `quit` (local quit) → close, no card. `win.hide()` leaves no Dock tile or
 Mission Control entry — minimizing would. Tucked-ness is an explicit flag set by `hideChat`, never
 `!isVisible()` (component windows are created `show: false` while loading). Only the newest
 request id from the chat's own webContents is answered; any re-summon (`openComponent("chat")` and
@@ -41,13 +42,26 @@ everything routed through it) cancels a pending tuck. Close-time memory is sent 
 renderer's `claimChatClose` succeeds — that commits the close (no re-summon or newer request can keep
 the window open), because the host treats a remembered mount as closed for good. A reload during a
 review calls the waiting switch/quit off. The avatar's Chat tile / double-click restore
-a tucked window as-is (no Home switch); the Home bubble still goes to Home. Chat leaves
+a tucked window as-is (no Home switch); the Home bubble still goes to Home. After a real close they
+(and the shortcut) go back to the chat shown last (`bean.chat.last`) if its row is `working`/`live`/`awaiting`, else Home
+(`pendingHome: "default"`, #1951). Chat leaves
 `componentWindows` only when its close passes through or on `closed` (`trackComponentWindow` skips
 `once("close")` for chat). A chat `render-process-gone` (not `clean-exit`, not quitting) never counts as
 Stop/Switch consent: the waiting switch is kept, the window destroyed (its `closed` cleanup stops
-live agents, plans and terminals; Bean's turns and saved chats' delegates go on, #1926) and a sticky `chat:crashed` bubble posted. Covered by `chat-close.test.ts` and
+its terminals and off-the-record chats; saved chats' work goes on, #1951) and a sticky `chat:crashed` bubble posted. Covered by `chat-close.test.ts` and
 `terminal-pane.e2e.ts` (a core switch to a spare `cores.json` entry, relaunch stubbed, is the
 e2e's reviewed close).
+
+**Leaving a busy local core is always reviewed, chat window or not (#1950, `core-switch.ts`).** With no
+chat window, main opens one *hidden* and stores the review; the page claims it on mount
+(`claimPendingReview`) and only then is the close requested — a request sent earlier is called off by
+the window's own first `did-navigate`. The window is shown by its card, never empty. No claim in 10 s, a
+crash or a close = `kept`, never consent. One switch at a time (a second shares the outcome); one that
+meets an already-claimed tuck waits for that window to go, then looks again. The request's `host.items`
+(`coreUpdate.busy()`) already count the chats' agents, plans, delegates and turns, so the renderer adds
+only terminals. Before anything stops, `chatCloseStopping` / `claimChatClose` ask main, which re-reviews
+newly arrived work (by `BusyItem.ids`, never by name: a sprout's next run has the same one) and saves `cores.json` (put back if the switch is then called off). Local Cmd+Q
+stays card-free. Covered by `chat-close.test.ts`.
 
 **Cmd+W hides the avatar, it does not destroy it.** The avatar's `close` event is
 intercepted in `main.ts` (`e.preventDefault(); avatar.hide()`) unless `quitting` is set, so

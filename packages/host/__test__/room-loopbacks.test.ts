@@ -107,7 +107,7 @@ test("an outcome goes before the messages that wait, also after a failed turn, a
   done();
   await tick();
   expect(told()).toEqual([]);
-  expect(adapters.turns.waiting()).toBe(2);
+  expect(adapters.turns.waiting().length).toBe(2);
   await answer();
   expect(runs.at(-1)).toMatchObject({ k: M, req: { source: "loopback", turnId: "outcome:k1", settledTask: "k1", display: "📦 Delegate finished" } });
   expect(runs.at(-1)!.req.message).toContain("fixed");
@@ -167,7 +167,7 @@ test("a chat that moved to Discord, or is read-only, takes no turn and stays owe
   rooms.open(A)!.apply({ type: "continued", step: "moved", id: "m", threadId: "th", title: "T", partial: false });
   deliver(end());
   await tick();
-  expect([told(), owes("j1"), adapters.turns.waiting()]).toEqual([[], true, 1]); 
+  expect([told(), owes("j1"), adapters.turns.waiting().length]).toEqual([[], true, 1]); 
   rooms.open(A)!.apply({ type: "continued", step: "reconnected" });
   rooms.leaseLost();
   adapters.turns.resume();
@@ -186,10 +186,10 @@ test("a chat whose thread has another owner now takes no turn and stays owed, un
     link("owner-changed");
     deliver(end(id));
     await tick();
-    expect([told().includes(`outcome:${id}`), owes(id), adapters.turns.waiting()]).toEqual([false, true, 1]);
+    expect([told().includes(`outcome:${id}`), owes(id), adapters.turns.waiting().length]).toEqual([false, true, 1]);
     thaw();
     await tick();
-    expect([told().includes(`outcome:${id}`), owes(id), adapters.turns.waiting()]).toEqual([true, false, 0]);
+    expect([told().includes(`outcome:${id}`), owes(id), adapters.turns.waiting().length]).toEqual([true, false, 0]);
     await answer();
   }
 });
@@ -199,10 +199,10 @@ test("a stuck outcome goes with its deleted chat, so it doesn't hold an update",
   rooms.open(A)!.apply({ type: "continued", step: "moved", id: "m", threadId: "th", title: "T", partial: false });
   deliver(end());
   await tick();
-  expect(adapters.turns.waiting()).toBe(1);
+  expect(adapters.turns.waiting().length).toBe(1);
   deleteDesktopChat(file, A);
   rooms.deleted(A);
-  expect(adapters.turns.waiting()).toBe(0);
+  expect(adapters.turns.waiting().length).toBe(0);
 });
 
 test("a deleted chat's outcome is dropped", async () => {
@@ -212,7 +212,7 @@ test("a deleted chat's outcome is dropped", async () => {
   deleteDesktopChat(file, A);
   rooms.deleted(A);
   await tick();
-  expect([runs.length, adapters.turns.waiting(), owes("j1"), deliver(end())]).toEqual([1, 0, false, true]);
+  expect([runs.length, adapters.turns.waiting().length, owes("j1"), deliver(end())]).toEqual([1, 0, false, true]);
 });
 
 test("a run stopped because its chat is over is told to nobody; the user's own Stop is", async () => {
@@ -254,14 +254,14 @@ test("a core update holds what waits, and it goes on when the update doesn't hap
   await answer();
   expect(runs.at(-1)!.req.message).toBe("one");
   expect(rooms.peek(A)!.meta.queue).toEqual([expect.not.objectContaining({ unsent: true })]);
-  expect(adapters.turns.waiting()).toBe(2);
+  expect(adapters.turns.waiting().length).toBe(2);
   latch = undefined;
   adapters.turns.resume();
   await tick();
   expect(told()).toEqual(["outcome:k1"]);
   await answer();
   expect(runs.at(-1)!.req.message).toBe("two");
-  expect(adapters.turns.waiting()).toBe(0);
+  expect(adapters.turns.waiting().length).toBe(0);
 });
 
 test("Try again on a failed outcome turn sends it as one, on its own row", async () => {

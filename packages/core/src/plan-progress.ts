@@ -31,6 +31,12 @@ export function interruptedProgress(p: PlanProgress): PlanProgress {
 
 export const interruptedText = (p: PlanProgress): string => `Interrupted at step ${p.current + 1} of ${p.steps.length}. Nothing is running.`;
 
+/** "today 21:14" / "tomorrow 9:14": when a waiting plan ends. It waits at most a day. */
+export function planClock(at: number, now = new Date()): string {
+  const d = new Date(at);
+  return `${d.toDateString() === now.toDateString() ? "today" : "tomorrow"} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 /** `plan` from step `from` (0-based) on. When a step left depends on an earlier one, the whole plan again, and `why`. */
 export function restOfPlan(plan: InteractivePlan, from: number): { plan: InteractivePlan; why?: string } {
   const indexOf = (id: string): number => plan.steps.findIndex((s) => s.id === id);

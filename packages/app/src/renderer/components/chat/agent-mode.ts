@@ -10,7 +10,7 @@ import { isLiveAgent, LIVE_AGENTS, resumableReceipt } from "@bean/core/chat-tran
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
 
 export {
-  AGENT_FINAL_CHARS, agentDelta, boundDisplay, chatTurns, handoffItems, IMAGE_NOT_HANDED, keyedTurns, liveHandoff, modelHistory, pdfNotHanded, resumableReceipt, sinceSummary, TASK_BACKGROUND,
+  AGENT_FINAL_CHARS, agentDelta, boundDisplay, chatTurns, handoffItems, IMAGE_NOT_HANDED, keyedTurns, liveHandoff, modelHistory, pdfNotHanded, sinceSummary, TASK_BACKGROUND,
 } from "@bean/core/chat-transcript";
 export { cardItemRecord, commitCursor, cursorOf, commitTurn, isLiveAgent, LIVE_AGENTS, sproutOutcome, TAIL_LINES, turnFooter } from "@bean/core/chat-transcript";
 
@@ -51,12 +51,12 @@ export function stopWho(mode: AgentId, open: readonly OpenAgent[], beanBusy: boo
 
 /** An agent's badge in the `@` menu (#1453): its turn running, its session open, a recorded session
  * `@agent` would reopen, or a fresh start. `here` = the chat's project (chat terms, "" = scratch): a
- * session recorded elsewhere — or with no project, in a scratch chat — starts fresh (sendToAgent). */
+ * session recorded elsewhere — or with no project, in a scratch chat — starts fresh, as does one in `fresh`. */
 export type AgentState = "working" | "open" | "resumable" | "new";
-export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], rejected: ReadonlySet<string>, here: string): Partial<Record<LiveCli, AgentState>> {
+export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], fresh: ReadonlySet<LiveCli>, here: string): Partial<Record<LiveCli, AgentState>> {
   return Object.fromEntries(agents.map((a) => {
     const l = open.find((o) => o.agent === a);
-    const found = l ? undefined : resumableReceipt(items, a, rejected);
+    const found = l || fresh.has(a) ? undefined : resumableReceipt(items, a, new Set());
     const resumes = !!found && (found.project === undefined ? here !== "" : found.project === here);
     return [a, l ? (l.busy ? "working" : "open") : resumes ? "resumable" : "new"];
   }));

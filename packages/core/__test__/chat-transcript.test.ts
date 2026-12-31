@@ -123,6 +123,19 @@ it("every transcript function still matches the golden, the same on each run", a
   await expect(first).toMatchFileSnapshot("./fixtures/chat-transcript-golden.json");
 });
 
+it("a refused leg's Retry isn't saved: its line says to send it again, and that its images are gone (#1946)", () => {
+  const saved = (user: Partial<Extract<ChatItem, { kind: "user" }>>, text = "Codex didn't get this: busy"): string => {
+    const once = normalizeForSave([{ kind: "user", id: "u", text: "go", targets: ["claude", "codex"], ...user }, { kind: "status", id: "s", tone: "error", text, deliveryRetry: { rowId: "u", agent: "codex" } }]);
+    expect(once[1]).not.toHaveProperty("deliveryRetry");
+    expect(normalizeForSave(once)).toEqual(once); // said once
+    return (once[1] as { text: string }).text;
+  };
+  expect(saved({})).toBe("Codex didn't get this: busy. Send it again — the previous attempt is no longer available.");
+  expect(saved({}, "Not now.")).toBe("Not now. Send it again — the previous attempt is no longer available.");
+  expect(saved({ text: "see [Image #2]" })).toBe("Codex didn't get this: busy. The images are gone — send it again.");
+  expect(saved({ images: ["data:image/png;base64,AAAA"] })).toContain("The images are gone");
+});
+
 it("boundLive hands back the same array while under its bound", () => {
   expect(boundLive(ITEMS, new Set())).toBe(ITEMS);
 });

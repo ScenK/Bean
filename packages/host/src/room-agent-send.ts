@@ -1,5 +1,5 @@
 import {
-  agentQuoted, ASK_LIMIT, composePrompt, fanFrame, labelNoteImages, linkedNoteData, LIVE_AGENT_NAMES, MAX_IMAGES_PER_MESSAGE, noteImageWarnings, plainImageLabels, resumableReceipt, validQuote,
+  agentQuoted, ASK_LIMIT, composePrompt, fanFrame, labelNoteImages, linkedNoteData, LIVE_AGENT_NAMES, MAX_IMAGES_PER_MESSAGE, noteImageWarnings, plainImageLabels, resumableReceipt, RETRY_GONE, validQuote,
   type ImageAttachment, type LiveCli, type Note, type Skill,
 } from "@bean/core";
 import type { ChatSessions } from "./chat-sessions.js";
@@ -17,7 +17,6 @@ import type { ClientId } from "./shell-ops.js";
 
 /** Refused legs a room keeps for their Retry, the oldest forgotten first. */
 export const RETRIES_KEPT = 16;
-export const RETRY_GONE = "That can't be retried any more. Send it again.";
 const LABEL_MAX = 2000; // live-tasks LABEL_LIMIT
 
 export interface RoomAgentSendDeps {
@@ -159,7 +158,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
         const label = row.display ?? (text === row.text ? undefined : row.text.slice(0, LABEL_MAX));
         out = true;
         const r = await sessions.liveStart(client, mountId, {
-          ...ref, agent, projectPath: leg.project, ask: text, requestId: rowId, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+          ...ref, agent, projectPath: leg.project, ask: text, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}),
         });
         return "error" in r ? no(r.error, "code" in r ? r.code : undefined) : { agent, state: "starting" };
       }
@@ -208,6 +207,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     const isPrivate = room ? room.ephemeral : req.create?.incognito === true || req.create?.notSaved === true;
     if (isPrivate && req.staged?.length) return { refused: "An off-the-record chat can't attach images for an agent.", code: "private" };
     let text = req.message;
+    let forAgents = req.agentText ?? text;
     let display = req.display;
     if (req.skill) {
       const { name, rest } = req.skill;
@@ -216,6 +216,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
       if (req.bean && skill.target !== "chat") return { refused: `"${name}" runs as a background agent. Send it to ${deps.beanName()} on its own.` };
       if (skill.browser && to.includes("opencode")) return { refused: `"${name}" needs the browser; opencode can't.` };
       text = composePrompt(skill, rest);
+      forAgents = composePrompt(skill, req.agentText ?? rest);
       display ??= `▶ ${name}${rest ? ` — ${rest}` : ""}`;
     }
     if (!text.trim()) return { refused: "There is nothing to send." };
@@ -234,14 +235,16 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
         staged.push({ id: r.id, label: r.label, ...(only ? { agent: only } : {}) });
         return `[Image #${r.label}]`;
       });
-      text = `${text}\n\n${linkedNoteData({ slug: note.slug, title: plainImageLabels(note.title), version: note.version, body: body.text })}`;
+      const data = linkedNoteData({ slug: note.slug, title: plainImageLabels(note.title), version: note.version, body: body.text });
+      text = `${text}\n\n${data}`;
+      forAgents = `${forAgents}\n\n${data}`;
       warn.push(...noteImageWarnings(to[0]!, body.failed, body.over));
     }
     const quote = validQuote(req.quote);
     const all = [...(req.bean ? ["bean" as const] : []), ...to];
     const row = { text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), ...(req.skill ? { skill: true } : {}) };
     const legs = to.map((agent): Leg => {
-      const ask = all.length > 1 ? fanFrame(text, agent, all) : text;
+      const ask = all.length > 1 ? fanFrame(forAgents, agent, all) : forAgents;
       return { agent, text: quote ? agentQuoted(quote, ask) : ask, row, staged, project, pick: req.picks?.[agent] ?? {} };
     });
     for (const leg of legs) {
@@ -253,7 +256,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
       legs, warn,
       ...(req.bean ? { bean: {
         chatId, mountId: req.mountId, clientMsgId: req.clientMsgId, message: text, source: req.skill ? "skill" : "typed", coRecipients: to, ...(display ? { display } : {}), ...(quote ? { quote } : {}),
-        ...(req.images?.length ? { images: req.images } : {}), ...(req.documentId ? { documentId: req.documentId } : {}), ...(req.bindingGeneration ? { bindingGeneration: req.bindingGeneration } : {}),
+        ...(req.images?.length ? { images: req.images } : {}), ...(req.documentId ? { documentId: req.documentId } : {}), ...(req.bindingGeneration ? { bindingGeneration: req.bindingGeneration } : {}), ...(req.effort ? { effort: req.effort } : {}),
         ...(req.create ? { create: req.create } : {}),
       } } : {}),
     };

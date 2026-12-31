@@ -63,7 +63,6 @@
   the per-chat budget are taken before the write; after it everything is checked again and a late file is deleted. Dropping replaces the `Stage` object, which is how a
   running write knows. A draft that moves to another chat stages its images again there from the previews: an id is only good in its own chat.
   A staging chat id must be lowercase: it names a folder, and macOS takes both spellings for one.
-  `chatStageImage` is unused and goes with #1952.
 - **PDFs (#731, desktop Bean mode only) are pinned per chat, not per turn.** Drop/paste/avatar drop
   (`DroppedImage` carries PDFs too) → composer chip; `ChatSession`'s `pdfRef` holds the bytes and
   every Bean turn sends `documents` (one still staged skips outcome turns: they draw no chip) (core re-sends them as one framed message before history). Bytes

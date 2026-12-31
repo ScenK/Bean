@@ -1,7 +1,6 @@
 import type { DraftImage } from "./staged-images.js";
-import type { ImageAttachment, LiveCli } from "@bean/core";
-import type { BoundDelivery, BoundView, LiveReceipt } from "@bean/host";
-import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import type { ImageAttachment } from "@bean/core";
+import type { BoundDelivery, BoundView } from "@bean/host";
 import { MAX_IMAGES_PER_MESSAGE, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
 import type { ChatDraft, ChatTasks, LinkedThread } from "./chat-session-types.js";
 
@@ -14,28 +13,6 @@ export type LeaveFlow = { switchTo: string; title: string; stop: string } | null
 
 /** What goes back to the composer. */
 export interface Refill { text: string; images?: ImageAttachment[]; quote?: ChatQuote }
-
-/** One of the chat's agent sessions — at most one per CLI (#1452). `key` tells a start apart from a later one; `sessionId` arrives with
- * the `started` event (or liveStart's result); texts typed before it are `queued`. `continuing` =
- * resumed from a receipt (Continue live). `receipt` = the CLI's own session, from the `session` event.
- * (Texts sent to a continued session before its resume is confirmed stay unaccepted until it is; it opens lazily, on
- * the first send) — handed back to the composer if the host rejects the id. `model` = the `--model` it
- * launched with, or the recorded one a resume kept (unset = the agent's default). `stopping` = a Stop is in flight,
- * until the next `turn`/`ended` or main refuses it. Its user rows carry `pending[agent] = key` until the agent
- * picks them up (`consumed`), the send is refused, or the session ends (#746). */
-export interface LiveState {
-  /** `projectPath` = undefined while the core still checks another window's start. */
-  key: string; agent: LiveCli; projectPath?: string; model?: string; effort?: string; sessionId?: string; turns: number; busy: boolean;
-  queued: { text: string; rowId: string }[];
-  continuing?: boolean; receipt?: LiveReceipt; stopping?: boolean;
-  /** The ended session (its receipt id) this one resumes — refused, it isn't offered again. */
-  resumedFrom?: string;
-  /** The room told of it (live-meta.ts) and another window holds it: leaving this one ends nothing. */
-  adopted?: boolean;
-  /** Its user rows: stamped with the session (`live`) once it reports its id. */
-  rows: string[];
-}
-export type LivePool = Partial<Record<LiveCli, LiveState>>;
 
 export const ipcError = (err: unknown): string => (err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err));
 

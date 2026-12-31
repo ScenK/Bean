@@ -2013,7 +2013,7 @@
     {
       "kind": "status",
       "id": "status-delivery",
-      "text": "Codex didn't get it",
+      "text": "Codex didn't get it. Send it again — the previous attempt is no longer available.",
       "tone": "error"
     },
     {
@@ -4267,7 +4267,7 @@
     {
       "kind": "status",
       "id": "restored-120",
-      "text": "Codex didn't get it",
+      "text": "Codex didn't get it. Send it again — the previous attempt is no longer available.",
       "tone": "error"
     },
     {
