@@ -6,19 +6,20 @@ import { slashInsert, slashPick } from "./slash-commands.js";
 
 // The composer's `@agent` addressing (#1450, anywhere since #1512) — pure, so it tests without a DOM.
 // A mention anywhere outside code and quotes routes a submission (`parseMentions`); one recipient
-// switches the addressee, two or more fan the message out to each once. Agent output is never parsed for these.
+// switches the addressee, two or more fan the message out to each once (and only take over from Bean). Agent output is never parsed for these.
 
 const AGENTS: readonly AgentId[] = ["bean", "claude", "codex", "opencode", "agy"];
 
 /** Who a draft reaches if sent now — the composer's destination strip and the send path both use
  * this, so the strip never names a recipient the send won't reach. `to` = the mentioned agents
- * (first-seen order), else the current addressee; `mentioned` = it named someone; `switches` = one
- * mention other than the addressee (it stays the addressee afterwards; several never switch);
+ * (first-seen order), else the current addressee; `mentioned` = it named someone; `switches` = `to[0]` is
+ * the addressee afterwards: one mention other than the addressee, or several agents without Bean while you talk to Bean;
  * `bare` = no message beside the mentions; `ask` = the text that goes out. */
 export function routeOf(draft: string, mode: AgentId): { to: AgentId[]; ask: string; mentioned: boolean; switches: boolean; bare: boolean } {
   const p = parseMentions(draft);
   if (!p.recipients.length) return { to: [mode], ask: draft.trim(), mentioned: false, switches: false, bare: !draft.trim() };
-  return { to: p.recipients, ask: p.ask, mentioned: true, switches: p.sticky && p.recipients[0] !== mode, bare: !p.ask };
+  const switches = p.sticky ? p.recipients[0] !== mode : mode === "bean" && !!p.ask && !p.recipients.includes("bean");
+  return { to: p.recipients, ask: p.ask, mentioned: true, switches, bare: !p.ask };
 }
 
 export interface MentionEntry { agent: AgentId; command: string; caption: string; state?: AgentState }

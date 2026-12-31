@@ -684,6 +684,7 @@ export function ChatSession({
     if (unsentPdf() !== pending) return held("The attached document changed while the images were attached — nothing was sent. Send again to include what's attached now.");
     const text = pending?.path ? `${pending.path} ${own}` : own;
     if (!withBean) takePendingPdf(); // the PDF leaves Bean (its path, said once)
+    if (routeOf(typed, modeRef.current).switches) switchMode(agents[0]!);
     agentSends.send({
       to: agents, text, typed, staged: stagedRefs(own, images.labels, shared), ...(quote ? { quote } : {}),
       ...(skill ? { skill: { name: skill.name, rest: withBean ? skill.rest : text }, display: `▶ ${skill.name}${skill.rest ? ` — ${skill.rest}` : ""}` } : {}),
@@ -811,7 +812,7 @@ export function ChatSession({
       if (st.status === "unset" && st.suggestion === undefined) project.suggest(validProject(projects, picksRef.current[starting[0]!]?.project));
       return { kind: "held", reason: "gate" };
     }
-    // Several recipients: one shared row, each agent sent it at once; who you're addressing stays. Its
+    // Several recipients: one shared row, each agent sent it at once; an agent you're addressing stays. Its
     // thread starts only once the send is prepared (a held one names nothing).
     if (route.to.length > 1) return fanOut(route.to, route.ask, raw, quote, images);
     // One `@agent` anywhere (#1450, #1512) switches the addressee first; what's left may be a `/skill`.
@@ -1247,11 +1248,10 @@ export function ChatSession({
   const relay = roomMeta?.relay;
   const talkers = openNow.filter((l) => items.some((it) => it.kind === "user" && userTargets(it).includes(l.agent)));
   const toggleRelay = (): void => void room.relay(!relay).then((no) => { if (no !== undefined && !goneRef.current) addLocalStatus(no, "error"); });
-  // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
+  // End from the banner or a roster chip: the addressee's End hands the chat to another open agent, else back to Bean.
   const endAgent = (agent: LiveCli): void => {
-    const l = livesNow()[agent];
-    if (l) endAll([l]);
-    if (modeRef.current === agent) setMode("bean");
+    endAll(openLives().filter((l) => l.agent === agent));
+    if (modeRef.current === agent) switchMode(openLives().find((o) => o.agent !== agent && !o.stopping)?.agent ?? "bean");
   };
   const endEvery = (): void => {
     const focused = isLiveAgent(modeRef.current) && livesNow()[modeRef.current] !== undefined;

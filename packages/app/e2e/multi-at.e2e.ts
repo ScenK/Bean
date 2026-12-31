@@ -65,7 +65,7 @@ test("multi-@: a trailing @claude,@codex fans out in one bubble; a failed leg ke
     await expect(chat.getByRole("button", { name: "Continue live" })).toBeEnabled({ timeout: 15_000 });
 
     await composer.fill("帮我拟定5条例子 ,@claude,@codex");
-    await expect(chat.locator(".bean-dest-strip")).toContainText("→ Claude Code · Codex · this message only");
+    await expect(chat.locator(".bean-dest-strip")).toContainText("→ Claude Code · Codex — you'll keep talking to Claude Code");
     await composer.press("Enter");
     await pick();
     const bubble = chat.locator(".bean-bubble--user", { hasText: "帮我拟定5条例子" });

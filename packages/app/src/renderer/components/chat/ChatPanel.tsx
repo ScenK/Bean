@@ -1968,8 +1968,8 @@ export function ChatPanel({
             </div>
           ) : routeAgent ? (
             <div class="bean-dest-strip">
-              <span>→ {routeAgents.length > 1 ? `${routeAgents.map((a) => AGENT_NAMES[a]).join(" · ")} · this message only`
-                : `${AGENT_NAMES[routeAgent]}${route.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : ""}`} in </span>
+              <span>→ {routeAgents.map((a) => AGENT_NAMES[a]).join(" · ")}
+                {route.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : routeAgents.length > 1 ? " · this message only" : ""} in </span>
               {projectLocked ? <span title={projectLocked}>{placeName(rosterProject ?? agentProject)}</span>
                 : projectsStatus === "loaded" && projects.length === 0
                   ? <span title="No projects configured — agents run in Bean's scratch folder (add projects in Projects)">Scratch</span>

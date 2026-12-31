@@ -43,9 +43,11 @@ describe("agent-mode helpers", () => {
     expect(r("@codex /review the diff")).toEqual({ to: ["codex"], ask: "/review the diff", switches: true, bare: false });
     expect(r("帮我看看 @claude")).toEqual({ to: ["claude"], ask: "帮我看看", switches: true, bare: false });
     expect(r("have @claude research it")).toEqual({ to: ["claude"], ask: "have @claude research it", switches: true, bare: false });
-    // Several never switch the addressee; a bare list holds for a message.
-    expect(r("帮我拟定5条例子 ,@claude,@codex,@agy")).toEqual({ to: ["claude", "codex", "agy"], ask: "帮我拟定5条例子", switches: false, bare: false });
-    expect(r("＠claude ＠codex fix it")).toEqual({ to: ["claude", "codex"], ask: "fix it", switches: false, bare: false });
+    // Several take over from Bean only, the first of them; a bare list holds for a message.
+    expect(r("帮我拟定5条例子 ,@claude,@codex,@agy")).toEqual({ to: ["claude", "codex", "agy"], ask: "帮我拟定5条例子", switches: true, bare: false });
+    expect(r("@claude @codex fix it", "agy")).toMatchObject({ switches: false });
+    expect(r("@claude @bean fix it")).toMatchObject({ switches: false });
+    expect(r("＠claude ＠codex fix it")).toEqual({ to: ["claude", "codex"], ask: "fix it", switches: true, bare: false });
     expect(r("@claude @codex")).toEqual({ to: ["claude", "codex"], ask: "", switches: false, bare: true });
     // Not mentions: plain text to the addressee.
     expect(r("@claudex", "codex")).toEqual({ to: ["codex"], ask: "@claudex", switches: false, bare: false });
@@ -3508,7 +3510,7 @@ describe("ChatWindow agent mode", () => {
       bean.liveStart!.mockImplementation(async (req: { agent: string }) => ({ sessionId: `s-${req.agent}`, handedOver: 0 }));
     });
 
-    it("a trailing @a,@b,@c sends one shared bubble and starts all three at once; the addressee stays", async () => {
+    it("a trailing @a,@b,@c sends one shared bubble and starts all three at once; you talk to the first from then on", async () => {
       await mount();
       await send("帮我拟定5条例子 ,@claude,@codex,@agy");
       expect(starts().map((s) => s.agent)).toEqual(["claude", "codex", "agy"]);
@@ -3522,7 +3524,10 @@ describe("ChatWindow agent mode", () => {
       expect(root.querySelector(".bean-pending-caption")).toBeNull();
       await ev("codex", { type: "consumed", count: 1 });
       expect(userBubbles()[0]).toContain("Codex ✓");
-      expect(composer().placeholder).toContain("Message Bean");
+      expect(composer().placeholder).toContain("Message Claude Code");
+      // Its End leaves you with an agent that's still open, not with Bean.
+      await act(async () => { (root.querySelector('[aria-label="End Claude Code"]') as HTMLButtonElement).click(); });
+      expect(composer().placeholder).toContain("Message Codex");
       expect(await sharedUser()).toContain(`[to Claude Code, Codex, ${AGENT_NAMES.agy}] 帮我拟定5条例子`);
     });
 
