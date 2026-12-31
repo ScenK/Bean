@@ -72,7 +72,12 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "roomSubscribe", "roomLoadOlder", "roomUnsubscribe", "roomIntent", "homeMarkSeen",
   // Bean's turns, run by the core (#1921).
   "roomSend", "roomStop", "roomQueue", "roomDocument", "roomCard", "roomStageImage", "roomLive", "roomAgentSend", "roomRelay", "roomPlan",
+  // Phone push (#1978).
+  "pushRegister", "pushUnregister", "pushStatus", "pushTest",
 ];
+
+/** The ops only a paired phone or tablet is offered and may call, for itself (#1978): no window of a desktop shell, local or remote, has them. */
+export const PHONE_OPS: ReadonlySet<string> = new Set(["pushRegister", "pushUnregister"]);
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with
  * `shellAllowlist`, whether this shell can dispatch it too. No handshake (not attached) = no. */

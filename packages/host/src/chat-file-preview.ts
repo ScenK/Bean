@@ -1,5 +1,5 @@
 import { open, realpath, stat } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CHAT_PATH_LIMIT = 4096;
@@ -127,18 +127,19 @@ export function parseChatFileRef(raw: unknown, project: string | undefined, home
 }
 
 export interface PreviewFileOptions {
-  /** Paths that must never be previewed (e.g. Bean's config.json / bot configs holding API keys/tokens). */
+  /** Paths that must never be previewed (e.g. Bean's config.json / bot configs holding API keys/tokens), nor their `<path>.….tmp`. */
   secretPaths?: readonly string[];
 }
 
 async function isSecretPath(absPath: string, secretPaths: readonly string[]): Promise<boolean> {
+  // A missing one (or its folder) resolves to nothing, which is fine.
+  const real = (p: string): Promise<string | undefined> => realpath(p).catch(() => undefined);
   for (const s of secretPaths) {
     const resolved = resolve(s);
-    if (absPath === resolved) return true;
-    try {
-      if (absPath === await realpath(resolved)) return true;
-    } catch {
-      // Missing secret file is fine; the resolved check above already covers it.
+    const folder = await real(dirname(resolved));
+    for (const p of [resolved, await real(resolved), folder && join(folder, basename(resolved))]) {
+      // The file, or one being written beside it to take its place.
+      if (p && (absPath === p || (absPath.startsWith(`${p}.`) && absPath.endsWith(".tmp")))) return true;
     }
   }
   return false;

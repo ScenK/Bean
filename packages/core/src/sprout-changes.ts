@@ -86,7 +86,7 @@ const SINKS: Fields = {
   chatopsOnlyOnProblems: { label: "Chat only on problems" },
   chatopsVerbatim: { label: "Full report in chat" },
   note: { label: "Saved as a note" },
-  notify: { label: "Desktop notification" },
+  notify: { label: "Notification" },
   home: { label: "Home post" },
 };
 const STEP: Fields = {

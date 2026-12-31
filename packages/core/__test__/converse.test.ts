@@ -1575,8 +1575,8 @@ describe("propose_routine", () => {
       return { content: "", toolCalls: [] };
     } };
     const owner = { existing: [], home: true, ownerIds: ["own"] };
-    await conv({ latestUserText: "x", deps, routineAuthoring: { transport: "desktop", existing: [], recipients: [], notify: true } });
-    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "discord", recipients: [], notify: true } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { transport: "desktop", existing: [], recipients: [], notify: "desktop" } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "discord", recipients: [], notify: "desktop" } });
     await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "teams", recipients: [] } });
     await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "discord", recipients: [{ id: "mia", name: "Mia" }] } });
     const [desk, discordDm, teamsDm, withMember] = texts as [string, string, string, string];

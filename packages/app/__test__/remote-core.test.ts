@@ -274,6 +274,46 @@ describe("remote core over the attach bridge (#811)", () => {
     core.detach();
   });
 
+  it("bad bytes drop the link and try again; a frame cut off by the end is never taken, and ssh's own reason comes first (#1980)", async () => {
+    const kids: { stdout: PassThrough; stderr: PassThrough; close: (code: number | null) => void }[] = [];
+    const events: string[] = [];
+    const core = createRemoteCore({
+      label: "me@box", shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onEvent: (kind) => events.push(kind), retryMs: [1],
+      spawn: () => {
+        const kid = { stdout: new PassThrough(), stderr: new PassThrough(), close: (_code: number | null): void => {} };
+        kids.push(kid);
+        return { stdin: new PassThrough(), ...kid, on: (e: string, fn: (code: number | null) => void) => { if (e === "close") kid.close = fn; }, kill: () => {} } as unknown as SshChild;
+      },
+    });
+    const attach = async () => {
+      const n = kids.length;
+      await until(() => (core.status() as { state?: string }).state === "attached" || (kids.at(-1)!.stdout.write(encodeFrame({ type: "attached", handshake: buildHandshake("1", "linux", []), generation: n, clientId: -1 })!), false));
+      return kids.at(-1)!;
+    };
+    const event = encodeFrame({ type: "event", kind: "chatops" })!;
+    const notUtf8 = Buffer.from(event);
+    notUtf8[notUtf8.indexOf("chatops")] = 0xff;
+    core.connect();
+    for (const [bytes, why] of [[Buffer.alloc(4), "empty frame"], [Buffer.from("01000001", "hex"), "over the"], [notUtf8, "malformed frame"]] as const) {
+      const kid = await attach();
+      kid.stdout.write(bytes);
+      await until(() => kids.at(-1) !== kid);
+      expect(core.status()).toMatchObject({ state: "reconnecting", message: expect.stringMatching(new RegExp(`^The core sent a bad frame: .*${why}`)) });
+    }
+    for (const [stderr, code, why] of [["", 0, "The core sent a bad frame: the stream ended inside a frame"], ["Connection reset by peer\n", 255, "Connection reset by peer"],
+      ["", 78, "Device access is off on me@box. Turn it on there in Settings → Other devices."]] as const) {
+      const kid = await attach();
+      kid.stderr.write(stderr);
+      kid.stdout.end(event.subarray(0, -1));
+      await new Promise((r) => setTimeout(r, 5));
+      kid.close(code);
+      expect(core.status()).toMatchObject({ state: "reconnecting", message: why });
+      await until(() => kids.at(-1) !== kid);
+    }
+    expect(events).toEqual([]);
+    core.detach();
+  });
+
   // One attach answered with `frame`: the status it leaves.
   async function answered(frame: Record<string, unknown>) {
     const stdout = new PassThrough();
@@ -301,6 +341,16 @@ describe("remote core over the attach bridge (#811)", () => {
       state: "mismatch", message: expect.stringMatching(/v9.*The core is older/), command: "ssh me@box /usr/local/bin/bean-core update --yes", cli: "ssh me@box /usr/local/bin/bean-core",
     });
     expect(spawned).toBe(1);
+  });
+
+  it("Bean's Mac app as the core is updated on that Mac, never with a command from here (#1977)", async () => {
+    const app = await answered({ type: "error", handshake: { contract: 9, ...peer, app: true }, message: "mismatch" });
+    expect(app.status).toMatchObject({ state: "mismatch", app: true, message: expect.stringMatching(/The core is older.*This core is Bean's Mac app\. Update Bean on that Mac\.$/) });
+    expect(app.status.command).toBeUndefined();
+    const newer = await answered({ type: "error", handshake: { contract: 99, ...peer, app: true }, message: "mismatch" });
+    expect(newer.status.app).toBeUndefined(); // this shell is the older one
+    expect(newer.status.message).not.toContain("Mac app");
+    expect((await answered({ type: "attached", generation: 1, handshake: { contract: 11, ...peer, app: true } })).status).toMatchObject({ state: "attached", app: true });
   });
 
   it("a newer core says to update this shell, never the core (#1883)", async () => {

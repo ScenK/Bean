@@ -469,6 +469,7 @@ export function ChatSession({
     const unsent = hasDraft() || bean.waiting() || agentSends.pending();
     if (!hiddenRef.current && !unsent && threadRef.current) onSwitch(threadRef.current.id, false);
     else setExpired(true);
+    if (!threadRef.current && !expired) addLocalStatus("This off-the-record chat ended on the core. Copy anything you need, then start a new chat.", "info");
   };
   const takeDraft = (d: ChatDraft | undefined, notice: string): void => {
     addLocalStatus(notice, "info");

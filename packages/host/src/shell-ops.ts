@@ -6,7 +6,12 @@ export type ClientId = number;
 export const HOST_CLIENT: ClientId = 0;
 
 /** What sent a message, taken once as the core admits it: the turn may run much later, in another device's window or in none. */
-export interface TurnOrigin { readonly device: DeviceKind | undefined; readonly features: ReadonlySet<ShellFeature> }
+export interface TurnOrigin {
+  readonly device: DeviceKind | undefined;
+  readonly features: ReadonlySet<ShellFeature>;
+  /** It didn't come from this computer's own windows. */
+  readonly remote?: boolean;
+}
 
 /** The shell id of this computer's own chat windows. */
 export const LOCAL_SHELL = "local";

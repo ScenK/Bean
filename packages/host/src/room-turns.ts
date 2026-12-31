@@ -376,7 +376,9 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const generation = room.meta.binding?.generation;
     const idle = !busy(room);
     if (!room.apply({ type: "bean", step: "dequeue", ids: [id] }).ok) return { refused: "This chat can't be changed here now." };
-    enqueue(room, s, { ...e, k, bindingGeneration: generation });
+    // Still its first sender's message, but another device set it going: this computer's own controls aren't for it (#1977).
+    const remote = rooms.originOf(k).remote === true;
+    enqueue(room, s, { ...e, k, bindingGeneration: generation, ...(remote && e.origin ? { origin: { ...e.origin, remote } } : {}) });
     if (idle) settled(room, true);
     return { ok: true };
   };
@@ -407,6 +409,11 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     telling: (chatId: string): boolean => owed.get(chatId)?.stuck === false,
     /** The chat is gone, so nothing is owed there. */
     forget: (chatId: string): void => { owed.delete(chatId); },
+    /** Ends the turn running in an open chat, whichever of its windows it is under. */
+    abort: (chatId: string): void => {
+      const room = rooms.peek(chatId);
+      if (room) all.get(room)?.active?.ctl.abort();
+    },
     /** What a restart would lose: messages that wait for Bean, and every outcome Bean is owed, also where the chat can't take one now. */
     waiting: (): string[] => [...[...rooms.activeIds()].flatMap((id) => rooms.peek(id)?.state.queue.filter((m) => !m.unsent).map((m) => m.id) ?? []),
       ...[...owed.values()].flatMap((o) => o.outcomes.map((x) => x.id))],

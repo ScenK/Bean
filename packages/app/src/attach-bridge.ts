@@ -9,7 +9,7 @@ import { attachStdio, BridgeError, pairedBridge, sshCommand } from "@bean/host/a
 // device's Bean goes by (remote-core.ts `exitCopy`); stderr is for the Add a core check, which adds the full stop.
 
 /** Device access is off. */
-const OFF = 78;
+export const SWITCH_OFF = 78;
 /** It is on, but this Mac's Bean isn't there to answer, or left. */
 const AWAY = 79;
 /** The switch or the socket isn't one to trust, or can't be read. */
@@ -18,7 +18,7 @@ const UNSAFE = 77;
 const REFUSED = 1;
 
 const SAID: Record<number, string> = {
-  [OFF]: "Device access is off on that Mac. Turn it on there in Settings → Other devices",
+  [SWITCH_OFF]: "Device access is off on that Mac. Turn it on there in Settings → Other devices",
   [AWAY]: "Bean isn't available on that Mac. Open it there, and check that it's using its own core",
   [UNSAFE]: "Bean on that Mac can't take connections right now. Check Settings → Other devices there",
   [REFUSED]: "This key only runs `bean-core attach` and `bean-core --version`",
@@ -27,16 +27,16 @@ const SAID: Record<number, string> = {
 const mine = (uid: number): boolean => uid === process.getuid?.();
 
 /** The app's device-access switch, `{ enabled }`: 0 = on, else the exit code. */
-function switchCode(file: string): number {
+export function switchCode(file: string): number {
   let fd: number;
   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? OFF : UNSAFE;
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? SWITCH_OFF : UNSAFE;
   }
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || !mine(st.uid) || (st.mode & 0o022) !== 0 || st.size > 4096) return UNSAFE;
     const v = JSON.parse(readFileSync(fd, "utf8")) as { enabled?: unknown } | null;
-    return v?.enabled === true ? 0 : OFF;
+    return v?.enabled === true ? 0 : SWITCH_OFF;
   } catch { return UNSAFE; } finally { closeSync(fd); }
 }
 

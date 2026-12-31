@@ -9,6 +9,6 @@ default to local time — the scheduler itself never passes a zone; a zoned scan
 (older) says `UNKNOWN_TZ` instead of silently showing this computer's clock. Don't format a
 schedule time with bare `Date` getters in the renderer.
 
-Desktop-notification sinks: `canDesktopNotify(caps)` (chat-sinks.ts) — a headless or older remote
-core can't raise one, so the control is hidden unless a saved `sinks.notify` needs unchecking (that
+Notify sinks: `notifyVia(caps)` (chat-sinks.ts) — `"desktop"`, or `"phone"` on a headless core (#1979). An
+older headless one can do neither, so the control is hidden unless a saved `sinks.notify` needs unchecking (that
 sprout also lands in Needs fixing).

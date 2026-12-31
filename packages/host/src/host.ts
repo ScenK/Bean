@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import {
   chatPlanProgress,
-  configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
+  apnsFile, phonesFile, configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
@@ -20,7 +20,7 @@ import {
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, isSproutStepRun, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
-  type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
+  type SignalEntry, type CliModels, type CliName, type HomePosted, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli, type PlanUpdate, projectForFolder, activePlan,
   type NoteDraft, type SproutRunOnceResult, type WatchCheckResult,
@@ -71,10 +71,13 @@ import { buildRoomPlanHandler } from "./room-plan.js";
 import { buildRoomRelayHandler } from "./room-relay.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
-import type { RoomSubscribed, ShellFeature } from "./contract.js";
+import type { PushRegister, RoomSubscribed, ShellFeature } from "./contract.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
 import { buildRoomHandlers, ChatRoomStore, coreName, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
+import { createPhonePush, pairedPhone, PHONE_ONLY } from "./phones.js";
+import { createNotices, cutKey, jobNews, missedKey, runKey } from "./notices.js";
+import { createRemoteAccess } from "./remote-access.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, LEASE_LOST, UPDATING, type CoreLatch } from "./core-update.js";
 
@@ -224,6 +227,37 @@ export async function createHost(deps: HostDeps) {
     roomAdapters?.observe(mountId, kind, payload); // the room first: a client that hears of it can already read it
     pushOut(mountId, kind, payload);
   };
+  // Pushes to the phones (#1978). `bean-core` serves devices as long as it holds the lease, the Mac app only while its switch is on.
+  const phonePush = createPhonePush({
+    dir, role: deps.headless ? "headless" : "desktop", allowed: () => (deps.headless ? schedulerLease.held() : remoteAccess.isOpen()),
+  });
+  deps.onQuit(() => phonePush.stop({ wipe: false }));
+  // Here, not beside its use: a sprout may have something to tell while this host still starts.
+  const remoteAccess = createRemoteAccess({
+    held: () => schedulerLease.held(), attachments, pushController: phonePush,
+    endPrivateTurns: () => { for (const { chatId } of chatRooms.remotePrivates()) roomAdapters?.turns.abort(chatId); },
+  });
+  const notices = createNotices({
+    phones: phonePush, view: attachments, privateOwner: (id) => chatRooms.privateOwner(id), job: (id, wasQuiet) => jobNews(db, routineStateFile(dir), id, wasQuiet),
+    chat: (id) => {
+      const room = chatRooms.peek(id);
+      const title = id === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : room?.title;
+      if (room) return { title: title!, items: room.state.items };
+      const row = isPrivate(id) ? undefined : getDesktopChat(db, id);
+      return row && { title: title ?? row.title };
+    },
+  });
+  /** What the start tells the Mac app's phones, once it lets devices in (`openRemote`): the sprouts missed or cut off while it was closed. */
+  let atStart: (() => void)[] | undefined = deps.headless ? undefined : [];
+  const tellOnceOpen = (go: () => void): void => { if (atStart) atStart.push(go); else go(); };
+  /** The phone a call comes from, by its attachment alone; anyone else is refused. */
+  const callingPhone = (client: ClientId): NonNullable<ReturnType<typeof pairedPhone>> => {
+    attachments.recheck();
+    const install = attachments.installOf(client);
+    const phone = pairedPhone(install, attachments.deviceOf(install));
+    if (!phone) throw new Error(PHONE_ONLY);
+    return phone;
+  };
   // Off-the-record chats (#1971): what they run is kept in `privateRuns` and told to their own shell only.
   const privateRuns = createPrivateRuns();
   /** `chat` = what `sessions.chatOf` answers. */
@@ -291,6 +325,7 @@ export async function createHost(deps: HostDeps) {
       schedulerLeaseHeld = false;
       leaseLost = true;
       deps.onLease?.(false); // first: nothing more comes in
+      phonePush.stop({ wipe: false });
       stopScheduler?.();
       stopChatWork?.(); // before the rooms lock
       chatRooms.leaseLost();
@@ -335,7 +370,7 @@ export async function createHost(deps: HostDeps) {
   const ownerPost = {
     reach: () => sinkRecipients(dir),
     enqueue: (msg: Parameters<typeof enqueueOutbox>[1]) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
-    home: { dbFile: db, name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), onHomePost: () => homeBubble?.refresh() },
+    home: { dbFile: db, name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), homePosted: (p: HomePosted) => { homeBubble?.refresh(); notices.homePosted(p); } },
   };
   startReminderLoop({
     dir, canRun: schedulerLease.held,
@@ -563,13 +598,20 @@ export async function createHost(deps: HostDeps) {
       return {};
     }
   };
-  const postHomeNotice = (body: string): void => {
+  const postHomeNotice = (body: string, keys: string[]): void => {
     try {
-      insertHomePost(db, { sprout: loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), body, kind: "reminder" });
+      const title = loadPersonaNameSync(personaFile(dir), personaFile(projectDir));
+      const postId = insertHomePost(db, { sprout: title, body, kind: "reminder" });
       homeBubble?.refresh();
+      tellOnceOpen(() => notices.homePosted({ postId, kind: "reminder", title, preview: body }, keys));
     } catch (err) {
       console.error("bean: sprout notice Home post failed", err);
     }
+  };
+  /** Headless: an owner DM, and the phones. */
+  const dmNotice = (body: string, keys: string[]): void => {
+    void deps.notification.send({ body });
+    notices.owner(keys, loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), body);
   };
   const routines = createRoutineWiring({
     dir,
@@ -590,7 +632,10 @@ export async function createHost(deps: HostDeps) {
     tools: routineTools(actionTools),
     onStatus: routineBubbles.onStatus,
     // Headless, `notification` is an owner DM (ownerNotices): a sprout's notify sink never rides it
-    // (#1221) — it's skipped and each run records why. Reminders, alarms and missed notices still do.
+    // (#1221) — only the phones hear it (#1979); with none it's skipped and each run records why. Reminders, alarms and missed notices still do.
+    onDigest: notices.digest,
+    onQuiet: notices.quiet,
+    phonesReady: () => phonePush.reachable().length > 0,
     ...(deps.headless ? {} : {
       notify: async ({ target, ...msg }: { title: string; body: string; target?: { runId: string } }) => {
         const meta = target ? { open: "dashboard", target: { run: target } } : undefined;
@@ -601,6 +646,7 @@ export async function createHost(deps: HostDeps) {
     canSchedule: () => schedulerLease.held() && !updating, // fails closed past the last good renewal
     leaseHolder: schedulerLease.holderId,
     alarm: (routine, error) => {
+      notices.alarm(routine.name, error);
       if (deps.notification.available()) {
         void deps.notification.send({ title: `Sprout: ${routine.name}`, body: `Can't check for new items — ${error}`, meta: { open: "routines" } });
       }
@@ -615,12 +661,12 @@ export async function createHost(deps: HostDeps) {
     // headless DMs the owner; the desktop says so once in Home, as Bean's own words (a reminder-kind
     // post: outside Pulse's daily cap). The scheduler runs under the lease, so only the holder posts.
     onMissed: deps.headless
-      ? (missed) => { void deps.notification.send({ body: missedNotice(missed) }); }
-      : (missed) => postHomeNotice(missedHomeNotice(missed, new Date())),
+      ? (missed) => dmNotice(missedNotice(missed), [missedKey(missed)])
+      : (missed) => postHomeNotice(missedHomeNotice(missed, new Date()), [missedKey(missed)]),
     // Runs the last Bean died in the middle of: told the same way, once.
     onInterrupted: deps.headless
-      ? (cut) => { void deps.notification.send({ body: interruptedNotice(cut) }); }
-      : (cut) => postHomeNotice(interruptedHomeNotice(cut, new Date())),
+      ? (cut) => dmNotice(interruptedNotice(cut), cut.flatMap((c) => [runKey(c.runId), cutKey(c.name)]))
+      : (cut) => postHomeNotice(interruptedHomeNotice(cut, new Date()), cut.flatMap((c) => [runKey(c.runId), cutKey(c.name)])),
     runOnce: {
       start: (name, origin) => startSproutOnce(name, origin),
       skipped: (skip) => {
@@ -655,8 +701,12 @@ export async function createHost(deps: HostDeps) {
     if (t.status === "started") {
       void t.done.then((o) => {
         const brief = o.perRun[0]?.brief;
-        insertHomePost(db, { sprout: name, body: dispatchNotice({ routine: name, status: o.status, ...(brief ? { brief } : {}) }), kind: "sprout" });
+        const body = dispatchNotice({ routine: name, status: o.status, ...(brief ? { brief } : {}) });
+        const postId = insertHomePost(db, { sprout: name, body, kind: "sprout" });
         homeBubble?.refresh();
+        const runs = o.perRun.filter((r) => !r.quiet);
+        const runId = runs[0]?.id;
+        if (runs.length > 0) notices.homePosted({ postId, kind: "sprout", title: `Sprout: ${name}`, preview: body, ...(runId ? { runId } : {}) });
       }).catch((err: unknown) => console.error(`bean: posting "${name}"'s one-time run in Home failed`, err));
     }
     return t;
@@ -817,7 +867,7 @@ export async function createHost(deps: HostDeps) {
     cliModels: () => cliModels, destinations: () => listDestinations(db), newId: randomUUID,
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     homeDms: () => reachableHomeDms(dir),
-    notify: !deps.headless, proactivity: () => runtime.getProactivity(),
+    notify: deps.headless ? "phone" : "desktop", phonesReady: () => phonePush.reachable().length > 0, proactivity: () => runtime.getProactivity(),
   });
   // propose_signal / propose_group_pause (#1673): kept until answered or their chat closes.
   const coordination = createCoordinationCards({ dbFile: db, stateFile: routineStateFile(dir), routines: () => loadRoutines(routinesPath, true) });
@@ -868,6 +918,7 @@ export async function createHost(deps: HostDeps) {
     rankByMeaning: runtime.rankByMeaning,
     getModel: runtime.getModel,
     actions: actionTools,
+    systemControlHereOnly: !deps.headless,
     remindersFile: remindersFile(dir),
     isHome: (mountId) => mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID,
     currentThread: (mountId) => (mountId === undefined ? undefined : threads.pinnedOf(mountId)),
@@ -979,6 +1030,7 @@ export async function createHost(deps: HostDeps) {
     // To the shells only — never `deps.notification` / owner DMs. The room first, as `push` does.
     push: (chatId, event) => {
       roomCalls.observePlan(chatId, event);
+      notices.plan(chatId, event);
       for (const mountId of new Set([...roomCalls.mountsOf(chatId), ...threads.holdersOf(chatId)])) {
         if (!shutOut(chatId, mountId)) pushOut(mountId, "plan", { ...event, mountId } satisfies PlanStateEvent);
       }
@@ -1016,7 +1068,7 @@ export async function createHost(deps: HostDeps) {
   };
   // Before anything can start in a chat (#1886).
   const roomCalls = roomAdapters = createRoomAdapters({
-    rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    notices, rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: forgetChat, relink: () => roomIngest?.relink(), redeliver: () => void routines.deliverDispatches(),
     runner: { run: (...a) => sessions.runTurn(...a), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
     relaySend: (chatId, sessionId, text, delta) => liveTasks.send({ chatId, clientId: -1, mountId: "" }, sessionId, text, delta),
@@ -1088,7 +1140,7 @@ export async function createHost(deps: HostDeps) {
         return b?.ownerId === ownerId ? b.desktopId : undefined;
       },
     }),
-    secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
+    secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json"), apnsFile(dir), phonesFile(dir)],
     onReload: (k) => deps.onChatRelease?.(k), onDrop: privateRuns.drop,
     onRelease: (k, chatId) => { chatWork.release(k, chatId); chatRooms.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
@@ -1393,6 +1445,13 @@ export async function createHost(deps: HostDeps) {
     translate: buildTranslate(runtime),
     /** A chat's live-session project (mount key) — what a relative Cmd+click path resolves against. */
     liveProjectOf: (mountId: string): string | undefined => liveTasks.projectOf(sessions.chatOf(mountId)),
+    /** Phone push (#1978). */
+    push: {
+      register: (client: ClientId, req: PushRegister) => phonePush.register(callingPhone(client), req),
+      unregister: (client: ClientId) => phonePush.unregister(callingPhone(client).shellId),
+      status: phonePush.status,
+      test: phonePush.test,
+    },
     /** Whether each bot runs (#1330: a remote shell's Continue in Discord asks this). */
     chatopsStatus: () => bots.status(),
     /** Settings' bot Start/Stop (#1538): settle once the enabled set is on disk, so a failed write
@@ -1465,7 +1524,7 @@ export async function createHost(deps: HostDeps) {
         endPlan: (chatId, reason) => { plans?.end(chatId, reason); },
       }),
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
-    onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
+    onRoutineRunning: liveSprouts, notify: deps.headless ? "phone" : "desktop",
   });
   boundLive = (m) => bots.boundLive("discord", m);
   botLives = bots.liveIds("discord");
@@ -1493,7 +1552,7 @@ export async function createHost(deps: HostDeps) {
         signal,
       }),
       name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-      onHomePost: () => homeBubble?.refresh(),
+      homePosted: ownerPost.home.homePosted,
       reach: () => sinkRecipients(dir),
       enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
       // Schedule heads-ups (#1208); headless `notification` is an owner DM, so only a fallback there.
@@ -1516,6 +1575,15 @@ export async function createHost(deps: HostDeps) {
     delegateTasks,
     liveTasks,
     attachments,
+    /** Lets the other devices in to this Mac app (#1977). `bean-core` runs its listener itself. */
+    openRemote: (...args: Parameters<typeof remoteAccess.open>): void => {
+      remoteAccess.open(...args);
+      const told = atStart;
+      atStart = undefined;
+      for (const go of told ?? []) go();
+    },
+    fenceRemote: remoteAccess.fence,
+    shutdownRemote: remoteAccess.shutdown,
     schedulerLease,
     chatRooms,
     /** The core quits, after its teardown: the last memory episodes, for a bounded time. */

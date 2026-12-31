@@ -2,14 +2,15 @@ import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { connect, createServer } from "node:net";
+import { EventEmitter } from "node:events";
+import { connect, createServer, type Socket } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, MAX_REMOTE_SHELLS } from "../src/attachments.js";
 import { argsOk, buildHandshake, CONTRACT_VERSION, guard, type Bridge } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
 import { attachStdio, pairedBridge, sshCommand } from "../src/attach-stdio.js";
-import { boundAttempts, createRemoteListener, decodeNoteImage, encodeFrame, frameReader, HANDSHAKE_TIMEOUT_MS, listenRemote, MAX_FRAME_BYTES, MAX_PRE_ATTACH, NOT_HELD, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { boundAttempts, createRemoteListener, decodeNoteImage, encodeFrame, frameReader, HANDSHAKE_TIMEOUT_MS, listenRemote, MAX_FRAME_BYTES, MAX_OUTBOX_BYTES, MAX_PRE_ATTACH, NOT_HELD, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, serveConnection, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
@@ -75,6 +76,7 @@ function shellOverBridge(path: string, preface?: Bridge) {
   let id = 0;
   return {
     send: (m: unknown) => stdin.write(encodeFrame(m)!),
+    write: (bytes: Buffer) => stdin.write(bytes),
     next,
     call: async (op: string, ...args: unknown[]) => {
       const n = ++id;
@@ -446,7 +448,7 @@ describe("remote attach over the unix socket", () => {
     } as unknown as HostHandlers;
     const server = await listenRemote(dir, { handshake: buildHandshake("1.0.0", "linux", []), attachments, handlers, ...extra });
     close = server.close;
-    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, server };
+    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, server, push: send };
   }
 
   const attachAs = async (path: string, shellId: string, more: object = {}, preface?: Bridge) => {
@@ -925,6 +927,67 @@ describe("remote attach over the unix socket", () => {
     expect(await b.call({ toString: 0 } as unknown as string)).toMatchObject({ ok: false, error: expect.stringContaining("not allowed") });
     b.end();
     await b.closed;
+  });
+
+  it("a bad header or bytes that aren't UTF-8 end only their own connection, and a frame cut off by the end never runs (#1980)", async () => {
+    const { path, getModel } = await serve();
+    const call = encodeFrame({ type: "call", id: 1, op: "getModel", args: [] })!;
+    const notUtf8 = Buffer.from(call);
+    notUtf8[notUtf8.indexOf("getModel")] = 0xff;
+    for (const [bytes, message] of [
+      [Buffer.alloc(4), "empty frame"], [Buffer.from("01000001", "hex"), expect.stringMatching(/over the .* cap/)], [notUtf8, "malformed frame"],
+    ] as const) {
+      const { shell } = await attachAs(path, SHELL);
+      shell.write(bytes);
+      expect(await shell.next((m) => m.type === "error")).toMatchObject({ message });
+      await shell.closed;
+    }
+    const { shell } = await attachAs(path, SHELL);
+    shell.write(call.subarray(0, -1));
+    shell.end();
+    await shell.closed;
+    expect(getModel).not.toHaveBeenCalled();
+    expect(await (await attachAs(path, SHELL)).shell.call("getModel")).toMatchObject({ ok: true });
+  });
+
+  it("an update answer cut off inside its frame is an error (#1980)", async () => {
+    dir = mkdtempSync(join(tmpdir(), "bean-remote-"));
+    const path = join(dir, "s.sock");
+    const server = createServer((sock) => { sock.on("error", () => {}); sock.end(encodeFrame({ type: "update", result: { status: "up-to-date", version: "1" } })!.subarray(0, -1)); });
+    await new Promise<void>((r) => server.listen(path, r));
+    try {
+      expect(await requestUpdate(path, false)).toEqual({ status: "error", message: "the stream ended inside a frame" });
+    } finally { server.close(); }
+  });
+
+  it("a push over the frame cap ends the connection with the reason, once: attaching again isn't sent it (#1980)", async () => {
+    const { path, push } = await serve();
+    for (const type of ["done", "output"]) {
+      const a = await attachAs(path, SHELL);
+      await a.shell.call("chatAttach", "m1");
+      a.shell.send({ type: "resume", acks: {} });
+      await a.shell.call("getModel");
+      push("m1", "delegate", { type, text: "x".repeat(MAX_FRAME_BYTES) });
+      expect(await a.shell.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/too large to send/) });
+      await a.shell.closed;
+      const b = await attachAs(path, SHELL);
+      b.shell.send({ type: "resume", acks: {} });
+      expect(await b.shell.call("getModel")).toMatchObject({ ok: true });
+      push("m1", "delegate", { type: "started" });
+      expect(await b.shell.next((m) => m.type === "push")).toMatchObject({ payload: { type: "started" } });
+      b.shell.end();
+      await b.shell.closed;
+    }
+  });
+
+  it("the queue to a shell that stopped reading counts the next frame too (#1980)", () => {
+    const answer = encodeFrame({ type: "bridgeAck", role: "headless" })!;
+    for (const [queued, fits] of [[MAX_OUTBOX_BYTES - answer.length, true], [MAX_OUTBOX_BYTES - answer.length + 1, false]] as const) {
+      const sock = Object.assign(new EventEmitter(), { writableLength: queued, destroyed: false, write: vi.fn(), end: vi.fn(), destroy: vi.fn() });
+      serveConnection(sock as unknown as Socket, {} as RemoteDeps);
+      sock.emit("data", encodeFrame({ type: "bridge", mode: "legacy", expectedRole: "headless" }));
+      expect([sock.write.mock.calls.length, sock.destroy.mock.calls.length]).toEqual(fits ? [1, 0] : [0, 1]);
+    }
   });
 
   it("ignores frames after a refusal, even in the same chunk", async () => {
