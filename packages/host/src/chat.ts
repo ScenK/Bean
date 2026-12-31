@@ -82,8 +82,9 @@ export interface ChatHandlerDeps {
     authoring: (routines: Routine[]) => RoutineAuthoring;
     propose: (proposal: ProposedRoutine, owner: string) => Promise<RoutineDraftCard>;
   } | undefined;
-  /** Why this turn may not use `system_control`, asked as it calls it; the tool list stays the same for the prompt cache. */
-  systemControlRefusal?: (chatId: string | undefined, origin?: TurnOrigin) => string | undefined;
+  /** `system_control` is only for a message sent from this computer's own windows (#1977): not another device's, nor a run's outcome,
+   * which nobody sent and any device may have started. Refused as it is called: the tool list stays the same for the prompt cache. */
+  systemControlHereOnly?: boolean;
   /** Enables the generate_image action tool. getModel (not a value): imageModel may live
    * behind runtime config someday; onStart drives the 🎨 working indicator of the chat (mount) that asked. */
   imageGen?: {
@@ -299,7 +300,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
     const switchTool = sproutIo && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, ...sproutIo }) : undefined;
     const own = (t: ActionTool): ActionTool => (setTool && t.spec.name === "set_reminder" ? setTool
-      : t.spec.name === "system_control" ? { ...t, run: async (...a) => deps.systemControlRefusal?.(req.chatId, origin) ?? t.run(...a) } : t);
+      : t.spec.name === "system_control" && deps.systemControlHereOnly && (!origin || origin.remote)
+        ? { ...t, run: async () => "error: system controls only work for a message sent from this Mac's own chat window" } : t);
     const actions = [...(deps.actions ?? []).map(own), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools, ...(cancelTool ? [cancelTool] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(notesTool ? [notesTool] : []), ...(memorySearch ? [memorySearch] : [])];
     const home = deps.mainLog?.(mountId);
     // Home's main log or (#1576) a bound thread's: the same keyed flow under that conversation's id.

@@ -98,7 +98,8 @@
   destroyed, attached or not; it is final. Attach, calls and `update` (again right before it flips the links) check `held()` too, so a lease that lapsed without `onLost` serves nobody.
 - **The Mac app listens too, when its owner says so (#1977).** `userData/phone-attach.json` `{ enabled }` (Settings → Other devices, default off) *and* the lease
   open it (`app/src/phone-attach.ts` over `@bean/host` `remote-access.ts`), with its own handshake: no host capabilities, no `coreUpdate*`, `app: true`. Never reuse the local windows' one.
-  A device can't change `systemControls`, and a turn it sent, or sent again for someone else, can't run them; who asked is kept in memory, so after a restart an outcome turn can't either until someone writes there from the Mac.
+  A device can't change `systemControls`, and only a message sent from the Mac's own window can run them (`systemControlHereOnly`): not one a device sent or sent again, nor a run's
+  outcome turn, which has no origin. Don't guess an outcome's sender from the chat's last message: any device may have confirmed the card.
 - **Shutting devices out has one order** (`shutdownRemote`): stop admitting → save the switch off (only when the owner turned it off, never on quit, update or
   lease loss) → drop the sockets → end remote private chats and release every shell → `pushController.stop`. The save comes first or `attach.cjs` exits 79 instead of 78; a
   failed save still shuts them out. Off → on is a new listener: the old mounts are gone and the shell's `mountGone()` reopens saved chats.

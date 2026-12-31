@@ -668,7 +668,7 @@ test("chat handler passes action tools through to converse and executes them", a
   expect(out.reply).toBe("done");
 });
 
-test("system_control is refused where the host says so (#1977), as it is called; the tool list is the same", async () => {
+test("system_control is refused unless this computer's own window sent the message (#1977), as it is called; the tool list is the same", async () => {
   const ran = vi.fn(async () => "done");
   const [offered, said]: [string[][], unknown[]] = [[], []];
   const handler = buildChatHandler({
@@ -682,15 +682,16 @@ test("system_control is refused where the host says so (#1977), as it is called;
     getModel: () => "m", projectSkillsDir: "/b/ps", skillsDir: "/b/s", projectsFile: "/b/p.json",
     personaFile: "/b/persona.json", projectPersonaFile: "/b/pp.json", loadMemories: async () => [], dbFile: "/b/memory.json",
     actions: [{ spec: { name: "system_control", description: "d", parameters: { type: "object", properties: {} } }, run: ran }],
-    systemControlRefusal: (_chat, origin) => (origin?.remote ? "error: not from there" : undefined),
+    systemControlHereOnly: true,
   });
   const from = (remote?: true) => handler({ history: [], message: "mute" }, 1, "m", undefined, undefined, undefined, { device: "ios", features: new Set(), ...(remote ? { remote } : {}) });
   await from(true);
+  await handler({ history: [], message: "[done]", source: "loopback" }, 1, "m"); // a run's outcome: nobody sent it
   expect(ran).not.toHaveBeenCalled();
-  expect(said).toEqual([expect.stringContaining("not from there")]);
+  expect(said).toEqual([expect.stringContaining("only work for a message"), expect.stringContaining("only work for a message")]);
   await from();
   expect(ran).toHaveBeenCalledTimes(1);
-  expect(offered[0]).toEqual(offered[1]);
+  expect(offered[0]).toEqual(offered[2]);
 });
 
 test("a forget receipt's Undo: memory.append of result.forgotten restores the identical row; a second restore fails loud", async () => {

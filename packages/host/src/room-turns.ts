@@ -92,8 +92,6 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
   };
   /** Outcomes Bean hasn't been told, by chat: they outlive its room. `stuck` = the chat can't take a turn now (read-only, moved to Discord, or its thread has another owner). */
   const owed = new Map<string, { outcomes: Outcome[]; stuck: boolean }>();
-  /** Chats whose last message came from this computer's own windows, for a turn nobody sent. Not saved: after a restart none did. */
-  const askedHere = new Set<string>();
   const answering = (room: ChatRoom): boolean => all.get(room)?.active !== undefined || room.state.items.some((it) => it.kind === "working");
   const busy = (room: ChatRoom): boolean => answering(room) || room.state.queue.some((m) => !m.unsent);
 
@@ -314,7 +312,6 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     } catch (err) {
       return { refused: errorText(err) };
     }
-    if (origin.remote) askedHere.delete(chatId); else askedHere.add(chatId);
     if (held?.chatId === chatId) reserved.delete(k);
     const reply: RoomSendReply = { ...room.cursor, state: waits ? "queued" : "running" };
     s.sent.set(key, { id, hash, reply });
@@ -381,7 +378,6 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     if (!room.apply({ type: "bean", step: "dequeue", ids: [id] }).ok) return { refused: "This chat can't be changed here now." };
     // Still its first sender's message, but another device set it going: this computer's own controls aren't for it (#1977).
     const remote = rooms.originOf(k).remote === true;
-    if (remote) askedHere.delete(room.chatId);
     enqueue(room, s, { ...e, k, bindingGeneration: generation, ...(remote && e.origin ? { origin: { ...e.origin, remote } } : {}) });
     if (idle) settled(room, true);
     return { ok: true };
@@ -412,8 +408,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     /** An outcome of the chat goes to Bean as soon as it can. */
     telling: (chatId: string): boolean => owed.get(chatId)?.stuck === false,
     /** The chat is gone, so nothing is owed there. */
-    forget: (chatId: string): void => { owed.delete(chatId); askedHere.delete(chatId); },
-    askedHere: (chatId: string): boolean => askedHere.has(chatId),
+    forget: (chatId: string): void => { owed.delete(chatId); },
     /** Ends the turn running in an open chat, whichever of its windows it is under. */
     abort: (chatId: string): void => {
       const room = rooms.peek(chatId);

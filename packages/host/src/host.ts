@@ -871,12 +871,7 @@ export async function createHost(deps: HostDeps) {
     rankByMeaning: runtime.rankByMeaning,
     getModel: runtime.getModel,
     actions: actionTools,
-    // The Mac app's own controls are for who sits at it (#1977). A turn nobody sent is as the chat's last message was.
-    ...(deps.headless ? {} : {
-      systemControlRefusal: (chatId: string | undefined, origin?: TurnOrigin) =>
-        ((origin ? origin.remote !== true : chatId !== undefined && roomAdapters?.turns.askedHere(chatId) === true) ? undefined
-          : "error: system controls only work from this Mac's own chat window"),
-    }),
+    systemControlHereOnly: !deps.headless,
     remindersFile: remindersFile(dir),
     isHome: (mountId) => mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID,
     currentThread: (mountId) => (mountId === undefined ? undefined : threads.pinnedOf(mountId)),

@@ -529,19 +529,6 @@ test("a page's reload keeps the attached document; the window's end lets the roo
   expect(rooms.peek(A)).toBeUndefined();
 });
 
-test("whose message came last is known for a turn nobody sent (#1977): the Mac's controls follow it", async () => {
-  expect(adapters.turns.askedHere(A)).toBe(false);
-  say("mine");
-  expect(runs.at(-1)!.origin?.remote).toBeUndefined();
-  await answer();
-  expect(adapters.turns.askedHere(A)).toBe(true);
-  rooms.subscribe(A, { mountId: M2 });
-  say("from the phone", { mountId: M2 });
-  expect(runs.at(-1)!.origin).toMatchObject({ remote: true, device: "ios" });
-  await answer();
-  expect(adapters.turns.askedHere(A)).toBe(false);
-});
-
 test("a message another device sends again is no longer this Mac's own (#1977)", async () => {
   await chat();
   const failWith = async (mine: string) => {
@@ -556,9 +543,7 @@ test("a message another device sends again is no longer this Mac's own (#1977)",
   expect(runs.at(-1)!.origin?.remote).toBeUndefined();
   await answer();
   const second = await failWith("turn it down");
-  expect(adapters.turns.askedHere(A)).toBe(true);
   rooms.subscribe(A, { mountId: M2 });
   expect(adapters.turns.queue(M2, room(), { chatId: A, id: second, do: "resend" })).toEqual({ ok: true });
   expect(runs.at(-1)).toMatchObject({ req: { message: "turn it down" }, origin: { device: "mac", remote: true } });
-  expect(adapters.turns.askedHere(A)).toBe(false); // nor is what that turn started
 });
