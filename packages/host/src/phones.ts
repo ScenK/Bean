@@ -107,10 +107,11 @@ export function createPhonePush({ dir, role, allowed, apns: apnsDeps }: PhonePus
   let testing: Promise<PushTestResult> | undefined;
 
   const key = (): ApnsKey | undefined => readApnsKey(apnsFile(dir)); // read each time: adding or changing it needs no restart
-  const push = async (k: ApnsKey, p: Phone, payload: object): Promise<ApnsResult> => {
+  const push = async (k: ApnsKey, p: Phone, payload: object, still?: () => boolean): Promise<ApnsResult> => {
     const mine = epoch;
+    const goes = still && (() => mine === epoch && allowed() && phones.list(role).some((o) => o.version === p.version) && still());
     const before = lastFailure;
-    const r = await apns.send(k, p.token, payload);
+    const r = await apns.send(k, p.token, payload, goes);
     if (mine !== epoch) return { ok: false };
     if (r.ok) {
       if (lastFailure === before) lastFailure = undefined; // one that failed meanwhile is news
@@ -138,6 +139,15 @@ export function createPhonePush({ dir, role, allowed, apns: apnsDeps }: PhonePus
   };
 
   return {
+    /** The phones that can be told something now; none without a key that works (Settings says why). */
+    reachable: (): Phone[] => {
+      try { return allowed() && key() ? phones.list(role) : []; } catch { return []; }
+    },
+    /** One push to one of `reachable`, unless by the time it goes out the phone registered anew, devices were shut out, or `still` says no. */
+    tell: async (p: Phone, payload: object, still: () => boolean): Promise<void> => {
+      const k = key();
+      if (k) await push(k, p, payload, still);
+    },
     /** Nothing is awaited between the check and the write, so a switch turned off can't be followed by a phone still coming in. */
     register: (who: { shellId: string; device: MobileDevice }, { token, mac }: PushRegister): { ok: true } => {
       if (!allowed()) throw new Error(OFF);
@@ -167,6 +177,8 @@ export function createPhonePush({ dir, role, allowed, apns: apnsDeps }: PhonePus
     },
   };
 }
+
+export type PhonePush = ReturnType<typeof createPhonePush>;
 
 export const PHONE_ONLY = "Only a paired iPhone or iPad registers for notifications.";
 /** The phone or tablet an install is; undefined unless its SSH key says so (`key:` = paired, and a pairing pins the device). */

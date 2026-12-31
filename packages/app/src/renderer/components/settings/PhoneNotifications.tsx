@@ -11,7 +11,7 @@ const phones = (n: number): string => `${n} ${n === 1 ? "phone" : "phones"}`;
 export function pushLine({ key, phoneCount: n }: PushStatus): string {
   if (typeof key === "object") return `Can't use ~/.bean/apns.json: ${key.error}`;
   if (key === "missing") return n === 0 ? "Not set up." : `No Apple key · ${phones(n)} registered`;
-  return n === 0 ? "No phones registered. Open Bean on your phone once." : `Ready to test · ${phones(n)}`;
+  return n === 0 ? "No phones registered. Open Bean on your phone once." : `Ready · ${phones(n)}`;
 }
 
 /** Never "Delivered": Apple took it, and says no more. */

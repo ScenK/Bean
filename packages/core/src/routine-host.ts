@@ -75,9 +75,12 @@ export interface RoutineHostDeps {
   seeds?: RoutineRunnerDeps["seeds"];
   rankByMeaning?: RoutineRunnerDeps["rankByMeaning"];
   onStatus?: (e: RoutineHostStatus) => void;
-  /** Desktop notification sink; absent (headless `bean-core`, #1221) = `sinks.notify` is skipped
-   * and each run records why. `target` names the run, so a click can open what it did. */
+  /** Desktop notification sink; absent (headless `bean-core`, #1221) = `sinks.notify` has only the phones (`onDigest`). `target` names the run, so a click can open what it did. */
   notify?: (msg: { title: string; body: string; target?: { runId: string } }) => Promise<void>;
+  /** A run with `sinks.notify` has its report (#1979): the host tells the phones. Never a quiet or stopped run. */
+  onDigest?: (d: SproutDigest) => void;
+  /** Whether a phone would get it now. With neither this nor `notify`, the sink is skipped and each run records why. */
+  phonesReady?: () => boolean;
   newId?: () => string;
   /** The scheduler lease: only its holder wakes Pulse on `feedBrain` runs. Absent = held. */
   holdsLease?: () => boolean;
@@ -85,6 +88,9 @@ export interface RoutineHostDeps {
    * `SEEDS` match) so the host can wake the proactive brain right away. */
   onFeedBrainRun?: (routine: Routine, result: RoutineRunResult) => void;
 }
+
+/** `runId` = its run record; an expired sprout's last word has none. `at` = when it started (ISO). */
+export interface SproutDigest { sprout: string; runId?: string; at: string; digest: string }
 
 export interface RoutineHost {
   /** `todo` (already claimed): run just that todo, as its own bubble/record/digest. `signal` =
@@ -95,7 +101,7 @@ export interface RoutineHost {
   /** Resolves with the chat sinks' body when `brief` is set (computed even with no chat sink). */
   deliverDigest: (routine: Routine, result: RoutineRunResult, brief?: boolean, origin?: RunOrigin) => Promise<string | undefined>;
   /** Sinks that won't be delivered (sinkPolicyProblems: unknown/wrong-platform/DM destination, a
-   * direct owner DM, a Home sink; a notify sink with no desktop), as run-record lines. */
+   * direct owner DM, a Home sink; a notify sink nothing can deliver), as run-record lines. */
   sinkProblems: (routine: Routine) => Promise<string[]>;
 }
 
@@ -109,8 +115,8 @@ export function sameChatTarget(origin: RunOrigin, t: { sink: RoutineChatopsSink;
   return origin.channel !== undefined || t.sink.transport === "teams" || t.sink.user === undefined;
 }
 
-/** A `notify` sink on a host with no desktop (headless `bean-core`): it never becomes an owner DM. */
-export const NOTIFY_SKIPPED = `desktop notification skipped — this Bean has no desktop; turn on "Let Bean watch" (feedBrain) for check-ins instead`;
+/** A `notify` sink on a host with no desktop (headless `bean-core`) and no phone to tell: it never becomes an owner DM. */
+export const NOTIFY_SKIPPED = `notification skipped — this Bean has no desktop, and no phone gets its notifications (see Settings); turn on "Let Bean watch" (feedBrain) for check-ins instead`;
 
 export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
   const { dir } = deps;
@@ -342,6 +348,10 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     // A route chose "quiet": recorded only — no note, chatops or notification. The
     // record keeps it; a chat that asked for a brief gets the one-line "nothing new".
     if (result.record.quiet !== undefined) return brief ? result.digest : undefined;
+    if (routine.sinks.notify && !result.stopped) {
+      const { id, startedAt } = result.record;
+      deps.onDigest?.({ sprout: routine.name, ...(id !== undefined ? { runId: id } : {}), at: startedAt, digest: result.digest });
+    }
     if (routine.sinks.note) {
       await saveNote(dbFile(dir), {
         title: `sprout: ${routine.name}`,
@@ -406,7 +416,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     destinations: listDestinations(dbFile(dir)),
   });
   const sinkProblems = async (routine: Routine): Promise<string[]> => {
-    const notify = routine.sinks.notify && !deps.notify ? [NOTIFY_SKIPPED] : [];
+    const notify = routine.sinks.notify && !deps.notify && !deps.phonesReady?.() ? [NOTIFY_SKIPPED] : [];
     if (!routine.sinks.chatops?.length && routine.sinks.home === undefined) return notify;
     return [...sinkPolicyProblems(routine, await sinkContext()), ...notify];
   };

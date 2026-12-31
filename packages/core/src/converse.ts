@@ -12,7 +12,7 @@ import { categoriesBlock } from "./memory/extract.js";
 import type { CliName } from "./launcher.js";
 import type { AvailableModel } from "./models.js";
 import { isLiveCli, type LiveCli } from "./live-session.js";
-import { chatRoutineProblem, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type Routine } from "./routine-store.js";
+import { chatRoutineProblem, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type NotifyVia, type Routine } from "./routine-store.js";
 import type { Destination, SendCard } from "./destinations.js";
 import { parseProposedGroupPause, parseProposedSignal, type CoordinationCard, type CoordinationProposal } from "./coordination-cards.js";
 import type { ChatQuote } from "./chat-transcript.js";
@@ -187,9 +187,8 @@ export interface RoutineAuthoring {
   destinations?: Destination[];
   /** The surface's owner: a sink DMing them directly is refused (#1221 — that's `feedBrain`). */
   ownerIds?: string[];
-  /** This core can raise a desktop notification on the owner's Mac (absent headless), so the
-   * tool offers `sinks.notify`. Stable per chat — it rides the tool text (#1222). */
-  notify?: boolean;
+  /** How this core notifies the owner, so the tool offers `sinks.notify`; absent = it can't. Stable per chat — it rides the tool text (#1222). */
+  notify?: NotifyVia;
 }
 /** A queue item draft awaiting user confirmation — todos are never queued silently. */
 export interface ProposedTodo {
@@ -696,7 +695,7 @@ function proposeRoutineTool(a: RoutineAuthoring, toggle = false): ToolSpec {
     : "";
   // "user" is offered only when there's a household member to DM (never the owner, #1221).
   const userSink = discord && a.recipients.length > 0;
-  const notify = a.notify ? '"notify"?: true (a desktop notification on the owner\'s Mac), ' : "";
+  const notify = a.notify ? `"notify"?: true (a ${a.notify === "phone" ? "notification on the owner's phone" : "desktop notification on the owner's Mac"}), ` : "";
   const sinks = (desktop
     ? `"sinks": {${notify}"note"?: true}}. `
     : `"sinks": {"chatops"?: [{"transport": "${a.transport}", ` + (userSink ? '"user": id or ' : "") +

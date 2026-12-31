@@ -153,15 +153,16 @@ export function createApns({ origin = APNS_ORIGIN, timeoutMs = TIMEOUT_MS, now =
   });
 
   return {
-    /** One try, never again by itself. Rejects only for a payload Apple would refuse for its size. */
-    send: async (k: ApnsKey, token: string, payload: object): Promise<ApnsResult> => {
+    /** One try, never again by itself. Rejects only for a payload Apple would refuse for its size. `still` is asked last, after any wait
+     * for a place: false = it isn't sent. */
+    send: async (k: ApnsKey, token: string, payload: object, still: () => boolean = () => true): Promise<ApnsResult> => {
       const body = Buffer.from(JSON.stringify(payload));
       if (body.length > MAX_PUSH_BYTES) throw new Error(`A push is at most ${MAX_PUSH_BYTES} bytes.`);
       const { signal } = round;
       if (running >= MAX_AT_ONCE) await new Promise<void>((go) => { waiting.push(go); }); // the one that ends hands its place on
       else running++;
       try {
-        return signal.aborted ? { ok: false } : await post(k, token, body, signal);
+        return signal.aborted || !still() ? { ok: false } : await post(k, token, body, signal);
       } finally {
         const next = waiting.shift();
         if (next) next(); else running--;

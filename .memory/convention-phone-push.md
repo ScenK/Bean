@@ -20,3 +20,22 @@
 - `stop()` aborts what is out and moves the epoch: a late answer changes neither the health nor the file.
 - One try per push, no retry. People see only `PushFailure`'s fixed words; never log a token, the key or a payload. "Sent" means Apple took it, so never write "Delivered".
 - Only Apple's sandbox is wired (apps installed from Xcode). TestFlight and App Store tokens need `api.push.apple.com`, told apart per phone.
+
+## What is pushed (#1979)
+
+`notices.ts` decides; `phones.ts` only sends. Nothing else calls `tell`.
+
+- **Hook the event, not what shows it.** Home posts (`homePosted`, after the insert), `onDigest` (a `sinks.notify` run's report, never a quiet or stopped one),
+  a Bean turn once its reply **and** cards are in the room, a live agent's turn once nothing goes on without the user, plan moves by the system.
+  Never from a transcript, a sidebar row or a replay.
+- **Told once per phone**: `claim` takes the keys before anything is awaited, and before looking at screens, so what was on screen is not told later.
+  A run is `run:<runId>` wherever it is told from (report, one-time run's post, cut-off notice, the chat that asked); else `post:`, `alarm:<sprout>:<hour>`,
+  `missed:<batch>`, `turn:`, `card:`, `live:`, `plan:`. In memory only: a restart never tells old news again, because only new events get here.
+- **Who is left out**: Home news and reports, per phone (that phone shows Home / that report; the Mac never counts). A chat: everyone, when any device shows that
+  very chat. `skip` is asked right before the request goes out, with the epoch, `allowed()` (switch or lease), the phone's `version`, the chat, its privacy and the card.
+- **Off the record**: only the phone that owns the chat, only `loc-key` `BEAN_PRIVATE_NEED_YOU` / `BEAN_PRIVATE_FINISHED` and `open: {kind: "chat"}`. No title, body,
+  `loc-args` or id. The iPhone app holds the words.
+- **Never an agent's words**: how a run ended and plans have fixed wording. A reply with a waiting card says the card only.
+- `open.itemId` is the Home post's id, or the row of the reply or card. `open.id` is the chat or the run record.
+- The Mac app holds what its start has to tell (missed, cut off) until `openRemote`: before it no phone counts as reachable.
+- `sinks.notify` on `bean-core` is the phones: `NOTIFY_SKIPPED` only with no phone reachable. The bots learn the kind from `BEAN_NOTIFY` (`desktop` / `phone`).

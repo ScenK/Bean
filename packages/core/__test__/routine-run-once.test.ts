@@ -3,6 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { HomePosted } from "../src/home-posts.js";
 import {
   createRoutineScheduler, deliverOwnerNotice, listPendingHomePosts, loadRoutineStates, parseRunOnceRequest, runOnceSkipText,
   type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type RunOnceSkip,
@@ -212,12 +213,12 @@ it("runOnceSkipText says when and why; another day carries its date; a changed s
 it("deliverOwnerNotice: one Home post in Bean's words and a copy per reachable owner DM", async () => {
   const dbFile = join(await mkdtemp(join(tmpdir(), "bean-once-")), "bean.db");
   const queued: object[] = [];
-  const deps = (file: string, onHomePost = () => {}) => ({ reach: async () => ({ discord: 1, teams: 1 }), enqueue: async (m: object) => { queued.push(m); }, home: { dbFile: file, name: () => "Bean", onHomePost } });
+  const deps = (file: string, homePosted: (p: HomePosted) => void = () => {}) => ({ reach: async () => ({ discord: 1, teams: 1 }), enqueue: async (m: object) => { queued.push(m); }, home: { dbFile: file, name: () => "Bean", homePosted } });
   const recount = vi.fn();
   await deliverOwnerNotice("hi", deps(dbFile, recount));
   const posts = listPendingHomePosts(dbFile);
   expect(posts).toEqual([expect.objectContaining({ sprout: "Bean", body: "hi", kind: "reminder" })]);
-  expect(recount).toHaveBeenCalledOnce();
+  expect(recount).toHaveBeenCalledExactlyOnceWith({ postId: posts[0]!.id, kind: "reminder", title: "Bean", preview: "hi" });
   expect(queued).toEqual(["discord", "teams"].map((transport) => ({ transport, body: "hi", context: true, mainTurnKey: `post:${posts[0]!.id}`, kind: "reminder" })));
   queued.length = 0;
   expect((await deliverOwnerNotice("hi", deps(tmpdir()))).some((o) => o.name === "home" && !o.ok)).toBe(true); // a directory: the insert throws

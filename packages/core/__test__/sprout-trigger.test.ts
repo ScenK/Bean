@@ -30,7 +30,7 @@ describe("planSproutRun", () => {
       routine: "s", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: false, queuesNew: false,
     } });
     const paused = planSproutRun({ ...schedule, enabled: false, sinks: { chatops: [{ transport: "discord" }, { transport: "discord", channel: "c" }], notify: true } }, 0, true);
-    expect(paused).toMatchObject({ plan: { paused: true, resultsTo: "this chat, Discord, a desktop notification" } });
+    expect(paused).toMatchObject({ plan: { paused: true, resultsTo: "this chat, Discord, a notification" } });
     expect(planSproutRun({ ...schedule, feedBrain: true, sinks: { note: true } }, 0, true))
       .toMatchObject({ plan: { resultsTo: "this chat, a note, your chat with Bean (Seeds & check-ins)" } });
   });

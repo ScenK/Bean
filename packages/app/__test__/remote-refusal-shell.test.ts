@@ -374,7 +374,7 @@ describe("Settings → Phone notifications (#1978)", () => {
       [{ key: "missing", phoneCount: 1 }, "No Apple key · 1 phone registered", false],
       [{ key: { error: "it's a link, not a file" }, phoneCount: 1 }, "Can't use ~/.bean/apns.json: it's a link, not a file", false],
       [{ key: "ready", phoneCount: 0 }, "No phones registered. Open Bean on your phone once.", false],
-      [ready, "Ready to test · 2 phones", true],
+      [ready, "Ready · 2 phones", true],
       [{ ...ready, lastFailure: { reason: "Couldn't reach Apple", at } }, "Last push failed: Couldn't reach Apple · 14:02", true],
     ] as const) {
       const el = (await card({ ...remote(both), pushStatus }))!;
@@ -408,7 +408,7 @@ describe("Settings → Phone notifications (#1978)", () => {
   it("goes by what the core runs: no card without pushStatus, no button without pushTest; a Windows shell has it too", async () => {
     expect(await card({ ...remote(["pushTest"]), pushStatus: ready })).toBeNull();
     const el = (await card({ ...remote(["pushStatus"]), pushStatus: ready }))!;
-    expect([el.textContent!.includes("Ready to test"), button(el, "Send test push")]).toEqual([true, undefined]);
+    expect([el.textContent!.includes("Ready ·"), button(el, "Send test push")]).toEqual([true, undefined]);
     vi.doMock("../src/renderer/shared/mod-key.js", async (original) => ({ ...await original<object>(), SHELL_MAC: false }));
     try {
       expect(button((await card({ ...remote(both), pushStatus: ready }))!, "Send test push")).toBeDefined();
@@ -421,7 +421,7 @@ describe("Settings → Phone notifications (#1978)", () => {
     let status: object = access;
     const deviceAccessSet = async (enabled: boolean) => { status = { ...access, enabled }; return {}; };
     const el = await card({ pushStatus: ready, deviceAccessStatus: async () => status, deviceAccessSet });
-    expect(el!.textContent).toContain("Ready to test · 2 phones");
+    expect(el!.textContent).toContain("Ready · 2 phones");
     await act(async () => { document.querySelector<HTMLInputElement>('#devices input[type="checkbox"]')!.click(); });
     await flush();
     expect(document.querySelector("#phone-notifications")).toBeNull();

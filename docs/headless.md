@@ -33,9 +33,10 @@ One data directory runs one scheduler, so run one core per `~/.bean` (or per vol
   takes over when the holder stops, or up to ~2 min after the holder crashes. A native install takes over
   at once from a crashed native install on the same machine; Docker always waits. While it stands by, no other
   computer can attach to it: it opens its socket when it takes over, and closes it if it loses the lease.
-- Sends desktop notices (reminders without a chat target, `notify` sinks, failing watches,
+- Sends desktop notices (reminders without a chat target, failing watches,
   sprouts missed while it was down or cut off mid-run) to the owner's DM through the first configured bot (Discord,
-  then Teams). With no bot, it logs them.
+  then Teams). With no bot, it logs them. Paired iPhones and iPads get them too. A sprout's `notify` sink goes to those phones only;
+  with none, the run records that it was skipped.
 - Finds CLIs (`claude`, `codex`, `opencode`, `agy`) through the login shell's `PATH`, as the desktop app
   does, because a service gets a minimal `PATH`. `agy` (Antigravity) has no credentials file to
   check, so its auth reads `agy=unknown`; sign in by running `agy` once on that machine. agy on
@@ -256,7 +257,7 @@ container on the same volume before first start); `~/.bean` is `/data/.bean` the
      your 1:1 chat. DM the bot once first; until then Teams has no conversation to post to.
    A bot that fails to start is logged (`bean-core: discord stopped — …`) and retried twice.
 
-4. **Notices.** Desktop notifications on a Mac (reminders, a failing watch, `notify` sinks,
+4. **Notices.** Desktop notifications on a Mac (reminders, a failing watch,
    sprouts missed while `bean-core` was down or cut off when it stopped) arrive as DMs to the owner of the first configured
    bot, or as log lines with no bot. Missed sprouts do not catch up; they resume at their next slot. A run
    that was cut off is marked failed and isn't run again.

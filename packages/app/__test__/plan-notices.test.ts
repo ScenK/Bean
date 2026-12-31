@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PlanNotice } from "@bean/core";
-import type { PlanStateEvent } from "@bean/host";
-import { createDelegateNotices, createPlanNotices, delegateNotice, planNotice, waitingNotice, type NoticeChat } from "../src/plan-notices.js";
+import { planNotice, waitingNotice, type PlanStateEvent } from "@bean/host";
+import { createDelegateNotices, createPlanNotices, delegateNotice, type NoticeChat } from "../src/plan-notices.js";
 
 const CHAT = "a0000000-0000-4000-8000-000000000001";
 const NOW = new Date(2026, 11, 30, 9, 14);
