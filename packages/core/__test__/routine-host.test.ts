@@ -165,7 +165,8 @@ describe("createRoutineHost", () => {
   it("a quiet run is recorded only: no note, Home post, outbox entry or notification; a requested brief gets its line", async () => {
     const notify = vi.fn(async () => {});
     const onDigest = vi.fn();
-    const h = host({ notify, onDigest, delegateStep: async () => ({ output: "Nothing new upstream.\nROUTE: nothing" }) });
+    const onQuiet = vi.fn();
+    const h = host({ notify, onDigest, onQuiet, delegateStep: async () => ({ output: "Nothing new upstream.\nROUTE: nothing" }) });
     const r = routine([
       { kind: "delegate", id: "d", instruction: "look", route: { paths: [{ when: "news", goto: "end" }, { when: "nothing", goto: "quiet" }] } },
     ], { sinks: { note: true, notify: true, home: {}, chatops: [{ transport: "discord", channel: "c1" }] } });
@@ -173,6 +174,7 @@ describe("createRoutineHost", () => {
     expect(res.record.quiet).toBe("Nothing new upstream.");
     expect(h.status.at(-1)).toMatchObject({ type: "finish", state: "done", line: "Checked · nothing new" });
     await expect(h.deliverDigest(r, res)).resolves.toBeUndefined();
+    expect(onQuiet).toHaveBeenCalledExactlyOnceWith(res.record.id);
     await expect(h.deliverDigest(r, res, true)).resolves.toBe(res.digest);
     expect(await loadNotes(dbFile(dir))).toEqual([]);
     expect(listPendingHomePosts(dbFile(dir))).toEqual([]);

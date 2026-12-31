@@ -54,6 +54,7 @@ export interface RoutineWiringDeps {
   onStatus?: RoutineHostDeps["onStatus"];
   notify?: RoutineHostDeps["notify"];
   onDigest?: RoutineHostDeps["onDigest"];
+  onQuiet?: RoutineHostDeps["onQuiet"];
   phonesReady?: RoutineHostDeps["phonesReady"];
   onFeedBrainRun?: RoutineHostDeps["onFeedBrainRun"];
   /** The active Seeds a `feedBrain` sprout's steps check against (#1172); absent = none. */
@@ -123,6 +124,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     ...(deps.onStatus ? { onStatus: deps.onStatus } : {}),
     ...(deps.notify ? { notify: deps.notify } : {}),
     ...(deps.onDigest ? { onDigest: deps.onDigest } : {}),
+    ...(deps.onQuiet ? { onQuiet: deps.onQuiet } : {}),
     ...(deps.phonesReady ? { phonesReady: deps.phonesReady } : {}),
     ...(deps.onFeedBrainRun ? { onFeedBrainRun: deps.onFeedBrainRun } : {}),
   });

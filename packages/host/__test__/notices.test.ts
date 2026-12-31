@@ -2,9 +2,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { addTodo, closeDispatch, HOME_THREAD_ID, interruptOpenDispatches, NOTHING_NEW, openDispatch, updateTodoStatus, type ChatItem, type ConverseResult, type PlanUpdate } from "@bean/core";
+import { addTodo, appendRunRecord, closeDispatch, HOME_THREAD_ID, interruptOpenDispatches, NOTHING_NEW, openDispatch, updateTodoStatus, type ChatItem, type ConverseResult, type PlanUpdate, type RunRecord } from "@bean/core";
 import { createAttachments } from "../src/attachments.js";
-import { createNotices, cutKey, jobNews, missedKey, preview, runKey, type JobNews, type Notices } from "../src/notices.js";
+import { createNotices, cutKey, jobNews, missedKey, preview, runKey, type JobNews, type Notices, type NoticesDeps } from "../src/notices.js";
 import { createPhonePush, type Phone } from "../src/phones.js";
 import { fakeApple, writeKey } from "./apple.js";
 
@@ -21,6 +21,7 @@ let phones: Phone[];
 let chats: Map<string, { title: string; items?: ChatItem[] }>;
 let privateOf: Map<string, string>;
 let runs: Map<string, JobNews>;
+let rows: NoticesDeps["job"] | undefined;
 let view: ReturnType<typeof createAttachments>;
 let notices: Notices;
 let clock: number;
@@ -57,6 +58,7 @@ const planCard = (run: PlanUpdate): ChatItem => ({ kind: "plan", id: "pc", state
 
 beforeEach(() => {
   vi.useFakeTimers();
+  rows = undefined;
   [out, phones, runs, clock] = [[], [phone(A), phone(B)], new Map(), 1_800_000_000_000];
   chats = new Map([[CHAT, { title: "Trip", items: [] }], [OTHER, { title: "Work", items: [] }], [HOME_THREAD_ID, { title: "Bean", items: [] }]]);
   privateOf = new Map();
@@ -66,7 +68,7 @@ beforeEach(() => {
   });
   notices = createNotices({
     phones: { reachable: () => phones, tell: async (p, payload, still) => { out.push({ to: p.shellId, payload: payload as Sent["payload"], still }); } },
-    view, privateOwner: (id) => privateOf.get(id), chat: (id) => chats.get(id), job: async (id) => runs.get(id), now: () => clock,
+    view, privateOwner: (id) => privateOf.get(id), chat: (id) => chats.get(id), job: async (id, wasQuiet) => rows?.(id, wasQuiet) ?? runs.get(id), now: () => clock,
   });
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -196,15 +198,17 @@ describe("each thing once", () => {
   describe("a sprout a chat asked for, by its saved rows", () => {
     let db: string;
     let states: string;
+    let looked: Promise<unknown>;
     beforeEach(() => {
       const dir = mkdtempSync(join(tmpdir(), "bean-notices-"));
       [db, states] = [join(dir, "bean.db"), join(dir, "state.json")];
+      rows = (id, wasQuiet) => (looked = jobNews(db, states, id, wasQuiet));
     });
     const saved = (...quiet: string[]): void => writeFileSync(states, JSON.stringify({ brief: { history: quiet.map((id) => ({ id, status: "ok", quiet: "nothing", steps: [] })) } }));
     const tell = async (job: string): Promise<void> => {
-      const news = await jobNews(db, states, job);
-      if (news) runs.set(job, news);
       await ended(job);
+      await looked; // the state file is really read
+      await vi.advanceTimersByTimeAsync(0);
     };
     /** A task a chat asked for, done by `runId`. */
     const task = async (text: string, runId: string, summary = "did it"): Promise<{ id: string; job: string }> => {
@@ -250,13 +254,33 @@ describe("each thing once", () => {
       expect(out).toEqual([]);
     });
 
+    test("a drain of more quiet runs than a sprout's history keeps says nothing, and one with news among them still does", async () => {
+      const ids = Array.from({ length: 21 }, (_, i) => `q${i}`);
+      let history: { history: RunRecord[] } | undefined;
+      for (const id of ids) {
+        history = appendRunRecord(history, { id, startedAt: "x", finishedAt: "x", status: "ok", digest: "", steps: [], quiet: "nothing" });
+        notices.quiet(id);
+      }
+      expect(history!.history).toHaveLength(20);
+      writeFileSync(states, JSON.stringify({ brief: history }));
+      const drain = (...runIds: string[]): string => {
+        const job = openDispatch(db, { surface: "desktop", conversation: CHAT, routine: "brief" });
+        closeDispatch(db, job, { status: "ok", runIds });
+        return job;
+      };
+      await tell(drain(...ids));
+      expect(out).toEqual([]);
+      await tell(drain(...ids, "news"));
+      expect(out).toHaveLength(2);
+    });
+
     test("one cut off when Bean stopped is told by the notice of it", async () => {
       const job = openDispatch(db, { surface: "desktop", conversation: CHAT, routine: "brief" });
       interruptOpenDispatches(db);
       notices.owner([runKey(RUN), cutKey("brief")], "Bean", "cut off");
       await tell(job);
       expect(out).toHaveLength(2);
-      expect(await jobNews(db, states, "a delegate's")).toBeUndefined();
+      expect(await jobNews(db, states, "a delegate's", () => false)).toBeUndefined();
     });
   });
 

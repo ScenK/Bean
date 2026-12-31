@@ -238,7 +238,7 @@ export async function createHost(deps: HostDeps) {
     endPrivateTurns: () => { for (const { chatId } of chatRooms.remotePrivates()) roomAdapters?.turns.abort(chatId); },
   });
   const notices = createNotices({
-    phones: phonePush, view: attachments, privateOwner: (id) => chatRooms.privateOwner(id), job: (id) => jobNews(db, routineStateFile(dir), id),
+    phones: phonePush, view: attachments, privateOwner: (id) => chatRooms.privateOwner(id), job: (id, wasQuiet) => jobNews(db, routineStateFile(dir), id, wasQuiet),
     chat: (id) => {
       const room = chatRooms.peek(id);
       const title = id === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : room?.title;
@@ -634,6 +634,7 @@ export async function createHost(deps: HostDeps) {
     // Headless, `notification` is an owner DM (ownerNotices): a sprout's notify sink never rides it
     // (#1221) — only the phones hear it (#1979); with none it's skipped and each run records why. Reminders, alarms and missed notices still do.
     onDigest: notices.digest,
+    onQuiet: notices.quiet,
     phonesReady: () => phonePush.reachable().length > 0,
     ...(deps.headless ? {} : {
       notify: async ({ target, ...msg }: { title: string; body: string; target?: { runId: string } }) => {

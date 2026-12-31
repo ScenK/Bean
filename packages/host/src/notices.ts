@@ -82,7 +82,7 @@ export interface NoticesDeps {
   /** The chat as it is now, `items` while it is open; undefined = there is none any more. */
   chat: (chatId: string) => { title: string; items?: readonly ChatItem[] } | undefined;
   /** How a sprout run a chat asked for went (`jobNews`); undefined = no sprout's. */
-  job: (jobId: string) => Promise<JobNews | undefined>;
+  job: (jobId: string, wasQuiet: (runId: string) => boolean) => Promise<JobNews | undefined>;
   now?: () => number;
 }
 
@@ -93,6 +93,7 @@ interface News { keys: string[]; title: string; body: string; open: { kind: "hom
 const TOLD_MAX = 5_000;
 const ALARM_BUCKET_MS = 3_600_000;
 export const runKey = (runId: string): string => `run:${runId}`;
+const quietMark = (runId: string): string => `quiet ${runKey(runId)}`;
 const todoKey = (todoId: string): string => `todo:${todoId}`;
 /** A sprout cut off when Bean stopped: the dispatch it leaves open has no run. */
 export const cutKey = (sprout: string): string => `cut:${sprout}`;
@@ -100,15 +101,16 @@ export const cutKey = (sprout: string): string => `cut:${sprout}`;
 /** `keys` = the runs and the todo it tells of, as their report does; none = they had nothing new. */
 export interface JobNews { keys: string[]; failed: boolean }
 
-/** What a chat's sprout run has to tell. A drain's run is quiet only when every todo was, so a todo's own result counts first. */
-export async function jobNews(db: string, stateFile: string, jobId: string): Promise<JobNews | undefined> {
+/** What a chat's sprout run has to tell. A drain's run is quiet only when every todo was, so a todo's own result counts first.
+ * `wasQuiet` = this process saw that run end quiet; the saved history has only the last few, for after a restart. */
+export async function jobNews(db: string, stateFile: string, jobId: string, wasQuiet: (runId: string) => boolean): Promise<JobNews | undefined> {
   const d = getDispatch(db, jobId);
   if (!d) return undefined;
   if (d.status === "interrupted") return { keys: [cutKey(d.routine)], failed: true };
   const failed = d.status === "failed";
   if (d.todoId !== undefined && d.status === "ok" && getTodo(db, d.todoId)?.resultSummary?.startsWith(NOTHING_NEW)) return { keys: [], failed };
   const quiet = new Set(Object.values(await loadRoutineStates(stateFile)).flatMap((s) => s.history.flatMap((r) => (r.quiet !== undefined && r.id !== undefined ? [r.id] : []))));
-  const runs = d.runIds.filter((id) => !quiet.has(id));
+  const runs = d.runIds.filter((id) => !quiet.has(id) && !wasQuiet(id));
   if (d.runIds.length > 0 && runs.length === 0) return { keys: [], failed };
   const keys = [...runs.map(runKey), ...(d.todoId !== undefined ? [todoKey(d.todoId)] : [])];
   return { keys: keys.length > 0 ? keys : [`job:${jobId}`], failed };
@@ -117,6 +119,10 @@ export async function jobNews(db: string, stateFile: string, jobId: string): Pro
 export function createNotices(deps: NoticesDeps) {
   const { phones, view } = deps;
   const told = new Set<string>();
+  const keep = (id: string): void => {
+    told.add(id);
+    if (told.size > TOLD_MAX) told.delete(told.values().next().value!);
+  };
   /** Takes every key for `p`; false = each was taken before. */
   const claim = (keys: readonly string[], p: Phone): boolean => {
     let fresh = false;
@@ -124,8 +130,7 @@ export function createNotices(deps: NoticesDeps) {
       const id = `${p.shellId} ${k}`;
       if (told.has(id)) continue;
       fresh = true;
-      told.add(id);
-      if (told.size > TOLD_MAX) told.delete(told.values().next().value!);
+      keep(id);
     }
     return fresh;
   };
@@ -173,6 +178,8 @@ export function createNotices(deps: NoticesDeps) {
       open: runId !== undefined ? { kind: "report", id: runId } : { kind: "home" },
       skip: (p) => (runId !== undefined ? view.shellViewingReport(p.shellId, runId) : inHome(p)),
     }),
+    /** A run ended with nothing new. */
+    quiet: (runId: string): void => keep(quietMark(runId)),
     alarm: (sprout: string, error: string): void => all({
       keys: [`alarm:${sprout}:${Math.floor((deps.now ?? Date.now)() / ALARM_BUCKET_MS)}`], title: `Sprout: ${sprout}`, body: `Can't check for new items — ${error}`,
       open: { kind: "home" }, skip: inHome,
@@ -193,7 +200,7 @@ export function createNotices(deps: NoticesDeps) {
       }
       if (outcomeOf !== undefined) { // never a word of the run's
         const failed = deps.chat(chatId)?.items?.some((it) => it.kind === "delegate" && it.taskId === outcomeOf && it.state === "failed") === true;
-        void deps.job(outcomeOf).then((job = { keys: [rowId], failed }) => {
+        void deps.job(outcomeOf, (runId) => told.has(quietMark(runId))).then((job = { keys: [rowId], failed }) => {
           if (job.keys.length > 0) inChat(chatId, { key: job.keys, body: job.failed ? "An agent failed" : "An agent finished", needs: false });
         }).catch((err: unknown) => console.error("bean: couldn't tell the phones how a run ended:", err instanceof Error ? err.message : String(err)));
         return;

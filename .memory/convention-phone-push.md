@@ -32,7 +32,7 @@
   A run is `run:<runId>` wherever it is told from (report, one-time run's post, cut-off notice, the chat that asked); else `post:`, `alarm:<sprout>:<hour>`,
   `missed:<batch>`, `todo:<id>` (with its run: one drain's report and each asker's chat are told apart), `cut:<sprout>` (a dispatch Bean's stop left open
   has no run), `turn:`, `card:`, `live:`, `plan:`. In memory only: a restart never tells old news again, because only new events get here.
-- **Quiet stays quiet in the chat that asked**: its outcome turn answers there, but `jobNews` finds the run's `quiet` or the todo's `NOTHING_NEW` summary and pushes nothing.
+- **Quiet stays quiet in the chat that asked**: its outcome turn answers there, but `jobNews` finds the run's `quiet` (as this process saw it, `notices.quiet`; the saved history keeps only 20) or the todo's `NOTHING_NEW` summary and pushes nothing.
 - **Who is left out**: Home news and reports, per phone (that phone shows Home / that report; the Mac never counts). A chat: everyone, when any device shows that
   very chat. `skip` is asked right before the request goes out, with the epoch, `allowed()` (switch or lease), the phone's `version`, the chat, its privacy and the card.
 - **Off the record**: only the phone that owns the chat, only `loc-key` `BEAN_PRIVATE_NEED_YOU` / `BEAN_PRIVATE_FINISHED` and `open: {kind: "chat"}`. No title, body,

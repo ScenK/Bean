@@ -79,6 +79,8 @@ export interface RoutineHostDeps {
   notify?: (msg: { title: string; body: string; target?: { runId: string } }) => Promise<void>;
   /** A run with `sinks.notify` has its report (#1979): the host tells the phones. Never a quiet or stopped run. */
   onDigest?: (d: SproutDigest) => void;
+  /** A run had nothing new: whoever asked for it hears that in their chat only. */
+  onQuiet?: (runId: string) => void;
   /** Whether a phone would get it now. With neither this nor `notify`, the sink is skipped and each run records why. */
   phonesReady?: () => boolean;
   newId?: () => string;
@@ -347,7 +349,10 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     }
     // A route chose "quiet": recorded only — no note, chatops or notification. The
     // record keeps it; a chat that asked for a brief gets the one-line "nothing new".
-    if (result.record.quiet !== undefined) return brief ? result.digest : undefined;
+    if (result.record.quiet !== undefined) {
+      if (result.record.id !== undefined) deps.onQuiet?.(result.record.id);
+      return brief ? result.digest : undefined;
+    }
     if (routine.sinks.notify && !result.stopped) {
       const { id, startedAt } = result.record;
       deps.onDigest?.({ sprout: routine.name, ...(id !== undefined ? { runId: id } : {}), at: startedAt, digest: result.digest, todoIds: [...(result.todoIds ?? []), ...(result.answerIds ?? [])] });
