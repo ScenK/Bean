@@ -16,14 +16,14 @@ import { DelegateCard } from "./DelegateCard.js";
 import { PlanRail } from "./PlanCard.js";
 import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
-import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
+import { AgentPill, PLAN_PROJECT_LOCKED, PROJECT_LOCKED } from "./AgentPill.js";
 import { OFF_RECORD_TODO } from "@bean/core/sprout-trigger";
 import { effortLabel } from "@bean/core/models";
 import { isTextDocument, readTextDocument } from "@bean/core/text-document";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, DOC_NO_PATH, baseName, docFileGuard, formatSize, hasFolder, isDocument, hasPending, userTargets, imageFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote, selectedIn } from "./quote.js";
 import {
-  HANDOFF_ITEMS, LIVE_AGENTS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
+  HANDOFF_ITEMS, LIVE_AGENTS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
 } from "./agent-mode.js";
 import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -40,7 +40,7 @@ import type { Refill } from "./chat-session-util.js";
 import { RoomNotices, UnknownRow } from "./RoomNotices.js";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
-import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
+import { coreNameOf, coreOffline, useCoreStatus } from "../../shared/core-status.js";
 import type { AvailableModel, CardEdit, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, RouteSuggestion, Skill } from "@bean/core";
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
@@ -63,13 +63,13 @@ const MULTI_BUSY_HINT_MS = 4000;
  * (working row). `key` changes with every turn, so an Esc armed for one never stops the next. */
 /** Copy while a Discord bot still runs an adopted thread's session (#1588, #1589: the desk steers it there). */
 export const botHeldText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · running in Discord bot`;
-export const BOT_HELD_TIP = "Tool steps show in Discord until this session ends; then Continue live moves it to this Mac.";
+export const botHeldTip = (coreName: string): string => `Tool steps show in Discord until this session ends; then Continue live moves it to ${coreName}.`;
 /** #1589: the bot stopped running it (it exited, or the session ended there) — Continue live reopens it here. */
 export const botEndedText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · ended · Continue live`;
 export interface StopTarget { key: string; kind: "live" | "bean"; agent?: LiveCli; stopping: boolean }
 
 /** One open agent session, for the banner (one) or the roster strip (two or more, #1453). */
-export interface RosterAgent { agent: LiveCli; projectPath: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean;
+export interface RosterAgent { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; stopping?: boolean;
   /** A linked chat's session (#1583): it runs on the host. `steers` = it is (or isn't) the one Discord steers; absent = not known. */
   onMac?: true; steers?: boolean }
 
@@ -145,6 +145,7 @@ export function ChatPanel({
   homePosts = false,
   mountId,
   room,
+  newestAtBefore,
   onRetrySave,
   nearBottomRef,
   draftImagesRef,
@@ -181,8 +182,6 @@ export function ChatPanel({
   onAttachPdf,
   onRemovePdf,
   imageLabels,
-  onImageLabel,
-  onImagePreview,
   onStageImage,
   onConfirm,
   onCancel,
@@ -194,7 +193,6 @@ export function ChatPanel({
   reactFailed = NO_KEYS,
   onTodoDismiss,
   onSproutDismiss,
-  onOfferStart,
   onOfferDismiss,
   onDelegateConfirm,
   autoFocusDelegateId,
@@ -218,6 +216,7 @@ export function ChatPanel({
   continueButton,
   continued,
   planBar,
+  endedAgents,
   rail,
   renderPlan,
   onOpenContinued,
@@ -225,7 +224,7 @@ export function ChatPanel({
   onOpenLinked,
   onUnlinkThread,
   onReconnect,
-  onReopen,
+  onReopen, onCardInput,
   botHeld,
   botEnded,
   onBotContinue,
@@ -249,6 +248,7 @@ export function ChatPanel({
   offerLaunch,
   onPickAgent,
   onPickProject,
+  projectPinned,
   projectState,
   projectsStatus,
   onRetryProjects,
@@ -261,7 +261,7 @@ export function ChatPanel({
   stopTarget,
   onStopTurn,
   onStopAgent,
-  relay = false,
+  relay,
   onToggleRelay,
 }: {
   /** A chat kept mounted in the background while another one is shown. */
@@ -323,15 +323,10 @@ export function ChatPanel({
   pdf?: { filename: string; size: number; path: string; sent: boolean };
   onAttachPdf: (pdf: PinnedPdf) => void;
   onRemovePdf: () => void;
-  /** Agent mode's `[Image #N]` → file map (chat-scoped, read-only here). */
+  /** Agent mode's `[Image #N]` → staged image map (chat-scoped, read-only here). */
   imageLabels: ImageLabels;
-  /** Maps `path` to a fresh `[Image #N]` for `agent`; `composer` = the text it lands in (numbering);
-   * `preview` = its data URL for the chip and bubble thumbnail (renderer memory only). */
-  onImageLabel: (path: string, composer: string, agent: LiveCli, preview?: string) => string;
-  /** Sets label `n`'s preview once a Finder file's read lands (it is labeled before the read). */
-  onImagePreview: (n: number, preview: string) => void;
-  /** Writes a pasted/dragged image to a private temp file; its path. */
-  onStageImage: (img: ImageAttachment) => Promise<string>;
+  /** Gives the core an image for `agent`; its `[Image #N]`. `composer` = the text it lands in (numbering). Throws why not, for the user. */
+  onStageImage: (img: ImageAttachment, composer: string, agent: LiveCli) => Promise<string>;
   onConfirm: (id: string, editedPrompt: string, run: RouteSuggestion) => void;
   onCancel: (id: string) => void;
   /** A card's tap, which the core runs (#1924). */
@@ -346,7 +341,6 @@ export function ChatPanel({
   reactFailed?: ReadonlySet<string>;
   onTodoDismiss: (id: string) => void;
   onSproutDismiss: (id: string) => void;
-  onOfferStart: (id: string) => void;
   onOfferDismiss: (id: string) => void;
   onDelegateConfirm: (id: string, editedPrompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName }) => void;
   /** The delegate card a `/` send just created — the only card that takes focus. */
@@ -375,6 +369,8 @@ export function ChatPanel({
   notSaved?: boolean;
   /** A core-owned chat (#1890): what its room says of it. */
   room?: RoomMeta;
+  /** The newest time among rows above `items` that aren't loaded: the first divider needs it. */
+  newestAtBefore?: string;
   onRetrySave?: () => void;
   /** Kept true while the transcript's end is in view. */
   nearBottomRef?: { current: boolean };
@@ -389,6 +385,8 @@ export function ChatPanel({
   continueButton?: ComponentChildren;
   /** The running plan's bar above the composer (#1456, PlanBar). */
   planBar?: ComponentChildren;
+  /** Agents the waiting plan reopens when it goes on: their sessions ended meanwhile. */
+  endedAgents?: readonly LiveCli[];
   /** The plan the status rail follows (ChatSession's railPlan). */
   rail?: Extract<ChatItem, { kind: "plan" }>;
   /** A propose_plan card (#1456, PlanCard) — ChatSession owns its actions. */
@@ -404,11 +402,13 @@ export function ChatPanel({
   onReconnect?: () => void;
   /** The core let this chat go while the shell was away (#1582): reopen its thread in a fresh chat. */
   onReopen?: () => void;
+  /** Something was typed or picked in a card. */
+  onCardInput?: (id: string) => void;
   /** #1588: the Discord bot still runs this adopted thread's session — the desk steers it there (#1589). */
   botHeld?: LiveCli;
   /** #1589: the bot held it and stopped (exited, or the session ended there) — not reopened here yet. */
   botEnded?: LiveCli;
-  /** #1589: Continue live here / Continue live — the session moves to this Mac. */
+  /** #1589: Continue live here / Continue live — the session moves to the core. */
   onBotContinue?: () => void;
   /** #1589: Stop on a bot-held session — `stop` in its thread. */
   onBotStop?: () => void;
@@ -435,18 +435,20 @@ export function ChatPanel({
   /** The effort the next fresh start uses (undefined when the model declares none). */
   agentEffort?: string;
   /** `model`/`effort` = what the running session launched with. */
-  live?: { agent: LiveCli; projectPath: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean };
+  live?: { agent: LiveCli; projectPath?: string; model?: string; effort?: string; busy: boolean; stopping?: boolean };
   /** Every CLI with an open session in this chat (#1452) — Continue live is offered only for the others. */
   openAgents?: readonly LiveCli[];
   /** The chat's open sessions: one = the banner, two or more = the roster strip. */
   roster?: readonly RosterAgent[];
   /** The `@` menu's badge per enabled agent. */
   agentStates?: Partial<Record<LiveCli, AgentState>>;
-  /** What a hand-off offer's Start launches (the same function startOffer uses). */
+  /** What a hand-off offer's Start launches (what its tap says). */
   offerLaunch: (offerPath: string) => { projectPath: string; model?: string; effort?: string };
   onPickAgent: (agent: AgentId) => void;
   /** false = refused (an open session pins the project). */
   onPickProject: (path: string) => boolean;
+  /** The core holds the chat to its project (`RoomMeta.project`): a session or a plan runs there. */
+  projectPinned?: boolean;
   /** The chat's live destination and its catalog's load (#1511): the strip and the inline picker. */
   projectState: ProjectState;
   projectsStatus: ProjectsStatus;
@@ -467,14 +469,14 @@ export function ChatPanel({
   onSteerFromDiscord?: (agent: LiveCli) => void;
   /** Stop one agent's running turn (banner / roster chip); its session stays. */
   onStopAgent: (agent: LiveCli) => void;
-  /** "Let them talk" (relay.ts): the roster's switch, there once two agents the user messaged are open. */
-  relay?: boolean;
+  /** "Let them talk" as the core runs it, and the roster's switch for it: there once two agents the user messaged are open. */
+  relay?: RoomMeta["relay"];
   onToggleRelay?: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const caps = useCapabilities();
   // A time divider (#977) above each item the chat resumed at after a quiet spell — restored chats too.
-  const dividers = timeDividers(items);
+  const dividers = timeDividers(items, newestAtBefore);
   const divider = (id: string): ComponentChildren => {
     const at = dividers.get(id);
     return at ? <div key={`gap-${id}`} class="bean-chat-divider">{dividerLabel(at)}</div> : null;
@@ -529,8 +531,6 @@ export function ChatPanel({
   // Agent mode (#951): the composer's `[Image #N]` labels that have a preview — the chip strip
   // follows the text, re-read on every composer change (resizeInput runs on each one).
   const [labelChips, setLabelChips] = useState<Array<{ n: number; preview: string }>>([]);
-  // A preview landing after its label was sent: re-render so the bubble picks it up.
-  const [, setPreviewTick] = useState(0);
   // Seeds (#1159): Home only, hidden completely when the dial is off (or the core can't list them).
   const seeds = useSeeds();
   const showSeeds = !!home && seeds.enabled;
@@ -556,6 +556,8 @@ export function ChatPanel({
   const placeName = (path: string): string => projects.find((p) => p.path === path)?.name ?? (path || "scratch");
   const modelName = (id: string): string => runModels.find((m) => m.id === id)?.label ?? id;
   // The chip names the running session's actual model/effort, else the next start's.
+  const rosterProject = roster.find((r) => r.projectPath !== undefined)?.projectPath;
+  const projectLocked = roster.length > 0 ? PROJECT_LOCKED : projectPinned ? PLAN_PROJECT_LOCKED : undefined;
   const chipModel = live ? live.model : agentModel || undefined;
   const chipEffort = live ? live.effort : agentEffort;
   // The `/` and `@` menus: the `/word` or `@word` before the caret ("" = closed), whether it sits
@@ -592,10 +594,10 @@ export function ChatPanel({
   const [escMultiAt, setEscMultiAt] = useState(false);
   const escMultiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const multiBusy = !stopTarget && roster.filter((r) => r.busy).length >= 2;
-  // A linked chat's session (#1583): "on this Mac"; one Discord doesn't steer says so and offers to take over.
+  // A linked chat's session (#1583): where it runs; one Discord doesn't steer says so and offers to take over.
   const linkedHint = (r: RosterAgent) => (r.onMac ? (
     <>
-      <span class="bean-agent-banner-hint">on this Mac</span>
+      <span class="bean-agent-banner-hint">on {coreName}</span>
       {r.steers === false && linked ? <span class="bean-agent-banner-hint">Not in #{linked.title}</span> : null}
       {r.steers === false && onSteerFromDiscord ? (
         <button type="button" class="bean-status-action" title="Discord's messages go to this session"
@@ -633,27 +635,25 @@ export function ChatPanel({
     setSlashText(next);
     setSlashMid(!!next && el.selectionStart > next.length);
   };
-  // Agent mode (#628): an image is an `[Image #N]` label in the composer, mapped to a file the agent
-  // reads by path. Inserted at the cursor as it is when the label is ready.
-  const insertImageLabel = (path: string, agent: LiveCli, preview?: string): string | undefined => {
+  // Agent mode (#628): an image is an `[Image #N]` label in the composer, for a file the core gives the agent
+  // by path. Inserted at the cursor as it is when the label is ready.
+  const insertImageLabel = (label: string): void => {
     const el = inputRef.current;
-    if (!el) return undefined;
-    const label = onImageLabel(path, el.value, agent, preview);
+    if (!el) return;
     const next = insertDroppedPath(el.value, label, el.selectionStart, el.selectionEnd);
     el.value = next.value;
     el.focus();
     el.setSelectionRange(next.cursor, next.cursor);
     resizeInput();
-    return label;
   };
   // The agent-mode cap counts the labels still in the composer, plus stages in flight.
   const labelsInComposer = (): number => mappedImageLabels(inputRef.current?.value ?? "", imageLabels).length + reservedSlotsRef.current;
-  const stageIntoLabel = (img: { attachment: ImageAttachment; dataUrl: string }, agent: LiveCli): void => {
+  const stageIntoLabel = (img: ImageAttachment, agent: LiveCli): void => {
     reservedSlotsRef.current += 1;
     setImageReadsInFlight((n) => n + 1);
-    void onStageImage(img.attachment)
-      .then((path) => insertImageLabel(path, agent, img.dataUrl))
-      .catch(() => setImageError("Couldn't attach that image."))
+    void onStageImage(img, inputRef.current?.value ?? "", agent)
+      .then(insertImageLabel)
+      .catch((err: Error) => setImageError(err.message))
       .finally(() => {
         reservedSlotsRef.current -= 1;
         setImageReadsInFlight((n) => n - 1);
@@ -668,7 +668,7 @@ export function ChatPanel({
     setImageError(null);
     for (const img of carried) {
       if (labelsInComposer() >= MAX_IMAGES_PER_MESSAGE) { setImageError(`At most ${MAX_IMAGES_PER_MESSAGE} images per message.`); break; }
-      stageIntoLabel(img, mode);
+      stageIntoLabel(img.attachment, mode);
     }
   }, [mode, pendingImages.length]);
 
@@ -717,25 +717,11 @@ export function ChatPanel({
     for (const src of sources) {
       const problem = imageFileGuard(src.type, src.size, agent ? labelsInComposer() : pendingImages.length + reservedSlotsRef.current);
       if (problem) { setImageError(problem); continue; }
-      // A Finder file is labeled with its own path at once — nothing is copied. It is read only for
-      // the chip's preview, which lands later; a failed read leaves the label with no thumbnail.
-      // A paste or a browser drag has no path, so it is staged first.
-      if (agent && src.path && localPaths) {
-        const n = imageLabelNumbers(insertImageLabel(src.path, agent) ?? "")[0];
-        if (n !== undefined) {
-          void src.read().then((img) => {
-            onImagePreview(n, img.dataUrl);
-            resizeInput();
-            setPreviewTick((t) => t + 1);
-          }, () => {});
-        }
-        continue;
-      }
       reservedSlotsRef.current += 1;
       setImageReadsInFlight((n) => n + 1);
       void src.read()
         .then((img) => {
-          if (agent) stageIntoLabel(img, agent);
+          if (agent) stageIntoLabel(img.attachment, agent);
           else setPendingImages((prev) => [...prev, img]);
         })
         .catch(() => setImageError("Couldn't read that image."))
@@ -912,7 +898,7 @@ export function ChatPanel({
   // A remote core (#811): its host on the header; while it's unreachable the composer is read-only.
   const core = useCoreStatus();
   const offline = coreOffline(core);
-  const coreName = core.kind === "remote" ? core.host : "this Mac";
+  const coreName = coreNameOf(core);
   // ↑/↓ history position; null once you type or send.
   const recallRef = useRef<Recall | null>(null);
   const recalledRef = useRef(false);
@@ -1240,7 +1226,7 @@ export function ChatPanel({
                     onClick={() => {
                       setLinkMenu(false);
                       // Its open agent sessions stay with this chat (#1582).
-                      const kept = roster.length > 0 ? ` The ${roster.map((r) => AGENT_NAMES[r.agent]).join(" and ")} session${roster.length > 1 ? "s stay" : " stays"} on this Mac.` : "";
+                      const kept = roster.length > 0 ? ` The ${roster.map((r) => AGENT_NAMES[r.agent]).join(" and ")} session${roster.length > 1 ? "s stay" : " stays"} on ${coreName}.` : "";
                       if (confirm(`Unlink from #${linked.title}? Both keep their history. New messages won't cross over. This thread can't be linked again.${kept}`)) onUnlinkThread();
                     }}>Unlink</button>
                 ) : null}
@@ -1567,7 +1553,7 @@ export function ChatPanel({
           }
           if (it.kind === "note") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <NoteCard
                   note={it.note}
                   state={it.state}
@@ -1584,7 +1570,7 @@ export function ChatPanel({
           }
           if (it.kind === "skill") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <SkillCard
                   skill={it.skill}
                   skills={skills}
@@ -1617,7 +1603,7 @@ export function ChatPanel({
           }
           if (it.kind === "send") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <SendCard
                   card={it.card}
                   state={it.state}
@@ -1673,17 +1659,22 @@ export function ChatPanel({
           }
           if (it.kind === "plan") return <CardRow key={it.id}>{renderPlan(it)}</CardRow>;
           if (it.kind === "offer") {
-            const launch = offerLaunch(it.offer.projectPath);
+            // Once confirmed, what it was confirmed with (maybe on another computer).
+            const agent = it.state === "pending" ? offerAgent(clis) : it.offer.cli ?? offerAgent(clis);
+            const launch: ReturnType<typeof offerLaunch> = it.state === "pending" ? offerLaunch(it.offer.projectPath) : { projectPath: it.offer.projectPath, model: it.offer.model };
             return (
               <CardRow key={it.id}>
                 <LiveOfferCard
                   offer={it.offer}
-                  agent={offerAgent(clis)}
+                  agent={agent}
                   projectName={projectName(launch.projectPath)}
                   modelName={launch.model ? modelName(launch.model) : undefined}
                   effortName={launch.effort ? effortLabel(launch.effort) : undefined}
-                  state={it.state}
-                  onStart={() => onOfferStart(it.id)}
+                  state={it.state === "pending" && confirming?.has(it.id) ? "starting" : it.state}
+                  error={it.error}
+                  actedBy={it.actedBy}
+                  blocked={opBlocked("roomAgentSend")}
+                  onStart={() => { if (agent) onCardConfirm(it.id, { edits: { kind: "offer", cli: agent, ...launch } }); }}
                   onDismiss={() => onOfferDismiss(it.id)}
                 />
               </CardRow>
@@ -1715,6 +1706,7 @@ export function ChatPanel({
                 onCancelTask={() => onDelegateCancelTask(it.id)}
                 onPreview={setPreview}
                 notSaved={notSaved}
+                onEdited={() => onCardInput?.(it.id)}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
                 onContinueLive={!continued && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}
@@ -1724,7 +1716,7 @@ export function ChatPanel({
           if (it.kind === "summary") return null; // model history only (#975); ChatSession filters it out
           if (it.kind !== "proposal") return <UnknownRow key={(it as ChatItem).id} row={it} />; // a newer core's (#1890)
           return (
-            <CardRow key={it.id}>
+            <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
               <ProposalCard
                 run={it.run}
                 state={it.state}
@@ -1770,7 +1762,7 @@ export function ChatPanel({
           </button>
         ) : null}
         {botHeld ? (
-          <div class="bean-agent-banner bean-agent-banner--bot" title={BOT_HELD_TIP}>
+          <div class="bean-agent-banner bean-agent-banner--bot" title={botHeldTip(coreName)}>
             <span class="bean-agent-banner-dot" aria-hidden="true">●</span>
             <AgentAvatar agent={botHeld} size={16} />
             <span>{botHeldText(botHeld)}</span>
@@ -1790,10 +1782,9 @@ export function ChatPanel({
           return (
             <div class="bean-agent-banner">
               <span class="bean-agent-banner-dot" aria-hidden="true">●</span>
-              {r.continuing ? <span>Continuing</span> : null}
               <AgentAvatar agent={r.agent} size={16} />
               <span>
-                {AGENT_NAMES[r.agent]} · {placeName(r.projectPath)}
+                {AGENT_NAMES[r.agent]}{r.projectPath !== undefined ? ` · ${placeName(r.projectPath)}` : ""}
                 {r.model ? ` · ${modelName(r.model)}${r.effort ? ` · ${effortLabel(r.effort)}` : ""}` : ""}
               </span>
               {linkedHint(r)}
@@ -1833,17 +1824,28 @@ export function ChatPanel({
               </span>
               );
             })}
-            <span class="bean-agent-banner-hint">{placeName(roster[0]!.projectPath)}</span>
+            <span class="bean-agent-banner-hint">{placeName(rosterProject ?? agentProject)}</span>
             {stopTarget?.agent ? agentEscHint(stopTarget.agent) : null}
             {multiBusyHint ? <span class="bean-agent-banner-hint" role="status">Several agents working — stop each in the roster</span> : null}
             {onToggleRelay ? (
-              <button type="button" role="switch" class="bean-agent-relay" aria-checked={relay} onClick={onToggleRelay}
+              <button type="button" role="switch" class="bean-agent-relay" aria-checked={relay !== undefined} onClick={onToggleRelay}
                 title="Each finished reply goes to the next agent, until they have nothing to add. Stop pauses it.">
                 <span class="bean-switch" aria-hidden="true" />
-                Let them talk
+                Let them talk{relay ? ` · ${relay.paused ? "paused" : `${relay.passed} of ${relay.max}`}` : ""}
               </button>
             ) : null}
             <button type="button" class="bean-status-action" onClick={onEndAll}>End all</button>
+          </div>
+        ) : null}
+        {endedAgents?.length ? (
+          <div class="bean-agent-banner bean-agent-roster" role="group" aria-label="The plan's agents">
+            {endedAgents.map((a) => (
+              <span key={a} class="bean-agent-roster-chip">
+                <AgentAvatar agent={a} size={16} />
+                <span>{AGENT_NAMES[a]}</span>
+                <span class="bean-agent-banner-hint">ended — resumes with the plan</span>
+              </span>
+            ))}
           </div>
         ) : null}
         {planBar}
@@ -1968,7 +1970,7 @@ export function ChatPanel({
             <div class="bean-dest-strip">
               <span>→ {routeAgents.length > 1 ? `${routeAgents.map((a) => AGENT_NAMES[a]).join(" · ")} · this message only`
                 : `${AGENT_NAMES[routeAgent]}${route.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : ""}`} in </span>
-              {roster.length > 0 ? <span title={PROJECT_LOCKED}>{placeName(roster[0]!.projectPath)}</span>
+              {projectLocked ? <span title={projectLocked}>{placeName(rosterProject ?? agentProject)}</span>
                 : projectsStatus === "loaded" && projects.length === 0
                   ? <span title="No projects configured — agents run in Bean's scratch folder (add projects in Projects)">Scratch</span>
                   : (
@@ -2098,7 +2100,7 @@ export function ChatPanel({
               model={chipModel}
               effort={chipEffort}
               live={live}
-              projectLocked={roster.length > 0}
+              projectLocked={projectLocked}
               onPickAgent={onPickAgent}
               onPickProject={onPickProject}
               onPickModel={onPickModel}

@@ -6,13 +6,12 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
+  argsOk, roomAgentSendGuard, attachDeviceGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, nameList, negotiateContract, pauseGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
   type DeviceKind, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
 import type { StepAttemptView } from "./routines.js";
 import type { ClientId } from "./shell-ops.js";
-import { PLAN_CONTROLS } from "./plan-tasks.js";
 
 // Remote attach (#809): bean-core listens on a unix socket inside the 0700 data directory — never a
 // TCP port — and a shell on another machine reaches it through SSH only, with `bean-core attach`
@@ -104,22 +103,12 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
 
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
 // its test checks every op here is a `core` channel with the same arity).
-const { str, num, bool, obj, arr, opt, oneOf, shape, nullable } = g;
-const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: str });
+const { str, num, bool, arr, opt, oneOf, shape, nullable } = g;
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const botSurface = oneOf("discord", "teams");
-const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
-const liveStart = shape({
-  agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)), requestId: opt(str), ...liveRefFields,
-});
-const deskContinueLink = shape({
-  channelId: str, title: str, summary: opt(str), turns: opt(arr(keyedTurn)), lastAsk: opt(str), lastFinal: opt(str), threadAgent: opt(str),
-});
-const deskContinue = shape({
-  channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
-});
+// `shape`: an older shell still sends the history the host now reads from the room.
+const deskContinueLink = shape({ channelId: str, title: str, threadAgent: opt(str) });
 
 const configPatch = shape({
   openaiApiKey: opt(str), model: opt(str), terminalApp: opt(str), editorApp: opt(str), delegateCli: opt(str),
@@ -272,27 +261,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
   chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
-  liveStart: op((h, c, req, mountId) => h.chat.liveStart(c, mountId, req), liveStart, str),
-  liveSend: op((h, c, sessionId, text, mountId, delta, ref) => h.chat.liveSend(c, mountId, sessionId, text, delta, ref), str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
-  liveStop: op((h, c, sessionId, mountId, end) => h.chat.liveStop(c, mountId, sessionId, end), str, str, liveEndGuard),
-  liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
-  liveBotSteer: op((h, c, text, mountId) => h.chat.liveBotSteer(c, mountId, text), str, str),
-  liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
-  // A linked chat's mount takes back its detached agent sessions (#1582).
-  liveBoundAttach: op((h, c, mountId) => h.chat.liveBoundAttach(c, mountId), str),
-  // Steer from Discord (#1583): generation-checked, the session must be this chat's.
-  liveBoundSelect: op((h, c, sessionId, generation, mountId) => h.chat.liveBoundSelect(c, mountId, sessionId, generation), str, str, str),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
-  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home.
-  planStart: op((h, c, plan, mountId, cardId) => h.chat.planStart(c, mountId, plan, cardId), obj, str, opt(str)),
-  planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
-    str, oneOf(...PLAN_CONTROLS), num, str, str),
-  // Another agent for the step whose agent failed (#1849): the host checks the agent and the step.
-  planReassign: op((h, c, planId, stepId, cli, generation, mountId) => h.chat.planReassign(c, mountId, planId, stepId, cli, generation),
-    str, str, str, num, str),
-  // Mount-owned (#1539): each checks the chat is attached to this client.
-  planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),
-  chatStageImage: op((h, c, data, mime, offRecord, mountId) => h.chat.stageImage(c, mountId, data, mime, offRecord), str, str, bool, str),
   // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
   chatThreadList: op((h, c) => h.chat.history(c).list()),
   chatThreadSearch: op((h, c, query) => h.chat.history(c).search(query), str),
@@ -301,8 +270,6 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatThreadRename: op((h, c, id, title) => h.chat.history(c).rename(id, title), str, str),
   chatThreadGroup: op((h, c, ids, name) => h.chat.history(c).group(ids, name), arr(str), nullable(str)),
   chatThreadGroupRename: op((h, c, from, to) => h.chat.history(c).groupRename(from, to), str, str),
-  // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
-  deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
   // Continue in Discord from a plain chat (#1579): link, then Retry link / Check again.
   deskContinueLink: op((h, c, req, mountId) => h.chat.deskContinueLink(c, mountId, req), deskContinueLink, str),
   deskContinueRelink: op((h, c, mountId) => h.chat.deskContinueRelink(c, mountId), str),
@@ -372,6 +339,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   roomQueue: op((h, c, req) => h.rooms.queue(c, req), roomQueueGuard),
   roomCard: op((h, c, req) => h.rooms.card(c, req), roomCardGuard),
   roomDocument: op((h, c, req) => h.rooms.document(c, req), roomDocumentGuard),
+  roomStageImage: op((h, c, req) => h.rooms.stageImage(c, req), roomStageImageGuard),
+  roomLive: op((h, c, req) => h.rooms.live(c, req), roomLiveGuard),
+  roomRelay: op((h, c, req) => h.rooms.relay(c, req), roomRelayGuard),
+  roomPlan: op((h, c, req) => h.rooms.plan(c, req), roomPlanGuard),
+  roomAgentSend: op((h, c, req) => h.rooms.agentSend(c, req), roomAgentSendGuard),
   homeMarkSeen: op((h, _c, upToPostId) => h.homeMarkSeen(upToPostId), homeMarkSeenGuard),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
   translate: op((h, _c, text) => h.translate(text), str),

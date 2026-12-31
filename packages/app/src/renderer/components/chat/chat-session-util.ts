@@ -1,6 +1,6 @@
-import type { ImageAttachment, LiveCli } from "@bean/core";
-import type { BoundDelivery, BoundView, LiveReceipt } from "@bean/host";
-import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import type { DraftImage } from "./staged-images.js";
+import type { ImageAttachment } from "@bean/core";
+import type { BoundDelivery, BoundView } from "@bean/host";
 import { MAX_IMAGES_PER_MESSAGE, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
 import type { ChatDraft, ChatTasks, LinkedThread } from "./chat-session-types.js";
 
@@ -13,25 +13,6 @@ export type LeaveFlow = { switchTo: string; title: string; stop: string } | null
 
 /** What goes back to the composer. */
 export interface Refill { text: string; images?: ImageAttachment[]; quote?: ChatQuote }
-
-/** One of the chat's agent sessions — at most one per CLI (#1452). `key` tells a start apart from a later one; `sessionId` arrives with
- * the `started` event (or liveStart's result); texts typed before it are `queued`. `continuing` =
- * resumed from a receipt (Continue live). `receipt` = the CLI's own session, from the `session` event.
- * (Texts sent to a continued session before its resume is confirmed stay unaccepted until it is; it opens lazily, on
- * the first send) — handed back to the composer if the host rejects the id. `model` = the `--model` it
- * launched with, or the recorded one a resume kept (unset = the agent's default). `stopping` = a Stop is in flight,
- * until the next `turn`/`ended` or main refuses it. Its user rows carry `pending[agent] = key` until the agent
- * picks them up (`consumed`), the send is refused, or the session ends (#746). */
-export interface LiveState {
-  key: string; agent: LiveCli; projectPath: string; model?: string; effort?: string; sessionId?: string; turns: number; busy: boolean;
-  queued: { text: string; rowId: string }[];
-  continuing?: boolean; receipt?: LiveReceipt; stopping?: boolean;
-  /** The ended session (its receipt id) this one resumes — refused, it isn't offered again. */
-  resumedFrom?: string;
-  /** Its user rows: stamped with the session (`live`) once it reports its id. */
-  rows: string[];
-}
-export type LivePool = Partial<Record<LiveCli, LiveState>>;
 
 export const ipcError = (err: unknown): string => (err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err));
 
@@ -60,24 +41,17 @@ export const GONE_FROM_HISTORY = "That chat is no longer in history — it was d
 export const GATHER_TIMEOUT_MS = 60_000;
 export const TASK_TITLE_MAX = 80; // core DESKTOP_CHAT_TITLE_MAX
 
-/** What a note's images that didn't reach an agent get said about them. */
-export function noteImageWarnings(agent: LiveCli, failed: number, over: number): Array<{ text: string; tone: "info" | "error" }> {
-  const s = (n: number): string => (n === 1 ? "" : "s");
-  return [
-    ...(failed ? [{ text: `${failed} image${s(failed)} in this note couldn't be attached for ${AGENT_NAMES[agent]}.`, tone: "error" as const }] : []),
-    ...(over ? [{ text: `${over} more image${s(over)} in this note ${over === 1 ? "wasn't" : "weren't"} handed to ${AGENT_NAMES[agent]}.`, tone: "info" as const }] : []),
-  ];
-}
+export { noteImageWarnings } from "@bean/core/prompt";
 
 /** Everything typed or attached in a chat that is gone, as one draft: the messages still queued, then the composer. */
 export function leftDraft(
   typed: string, staged: ImageAttachment[], quoted: ChatQuote | undefined, unsent: PinnedPdf | undefined,
-  queued: readonly Pick<ChatDraft, "text" | "images" | "quote">[],
+  queued: readonly Pick<ChatDraft, "text" | "images" | "quote">[], labelled: DraftImage[] = [],
 ): ChatDraft | undefined {
   const text = [...queued.map((m) => m.text), typed].filter(Boolean).join("\n\n");
   const images = [...queued.flatMap((m) => m.images ?? []), ...staged].slice(0, MAX_IMAGES_PER_MESSAGE);
   const quote = quoted ?? queued.find((m) => m.quote)?.quote;
-  return text || images.length || quote || unsent ? { text, ...(images.length ? { images } : {}), ...(quote ? { quote } : {}), ...(unsent ? { pdf: unsent } : {}) } : undefined;
+  return text || images.length || quote || unsent ? { text, ...(images.length ? { images } : {}), ...(quote ? { quote } : {}), ...(unsent ? { pdf: unsent } : {}), ...(labelled.length ? { staged: labelled } : {}) } : undefined;
 }
 
 /** One line for what waits behind + New task chat; `waits` with nothing typed or attached = a card. */

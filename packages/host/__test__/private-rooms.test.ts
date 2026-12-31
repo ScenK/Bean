@@ -1,6 +1,6 @@
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getDesktopChat, HOME_THREAD_ID, saveDesktopChat, searchDesktopChats } from "@bean/core";
@@ -76,13 +76,15 @@ const saved = (id = A): void => { saveDesktopChat(db, { id, title: "Old", itemsJ
 const onDisk = (text: string): boolean => readdirSync(dir, { recursive: true, withFileTypes: true })
   .some((f) => f.isFile() && readFileSync(join(f.parentPath, f.name)).includes(text));
 
+const stageIn = (chatId: string, mountId: string) => rooms().stageImage(LOCAL, { do: "stage", chatId, mountId, incarnation: host.chatRooms!.peek(chatId)!.incarnation, clientMsgId: crypto.randomUUID(), image: { data: PNG, mimeType: "image/png" } });
+
 test("(a) an off-the-record chat reaches no table, list, search or memory, and no agent gets an image", async () => {
   await say("walrus", { incognito: true });
   view();
   const room = host.chatRooms!.peek(A)!;
   expect(room.state.items.map((it) => it.kind)).toEqual(["user", "status"]);
   expect(room.meta).toMatchObject({ incognito: true, notSaved: true, dirty: false });
-  await expect(host.handlers.chat.stageImage(LOCAL, M, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(A, M)).toEqual({ refused: COPY });
   await intent({ type: "setNote", noteSlug: "walrus-note" });
   room.flush();
   const history = host.handlers.chat.history(LOCAL);
@@ -125,21 +127,23 @@ test("a remote shell that drops finds its private chat again inside the grace, a
   await say("psst", { incognito: true }, remote.client, R);
   view(A, remote.client, R);
   const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const stopChat = vi.spyOn(host.liveTasks, "stopChat");
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS - 1);
   expect(shell().client).toBe(remote.client);
   expect(view(A, remote.client, R)).toMatchObject({ mode: "snapshot", totalCount: 2 });
-  expect(cancelChat).not.toHaveBeenCalled();
+  for (const stop of [cancelChat, stopChat]) expect(stop).not.toHaveBeenCalled();
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.chatRooms!.peek(A)).toBeUndefined();
-  expect(cancelChat).toHaveBeenCalledWith(A); // its delegates end with it
+  for (const stop of [cancelChat, stopChat]) expect(stop).toHaveBeenCalledWith(A); // its delegates and agents end with it
 });
 
-test("a saved chat's delegate runs on past a lost shell's grace, and the chat list says so (#1926)", async () => {
+test("a saved chat's delegate and agents run on past a lost shell's grace, and the chat list says so (#1926, #1951)", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   saved();
   const remote = shell();
   view(A, remote.client, R);
   const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const stopChat = vi.spyOn(host.liveTasks, "stopChat");
   const room = host.chatRooms!.peek(A)!;
   room.apply({ type: "delegate", step: "propose", id: "d1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } });
   room.apply({ type: "delegate", step: "starting", id: "d1", prompt: "fix", choice: { projectPath: "/p" } });
@@ -148,7 +152,7 @@ test("a saved chat's delegate runs on past a lost shell's grace, and the chat li
   expect(working()).toEqual([true]);
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.handlers.chat.holder(R)).toBeUndefined();
-  expect(cancelChat).not.toHaveBeenCalled();
+  for (const stop of [cancelChat, stopChat]) expect(stop).not.toHaveBeenCalled();
   expect(working()).toEqual([true]);
   host.chatRooms!.peek(A)!.apply({ type: "delegate", step: "event", id: "e", event: { taskId: "t1", type: "done", result: "ok" } });
   expect(working()).toEqual([false]);
@@ -172,7 +176,7 @@ test("(c, d) going off the record drops a waiting save and the row, tells other 
   expect(() => view(A, remote.client, R)).toThrow(/isn't here any more/);
   vi.advanceTimersByTime(THREAD_SAVE_MS * 2);
   expect(getDesktopChat(db, A)).toBeUndefined();
-  await expect(host.handlers.chat.stageImage(LOCAL, M, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(A, M)).toEqual({ refused: COPY });
 
   expect(await intent({ type: "setIncognito", on: false })).toMatchObject({ accepted: true });
   expect(room.meta).toMatchObject({ incognito: false, notSaved: true });
@@ -236,7 +240,7 @@ test("another window of the same computer is off the record as soon as it views 
   expect(host.handlers.chat.isIncognito(M2)).toBe(false);
   view(A, LOCAL, M2);
   expect(host.handlers.chat.isIncognito(M2)).toBe(true);
-  await expect(host.handlers.chat.stageImage(LOCAL, M2, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(A, M2)).toEqual({ refused: COPY });
   await intent({ type: "setIncognito", on: false });
   host.handlers.chat.attach(LOCAL, M3);
   view(A, LOCAL, M3);
@@ -255,7 +259,7 @@ test("a window has one chat: it can't view or write to a second, so its private 
   expect(getDesktopChat(db, A)).toBeDefined();
   expect(getDesktopChat(db, B)).toBeUndefined();
   expect([M, M2].map((m) => host.handlers.chat.isIncognito(m))).toEqual([false, true]);
-  await expect(host.handlers.chat.stageImage(LOCAL, M2, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(B, M2)).toEqual({ refused: COPY });
   expect(() => view(B)).toThrow(/different one/); // private now, and still not this window's
   const NEW = "b0000000-0000-4000-8000-000000000003";
   for (const chatId of [B, NEW, NEW]) await expect(say("hi", { chatId, incognito: true })).rejects.toThrow(/different one/);
@@ -348,4 +352,39 @@ test("a reloaded window keeps its room's mount, to view again; any other chat, o
   const M4 = "a0000000-0000-4000-8000-000000000005"; // a released id is never attached again
   host.handlers.chat.attach(LOCAL, M4);
   expect(() => view(B, LOCAL, M4)).toThrow(/isn't here any more/);
+});
+
+test("staged images go with the chat: abandoned, its room closed, off the record, or the host quits (#1942)", async () => {
+  vi.stubEnv("TMPDIR", dir);
+  const stage = async (chatId: string, mountId: string, incarnation?: string): Promise<string> => {
+    const r = await rooms().stageImage(LOCAL, { do: "stage", chatId, mountId, clientMsgId: crypto.randomUUID(), image: { data: PNG, mimeType: "image/png" }, ...(incarnation ? { incarnation } : {}) });
+    if (!("id" in r)) throw new Error(JSON.stringify(r));
+    return join(dir, readdirSync(dir).find((d) => d.startsWith("bean-images-"))!, chatId);
+  };
+  const window = (): string => { const k = crypto.randomUUID(); host.handlers.chat.attach(LOCAL, k); return k; }; // a released one is never taken back
+  const w1 = window();
+  const cold = await stage(B, w1);
+  host.handlers.chat.reloadClient(LOCAL);
+  expect(existsSync(cold)).toBe(true);
+  host.handlers.chat.release(LOCAL, w1);
+  expect(existsSync(cold)).toBe(false);
+
+  const [w2, w3] = [window(), window()];
+  await say("hello", {}, LOCAL, w2);
+  const kept = await stage(A, w2, view(A, LOCAL, w2).incarnation);
+  view(A, LOCAL, w3);
+  host.handlers.chat.release(LOCAL, w2);
+  expect(existsSync(kept)).toBe(true); // the chat is still open in the other window
+  host.handlers.chat.release(LOCAL, w3);
+  expect(host.chatRooms!.peek(A)).toBeUndefined();
+  expect(existsSync(kept)).toBe(false);
+
+  const w4 = window();
+  await stage(A, w4, view(A, LOCAL, w4).incarnation);
+  await intent(on);
+  expect(existsSync(kept)).toBe(false);
+  const last = await stage(B, window());
+  for (const fn of quit.splice(0)) fn();
+  expect(existsSync(dirname(last))).toBe(false);
+  vi.unstubAllEnvs();
 });

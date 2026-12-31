@@ -6,7 +6,8 @@ import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
 
 // #628: an image dropped into an agent-mode composer becomes an `[Image #N]` label; the agent's
-// input carries the staged file's path, the transcript only the label.
+// input carries the staged file's path, the window only the label. Staged for a chat with no room yet (#1942): a
+// page reload keeps the draft and its image, and the project picker's wait changes nothing.
 test("agent mode: a dropped PNG becomes [Image #1] and the agent gets its path", async () => {
   const home = await makeBeanHome({ disabledClis: ["opencode", "codex", "agy"], autoMemory: false });
   const bin = join(home.homeDir, "fake-bin");
@@ -27,6 +28,7 @@ test("agent mode: a dropped PNG becomes [Image #1] and the agent gets its path",
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat")),
     ]) as [Page, unknown];
     await chat.waitForLoadState("domcontentloaded");
+    await chat.getByText("+ New task chat").click();
     await chat.locator(".bean-agent-seg--agent").click();
     await chat.locator(".bean-chip-menu-row", { hasText: "Claude Code" }).first().click();
 
@@ -39,6 +41,10 @@ test("agent mode: a dropped PNG becomes [Image #1] and the agent gets its path",
       el.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
     });
     await expect(composer).toHaveValue("[Image #1] ");
+    await chat.reload();
+    await expect(composer).toHaveValue("[Image #1] ");
+    await chat.locator(".bean-agent-seg--agent").click();
+    await chat.locator(".bean-chip-menu-row", { hasText: "Claude Code" }).first().click();
 
     await composer.press("End");
     await composer.pressSequentially("what is this?");

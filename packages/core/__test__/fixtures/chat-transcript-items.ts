@@ -14,7 +14,7 @@ export const STATES = {
   delegate: ["pending", "starting", "running", "done", "failed", "cancelled", "dismissed", "expired", "interrupted"],
   note: ["pending", "saving", "saved", "unknown", "dismissed", "expired"],
   skill: ["pending", "saving", "saved", "unknown", "dismissed", "expired"],
-  offer: ["pending", "started", "dismissed", "expired"],
+  offer: ["pending", "starting", "started", "dismissed", "expired"],
   todo: ["pending", "sending", "queued", "running", "done", "dismissed", "expired"],
   sprout: ["pending", "sending", "scheduled", "running", "done", "dismissed", "expired"],
   send: ["pending", "sending", "sent", "unknown", "dismissed", "expired"],

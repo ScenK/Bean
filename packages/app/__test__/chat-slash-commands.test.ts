@@ -311,6 +311,7 @@ describe("ChatWindow slash commands", () => {
   it("Dismiss on a terminal skill's card ends the chat's delegate task: the next follow-up asks again (#1928)", async () => {
     bean.liveStop = vi.fn();
     await mount();
+    await send("hi"); // a chat the core has: before that there is no task to end
     await send("/deploy fix X");
     await act(async () => { [...root.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click(); });
     await flush();

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 // Only ever lower this: ChatSession.tsx shrinks as its transcript logic moves out (#1870).
-const MAX_LINES = 2508;
+const MAX_LINES = 1604;
 
 const source = readFileSync(fileURLToPath(new URL("../src/renderer/components/chat/ChatSession.tsx", import.meta.url)), "utf8");
 

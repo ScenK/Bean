@@ -1,5 +1,6 @@
+import type { DraftImage, KeptDraft } from "./staged-images.js";
 import type { AvailableModel, CliName, DesktopChatListing, ImageAttachment, LiveCli, TaskContext } from "@bean/core";
-import type { BoundDelivery, DelegateEvent, LiveEvent, PlanStateEvent, RoomDeleted, RoomPush } from "@bean/host";
+import type { BoundDelivery, DelegateEvent, RoomDeleted, RoomPush } from "@bean/host";
 import type { ChatDrop } from "../../../channels.js";
 import type { InterruptedRunNotice } from "../../../ipc.js";
 import type { ChatQuote, PinnedPdf } from "../../shared/chat-types.js";
@@ -11,8 +12,8 @@ import type { TabShortcut } from "./TerminalPane.js";
 export interface LinkedThread { title: string; conversationId: string; delivery: BoundDelivery }
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
- * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. `delegates` = the ones
- * that end with the window: a saved chat's on a remote core run on there (#1926). `turn` (Bean is answering) and `queued` (messages for Bean) likewise. */
+ * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. The rest is an
+ * off-the-record chat's only: a saved chat's work runs on in the core (#1951). `turn` = Bean is answering, `queued` = messages for Bean. */
 export interface ChatTasks { delegates: number; live?: LiveCli[]; terminal?: string[]; queued?: number; plan?: true; turn?: true }
 
 /** A prompt pushed from outside the chat window: Notes' Continue in chat, a Dashboard ask, a Plan run. */
@@ -23,7 +24,7 @@ export interface ChatPrompt { prompt: string; label: string; noteSlug?: string; 
 export interface SpinOff { quote: ChatQuote; name: string; gather: Promise<TaskContext> }
 
 /** What was typed or attached and not sent. */
-export interface ChatDraft { text: string; images?: ImageAttachment[]; quote?: ChatQuote; pdf?: PinnedPdf }
+export interface ChatDraft { text: string; images?: ImageAttachment[]; quote?: ChatQuote; pdf?: PinnedPdf; /** What its `[Image #N]` stand for. */ staged?: DraftImage[] }
 
 /** What the window shell (ChatWindow) routes to a mounted chat: the preload's `on*` bridges can't
  * unsubscribe, so the shell registers them once and calls the chat an event is tagged with (or the
@@ -31,9 +32,6 @@ export interface ChatDraft { text: string; images?: ImageAttachment[]; quote?: C
 export interface ChatSessionApi {
   mountId: string;
   delegateEvent: (e: DelegateEvent) => void;
-  liveEvent: (e: LiveEvent) => void;
-  /** A plan in this chat moved (#1456). */
-  planState: (e: PlanStateEvent) => void;
   /** The thread this chat writes, once it has one. */
   threadId: () => string | undefined;
   /** It holds Home (#960). */
@@ -54,7 +52,7 @@ export interface ChatSessionApi {
   switching: () => boolean;
   /** An error row in this chat (a failed sidebar delete). */
   error: (text: string) => void;
-  /** Its running delegates, live session and terminal command (the window-close count). */
+  /** What a window close stops: its terminal commands, and an off-the-record chat's work. */
   tasks: () => Promise<ChatTasks>;
   /** Stop what `tasks` counts (window close's Stop & close). */
   stopTasks: () => Promise<void>;
@@ -62,8 +60,8 @@ export interface ChatSessionApi {
   closeOut: () => Promise<void>;
   /** The core has saved what is on screen (or there is nothing to save). */
   saved: () => boolean;
-  /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
-   * record), a card waiting on you, or a terminal still starting. */
+  /** Cmd+W hides the window instead of closing it: closing would lose something only this window has — an unsent
+   * draft or message, a terminal, an off-the-record chat. */
   shouldTuck: () => boolean;
   /** A switch elsewhere: a hidden chat with nothing running evicts itself (onEvicted). */
   sweep: () => void;
@@ -88,13 +86,15 @@ export interface ChatSessionProps {
   restoreId?: string;
   /** A new chat that takes over from one that is gone (#1890): its draft, and what became of it. */
   handover?: { draft?: ChatDraft; notice: string };
+  /** The unsent draft this new chat had before its page reloaded. */
+  kept?: KeptDraft;
   /** A new chat that starts off the record (Home's incognito control opens one). */
   startIncognito?: boolean;
   /** A pushed prompt (runInChat) this new chat starts with. */
   prompt?: ChatPrompt;
   /** The shell's registry: this chat puts its api here on each render, removed at unmount. */
   sessions: Map<string, ChatSessionApi>;
-  /** Mounted but not shown — it has work in flight (#517). */
+  /** Mounted but not shown — it holds something only this window has (#517). */
   hidden: boolean;
   /** Home posts are pending (#961): a shown Home offers them on the jump-down pill. */
   homePending?: boolean;
@@ -113,7 +113,7 @@ export interface ChatSessionProps {
   onTerminal: (alive: boolean) => void;
   /** A reply or live turn landed while hidden (the sidebar dot). */
   onUnread: () => void;
-  /** This shown chat is leaving for the pick: `keep` = it stays mounted, hidden (work in flight);
+  /** This shown chat is leaving for the pick: `keep` = it stays mounted, hidden;
    * otherwise the shell unmounts it. */
   onSwitch: (target: string, keep: boolean) => void;
   /** A hidden chat evicted itself (sweep): the shell unmounts it. */
@@ -137,10 +137,7 @@ export interface ChatSessionProps {
   onFirstSave?: () => void;
   /** Show a desktop thread, as a sidebar pick would (Home's task-link rows). */
   onOpenThread?: (threadId: string) => void;
-  /** #1588: for this chat's thread, the CLI of a session the Discord bot still runs in its linked thread —
-   * the agent pill is read-only meanwhile. */
-  botHeldOf?: (threadId: string | undefined) => LiveCli | undefined;
-  /** #1589: Reconnect here linked this chat — the synced listing (which drives the bot-held pill) re-reads. */
+  /** #1589: Reconnect here linked this chat — the sidebar's synced listing re-reads. */
   onRelinked?: () => void;
   /** An `adoptTarget` restore the core refused: the shell shows the thread's read-only view instead. */
   onAdoptFailed?: () => void;

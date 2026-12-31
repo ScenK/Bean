@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { roomBean } from "./room-bean.js";
+import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
 // #530: the owner's Discord/Teams conversations in the history sidebar — a read view plus desk
 // turns through the bot; never desktop history, incognito or memory.
@@ -37,6 +37,7 @@ describe("ChatWindow synced chats", () => {
 
   beforeEach(() => {
     bean = {
+      ...LOCAL_CORE as never as typeof bean,
       getModel: vi.fn(async () => "m"),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
@@ -317,7 +318,6 @@ describe("ChatWindow synced chats", () => {
     beforeEach(() => {
       bean.syncedChatList!.mockResolvedValue([dm, thread]);
       bean.chatAdopt = vi.fn(async () => adopted);
-      bean.liveBoundAttach = vi.fn(async () => ({ sessions: [] }));
       bean.savedChat = vi.fn(async () => adopted);
     });
     const shownChat = (): Element => root.querySelector(".bean-chat:not([hidden]):not(.bean-chat--synced)")!;
@@ -417,6 +417,9 @@ describe("ChatWindow synced chats", () => {
       await openRow("Fix CI");
       await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
       await flush();
+      const { room } = chats;
+      act(() => { room(DESK).setBinding({ surface: "discord", conversationId: "th1", title: "Fix CI", generation: "g1", cursor: 0, delivery: { state: "ok" } } as never); });
+      await act(async () => { chats.botHolds("th1", "claude"); });
       const banner = (): Element => shownChat().querySelector(".bean-agent-banner--bot")!;
       expect(banner().textContent).toContain("Claude Code · running in Discord bot");
       expect(banner().getAttribute("title")).toBe("Tool steps show in Discord until this session ends; then Continue live moves it to this Mac.");
@@ -433,7 +436,7 @@ describe("ChatWindow synced chats", () => {
       ta.value = "@claude also fix the lint";
       await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
       await flush();
-      expect(bean.liveBotSteer).toHaveBeenCalledWith("also fix the lint", mountId);
+      expect(bean.liveBotSteer).toHaveBeenCalledWith("also fix the lint", mountId, "g1");
       expect(JSON.stringify(bean.liveBotSteer!.mock.calls)).not.toContain("/Users/me");
       // A skill's body (or a note, or a quote) would be echoed in the thread: refused, never sent.
       ta.value = "@claude /review it";
@@ -445,15 +448,14 @@ describe("ChatWindow synced chats", () => {
       const button = (label: string): HTMLButtonElement => [...banner().querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement;
       await act(async () => { button("Stop").click(); });
       await flush();
-      expect(bean.liveBotSteer).toHaveBeenLastCalledWith("stop", mountId);
+      expect(bean.liveBotSteer).toHaveBeenLastCalledWith("stop", mountId, "g1");
       // Continue live here resumes the thread's session (the host moves it first); a refusal says why.
       await act(async () => { button("Continue live here").click(); });
       await flush();
       expect(bean.liveResume).toHaveBeenCalledWith("s1", mountId);
       expect(shownChat().textContent).toContain("It's mid-task in Discord — Continue live here once it's idle.");
       // The bot let it go (exited, or the session ended there): ended · Continue live.
-      bean.syncedChatList!.mockResolvedValue([dm, { ...thread, live: false, boundDesktopId: DESK }]);
-      await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
+      await act(async () => { chats.botHolds("th1", undefined); });
       await flush();
       expect(banner().textContent).toContain("Claude Code · ended · Continue live");
       expect(button("Continue live")).toBeTruthy();

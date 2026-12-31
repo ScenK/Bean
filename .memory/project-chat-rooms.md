@@ -25,12 +25,22 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **The ring** holds 256 revs and at most a frame's worth of bytes: what it lost is a snapshot (subscribe) or `reset: true` (push).
   Room pushes aren't in the attachment's replay buffer; a client that sees a gap subscribes again.
 - **`rowChanges` puts before it removes**: a reply goes after the working line it replaces, or a client holding only the tail would drop it.
-- A `summary` row is on the wire (the renderer still builds model history until #1873) but uncounted, never drawn, no `fallbackText`.
+- **A rolling `summary` never goes out (#1953).** It stays in the room for the model history; snapshots, diffs, pages, counts and places are
+  all made from `clientItems`, and the `ClientItem` type keeps it so. A room index is therefore not a client's: filter first, then count. The
+  renderer still drops one, for a core from before.
+- **A tail (`tailLimit`, #1953)**, `createRoomLink`'s third argument: opt-in, and the desktop doesn't use it, as its Find looks through every row.
+  A put with a known place is exact, as `rowChanges` only moves rows up; so an id new to the tail is new to the room. What a tail can't place
+  (an unknown anchor, null with rows above, a removal above, no row left) = subscribe afresh, keeping the paged-in depth up to 500. Never
+  guess a place. A put in place of an unloaded row is ignored but for its time: a card streaming up there must not cause a snapshot per push.
+- **A page counts only at the view's own rev** and while its first row is still the one asked from; else it is asked for again. `trim:` notices are
+  no rows: never page from one, and drop them once the page before is in.
+- **"Not in the view" isn't "not in the chat" for a tail**: ask `room.reach(id)` before calling a message lost. The running plan's card is
+  reached by itself, since the plan bar needs it.
 - `evict` refuses while work, a pending card, a viewer or unsaved text holds a room. A room goes at its last viewer's leave, or (#1886) when the
   work of a released window ends.
 
 **The executors move the room (#1886)** through `room-adapters.ts`, the only caller of `room.apply` besides the store and
-`room-ingest.ts`; `chat-sessions.ts` and `host.ts` wrap their handlers in it, and every host push goes through `observe` before it goes out.
+`room-ingest.ts`; `chat-sessions.ts` and `host.ts` wrap their handlers in it, and every host push goes through `observe` (delegate, plan) or `observeLive` before it goes out.
 
 - **Which room:** a request names its `chatId` (minted by the client), or the mount views / already works in one. Neither = it just runs, in no chat.
   A new chat's row is saved with its first message, before anything runs; if that save fails, or the only agent refuses, `discard` undoes the chat.
@@ -55,7 +65,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 - **A document belongs to the message from the moment it is sent.** Unpin and failure go by document id: they reach waiting messages, never a replacement.
 
 **Confirm cards, run by the core (#1924)** in `room-cards.ts`: `roomCard` for every card but a skill run
-(`roomSend.cardId`) and offers and plans, which still have calls of their own. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
+(`roomSend.cardId`), which has a call of its own. A plan's tap (#1949, [project-interactive-plans](project-interactive-plans.md)) names the room's `incarnation`,
+and so does an offer's (#1945, #1946). That one also names, in its `edits`, the agent, project and model the card showed. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
   `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
@@ -131,10 +142,12 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 - **`chatThreadDelete`** asks `blocksDelete`: a chat with work under way is refused (`running`), one open somewhere asks first (`openOn`; `force` = the user
   said yes).
 - A reload that unsubscribes a private chat discards it. `openOn` names a shell by its `attach.device` ("a Mac"); one that sent none is "another device".
-- **A new chat's privacy rides its first request** (`incognito`, `notSaved` in `create` of `roomSend` / `roomCard`, and on `liveStart`; `offRecord` on `chatStageImage`), since it has no
+- **A new chat's privacy rides its first request** (`incognito`, `notSaved` in `create` of `roomSend` / `roomCard` / `roomAgentSend` / `roomStageImage`), since it has no
   room to tell yet. `notSaved` = 🕶 was on and is off again: still never saved. A room that exists is told by `roomIntent`.
 
-**The desktop chat on a room (#1890):** `room-view.ts` holds the view, `ChatSession.tsx` draws it. App tests get a core from `__test__/room-bean.ts`,
+**The desktop chat on a room (#1890; epic #1873 finished it with #1953):** `room-view.ts` holds the view, `ChatSession.tsx` draws it and keeps only what
+is this window's: drafts, scroll, Find, Translate, terminals, picks (`agent-picks.ts`), the Discord chip (`discord-link.ts`), the Done button
+(`chat-work.ts`). Its line cap (`chat-session-cap.test.ts`) only goes down. App tests get a core from `__test__/room-bean.ts`,
 which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind its fake `ssh`.
 
 - **The renderer never changes `items` itself:** `stepTranscript` only turns a user's action into a `roomIntent`. Everything else is the host's.
@@ -155,3 +168,33 @@ which runs the real reducer; the remote e2e runs the real `ChatRoomStore` behind
 - The main cutover (#999) folds Home's posts with a model call at boot: an e2e that counts model calls must allow it. The sidebar's dots come from
   pushes only (`room-list.ts`): put `newestConversationalId` in the listing if one missed while the window is closed matters.
 - **Accepted at the cutover:** End while a start is unresolved hands the words back but their row stays in the chat.
+
+**Agent sessions in the room (#1943).** `RoomMeta.live` / `project` / `botHeld` are read from the live registry and the bot's status at each
+`publish()`, never stored: whoever changes one calls `livesChanged(chatId)`. `project.path` is the configured path, never the canonical one; `pinned` = a session or an active plan holds it, and the picker is locked. A session's `project` is absent until the project check let it start.
+
+- **A live event reaches its room once**, by `chatId`, before any window (`observeLive`). It is dropped unless the room still has the incarnation the
+  session was admitted in: `syncLives` ties each registry session (`openIn`) to the open room as it registers, before the project check, or, started from
+  Discord with no room open, to the first room that opens. Never tie one on an event: it could be late. Plans still go by mount: `host.ts` turns the chat into its mounts for `plans.observe` until #1948.
+- **`activity` counts registry sessions, and holds the room.** A closed room's row takes them too (`activityOf`). The sidebar marks a chat this window
+  has open by the window's own state, any other by its row (`activityMarks`): `activity.working` stays on while a plan waits (#1948).
+- `botHeld.ended` stays until a session opens in the chat or the link goes. The synced listing no longer drives the pill.
+
+**A message to agents (#1945)** is `roomAgentSend` (`room-agent-send.ts`): one row, whose id is the `clientMsgId`, and a leg per agent (and Bean).
+
+- **All of it is checked before the chat has anything of it**: skill, note, images, size, project, picks. A refused first message makes no room.
+- **The core picks the way per agent**: its open session, else its newest one here (unless the CLI refused it, `rejectedReceipts`, or it ran in another
+  project), else a new one. `starting` in the answer = new.
+- **A window subscribes to a new chat as it sends the first message**, before the checks are done, so that subscribe waits (`made`). Without it the
+  message shows only once the agent has started.
+- **One agent alone, refused, leaves nothing in the chat**: the answer says why and the draft goes back. With others on the row it gets a Retry, whose
+  input is in room memory only (`RETRIES_KEPT`): it outlives Cmd+R, not the room. The saved line has no Retry and says to send it again, and that
+  its images are gone when it had some (`withoutRetry` in core's `chat-transcript.ts`).
+  A reopened session holds what it took until it reports itself (`ifNeverOpened`): failing before that, those messages get their Retry too.
+- **Delivery unknown is a row and stays one**: never retried by itself.
+- **In the window** `agent-sends.ts` sends one at a time, in the order typed, keeps the chat mounted until the answer, and shows an agent only once the
+  room lists it (#1947). A message to a reopened session comes back only if the CLI never took the session up. A core without the op gets no message to agents.
+- **Several agents, or Bean beside them (#1946), are one `roomAgentSend`.** The draft comes back only when nobody got it; a refused leg is the room's to say. `agentText` = the agents' words where Bean gets a file or a picture instead of its path or label.
+- **Bean's leg starts before the agents join the row**, so its turn learns that the row is shared from `coRecipients`, not from the row.
+- All sessions a message opens go by its `clientMsgId` while it is unsent: an End of one must not drop the send for the others (`remote-core.ts`).
+- **Viewing a linked chat takes back the sessions left running under its link** (`subscribe` in `host.ts`), through `chat-sessions.liveBoundAttach`.
+- Who you talk to is per chat and per device (`keepAddressee`, `localStorage`), never for a private chat; a reload restores an agent only while it runs.

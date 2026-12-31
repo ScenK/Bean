@@ -7,10 +7,10 @@ import type { ChildProcess } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { DelegateUnconfirmedError } from "../src/delegate.js";
 import { runsDir, scratchDir } from "../src/config.js";
-import { makeRoutineSteps } from "../src/routine-steps.js";
+import { isSproutStepRun, makeRoutineSteps } from "../src/routine-steps.js";
 
 const tmp = (p: string): string => mkdtempSync(join(tmpdir(), p));
-const records = (dir: string): { pid: number; projectPath: string }[] => {
+const records = (dir: string): { id: string; pid: number; projectPath: string }[] => {
   try {
     return readdirSync(runsDir(dir)).map((f) => JSON.parse(readFileSync(join(runsDir(dir), f), "utf8")));
   } catch { return []; }
@@ -22,18 +22,21 @@ describe("makeRoutineSteps delegate adapter", () => {
     const project = tmp("bean-proj-");
     let childPid: number | undefined;
     let recorded: number | undefined;
+    let id = "";
+    let known = false;
     const { delegateStep } = makeRoutineSteps({
       dir, path: process.env.PATH ?? "",
       selectCli: () => ({ cli: "claude" }),
       spawnFn: (_cmd, _args, cwd) => {
         const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 300)"], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
         childPid = child.pid;
-        setTimeout(() => { recorded = records(dir)[0]?.pid; }, 100);
+        setTimeout(() => { const r = records(dir)[0]; recorded = r?.pid; id = r?.id ?? ""; known = isSproutStepRun(id); }, 100);
         return child;
       },
     });
     await delegateStep({ projectPath: project, instruction: "x", priorOutputs: "" }).catch(() => {});
     expect(recorded).toBe(childPid);
+    expect([known, isSproutStepRun(id)]).toEqual([true, false]); // the sprout's own work while it runs (a busy check)
     expect(records(dir)).toEqual([]);
   });
 

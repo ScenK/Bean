@@ -1,8 +1,8 @@
 import { test, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
@@ -96,13 +96,17 @@ const running = (cmd: string): boolean => {
 
 // #664: a shell keeps its chat mounted across a switch (with a calm >_ marker). #1439: Cmd+W tucks the
 // busy window away (no card) and the Chat tile brings it back; a core switch shows it with the
-// window-close card, where the running command is named and Stop & close kills it.
+// window-close card, where the running command is named and Stop & close kills it. #1951: an agent beside it
+// doesn't hold the window up by itself; the core switch says that it stops too.
 test("chat terminal lifecycle: a shell keeps its chat mounted; Cmd+W tucks a running command, a core switch asks, Stop & close kills it", async () => {
-  const home = await makeBeanHome({ autoMemory: false });
+  const home = await makeBeanHome({ autoMemory: false, disabledClis: ["opencode", "codex", "agy"] });
+  const bin = join(home.homeDir, "fake-bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), '#!/bin/sh\necho $$ > "$HOME/claude.pid"\nexec cat > /dev/null\n', { mode: 0o755 });
   const stub = await startStubOpenAI();
   stub.queue({ content: "Hello from stub!" });
   const userData = spareCoreUserData();
-  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url }, userData);
+  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url, PATH: [bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter) }, userData);
   const sleeper = `sleep ${100_000 + (process.pid % 50_000)}`;
   try {
     const chat = await openChat(app);
@@ -152,12 +156,25 @@ test("chat terminal lifecycle: a shell keeps its chat mounted; Cmd+W tucks a run
     await expect(chat.locator(".bean-memory-review")).toHaveCount(0);
     expect(running(sleeper)).toBe(true);
 
+    // An agent in the same chat: the terminal still tucks the window, and the switch names both.
+    await shown.locator(".bean-input--composer").fill("@claude go");
+    await shown.locator(".bean-input--composer").press("Enter");
+    await chat.locator(".bean-project-option", { hasText: "demo" }).click();
+    const pidFile = join(home.homeDir, "claude.pid");
+    await expect.poll(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim(), { timeout: 15_000 }).toMatch(/^\d+$/);
+    const agent = Number(readFileSync(pidFile, "utf8"));
+    const agentRuns = (): boolean => { try { process.kill(agent, 0); return true; } catch { return false; } };
+    await closeChat(app);
+    await expect.poll(() => chatVisible(app)).toBe(false);
+    expect([agentRuns(), running(sleeper)]).toEqual([true, true]);
+
     await stubRelaunch(app);
     const quit = app.waitForEvent("close");
     void switchCore(app).catch(() => undefined); // its window goes with the quit
-    await chat.getByRole("button", { name: "Stop & close" }).click();
+    await expect(chat.locator(".bean-memory-review-title")).toHaveText("Switching to me@spare stops 1 agent and 1 terminal command on this Mac.");
+    await chat.getByRole("button", { name: "Stop & switch" }).click();
     await quit;
-    await expect.poll(() => running(sleeper)).toBe(false);
+    await expect.poll(() => running(sleeper) || agentRuns()).toBe(false);
   } finally {
     try { execFileSync("pkill", ["-fx", sleeper]); } catch { /* already gone */ }
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);

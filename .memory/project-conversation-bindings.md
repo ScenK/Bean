@@ -41,7 +41,7 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
   binds with the cursor at the thread's `CARRIED_LEAD` row (0 if compaction folded it); the renderer acks every
   held turn and drops the pointer.
 - **Bot-held session (#1589):** an adopted/reconnected thread whose session the Discord bot still runs (`liveIds`).
-  Desk messages to that agent (and Stop / Esc Esc = `stop`) go through `liveBotSteer` → the bot's `desk-turn` with the
+  Desk messages to that agent (and Stop / Esc Esc = `stop`) go through `roomLive {do: "botSteer"}` (with the link's `generation`, #1944) → `chat-sessions.liveBotSteer` → the bot's `desk-turn` with the
   binding's `generation` (re-checked after each await): refused `stale-generation` / `no-session`, never a Bean
   turn. Only the owner's plain typed words go — a `/skill` body, a note, a quote, images or a pending PDF's local
   path would be echoed in the thread, so they're refused (the PDF isn't taken; a generated body never refills). The desk shows them via the bound pull (no local row). Reconnect of an agent-mode pointer

@@ -10,7 +10,7 @@ import { HOME_THREAD_ID } from "../src/renderer/components/chat/chat-thread.js";
 import { homeSeen, HOME_ACTIVE_MS } from "../src/renderer/components/chat/home-seen.js";
 import { followRoom, stepTranscript, type RoomView } from "../src/renderer/components/chat/room-view.js";
 import { LOCAL_CORE } from "./room-bean.js";
-import { patchThreads } from "../src/renderer/components/chat/room-list.js";
+import { activityMarks, addresseeOf, keepAddressee, patchThreads } from "../src/renderer/components/chat/room-list.js";
 import { leadOf, localRow, withLocalRows } from "../src/renderer/components/chat/local-rows.js";
 
 // #1890: a chat's transcript is the core's room.
@@ -26,7 +26,7 @@ const listing = (id: string, title: string, more: Partial<DesktopChatListing> = 
 
 describe("a room's changes", () => {
   const item = (r: WireRow): ChatItem => r as unknown as ChatItem;
-  const view = (...ids: string[]): RoomView => ({ cursor: { chatId: CHAT, incarnation: INC, rev: 3 }, items: ids.map((id) => item(reply(id, id))), meta: meta() });
+  const view = (...ids: string[]): RoomView => ({ cursor: { chatId: CHAT, incarnation: INC, rev: 3 }, items: ids.map((id) => item(reply(id, id))), meta: meta(), hasMoreBefore: false, totalCount: ids.length });
   const push = (rev: number, ops: RoomChange[], incarnation = INC): RoomPush => ({ type: "room", chatId: CHAT, incarnation, rev, ops });
   const ids = (v: RoomView | "again" | undefined): string[] => (typeof v === "object" ? v.items.map((it) => it.id) : []);
 
@@ -74,6 +74,14 @@ it("a pushed sidebar row is patched where it is; a new one goes first; what the 
   expect(next[0]).toBe(rows[0]);
   expect(patchThreads(rows, { kind: "upsert", row: { ...listing("c", "C"), activity } }).map((t) => t.id)).toEqual(["c", "a", "b"]);
   expect(patchThreads(rows, { kind: "delete", id: "a" }).map((t) => t.id)).toEqual(["b"]);
+});
+
+it("the sidebar marks a chat this window doesn't hold by its row, an open one by what it shows, and one with no row too (#1943)", () => {
+  const on = { working: true, live: true, awaiting: false };
+  const rows = [{ ...listing("a", "A"), activity: on }, { ...listing("b", "B"), activity: on }, listing("c", "C")];
+  expect([...activityMarks(rows, "working", new Set(["b", "private"]), ["private"])]).toEqual(["a", "private"]);
+  expect([...activityMarks(rows, "live", new Set(["b"]), ["b"])]).toEqual(["a", "b"]);
+  expect([...activityMarks(rows, "awaiting", new Set(), [])]).toEqual([]);
 });
 
 it("Home counts as seen only in the foreground, near its end, and by someone active in the last 2 minutes", () => {
@@ -145,6 +153,7 @@ describe("a chat window on the core's rooms", () => {
         return { mode: "snapshot", chatId, incarnation: INC, rev: r.rev, meta: r.meta, items: r.items, totalCount: r.items.length, hasMoreBefore: false };
       }),
       roomIntent: vi.fn(async (r: { rev: number }) => ({ accepted: true, rev: r.rev })),
+      roomStageImage: vi.fn(async () => ({ ok: true })), roomLive: vi.fn(async () => ({ ok: true })), roomRelay: vi.fn(async () => ({ ok: true })),
       roomSend: vi.fn(async (r: Sent) => ran(r.chatId)), roomQueue: vi.fn(async () => ({ ok: true })), roomStop: vi.fn(async () => ({ ok: true })),
       homeMarkSeen: vi.fn(async () => ({ pending: 0 })),
       hideChat: vi.fn(), allowChatClose: vi.fn(), claimChatClose: vi.fn(async () => true),
@@ -439,9 +448,9 @@ describe("a chat window on the core's rooms", () => {
     };
     /** Starts that wait for `refuse`. */
     const holdStarts = (): ((why: string) => Promise<void>) => {
-      const answers: ((r: { error: string }) => void)[] = [];
-      bean.liveStart = vi.fn(() => new Promise((r) => { answers.push(r); })) as never;
-      return async (why) => { for (const a of answers.splice(0)) await act(async () => { a({ error: why }); }); await flush(); };
+      const answers: ((r: { error: string; refused: string }) => void)[] = [];
+      bean.liveStart = bean.roomAgentSend = vi.fn(() => new Promise((r) => { answers.push(r); })) as never;
+      return async (why) => { for (const a of answers.splice(0)) await act(async () => { a({ error: why, refused: why }); }); await flush(); };
     };
     const useScratch = async (): Promise<void> => { const b = [...shown().querySelectorAll("button")].find((x) => /scratch/i.test(x.textContent ?? "")); if (b) await click(b); };
 
@@ -674,6 +683,244 @@ describe("a chat window on the core's rooms", () => {
     await upsert("renamed again");
     expect(root.querySelector(`[data-row="${CHAT}"] input`)).toBe(input);
     expect(input.value).toBe("my na");
+  });
+
+  describe("agent sessions the room lists (#1943)", () => {
+    const claude = { agent: "claude" as const, sessionId: "s1", project: "/srv/api", state: "busy" as const, turns: 2, model: "opus", effort: "high" };
+    const pinned = { path: "/srv/api", name: "api", pinned: true };
+    const set = (more: Partial<RoomMeta>): Promise<void> => change(CHAT, [{ op: "meta", meta: meta(more) }]);
+    const pill = (): Element | null => shown().querySelector(".bean-agent-banner");
+    beforeEach(() => { bean.listProjects!.mockResolvedValue([{ name: "api", path: "/srv/api" }]); });
+
+    it("a reopened window shows the ones it didn't start, follows them, and lets go once they are gone", async () => {
+      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+      await open();
+      expect(pill()!.textContent).toMatch(/Claude Code.*api/);
+      expect(pill()!.textContent).toMatch(/opus/i);
+      await click(button("Stop", pill()!));
+      expect(bean.roomLive!.mock.calls).toEqual([[{ chatId: CHAT, incarnation: INC, mountId: expect.any(String), clientMsgId: expect.any(String), do: "interrupt", sessionId: "s1", turns: 2 }]]);
+      await set({ live: [{ ...claude, state: "stopping" }], project: pinned });
+      expect(button("Stopping…", pill()!)?.disabled).toBe(true);
+      await set({ live: [{ ...claude, state: "open", turns: 3 }], project: pinned });
+      expect(button("Stop", pill()!)).toBeUndefined();
+      await set({ project: { ...pinned, pinned: false } });
+      expect(pill()).toBeNull();
+    });
+
+    it("one another window holds doesn't keep this one: leaving the chat asks nothing and ends nothing", async () => {
+      rooms[CHAT]!.meta = meta({ live: [{ ...claude, mountId: "another" }], project: pinned });
+      bean.liveStop = vi.fn() as never;
+      await open();
+      expect(pill()).not.toBeNull();
+      await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
+      await flush();
+      expect(root.textContent).not.toContain("still running");
+      expect(bean.allowChatClose).toHaveBeenCalledWith(1);
+      expect(bean.liveStop).not.toHaveBeenCalled();
+    });
+
+    const reload = async (): Promise<void> => {
+      root.remove(); // the page goes without unmounting
+      root = document.createElement("div");
+      document.body.appendChild(root);
+      await open();
+    };
+    const chip = (): string => shown().querySelector(".bean-agent-chip")!.textContent!;
+
+    it("a reloaded page holds nothing up over its own idle session: it runs on in the core (#1951)", async () => {
+      rooms[CHAT]!.meta = meta({ live: [{ ...claude, state: "open" }], project: pinned });
+      await open();
+      const { mountId } = bean.roomSubscribe!.mock.calls.at(-1)![1] as { mountId: string };
+      await set({ live: [{ ...claude, state: "open", mountId }], project: pinned });
+      await reload();
+      await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
+      await flush();
+      expect(root.textContent).not.toContain("still running");
+      expect(bean.allowChatClose).toHaveBeenCalledWith(1);
+    });
+
+    it("a reload talks to the same agent while it runs, on its own model; else to Bean, and never over what you typed (#1945)", async () => {
+      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+      await open();
+      expect(chip()).toContain("Bean");
+      await send("@claude");
+      expect(chip()).toMatch(/Claude Code.*api.*opus.*high/i);
+      await reload();
+      expect(chip()).toMatch(/Claude Code.*api.*opus.*high/i);
+      rooms[CHAT]!.meta = meta({});
+      await reload();
+      expect(chip()).toContain("Bean");
+      // Off the record: nothing about it stays on this device.
+      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+      await reload();
+      expect(chip()).toContain("Claude Code");
+      await set({ live: [claude], project: pinned, notSaved: true, incognito: true });
+      expect(localStorage.getItem("bean.chat.addressee")).toBe("{}");
+    });
+
+    it("remembers who the newest chats talk to, and only those (#1945)", () => {
+      for (let i = 0; i < 205; i++) keepAddressee(`c${i}`, "claude");
+      expect([addresseeOf("c4"), addresseeOf("c5"), addresseeOf("c204")]).toEqual(["bean", "claude", "claude"]);
+      keepAddressee("c5", "codex");
+      keepAddressee("c205", "claude"); // c5 is the newer one now
+      expect([addresseeOf("c5"), addresseeOf("c6")]).toEqual(["codex", "bean"]);
+      keepAddressee("c5", "bean");
+      expect(addresseeOf("c5")).toBe("bean");
+    });
+
+    it("a message still on its way keeps the window (Cmd+W hides it); a refused one comes back whole, and its picks aren't remembered (#1945)", async () => {
+      let answer!: (r: object) => void;
+      bean.roomAgentSend = vi.fn(() => new Promise((r) => { answer = r; })) as never;
+      bean.setModelMemory = vi.fn(async () => undefined) as never;
+      rooms[CHAT]!.meta = meta({ live: [{ ...claude, mountId: "another" }], project: pinned }); // its session is another window's: only the message holds this one
+      await open();
+      await send("@claude look");
+      expect(bean.roomAgentSend!.mock.calls[0]![0]).toEqual({ chatId: CHAT, incarnation: INC, mountId: expect.any(String), clientMsgId: expect.any(String), message: "look", to: ["claude"], projectPath: "/srv/api" });
+      const tuck = async (requestId: number): Promise<void> => { await act(async () => { listeners.onReviewBeforeClose!({ mode: "tuck", requestId }); }); await flush(); };
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenCalledWith(1);
+      await act(async () => { answer({ refused: "Not now." }); });
+      await flush();
+      expect(composer().value).toBe("look");
+      expect(said()).toContain("Not now.");
+      expect(bean.setModelMemory).not.toHaveBeenCalled();
+    });
+
+    it("an answer lost on the way is said, never sent again by itself, and the draft is back (#1945)", async () => {
+      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+      bean.roomAgentSend = vi.fn(async () => { throw new Error(LOST); }) as never;
+      await open();
+      await send("@claude look");
+      expect(said()).toContain("Delivery unknown — Claude Code may already have this message.");
+      expect(composer().value).toBe("look");
+      expect(bean.roomAgentSend).toHaveBeenCalledTimes(1);
+    });
+
+    it("Retry asks the core for the leg that didn't get there, Bean's too (#1945)", async () => {
+      rooms[CHAT]!.items = [{ id: "u1", kind: "user", text: "go", targets: ["bean", "claude"] }, { id: "no", kind: "status", text: "Bean didn't get this: busy", tone: "error", deliveryRetry: { rowId: "u1", agent: "bean" } }];
+      bean.roomAgentSend = vi.fn(async () => ({ refused: "Still busy." })) as never;
+      await open();
+      await click(button("Retry", shown()));
+      expect(bean.roomAgentSend!.mock.calls).toEqual([[{ chatId: CHAT, incarnation: INC, mountId: expect.any(String), clientMsgId: expect.any(String), retry: { rowId: "u1", agent: "bean" } }]]);
+      expect(said()).toContain("Still busy.");
+    });
+
+    it("one told to end says Stopping… until the room drops it, also one whose start the core still checks", async () => {
+      rooms[CHAT]!.meta = meta({ live: [{ agent: "claude", sessionId: "s2", state: "starting", turns: 0 }] });
+      await open();
+      expect(shown().querySelectorAll(".bean-agent-banner")).toHaveLength(1);
+      await click(button("End", pill()!));
+      expect(bean.roomLive!.mock.calls.at(-1)![0]).toMatchObject({ do: "end", sessionIds: ["s2"] });
+      await set({ live: [{ ...claude, sessionId: "s2", state: "stopping" }], project: pinned });
+      expect(button("Stopping…", pill()!)?.disabled).toBe(true);
+      await set({});
+      expect(pill()).toBeNull();
+    });
+
+    describe("Let them talk (#1947)", () => {
+      const codex = { ...claude, agent: "codex" as const, sessionId: "s3", state: "open" as const };
+      const both = { live: [claude, codex], project: pinned };
+      const toggle = (): HTMLElement | null => shown().querySelector(".bean-agent-relay");
+
+      it("is offered once two open agents were messaged, and asks the core", async () => {
+        rooms[CHAT]!.items = [{ id: "u1", kind: "user", text: "go", targets: ["claude"] }];
+        rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+        await open();
+        expect(toggle()).toBeNull();
+        await set(both);
+        expect(toggle()).toBeNull(); // nothing was asked of Codex
+        await change(CHAT, [{ op: "put", row: { id: "u2", kind: "user", text: "you too", to: "codex" }, afterId: "u1" }]);
+        expect(toggle()!.textContent).toBe("Let them talk");
+        expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+        await click(toggle());
+        expect(bean.roomRelay!.mock.calls).toEqual([[{ chatId: CHAT, incarnation: INC, mountId: expect.any(String), clientMsgId: expect.any(String), enabled: true }]]);
+        expect(toggle()!.getAttribute("aria-checked")).toBe("false"); // on once the room says so
+      });
+
+      it("shows how far it is, or that it is paused, and turns it off", async () => {
+        rooms[CHAT]!.meta = meta({ ...both, relay: { enabled: true, passed: 3, max: 10 } });
+        await open();
+        expect(toggle()!.textContent).toBe("Let them talk · 3 of 10");
+        expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+        await set({ ...both, relay: { enabled: true, passed: 3, max: 10, paused: true } });
+        expect(toggle()!.textContent).toBe("Let them talk · paused");
+        bean.roomRelay!.mockResolvedValueOnce({ refused: "Not now." });
+        await click(toggle());
+        expect(bean.roomRelay!.mock.calls[0]![0]).toMatchObject({ enabled: false });
+        expect(said()).toContain("Not now.");
+        await set(both);
+        expect(toggle()).toBeNull();
+      });
+    });
+
+    it("a running plan holds the project too: the picker says so and changes nothing", async () => {
+      bean.listProjects!.mockResolvedValue([{ name: "api", path: "/srv/api" }, { name: "web", path: "/srv/web" }]);
+      rooms[CHAT]!.meta = meta({ project: pinned });
+      await open();
+      await click(shown().querySelector(".bean-agent-seg"));
+      await click([...root.querySelectorAll(".bean-chip-menu-row")].find((b) => b.textContent!.includes("Claude Code")));
+      const seg = (): Element => shown().querySelector(".bean-agent-seg--project")!;
+      expect(seg().getAttribute("title")).toBe("Project: api · Stop the plan to change project");
+      await click(seg());
+      const web = (): HTMLButtonElement => [...root.querySelectorAll<HTMLButtonElement>(".bean-chip-menu-row")].find((b) => b.textContent === "web")!;
+      expect(web().disabled).toBe(true);
+      await set({ project: { ...pinned, pinned: false } });
+      expect(web().disabled).toBe(false);
+      await click(web());
+      expect(seg().textContent).toContain("web");
+    });
+
+    it("one the core still checks shows at once, with no project until it has one, and leaves none behind", async () => {
+      const { project: _, ...unchecked } = claude;
+      rooms[CHAT]!.meta = meta({ live: [{ ...unchecked, state: "starting", turns: 0 }] });
+      bean.roomAgentSend = vi.fn(async () => ({ refused: "no" })) as never;
+      await open();
+      expect(pill()!.textContent).toMatch(/Claude Code · .*opus/i);
+      expect(pill()!.textContent).not.toMatch(/scratch|api/);
+      expect(button("Stop", pill()!)).toBeDefined();
+      await set({}); // refused
+      expect(pill()).toBeNull();
+      await send("@claude go");
+      expect(bean.roomAgentSend).not.toHaveBeenCalled(); // no project was chosen: the picker asks
+      await set({ live: [{ ...unchecked, state: "starting", turns: 0 }] });
+      await set({ live: [claude], project: pinned });
+      expect(pill()!.textContent).toMatch(/Claude Code.*api/);
+    });
+
+    it("Continue live names its row; the core's refusal shows, and the agent isn't here", async () => {
+      rooms[CHAT]!.items = [{ id: "st", kind: "status", text: "Claude Code ended", tone: "info", receipt: { sessionId: "c1", agent: "claude", label: "claude" } }];
+      bean.roomLive!.mockResolvedValueOnce({ refused: "Claude Code's last session ran in web, not in this chat's api.", code: "project" });
+      bean.liveResume = vi.fn() as never;
+      await open();
+      await click(button("Continue live", shown()));
+      expect(bean.roomLive!.mock.calls).toEqual([[expect.objectContaining({ do: "resume", rowId: "st" })]]);
+      expect(said()).toContain("ran in web, not in this chat's api. @claude starts a fresh one.");
+      expect(pill()).toBeNull();
+      // One already open here is no reason to start afresh.
+      bean.roomLive!.mockResolvedValueOnce({ refused: "Already open in this chat." });
+      await click(button("Continue live", shown()));
+      expect(said()).toMatch(/Already open in this chat\.(?! @claude)/);
+      expect(bean.liveResume).not.toHaveBeenCalled();
+    });
+
+    it("an End the core refused brings the session back, and says why", async () => {
+      rooms[CHAT]!.meta = meta({ live: [claude], project: pinned });
+      bean.roomLive!.mockResolvedValueOnce({ refused: "Lost the connection." });
+      await open();
+      await click(button("End", pill()!));
+      expect(said()).toContain("Lost the connection.");
+      expect(pill()!.textContent).toContain("Claude Code");
+    });
+
+    it("says who the Discord bot runs, and offers to go on with it once the bot let go", async () => {
+      rooms[CHAT]!.meta = meta({ botHeld: { agent: "claude" } });
+      await open();
+      expect(pill()!.textContent).toContain("Claude Code · running in Discord bot");
+      await set({ botHeld: { agent: "claude", ended: true } });
+      expect(pill()!.textContent).toContain("Claude Code · ended · Continue live");
+      await set({});
+      expect(pill()).toBeNull();
+    });
   });
 
   it("a reloaded page takes back the mount its chat worked in", async () => {

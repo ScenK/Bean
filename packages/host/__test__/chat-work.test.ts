@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { chatWorkSessions, dbFile, findDelegateRun, deleteDesktopChat, interruptLegs, HOME_THREAD_ID, saveDesktopChat, workGet, type LiveSessionCallbacks, type PlanProgress, type WorkFacts } from "@bean/core";
 import { createChatWork } from "../src/chat-work.js";
 import { createLiveTasks, type LiveBinding } from "../src/live-tasks.js";
-import { createPlanTasks, type PlanStateEvent } from "../src/plan-tasks.js";
+import { createPlanTasks } from "../src/plan-tasks.js";
 
 const CHAT = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const facts: WorkFacts = { routines: [], signals: [], groups: [], running: () => undefined };
@@ -72,7 +72,7 @@ describe("a delegate's run named by its chat (#1920)", () => {
     expect(detail()).toBeUndefined(); // it had no saved row
     work.begin(run(HOME_THREAD_ID, "t2"));
     work.begin(run(CHAT, "t3"));
-    work.release("m1");
+    work.release("m1", CHAT);
     expect(work.running()).toEqual(["t3"]);
     work.end("t3", { status: "ok", summary: "Done" });
     expect(legs()).toEqual(["ok"]);
@@ -89,9 +89,9 @@ describe("a live session's turns", () => {
       boundOf: () => link.on, bindingActive: () => true, onTurnBegin: work.begin, onTurnEnd: work.end, onTurnSession: work.session,
       engine: (_req, cb) => { cbs.push(cb); return { pid: undefined, send: () => true, stop: () => {}, interrupt: () => true } as never; },
     });
-    return { tasks, cbs, start: () => tasks.start({ clientId: 1, mountId: "m1" }, { agent, projectPath: "/proj", ask: "go", history: [] }) };
+    return { tasks, cbs, start: () => tasks.start({ chatId: CHAT, clientId: 1, mountId: "m1" }, { agent, projectPath: "/proj", ask: "go", history: [] }) };
   };
-  const owner = { clientId: 1, mountId: "m1" };
+  const owner = { chatId: CHAT, clientId: 1, mountId: "m1" };
   const done = (cb: LiveSessionCallbacks, result = "ok", more = {}) => cb.onTurnComplete?.({ result, ...more } as never);
 
   it("are one leg each, however many signs of a turn there are", async () => {
@@ -130,6 +130,23 @@ describe("a live session's turns", () => {
     expect(run()).toMatchObject({ run: { instruction: "" } });
   });
 
+  it("go on record with no window in the chat; one with no saved chat goes with it", async () => {
+    save();
+    const { start, cbs } = live("codex");
+    pins.clear(); // no window has it
+    await start();
+    expect(legs()).toEqual(["running"]);
+    done(cbs[0]!);
+    expect(legs()).toEqual(["ok"]);
+    deleteDesktopChat(dbFile(dir), CHAT, true);
+    const off = live("claude");
+    await off.start();
+    work.release("m1", CHAT);
+    save(); // a chat saved under that id later gets nothing of it
+    done(off.cbs[0]!);
+    expect(detail()).toBeUndefined();
+  });
+
   it("fail with the session, stop with it, and stay running when the host quits", async () => {
     save();
     const { cbs, start, tasks } = live("codex");
@@ -149,15 +166,15 @@ describe("a live session's turns", () => {
     const bound = { desktopId: CHAT, generation: "g1" };
     const { cbs, start, tasks } = live("codex", bound);
     const r = await start() as { sessionId: string };
-    tasks.stopMount("m1"); // the window (a remote shell) went away mid-turn
+    tasks.releaseMount("m1"); // the window (a remote shell) went away mid-turn
     work.release("m1");
     pins.clear();
     done(cbs[0]!);
     expect(tasks.boundSend(bound, r.sessionId, "and this")).toEqual({ ok: true });
     done(cbs[0]!);
     pins.set("m2", CHAT);
-    tasks.attachBound({ clientId: 2, mountId: "m2" });
-    tasks.send({ clientId: 2, mountId: "m2" }, r.sessionId, "last");
+    tasks.attachBound({ chatId: CHAT, clientId: 2, mountId: "m2" });
+    tasks.send({ chatId: CHAT, clientId: 2, mountId: "m2" }, r.sessionId, "last");
     expect(legs()).toEqual(["ok", "ok", "running"]);
     expect(detail()!.entries.map((e) => e.workId)).toEqual(Array(3).fill(detail()!.work.id));
   });
@@ -185,24 +202,24 @@ describe("a plan (#1793)", () => {
     let n = 0;
     const cbs: LiveSessionCallbacks[] = [];
     const tasks = createLiveTasks({
-      dir, enabledClis: () => ["claude", "codex"], cliModels: () => [], projectAllowed: async () => true, newId: () => `s${++n}`, send: (e) => plans.observe(e),
+      dir, enabledClis: () => ["claude", "codex"], cliModels: () => [], projectAllowed: async () => true, newId: () => `s${++n}`, send: (e) => plans.observe(CHAT, e),
       onTurnBegin: work.begin, onTurnEnd: work.end, onTurnSession: work.session,
       engine: (_req, cb) => { cbs.push(cb); return { pid: undefined, send: () => true, stop: () => {}, interrupt: () => true } as never; },
     });
     const unused = async (): Promise<never> => { throw new Error("not in this plan"); };
-    let last: PlanStateEvent | undefined;
+    let last: import("@bean/core").PlanUpdate | undefined;
     let ids = 0;
     const plans = createPlanTasks({
-      live: tasks, holder: () => 1, threadOf: () => CHAT, enabledClis: () => ["claude", "codex"], projectAllowed: async () => true,
+      live: tasks, ownerOf: (chatId) => ({ chatId, clientId: 1, mountId: "m1" }), saved: () => true, enabledClis: () => ["claude", "codex"], projectAllowed: async () => true,
       runCommand: unused, evaluate: unused, summarize: unused, saveNote: unused, archiveNote: unused, record: work.plan, push: (_k, e) => { last = e; }, newId: () => `p${++ids}`,
     });
     const tick = () => new Promise((r) => setTimeout(r, 5));
-    await plans.start("m1", { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }] });
+    await plans.start(CHAT, { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }] });
     await tick();
     cbs[0]!.onTurnComplete({ result: "", failed: "no credits" } as never);
     await tick();
     expect(detail()!.work).toMatchObject({ state: "waiting", ask: "decide" });
-    expect(await plans.reassign("m1", "p1", "a", "claude", last!.generation)).toEqual({ ok: true });
+    expect(await plans.reassign(CHAT, "p1", "a", "claude", last!.generation)).toEqual({ ok: true });
     await tick();
     const planEntries = () => detail()!.entries.filter((e) => e.kind === "plan");
     expect(planEntries().map((e) => [e.runId, e.finishedAt !== undefined])).toEqual([["p1", true], ["p2", false]]);
@@ -223,10 +240,10 @@ describe("a plan (#1793)", () => {
     });
     const unused = async (): Promise<never> => { throw new Error("not in this plan"); };
     const plans = createPlanTasks({
-      live: tasks, holder: () => 1, threadOf: () => CHAT, enabledClis: () => ["codex"], projectAllowed: async () => true,
+      live: tasks, ownerOf: (chatId) => ({ chatId, clientId: 1, mountId: "m1" }), saved: () => true, enabledClis: () => ["codex"], projectAllowed: async () => true,
       runCommand: unused, evaluate: unused, summarize: unused, saveNote: unused, archiveNote: unused, record: work.plan, push: () => {}, newId: () => "p1",
     });
-    await plans.start("m1", { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }, { kind: "command", id: "b", command: "true" }] });
+    await plans.start(CHAT, { projectPath: "/proj", steps: [{ kind: "delegate", id: "a", cli: "codex", instruction: "go" }, { kind: "command", id: "b", command: "true" }] });
     await new Promise((r) => setTimeout(r, 20));
     expect(legs()).toEqual(["plan", "running"]);
     plans.releaseAll(); // the host's order on quit
