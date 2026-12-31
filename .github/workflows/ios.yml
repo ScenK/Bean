@@ -24,9 +24,9 @@ permissions:
 jobs:
   # Tier A: the wire, against the same golden frames as packages/host/__test__/wire-golden.test.ts.
   beanlink:
-    runs-on: macos-latest
+    runs-on: xcode-27 # `macos-latest` is macOS 26, which only gets Xcode 26 (no iOS 27 SDK)
     steps:
       - uses: actions/checkout@v4
-      # Whether this runner has the iOS 27 SDK the app will need (#1875).
-      - run: xcodebuild -showsdks
+      - run: xcodebuild -version
       - run: swift test --package-path ios/BeanLink
+      - run: xcodebuild build -project ios/BeanLinkProbe/BeanLinkProbe.xcodeproj -scheme BeanLinkProbe -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO

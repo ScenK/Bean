@@ -66,7 +66,8 @@ It's a **pnpm-workspace monorepo** with five packages:
 | **`@bean/discord`** | `packages/discord/` | Discord bot server. Node, tsc+esbuild-built. |
 | **`@bean/teams`** | `packages/teams/` | Teams bot server. Node, tsc+esbuild-built. |
 
-`ios/BeanLink` (SwiftPM, outside the pnpm workspace) is the iPhone's side of the remote wire: `swift test --package-path ios/BeanLink`, in CI by `ios.yml`.
+`ios/BeanLink` (SwiftPM, outside the pnpm workspace) is the iPhone's side of the remote wire: `swift test --package-path ios/BeanLink`, in CI by `ios.yml`. `ios/BeanLinkProbe`
+is a small app to try it on a real iPhone, `ios/dev-core.sh` a throwaway core for both ([`.memory/convention-ios-link.md`](.memory/convention-ios-link.md)).
 
 Per-user runtime data lives in `~/.bean/` (not in the repo) — see [Runtime config](#runtime-config-bean).
 
