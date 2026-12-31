@@ -455,10 +455,6 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     /** The client a chat is attached to now (never a released one). */
     holder: mounts.holder,
     ofClient: mounts.ofClient,
-    /** Bean's own turn is running in this chat. */
-    hasBeanTurn: (mountId: string): boolean => beanTurns.has(mountId),
-    /** A plan in this chat is deliberating, running a command or writing its note. */
-    hasPlanWork: (mountId: string): boolean => deps.plans?.isWorking(chatOf(mountId)) ?? false,
     /** A lost shell's grace ran out: each chat is released (only an off-the-record one's work stops). */
     expireClient: (client: ClientId): void => {
       for (const id of mounts.ofClient(client)) release(client, id);

@@ -83,6 +83,26 @@ export async function coreUpdateStatus(deps: Pick<CoreUpdateDeps, "currentVersio
   return check.status === "available" ? { ...base, latest: check.version } : base;
 }
 
+/** Why `bean-core update` leaves things alone while `by` holds the scheduler lease and serves no socket. */
+export const heldByOther = (by: string): string =>
+  `another Bean runs this data directory (${by}), and it can't be asked to update. bean-core may be standing by for it. Quit that one, then run the update again.`;
+
+/** `bean-core update`'s question to the core that runs. Undefined = none does, so the command may update by itself. No
+ * socket alone doesn't say that: with the scheduler lease held (`holder`) a core is about to listen (asked again for a
+ * few seconds), or another Bean runs and the service here stands by. */
+export async function askRunningCore(deps: {
+  ask: () => Promise<CoreUpdateResult | undefined>; holder: () => string | undefined; tries?: number; waitMs?: number;
+}): Promise<CoreUpdateResult | undefined> {
+  for (let left = deps.tries ?? 5; ; left--) {
+    const r = await deps.ask();
+    if (r) return r;
+    const by = deps.holder();
+    if (by === undefined) return undefined;
+    if (left <= 1) return { status: "error", message: heldByOther(by) };
+    await new Promise((done) => setTimeout(done, deps.waitMs ?? 1_000));
+  }
+}
+
 /** The running host's admission latch: closed, new delegate / live session / chat turn / sprout
  * starts are refused and the scheduler fires nothing. */
 export interface CoreLatch { close: () => void; open: () => void; busy: () => BusyItem[] }

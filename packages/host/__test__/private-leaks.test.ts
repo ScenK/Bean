@@ -81,7 +81,7 @@ beforeEach(async () => {
   host.handlers.chat.attach(LOCAL, M);
   const got: AttachmentMessage[] = [];
   const at = host.attachments.attach(SHELL, (m) => got.push(m), { device: { kind: "ios" } });
-  if (!at.ok) throw new Error("busy");
+  if (!at.ok) throw new Error(at.message);
   host.attachments.resume(at.generation, {});
   host.handlers.chat.attach(at.clientId, R);
   remote = { got, client: at.clientId };

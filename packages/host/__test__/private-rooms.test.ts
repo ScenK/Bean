@@ -51,7 +51,7 @@ const rooms = () => host.handlers.rooms!;
 const shell = () => {
   const got: AttachmentMessage[] = [];
   const at = host.attachments.attach(SHELL, (m) => got.push(m));
-  if (!at.ok) throw new Error("busy");
+  if (!at.ok) throw new Error(at.message);
   host.handlers.chat.attach(at.clientId, R);
   return { got, client: at.clientId, generation: at.generation };
 };

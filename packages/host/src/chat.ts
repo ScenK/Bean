@@ -599,9 +599,9 @@ export interface ChatThreadHandlerDeps {
   /** The Discord bot's reach for a bound thread (#1581): `offline` = not running, `waiting` = its mirrors
    * still queued in the outbox. Absent = always reachable. */
   discordDelivery?: (conversationId: string) => { offline: boolean; waiting: number };
-  /** Whether a chat (mount) that holds a thread lets another one in (#1938): a remote shell's does, as it may be gone for
-   * good and the core has the transcript. Absent = none does. */
-  shares?: (mountId: string) => boolean;
+  /** Whether the chat (mount) that holds a thread lets this other one in: any two on different computers, or of a remote
+   * one (#1938, #1972); never two of this computer's windows. Absent = none does. */
+  shares?: (holder: string, incoming: string) => boolean;
   now?: () => Date;
   dbFile: string;
 }
@@ -657,7 +657,7 @@ export function routeSynced(e: SyncedChatEvent, out: { sidebar: (e: SyncedChatEv
 }
 
 /** Desktop chat history (see .memory/project-desktop-chat-history.md). Per chat (mount key): the
- * one thread it writes — pinned by its first save or its restore, held by two chats only past a remote shell's (`shares`) —
+ * one thread it writes — pinned by its first save or its restore, held by two chats only if one is a remote shell's (`shares`) —
  * and the sticky unsavable latch, set on incognito toggle-on *before* the row is deleted and
  * re-checked on every write, the final close write included. Toggling incognito off never clears it. */
 export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
@@ -674,7 +674,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   const holders = (id: string): string[] => [...threads].flatMap(([k, t]) => (t === id ? [k] : []));
   /** Refuses a chat that isn't in the thread yet while one that doesn't share it is. */
   const checkFree = (key: string, id: string): void => {
-    if (threads.get(key) !== id && holders(id).some((k) => !deps.shares?.(k))) throw new Error("that chat is already open");
+    if (threads.get(key) !== id && holders(id).some((k) => !deps.shares?.(k, key))) throw new Error("that chat is already open");
   };
   let store: ConversationStore | undefined;
   const boundStore = (): ConversationStore => (store ??= new ConversationStore(deps.dbFile));

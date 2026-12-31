@@ -5,6 +5,8 @@ export const HOST_CLIENT: ClientId = 0;
 
 /** The shell id of this computer's own chat windows. */
 export const LOCAL_SHELL = "local";
+/** The shell of a client or mount nobody has: it may reach no room. Never `undefined`, which a `??` would turn into LOCAL_SHELL. */
+export const UNKNOWN_SHELL = "";
 
 /** Marks what a mount in no chat holds. Chat ids are UUIDs, so none starts with it. */
 export const NO_CHAT = "mount:";

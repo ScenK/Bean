@@ -89,6 +89,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   type State = Extract<CoreStatus, { kind: "remote" }>["state"];
   let state: State = "connecting";
   let message: string | undefined;
+  /** The core answered that it is full: ssh works, so the setup command wouldn't help. */
+  let full = false;
   /** A mismatch where this shell is the older side: updating the core wouldn't help. */
   let shellOlder = false;
   let child: SshChild | undefined;
@@ -130,7 +132,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     kind: "remote", host: deps.label, state,
     ...(message ? { message } : {}),
     // The setup hint only while ssh has never attached: after that, a drop is the network, not the keys.
-    ...(!everAttached && state === "reconnecting" ? { command: deps.setupCommand } : {}),
+    ...(!everAttached && !full && state === "reconnecting" ? { command: deps.setupCommand } : {}),
     // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery,
     // unless this shell is the older side (#1883).
     ...(state === "mismatch" && !shellOlder && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
@@ -255,6 +257,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           // A newer core's own words are kept; the advice is added when they aren't already ours.
           return mismatch(check.older === "shell" && why !== check.message ? `${why} ${check.message}` : check.message, check.older);
         }
+        full = m.code === "shell_limit";
         message = why; // shown once the close lands
         return;
       }
@@ -274,6 +277,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       return retryLater(lastLine(err instanceof Error ? err.message : "") ?? "Couldn't start ssh.");
     }
     child = c;
+    full = false;
     let stderr = "";
     c.stderr.on("data", (d: Buffer) => { stderr = (stderr + d.toString("utf8")).slice(-4000); });
     c.stdout.on("data", frameReader((m) => onFrame(c, m), (why) => { message = `The core sent a bad frame: ${why}`; lost(c, ""); }));

@@ -2,6 +2,7 @@ import {
   agentQuoted, ASK_LIMIT, composePrompt, fanFrame, labelNoteImages, linkedNoteData, LIVE_AGENT_NAMES, MAX_IMAGES_PER_MESSAGE, noteImageWarnings, plainImageLabels, resumableReceipt, RETRY_GONE, validQuote,
   type ImageAttachment, type LiveCli, type Note, type Skill,
 } from "@bean/core";
+import { StaleAttachmentError } from "./attachments.js";
 import type { ChatSessions } from "./chat-sessions.js";
 import { OTHER_CHAT, ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
 import {
@@ -331,6 +332,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     if (closed) return closed;
     const way = await wayOf(req.chatId, room, leg);
     if (way.to === "nobody") return { refused: way.refused, ...(way.code ? { code: way.code } : {}) };
+    sessions.key(client, req.mountId); // it may have gone while this waited
     if (room.closed || !mine!.delete(id)) return { refused: RETRY_GONE, code: "gone" };
     adapters.openRow(k, req.chatId, rowId, [leg.agent], leg.row, {});
     return reply(room, [await run(client, req.mountId, room, rowId, leg, way)]);
@@ -343,7 +345,9 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     const id = `${client}:${req.chatId}:${req.clientMsgId}`;
     const hash = hashOf(saidBy(req));
     const before = asked.get(id);
-    if (before) return before.hash === hash ? before.reply : { refused: "That request id was already used for something else." };
+    if (before && before.hash !== hash) return { refused: "That request id was already used for something else." };
+    // The connection it came on ended before anything was sent: this one, on a new connection, does it.
+    if (before) return before.reply.catch((err: unknown) => { if (err instanceof StaleAttachmentError) return handle(client, req); throw err; });
     const last = lines.get(req.chatId);
     if (!making.has(req.chatId) && !rooms.peek(req.chatId)) {
       let over!: () => void;
@@ -361,6 +365,9 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     if (old) asked.delete(old[0]);
     try {
       return await job;
+    } catch (err) {
+      if (err instanceof StaleAttachmentError) asked.delete(id);
+      throw err;
     } finally {
       entry.over = true;
       if (lines.get(req.chatId) === job) {

@@ -6,19 +6,19 @@
 // `bean-core --version` (#835) prints the core and contract versions and touches nothing (no ~/.bean,
 // TZ or config): it is the installer's preflight.
 // `bean-core update [--yes]` (#837) asks the running core to update itself (it does the busy check);
-// with no core listening it updates in-process and restarts the service.
+// with none listening, and no Bean holding the scheduler lease, it updates in-process and restarts the service.
 // `bean-core audit [...]` (#1146) prints the chatops run audit log, read-only (no TZ or config needed).
-import { beanDir, configFile, contractText, coreSocketFile, ensurePrivateBeanDir, liveRuns, loadRoutines, projectBeanDir, routinesDir, type ContractRange } from "@bean/core";
+import { beanDir, configFile, contractText, coreSocketFile, dbFile, ensurePrivateBeanDir, liveRuns, loadRoutines, projectBeanDir, routinesDir, schedulerLeaseHolder, type ContractRange } from "@bean/core";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname } from "node:path";
 import { buildHandshake, CONTRACT_RANGE } from "./contract.js";
-import { busyWork, coreUpdateStatus, installRoot, isInstalledCore, updateCore, type CoreUpdateResult } from "./core-update.js";
+import { askRunningCore, busyWork, coreUpdateStatus, heldByOther, installRoot, isInstalledCore, updateCore, type BusyItem, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
 import { auditCommand, botLogger, CHATOPS_BOTS, cliAuthPresent, jobLogger, ownerNotices, seedChatopsEnabled, tzProblem } from "./headless.js";
-import { attachStdio, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.js";
+import { attachStdio, createRemoteListener, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.js";
 
 // Set by the esbuild bundle (the app's version, so a shell and a core from one release match).
 const version = process.env.BEAN_CORE_VERSION ?? "dev";
@@ -34,7 +34,8 @@ if (process.argv[2] === "attach") {
     await attachStdio(path, process.stdin, process.stdout);
     process.exit(0);
   } catch (err) {
-    console.error(`bean-core attach: no bean-core is listening on ${path} (${(err as Error).message}).`);
+    const { code, message } = err as NodeJS.ErrnoException;
+    console.error(`bean-core attach: ${code === "ENOENT" || code === "ECONNREFUSED" ? `no bean-core is listening on ${path} (it may be standing by for another Bean)` : message}`);
     process.exit(1);
   }
 }
@@ -47,11 +48,16 @@ if (process.argv[2] === "update") process.exit(await updateCommand(process.argv.
 async function updateCommand(yes: boolean): Promise<number> {
   const dir = beanDir();
   const attempt = async (force: boolean): Promise<{ r: CoreUpdateResult; inProcess: boolean }> => {
-    const r = await requestUpdate(coreSocketFile(dir), force);
+    const holder = (): string | undefined => schedulerLeaseHolder(dbFile(dir))?.label;
+    const r = await askRunningCore({ ask: () => requestUpdate(coreSocketFile(dir), force), holder });
     if (r) return { r, inProcess: false };
-    // No core listening: nothing of the core is running, only a bot's orphaned run could be.
-    const latch = { close: () => {}, open: () => {}, busy: () => busyWork([], liveRuns(dir)) };
-    return { r: await updateCore(force, { root: installRoot(), currentVersion: version, latch }), inProcess: true };
+    // Nothing of the core is running, only a bot's orphaned run could be. Asked again before the switch: one may start meanwhile.
+    const busy = (): BusyItem[] => {
+      const by = holder();
+      if (by) throw new Error(heldByOther(by));
+      return busyWork([], liveRuns(dir));
+    };
+    return { r: await updateCore(force, { root: installRoot(), currentVersion: version, latch: { close: () => {}, open: () => {}, busy } }), inProcess: true };
   };
   let { r, inProcess } = await attempt(yes);
   if (r.status === "busy") {
@@ -117,6 +123,9 @@ process.on("SIGINT", () => shutdown(0));
 // The host replays chatops-enabled.json; seeded here once so a Stop isn't undone by the next boot.
 await seedChatopsEnabled(dir);
 
+let remote: ReturnType<typeof createRemoteListener> | undefined;
+quit.push(() => remote?.close()); // before the host's own steps, which release the lease
+
 const host = await createHost({
   dir,
   builtinDir,
@@ -131,6 +140,7 @@ const host = await createHost({
     onEvent: botLogger(),
     onSynced: () => {},
   },
+  onLease: (held) => { if (held) void remote?.open(); else remote?.close(); },
   // Exit non-zero: the service manager restarts it, and the new process stands by for the lease.
   headless: { onLeaseLost: () => shutdown(1), installed: isInstalledCore(import.meta.filename) },
 });
@@ -154,9 +164,13 @@ const update = async (force: boolean, contract?: ContractRange): Promise<CoreUpd
   return r;
 };
 
-// The remote attach socket (#809). No socket = no remote shells; the scheduler and bots still run.
-try {
-  const remote = await listenRemote(dir, {
+// The remote attach socket (#809), open while this process holds the scheduler lease: a Bean standing by has none (#1972).
+// No socket = no remote shells; the scheduler and bots still run.
+const { held } = host.schedulerLease;
+remote = createRemoteListener({
+  held,
+  onError: (err) => console.error(`bean-core: remote attach is off — ${err.message}`),
+  listen: () => listenRemote(dir, {
     // No host capabilities headless (no Terminal.app, pty or path opens).
     // `ops` (#1531): what this core runs, so a newer shell hides what it doesn't. `Intl` already honors
     // `TZ`, POSIX strings like EST5EDT included.
@@ -165,14 +179,13 @@ try {
     }),
     attachments: host.attachments,
     handlers: host.handlers,
+    held,
     update,
     updateStatus: () => coreUpdateStatus({ currentVersion: version, latch: host.coreUpdate }),
     onUpdated: () => shutdown(0),
-  });
-  quit.push(remote.close);
-} catch (err) {
-  console.error(`bean-core: remote attach is off — ${(err as Error).message}`);
-}
+  }),
+});
+if (held()) await remote.open(); // won before there was a listener to tell
 
 const status = host.bots.status();
 const bots = CHATOPS_BOTS.filter((b) => status[b].enabled);

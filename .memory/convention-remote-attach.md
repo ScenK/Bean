@@ -9,11 +9,10 @@
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
   before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
   attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
-  `{type:"attach", shellId, contract, minContract?, maxContract?, ifFree?, takeoverGeneration?}` — nothing runs before it. The
-  two options are optional (still contract 6) and validated in `remote.ts` before `attach()`
-  (`ifFree: true` + a generation, or `ifFree: false` without one, fail); a `busy` answer is sent as
-  `{type:"busy", generation, working, idleS?}` and the socket closed. Heartbeats carry `idleS?`
-  ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
+  `{type:"attach", shellId, contract, minContract?, maxContract?, features?, device?}` — nothing runs before it. A full
+  core answers `{type:"error", code:"shell_limit", message}` (#1972); the shell shows the message and leaves out the `ssh-copy-id` hint. A connection
+  that hasn't attached is dropped after `HANDSHAKE_TIMEOUT_MS`, at most `MAX_PRE_ATTACH` of them; an `update` frame is exempt from the timeout. A call `id` is a safe
+  integer not already in flight, else the connection fails ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
 - **Default deny:** only `REMOTE_OPS` run. Each must be a `core` channel in `CHANNEL_CONTRACT` with the
   same arity (`channel-contract.test.ts` checks). Never add raw config/API-key reads, path opens, pty or
   `launch`. Settings (#812) is the one config path: `getConfig` blanks `openaiApiKey` (`apiKeySet` says
@@ -29,7 +28,7 @@
   `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740), `workRows` (#1786); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
   `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
-  attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.
+  attached so the offline errors win. New features ride these fields instead of a contract bump.
 - **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
   them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
   calls under `MAX_IN_FLIGHT`; the last slot is theirs alone, so slow calls never hold a Stop (#1944). A `roomLive` End also drops the unsent `roomAgentSend` / Continue live
@@ -83,7 +82,11 @@
 - **Confirm cards (#1924):** `roomCard` takes no fallback either: a core without it shows the note, skill, send, sprout-draft, coordination and delegate cards with
   their confirm off. Its guard is `exact`, and `actedBy` comes from the attachment, never the request.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
-  to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
-- **A socket close is not a detach:** the heartbeat watchdog disconnects and the mounts get the grace; shared work goes on without it (#1951)
+  to every attached shell: no seq, no replay; the shell re-reads the state on every attach.
+- **A socket close is not a detach:** the shell is disconnected at once and its mounts get the grace; shared work goes on without it (#1951)
   ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
-- A live socket isn't replaced (a second core on the same dir runs without one); a stale one is.
+- **The socket follows the scheduler lease (#1972).** `createRemoteListener` binds only while `held()`: a standby core has no socket, a promoted one opens it
+  (`HostDeps.onLease`), retrying while the last core's is still there. Lease loss or quit calls `close()` first: no more admissions, every connection
+  destroyed, attached or not; it is final. Attach and calls check `held()` too, so a lease that lapsed without `onLost` serves nobody.
+- **Never unlink the path at close:** Node removes its own socket file, and by then the path may be a successor's. Only `clearStale` unlinks: `ECONNREFUSED`, a
+  socket of this user, the same dev/ino as probed, and the lease held. A live socket is never replaced.

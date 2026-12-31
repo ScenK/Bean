@@ -49,10 +49,9 @@ describe("remote core over the attach bridge (#811)", () => {
     chmodSync(dir, 0o700);
     const mounts = new Map<string, number>();
     const attachments = createAttachments({
-      holder: (id) => mounts.get(id),
+      holder: (id) => mounts.get(id), clientOf: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
       disconnected: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
-      working: () => false,
     });
     const push = attachments.push(() => {});
     const released: string[] = [];
@@ -177,28 +176,29 @@ describe("remote core over the attach bridge (#811)", () => {
     a.core.detach();
   });
 
-  it("a second shell finds the first busy, takes over on request, and a safe Take back finds it busy (#1379)", async () => {
-    const { path } = await serve();
+  it("two shells stay attached together, and a full core says so without the ssh setup hint (#1972)", async () => {
+    const { path, attachments } = await serve();
     const a = shell(path, SHELL_A);
     const b = shell(path, SHELL_B);
     a.core.connect();
     await until(() => a.state() === "attached");
-    b.core.connect(); // a safe attach: A's idle time is unknown, so it keeps the core
-    await until(() => b.state() === "busy");
-    expect(b.core.status()).toMatchObject({ state: "busy", working: false });
-    expect(b.core.status()).not.toHaveProperty("activeAt");
-    await new Promise((r) => setTimeout(r, 100));
-    expect(a.state()).toBe("attached");
-    expect(b.children).toHaveLength(1); // no retry of its own
-    b.core.takeOver();
-    await until(() => a.state() === "revoked");
+    b.core.connect();
     await until(() => b.state() === "attached");
-    expect(a.children).toHaveLength(1); // no reconnect of its own
-    a.core.takeBack();
-    await until(() => a.state() === "busy");
-    expect(b.state()).toBe("attached");
-    a.core.detach();
+    attachments.event("threads", { kind: "refresh" });
+    await until(() => a.events.length === 1 && b.events.length === 1);
+    expect(a.state()).toBe("attached");
+    expect(a.children).toHaveLength(1); // never displaced
+    for (let i = 2; i < 10; i++) attachments.attach(`5c000000-0000-4000-8000-00000000000${i}`, () => {});
+    const c = shell(path, "5c000000-0000-4000-8000-000000000011");
+    c.core.connect();
+    await until(() => c.children.length > 1); // it keeps trying: a place may free up
+    const refused = c.statuses.filter((s) => s.kind === "remote" && s.message);
+    expect(refused[0]).toMatchObject({ state: "reconnecting", message: "10 devices are already connected." });
+    for (const s of refused) expect(s).not.toHaveProperty("command");
     b.core.detach();
+    await until(() => c.state() === "attached");
+    a.core.detach();
+    c.core.detach();
   });
 
   it("a never-attached host shows ssh's error and the one-time setup command", async () => {

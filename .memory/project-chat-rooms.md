@@ -128,6 +128,8 @@ most, `host.rememberOnQuit`), and at boot. Closing or leaving a chat isn't a tri
 **Off the record (#1889).** `room.owner` = the shell a private chat belongs to (`LOCAL_SHELL`, or the attachment's shell id); set once, never unset,
 so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is in memory only, and `rooms.allows(room, mount)` hides it from every other shell.
 
+- **Several computers in one chat (#1972):** each subscribes with its own mount and gets the same rows. Two taps on one card, plan step or resume are settled by
+  the claim before any `await`; the loser reads `actedBy` or a refusal. A tap checks its attachment again (`freshKey`) before it claims.
 - **Any new way into a room by chat id must check `allows`**, or `allowsShell` for a call that names no mount (note, skill, Check now, Schedule: the
   IPC and remote layers pass their client). A shell that lost the chat still knows its card ids.
 - **One mount, one chat:** a mount that views or works in a room can't subscribe to, or send to, another (`OTHER_CHAT`); its private mode would hit the wrong one.

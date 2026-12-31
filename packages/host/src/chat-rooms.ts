@@ -13,7 +13,7 @@ import {
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
 import { clientItems, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
-import { LOCAL_SHELL, type ClientId } from "./shell-ops.js";
+import { LOCAL_SHELL, scopedChat, UNKNOWN_SHELL, type ClientId } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
 // Clients read a room through `buildRoomHandlers` (#1885) and never change one: `apply` is host-internal.
@@ -554,14 +554,16 @@ export class ChatRoomStore {
     return this.deps.shellOf?.(mountId) ?? LOCAL_SHELL;
   }
 
-  /** Whether `mountId` may see the room: an off-the-record one is its own shell's only. */
+  /** Whether `mountId` may see the room: an off-the-record one is its own shell's only, and a mount nobody has sees none.
+   * The core's own turn (`roomScope`) has no shell: it may in its own chat, if that is a saved one. */
   allows(room: ChatRoom, mountId: string): boolean {
+    if (scopedChat(mountId) === room.chatId) return room.owner === undefined;
     return this.allowsShell(room, this.shellOf(mountId));
   }
 
   /** The same for a call that names no mount; no `shell` = not known, so never an off-the-record room. */
   allowsShell(room: ChatRoom, shell: string | undefined): boolean {
-    return room.owner === undefined || room.owner === shell;
+    return shell !== UNKNOWN_SHELL && (room.owner === undefined || room.owner === shell);
   }
 
   /** The shell whose off-the-record chat this is, or was; undefined = it is a saved one. */
@@ -607,7 +609,7 @@ export class ChatRoomStore {
 
   /** A new chat's room; its row is created by its first save. `owner` = the shell it is off the record on: it never has one. */
   create(chatId: string, chat: { title: string; noteSlug?: string | null; owner?: string }): ChatRoom {
-    if (this.gone.has(chatId)) throw new Error(ROOM_GONE);
+    if (this.gone.has(chatId) || chat.owner === UNKNOWN_SHELL) throw new Error(ROOM_GONE);
     if (this.rooms.has(chatId) || getDesktopChat(this.deps.dbFile, chatId)) throw new Error("that chat already exists");
     if (chat.owner !== undefined) this.privates.set(chatId, chat.owner);
     return this.add(chatId, {
@@ -707,6 +709,7 @@ export class ChatRoomStore {
     const binding = getBinding(this.deps.dbFile, room.chatId);
     if (binding && !binding.ended) return "This chat is linked to a Discord thread. Unlink it first.";
     const shell = this.shellOf(by);
+    if (shell === UNKNOWN_SHELL) return ROOM_GONE;
     room.goPrivate(shell);
     this.privates.set(room.chatId, shell); // before anything asks
     let failed: string | undefined;

@@ -1,29 +1,32 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import type { DeviceKind, RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
-import { LOCAL_SHELL, type ClientId, type HostPush, type MountPushKind } from "./shell-ops.js";
+import { LOCAL_SHELL, UNKNOWN_SHELL, type ClientId, type HostPush, type MountPushKind } from "./shell-ops.js";
 
-// The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
-// revokes the first before it is acknowledged — unless it asked only if the core is free (#1378): then
-// a shell with running work, or not idle for IDLE_TAKEOVER_S, keeps the core and the contender gets
-// `busy` (with the generation a confirmed takeover must name). A reconnect from the same install
-// replaces its old connection quietly. A shell that stops heartbeating is disconnected (not
-// released): its chats' work goes on, past DISCONNECT_GRACE_MS too (an off-the-record chat's ends then), their pushes
-// are numbered and buffered, and a reconnect from the same install replays what it missed. Explicit
-// detach releases at once, like a closed local chat window. The in-process Electron shell never
-// attaches — local behavior is untouched. Nothing here is persisted (incognito content included).
+// The attachment lifecycle of remote shells (#808). Up to MAX_REMOTE_SHELLS are attached at once (#1972), beside this
+// computer's own windows, and none displaces another. A reconnect from the same install replaces its old connection
+// quietly. A shell whose socket closes, or that stops heartbeating, is disconnected (not released): its chats' work goes
+// on, past DISCONNECT_GRACE_MS too (an off-the-record chat's ends then), their pushes are numbered and buffered, and a
+// reconnect from the same install replays what it missed. Explicit detach releases at once, like a closed local chat
+// window. The in-process Electron shell never attaches — local behavior is untouched. Nothing here is persisted
+// (incognito content included).
 
+/** Remote shells connected at once. This computer's own windows don't count. */
+export const MAX_REMOTE_SHELLS = 10;
+/** Shells kept in their grace at once: one more lets go of the one that left first. */
+export const MAX_RETAINED_SHELLS = 32;
 /** How long a lost shell keeps its chats: then they are let go, and its off-the-record ones end (same length as LIVE_SESSION_IDLE_MS, on
  * purpose a separate constant: one is a network drop, the other an idle agent). */
 export const DISCONNECT_GRACE_MS = 30 * 60_000;
 /** No heartbeat for this long = the shell is gone (it beats every 10 s). */
 export const HEARTBEAT_TIMEOUT_MS = 30_000;
 /** Events kept per chat for a replay. Only output lines count against it and are evicted; every
- * other event (results, turns, prose, receipts, ends) is kept until acknowledged. */
+ * other event (results, turns, prose, receipts, ends) is kept until acknowledged, up to REPLAY_MAX_BYTES. */
 export const REPLAY_LIMIT = 256;
-/** An `ifFree` attach takes over a shell with no running work whose last heartbeat reported the
- * machine idle (OS input) at least this long. */
-export const IDLE_TAKEOVER_S = 15 * 60;
+/** JSON bytes of those other events kept per chat; past it the oldest go. The shell loses no words by it: the transcript is
+ * the room's, and a shell that attaches views its rooms afresh (a snapshot when it is too far behind). */
+export const REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 
 /** A core-wide event's kind: `chatops` = a bot's state, `synced` = a synced chat's sidebar row,
  * `threads` = a desktop chat's (`RoomListChange`, #1885). */
@@ -38,9 +41,7 @@ export type AttachmentMessage =
   // A core-owned chat room's change (#1885): it has its own rev, so no seq or replay — the shell subscribes again on attach.
   | RoomPush
   // That chat is gone for this shell (#1889). One it misses shows when it subscribes again.
-  | RoomGone
-  // Another attach took this core over; the shell shows "Take back" and doesn't reconnect on its own.
-  | { type: "revoked" };
+  | RoomGone;
 
 type RoomGone = { type: "roomDeleted" } & RoomDeleted;
 
@@ -51,12 +52,8 @@ export class StaleAttachmentError extends Error {
   constructor() { super("This shell is no longer attached to the core."); }
 }
 
-/** How a shell attaches: legacy (both omitted) takes over; `ifFree` only when the attached shell may
- * be displaced; `takeoverGeneration` = the user confirmed taking over that `busy` generation. */
 export interface AttachOptions {
-  ifFree?: boolean;
-  takeoverGeneration?: number;
-  /** Closes this connection's socket when the same install replaces it (no `revoked`). */
+  /** Destroys this connection's socket: the same install replaced it, or it stopped heartbeating. */
   close?: () => void;
   /** The features this connection's shell announced (#1531); none when omitted. */
   features?: ReadonlySet<ShellFeature>;
@@ -64,10 +61,7 @@ export interface AttachOptions {
   device?: { kind: DeviceKind };
 }
 
-/** The core is held by another shell: who, and why it wasn't taken over. */
-export interface AttachBusy { generation: number; working: boolean; idleS?: number }
-
-export type AttachResult = { ok: true; generation: number; clientId: ClientId } | { ok: false; busy: AttachBusy };
+export type AttachResult = { ok: true; generation: number; clientId: ClientId } | { ok: false; code: "shell_limit"; message: string };
 
 export interface AttachmentsDeps {
   /** The client a chat is attached to now (never a released chat). */
@@ -79,27 +73,26 @@ export interface AttachmentsDeps {
   expire: (clientId: ClientId) => void;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;
-  /** The client has work running: a Bean turn, a delegate (or one starting), a busy live session. */
-  working: (clientId: ClientId) => boolean;
 }
 
 interface Shell {
+  id: string;
   clientId: ClientId;
   /** From its last attach; kept while it is disconnected. */
   device?: DeviceKind;
-  /** The attached connection; undefined while disconnected (in grace) or revoked. */
+  /** The attached connection; undefined while disconnected (in grace). */
   conn?: {
     generation: number; send: (m: AttachmentMessage) => void; close?: () => void; resumed: boolean; beat: ReturnType<typeof setTimeout>;
     /** What the shell announced on this attach: replaced on every attach, so an upgraded or downgraded
      * shell never keeps its previous build's features. */
     features: ReadonlySet<ShellFeature>;
-    /** OS idle seconds from the last heartbeat; undefined = unknown (active). Never extrapolated. */
-    idleS?: number;
   };
   grace?: ReturnType<typeof setTimeout>;
 }
 
-interface Buffer { seq: number; events: Extract<AttachmentMessage, { type: "push" }>[] }
+type Push = Extract<AttachmentMessage, { type: "push" }>;
+/** `bytes` = 0 for an output line: those are bounded by number. */
+interface Replay { seq: number; events: { push: Push; bytes: number }[] }
 
 // Output lines are a tail the shell can lose; anything else (a delegate result, a live turn's answer,
 // its prose, a receipt, an end) must replay.
@@ -108,103 +101,114 @@ const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown
 const SHELL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function createAttachments(deps: AttachmentsDeps) {
-  const shells = new Map<string, Shell>(); // per-install shell id → its client
-  const buffers = new Map<string, Buffer>(); // per chat (mount id)
-  let current: Shell | undefined;
-  // Random start: a restarted core can't match a stale takeover confirmation by reusing generation 1.
-  let generation = randomInt(1, 1_000_000_000);
+  const shells = new Map<string, Shell>(); // per-install shell id → its client; the disconnected ones in the order they left
+  const buffers = new Map<string, Replay>(); // per chat (mount id)
+  let generation = 0;
   // Negative: never a webContents id, so an attached shell can't collide with a local window.
   let nextClientId = -1;
+  /** The generation whose request is running (`run`), across its awaits. */
+  const calling = new AsyncLocalStorage<unknown>();
 
   const shellOf = (clientId: ClientId): Shell | undefined => [...shells.values()].find((s) => s.clientId === clientId);
-  /** The install a client is: LOCAL_SHELL for this computer's own windows. */
-  const installOf = (clientId: ClientId): string => [...shells].find(([, s]) => s.clientId === clientId)?.[0] ?? LOCAL_SHELL;
+  /** A client of a remote shell, one that is gone for good included. */
+  const isRemote = (clientId: ClientId): boolean => clientId < 0 && clientId > nextClientId;
+  /** The install a client is: LOCAL_SHELL for this computer's own windows, UNKNOWN_SHELL for a client nobody is. */
+  const installOf = (clientId: ClientId): string => shellOf(clientId)?.id ?? (clientId > 0 ? LOCAL_SHELL : UNKNOWN_SHELL);
   /** A remote shell's chat it has let go of: what still comes for it is nobody's, never this computer's (#1971). */
   const left = (mountId: string): boolean => {
-    const last = deps.holder(mountId) === undefined ? deps.clientOf(mountId) : undefined;
-    return last !== undefined && shellOf(last) !== undefined;
+    const last = deps.clientOf(mountId);
+    return last !== undefined && isRemote(last);
   };
+  const connected = (): Shell[] => [...shells.values()].filter((s) => s.conn);
+  const find = (gen: unknown): Shell | undefined => connected().find((s) => s.conn!.generation === gen);
   const live = (gen: unknown): Shell => {
-    if (current?.conn === undefined || current.conn.generation !== gen) throw new StaleAttachmentError();
-    return current;
+    const shell = find(gen);
+    if (!shell) throw new StaleAttachmentError();
+    return shell;
   };
-  const watchdog = (shell: Shell): ReturnType<typeof setTimeout> => setTimeout(() => disconnect(shell), HEARTBEAT_TIMEOUT_MS);
+  const watchdog = (shell: Shell): ReturnType<typeof setTimeout> => setTimeout(() => {
+    const close = shell.conn?.close;
+    disconnect(shell);
+    close?.();
+  }, HEARTBEAT_TIMEOUT_MS);
   const trim = (shell: Shell, acks: unknown): void => {
     if (typeof acks !== "object" || acks === null) return;
     for (const id of deps.ofClient(shell.clientId)) {
       const ack = (acks as Acks)[id];
       const b = buffers.get(id);
-      if (b && typeof ack === "number") b.events = b.events.filter((e) => e.seq > ack);
+      if (b && typeof ack === "number") b.events = b.events.filter((e) => e.push.seq > ack);
     }
   };
   // A released chat's buffer goes too.
   const sweep = (): void => { for (const id of buffers.keys()) if (deps.holder(id) === undefined) buffers.delete(id); };
-  /** The connection is gone (heartbeat lost, or displaced): the chats keep their work for the grace. */
+  /** The shell is let go, and its chats with it (`how`). The install starts afresh if it comes back. */
+  const forget = (shell: Shell, how: (clientId: ClientId) => void): void => {
+    clearTimeout(shell.grace);
+    how(shell.clientId);
+    shells.delete(shell.id);
+    sweep();
+  };
+  /** The connection is gone (socket closed or heartbeat lost): the chats keep their work for the grace. */
   const disconnect = (shell: Shell): void => {
     if (!shell.conn) return;
     clearTimeout(shell.conn.beat);
     shell.conn = undefined;
-    if (current === shell) current = undefined;
-    clearTimeout(shell.grace);
-    shell.grace = setTimeout(() => {
-      shell.grace = undefined;
-      deps.expire(shell.clientId);
-      sweep();
-    }, DISCONNECT_GRACE_MS);
+    shells.delete(shell.id);
+    shells.set(shell.id, shell);
+    shell.grace = setTimeout(() => forget(shell, deps.expire), DISCONNECT_GRACE_MS);
+    const waiting = [...shells.values()].filter((s) => !s.conn);
+    if (waiting.length > MAX_RETAINED_SHELLS) forget(waiting[0]!, deps.expire);
   };
 
   return {
-    /** Attach a shell (its persistent per-install id). Another attached shell is revoked first — for
-     * an `ifFree` attach only when it has no running work and reported IDLE_TAKEOVER_S idle, for a
-     * `takeoverGeneration` only when that is still its generation; otherwise `busy`, nothing touched.
-     * A reconnect from the same install keeps its client and chats; the shell then calls `resume`. */
+    /** Attach a shell (its persistent per-install id) beside those that are. With MAX_REMOTE_SHELLS connected another one is
+     * refused, and nothing is kept of it. A reconnect from the same install keeps its client and chats, however many
+     * there are; the shell then calls `resume`. */
     attach: (shellId: unknown, send: (m: AttachmentMessage) => void, opts: AttachOptions = {}): AttachResult => {
       if (typeof shellId !== "string" || !SHELL_ID.test(shellId)) throw new Error("malformed shell id");
-      const prev = current?.conn ? current : undefined;
-      if (prev && prev === shells.get(shellId)) {
-        // The same install again (its old socket lingered): close it quietly — no revoked, no grace.
-        const old = prev.conn!;
-        clearTimeout(old.beat);
-        prev.conn = undefined;
-        old.close?.();
-      } else if (prev) {
-        const conn = prev.conn!;
-        const working = deps.working(prev.clientId);
-        const free = opts.takeoverGeneration !== undefined ? opts.takeoverGeneration === conn.generation
-          : opts.ifFree !== true || (!working && conn.idleS !== undefined && conn.idleS >= IDLE_TAKEOVER_S);
-        if (!free) return { ok: false, busy: { generation: conn.generation, working, ...(conn.idleS !== undefined ? { idleS: conn.idleS } : {}) } };
-        conn.send({ type: "revoked" });
-        disconnect(prev); // not adopted: its chats keep their own grace
-      }
       let shell = shells.get(shellId);
-      if (!shell) shells.set(shellId, shell = { clientId: nextClientId-- });
-      shell.device = opts.device?.kind;
+      if (!shell?.conn && connected().length >= MAX_REMOTE_SHELLS) {
+        return { ok: false, code: "shell_limit", message: `${MAX_REMOTE_SHELLS} devices are already connected.` };
+      }
+      if (!shell) shells.set(shellId, shell = { id: shellId, clientId: nextClientId-- });
+      const old = shell.conn;
+      clearTimeout(old?.beat);
       clearTimeout(shell.grace);
       shell.grace = undefined;
+      shell.device = opts.device?.kind;
       generation += 1;
       shell.conn = {
         generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell),
         features: new Set(opts.features ?? []),
       };
-      current = shell;
+      old?.close?.(); // the same install again (its old socket lingered): that generation is over, so its close starts no grace
       return { ok: true, generation, clientId: shell.clientId };
+    },
+    /** Generation `gen`'s socket is gone: its shell's grace starts now. Nothing once another connection replaced it. */
+    disconnected: (gen: unknown): void => {
+      const shell = find(gen);
+      if (shell) disconnect(shell);
     },
     /** Throws unless `gen` is the attached generation — before a request, and again after its async work. */
     check: (gen: unknown): void => { live(gen); },
-    /** Runs a request for generation `gen`; a displaced shell's request (or its late result) is rejected. */
+    /** Runs a request for generation `gen`; a request of a connection that is over (or its late result) is rejected. */
     run: async <T>(gen: unknown, fn: () => T | Promise<T>): Promise<T> => {
       live(gen);
-      const result = await fn();
+      const result = await calling.run(gen, fn);
       live(gen);
       return result;
     },
-    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers; `idleS` =
-     * the machine's OS idle seconds (missing or invalid = unknown, i.e. active). */
-    heartbeat: (gen: unknown, acks?: unknown, idleS?: unknown): void => {
+    /** For a request that waited and is about to change something: throws if the connection it came on is over. Work it
+     * already started goes on. Always fine for this computer's own windows. */
+    recheck: (): void => {
+      const gen = calling.getStore();
+      if (gen !== undefined) live(gen);
+    },
+    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers. */
+    heartbeat: (gen: unknown, acks?: unknown): void => {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn!.beat = watchdog(shell);
-      shell.conn!.idleS = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0 ? idleS : undefined;
       trim(shell, acks);
       sweep();
     },
@@ -214,7 +218,7 @@ export function createAttachments(deps: AttachmentsDeps) {
       const conn = shell.conn!;
       if (conn.resumed) return; // once per connection: a repeat would re-deliver the replay
       trim(shell, acks);
-      for (const id of deps.ofClient(shell.clientId)) for (const e of buffers.get(id)?.events ?? []) conn.send(e);
+      for (const id of deps.ofClient(shell.clientId)) for (const e of buffers.get(id)?.events ?? []) conn.send(e.push);
       conn.resumed = true;
     },
     /** A deliberate detach (the shell quits): its chats are released now, no grace. */
@@ -222,16 +226,14 @@ export function createAttachments(deps: AttachmentsDeps) {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn = undefined;
-      current = undefined;
-      deps.release(shell.clientId);
-      sweep();
+      forget(shell, deps.release);
     },
     /** Whether a client's current connection announced `feature`; false while it isn't connected. */
     hasFeature: (clientId: ClientId, feature: ShellFeature): boolean => shellOf(clientId)?.conn?.features.has(feature) === true,
-    /** Whether a client is an attached (or disconnected, in-grace) remote shell. */
-    isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
-    /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
-    event: (kind: AttachmentEventKind, payload: unknown): void => { current?.conn?.send({ type: "event", kind, payload }); },
+    /** Whether a client is a remote shell's: attached, in its grace, or gone (what it started may still run). */
+    isClient: isRemote,
+    /** A core-wide event to every connected shell (the others re-read on attach). */
+    event: (kind: AttachmentEventKind, payload: unknown): void => { for (const s of connected()) s.conn!.send({ type: "event", kind, payload }); },
     /** A chat room's push to the shell holding `mountId`: false = it isn't connected now, or let the chat go; undefined = no remote shell's chat. */
     room: (mountId: string, m: RoomPush | RoomGone): boolean | undefined => {
       const clientId = deps.holder(mountId);
@@ -240,17 +242,16 @@ export function createAttachments(deps: AttachmentsDeps) {
       shell.conn?.send(m);
       return shell.conn !== undefined;
     },
-    /** The install a chat (mount) belongs to: LOCAL_SHELL for this computer's own windows; "" = no client has it. */
+    /** The install a chat (mount) belongs to: LOCAL_SHELL for this computer's own windows; UNKNOWN_SHELL = no client has it. */
     shellOf: (mountId: string): string => {
       const clientId = deps.holder(mountId);
-      return clientId === undefined ? "" : installOf(clientId);
+      return clientId === undefined ? UNKNOWN_SHELL : installOf(clientId);
     },
     installOf,
     /** Whether a chat's (mount's) client is there now: false for a remote shell's in its grace. */
     connected: (mountId: string): boolean => {
       const clientId = deps.holder(mountId);
-      const shell = clientId === undefined ? undefined : shellOf(clientId);
-      return clientId !== undefined && (!shell || shell.conn !== undefined);
+      return clientId !== undefined && (!isRemote(clientId) || shellOf(clientId)?.conn !== undefined);
     },
     /** What an install runs on; undefined = it didn't say. Only the Mac app has windows of its own. */
     deviceOf: (install: string): DeviceKind | undefined => (install === LOCAL_SHELL ? "mac" : shells.get(install)?.device),
@@ -270,15 +271,16 @@ export function createAttachments(deps: AttachmentsDeps) {
       }
       const b = buffers.get(mountId) ?? { seq: 0, events: [] };
       buffers.set(mountId, b);
-      const e = { type: "push" as const, mountId, seq: ++b.seq, kind, payload };
-      b.events.push(e);
-      // Bounded: drop the oldest output lines; everything else waits for an ack.
+      const push: Push = { type: "push", mountId, seq: ++b.seq, kind, payload };
+      b.events.push({ push, bytes: isOutputLine(payload) ? 0 : Buffer.byteLength(JSON.stringify(payload) ?? "") });
+      // Bounded: the oldest output lines go past REPLAY_LIMIT, the oldest of the rest past REPLAY_MAX_BYTES.
       for (let i = 0; b.events.length > REPLAY_LIMIT && i < b.events.length;) {
-        const old = b.events[i]!;
-        if (!isOutputLine(old.payload)) i++;
+        if (b.events[i]!.bytes > 0) i++;
         else b.events.splice(i, 1);
       }
-      if (shell.conn?.resumed) shell.conn.send(e);
+      let bytes = b.events.reduce((n, e) => n + e.bytes, 0);
+      while (bytes > REPLAY_MAX_BYTES) bytes -= b.events.splice(b.events.findIndex((e) => e.bytes > 0), 1)[0]!.bytes;
+      if (shell.conn?.resumed) shell.conn.send(push);
     },
   };
 }

@@ -31,7 +31,8 @@ One data directory runs one scheduler, so run one core per `~/.bean` (or per vol
   `bean-core` (or the desktop app) on the same `~/.bean` stands by and logs
   `bean-core: Sprouts failed: Sprouts and reminders paused: another Bean is scheduling — …`. It
   takes over when the holder stops, or up to ~2 min after the holder crashes. A native install takes over
-  at once from a crashed native install on the same machine; Docker always waits.
+  at once from a crashed native install on the same machine; Docker always waits. While it stands by, no other
+  computer can attach to it: it opens its socket when it takes over, and closes it if it loses the lease.
 - Sends desktop notices (reminders without a chat target, `notify` sinks, failing watches,
   sprouts missed while it was down or cut off mid-run) to the owner's DM through the first configured bot (Discord,
   then Teams). With no bot, it logs them.
@@ -92,7 +93,8 @@ bean-core audit --since 24h      # who ran what from Discord/Teams (see Run audi
 delegate, sprout run, chat turn, open agent session, or a bot's run) → it lists the work and
 changes nothing unless you confirm (or passed `--yes`). Otherwise it flips the links and exits;
 launchd / systemd start the new version. With no core running, the command updates the links
-itself and restarts the service.
+itself and restarts the service. If the core on this machine only stands by for another Bean (the desktop app on the same
+`~/.bean`, say), the command names it and changes nothing: quit that one first.
 
 Rolling back (or a release note for a downgrade): a core from before sprout signals skips sprouts that
 start after another one (`"triggered": true`) when it loads them, and ignores `requires`, so held
@@ -209,8 +211,8 @@ attached), enter `user@host` and, for Docker, the container name, then **Add cor
 Bean restarts attached to it. If the first attach fails, the panel shows SSH's error and the
 one-time setup line above for this OS. The Windows app has no local core, so it always attaches.
 
-One shell is attached at a time: attaching from a second machine takes over, and the first one
-shows "Attached from another machine" with a Take back button. A dropped connection keeps
+Up to 10 devices can be attached at a time, in the same chats too, next to the Mac app's own windows when it is the core;
+one more is told "10 devices are already connected." A dropped connection keeps
 live sessions running for 30 minutes and replays their output on reconnect; delegates run to their end
 (an off-the-record chat's stop after the 30 minutes too).
 
@@ -218,9 +220,8 @@ The socket refuses everything outside an allowlist: everything the core does —
 history, agent sessions, delegates, Sprouts, Skills, Persona and memories, Notes (images included),
 Dashboard, Settings with the API key write-only — but nothing that needs the core machine's desktop.
 Path opens, terminals, Mac control and the Terminal.app hand-off are never reachable remotely, so the
-shell hides them. An older core runs fewer of these; the shell says "needs a newer core" for the rest. If another
-`bean-core` is already serving the same data directory, the second one logs
-`bean-core: remote attach is off — …` and keeps running without a socket.
+shell hides them. An older core runs fewer of these; the shell says "needs a newer core" for the rest. If the socket
+can't be opened, `bean-core` logs `bean-core: remote attach is off — …` and keeps running without one.
 
 ## Owner checklist
 

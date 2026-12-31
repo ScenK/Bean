@@ -257,10 +257,10 @@ test("propose_routine reaches local windows and only the remote shells that anno
   const a = createAttachments({ holder: () => undefined, ofClient: () => [], expire: () => {}, release: () => {}, working: () => false });
   expect(canSaveDrafts(a, 1)).toBe(true);
   const old = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {});
-  if (!old.ok) throw new Error("busy");
+  if (!old.ok) throw new Error(old.message);
   expect(canSaveDrafts(a, old.clientId)).toBe(false);
   const fresh = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {}, { features: new Set(["routineDrafts"] as const) });
-  if (!fresh.ok) throw new Error("busy");
+  if (!fresh.ok) throw new Error(fresh.message);
   expect(canSaveDrafts(a, fresh.clientId)).toBe(true);
 });
 

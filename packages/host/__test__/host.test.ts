@@ -1,11 +1,14 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { undeliveredDispatches, openDispatch, closeDispatch, claimSchedulerLease, getDesktopChat, getDispatch, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, mainCutover, loadPulseState, pendingTodoCount, releaseSchedulerLease, saveDesktopChat, createDesktopChat, updatePulseState } from "@bean/core";
-import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
+import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS } from "../src/attachments.js";
+import { buildHandshake, CONTRACT_VERSION } from "../src/contract.js";
+import { createRemoteListener, encodeFrame, listenRemote } from "../src/remote.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
 /** What the saved Home shows of its posts. */
@@ -70,6 +73,58 @@ test("a standby host tells an open chat's window to read it again when it wins t
     expect(push).toHaveBeenCalledWith(M, expect.objectContaining({ reset: true }));
     expect(view()).toMatchObject({ meta: { readOnly: false } });
   } finally {
+    for (const fn of quit) fn();
+    vi.useRealTimers();
+  }
+});
+
+// #1972: the remote-attach socket follows the lease, never a standby host.
+test("a standby host serves no socket until promoted, and losing the lease cuts every device off without touching the successor's", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  chmodSync(dir, 0o700);
+  const db = join(dir, "bean.db");
+  const path = join(dir, "core.sock");
+  claimSchedulerLease(db, "other", "desktop app", Date.now(), 90_000);
+  const quit: (() => void)[] = [];
+  const onLease = vi.fn((held: boolean) => { if (held) void remote?.open(); else remote?.close(); });
+  let remote: ReturnType<typeof createRemoteListener> | undefined;
+  let successor: Awaited<ReturnType<typeof listenRemote>> | undefined;
+  try {
+    const host = await createHost({
+      dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+      notification: { name: "notification", available: () => false, send: vi.fn() },
+      isChatClient: () => true, onQuit: (fn) => quit.push(fn),
+      bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() }, onLease,
+    });
+    const listen = () => listenRemote(dir, { handshake: buildHandshake("1", "linux", []), attachments: host.attachments, handlers: host.handlers, held: host.schedulerLease.held });
+    remote = createRemoteListener({ held: host.schedulerLease.held, onError: vi.fn(), listen });
+    vi.advanceTimersByTime(30_000);
+    expect(onLease).not.toHaveBeenCalled();
+    expect(existsSync(path)).toBe(false);
+
+    releaseSchedulerLease(db, "other");
+    vi.advanceTimersByTime(30_000);
+    expect(onLease.mock.calls).toEqual([[true]]);
+    await vi.waitFor(() => expect(existsSync(path)).toBe(true));
+    const socks = [connect(path), connect(path)];
+    const closed = socks.map((s) => new Promise<void>((r) => { s.on("error", () => {}); s.once("close", () => r()); s.resume(); }));
+    const hello = new Promise<void>((r) => { socks[0]!.once("data", () => r()); });
+    socks[0]!.write(encodeFrame({ type: "attach", shellId: "5a000000-0000-4000-8000-00000000000a", contract: CONTRACT_VERSION })!);
+    await hello;
+
+    releaseSchedulerLease(db, host.schedulerLease.holderId());
+    claimSchedulerLease(db, "next", "bean-core", Date.now(), 90_000);
+    vi.advanceTimersByTime(30_000);
+    expect(onLease.mock.calls).toEqual([[true], [false]]);
+    expect(existsSync(path)).toBe(false);
+    await Promise.all(closed); // attached or not
+    successor = await listenRemote(dir, { handshake: buildHandshake("2", "linux", []), attachments: host.attachments, handlers: host.handlers });
+    remote.close();
+    expect(existsSync(path)).toBe(true);
+  } finally {
+    successor?.close();
+    remote?.close();
     for (const fn of quit) fn();
     vi.useRealTimers();
   }
@@ -258,7 +313,7 @@ test("a remote shell's grace expiry leaves the scheduler and local chats alone",
     const R = "a0000000-0000-4000-8000-000000000002";
     chats.attach(1, L);
     const attached = host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn());
-    if (!attached.ok) throw new Error("busy");
+    if (!attached.ok) throw new Error(attached.message);
     const { generation, clientId } = attached;
     host.attachments.resume(generation, {});
     chats.attach(clientId, R); // an attached shell may hold chats
@@ -269,32 +324,6 @@ test("a remote shell's grace expiry leaves the scheduler and local chats alone",
     expect(host.schedulerLease.held()).toBe(true);
   } finally {
     vi.useRealTimers();
-    for (const fn of quit) fn();
-  }
-});
-
-// #1378: a remote shell's starting delegate is its own work — an ifFree contender waits it out.
-test("an ifFree attach is busy while the attached shell's delegate is still starting", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
-  const quit: (() => void)[] = [];
-  const host = await createHost({
-    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
-    notification: { name: "notification", available: () => false, send: vi.fn() },
-    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn),
-    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
-  });
-  try {
-    const R = "a0000000-0000-4000-8000-000000000002";
-    const a = host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn());
-    if (!a.ok) throw new Error("busy");
-    host.handlers.chat.attach(a.clientId, R);
-    host.attachments.heartbeat(a.generation, {}, IDLE_TAKEOVER_S);
-    const B = "5b000000-0000-4000-8000-00000000000b";
-    const delegate = host.handlers.chat.runDelegate(R, { projectPath: "/not/configured", prompt: "p", instruction: "i" });
-    expect(host.attachments.attach(B, vi.fn(), { ifFree: true })).toMatchObject({ ok: false, busy: { working: true } });
-    await delegate; // refused: nothing runs now
-    expect(host.attachments.attach(B, vi.fn(), { ifFree: true })).toMatchObject({ ok: true });
-  } finally {
     for (const fn of quit) fn();
   }
 });

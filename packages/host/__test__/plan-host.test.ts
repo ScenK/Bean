@@ -43,7 +43,15 @@ test("a waiting plan is told by its chat, counted apart from a running one, and 
     expect(busy()).toEqual(["plan 1 chat plan(s) waiting for approval"]);
     expect(chat.history(1).delete(A, { force: true })).toMatchObject({ running: true });
 
-    expect(await host.handlers.rooms.plan(1, { ...said(), do: "approve", planId: at.planId, generation: at.generation, stepId: "b" })).toEqual({ ok: true });
+    // Another computer in the chat approves at the same moment: one of them does it (#1972).
+    const R = "c0000000-0000-4000-8000-000000000002";
+    const shell = host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn());
+    if (!shell.ok) throw new Error(shell.message);
+    chat.attach(shell.clientId, R);
+    host.handlers.rooms.subscribe(shell.clientId, A, { mountId: R });
+    const approve = { ...said(), do: "approve" as const, planId: at.planId, generation: at.generation, stepId: "b" };
+    const both = await Promise.all([host.handlers.rooms.plan(1, approve), host.handlers.rooms.plan(shell.clientId, { ...approve, mountId: R })]);
+    expect(both).toEqual([{ ok: true }, { refused: expect.any(String), actedBy: "mac" }]);
     await vi.waitFor(() => expect(room.activity).toMatchObject({ working: true, awaiting: false }));
     expect(busy()).toEqual(["plan 1 chat plan(s) running"]);
     expect(await host.handlers.rooms.plan(1, { ...said(), do: "stop", planId: at.planId })).toEqual({ ok: true });
@@ -67,7 +75,7 @@ const running = async () => {
   });
   const { chat } = host.handlers;
   const at = host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn());
-  if (!at.ok) throw new Error("busy");
+  if (!at.ok) throw new Error(at.message);
   chat.attach(at.clientId, R);
   const say = (mountId: string, message: string, create?: object) => host.handlers.rooms.send(at.clientId, { chatId: A, mountId, clientMsgId: crypto.randomUUID(), message, source: "typed", ...(create ? { create } : {}) });
   say(R, "ship it", {});

@@ -108,6 +108,9 @@ export interface HostDeps {
     /** Installed directly on this machine (`isInstalledCore`): takes over at once from one like it that crashed (#1913). */
     installed?: boolean;
   };
+  /** This process now holds the scheduler lease, or lost it for good. The first can come before `createHost` returns: ask
+   * `schedulerLease.held()` then. */
+  onLease?: (held: boolean) => void;
   /** Where this machine's own chat windows hear of their rooms (#1891). Absent = it has none (`bean-core`). */
   chatRooms?: RoomShell;
 }
@@ -207,13 +210,11 @@ export async function createHost(deps: HostDeps) {
     const a = await admission;
     return a.started ? { started: true } : a;
   };
-  // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
+  // The remote shells' attachments (#808): their chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
   const attachments = createAttachments({
     holder: (id) => sessions.holder(id), clientOf: (id) => sessions.clientOf(id), ofClient: (c) => sessions.ofClient(c),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
-    // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
-    working: (c) => liveTasks.hasWorkingClient(c, sessions.ofClient(c).map(sessions.chatOf)) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
   });
   let roomAdapters: RoomAdapters | undefined;
   let roomIngest: RoomIngest | undefined;
@@ -279,6 +280,7 @@ export async function createHost(deps: HostDeps) {
       taskStatus.dismiss("scheduler:lease");
       startScheduler?.();
       unlockRooms?.();
+      deps.onLease?.(true);
     },
     onBlocked: (by) => taskStatus.error("scheduler:lease", {
       kind: "routine", name: "Sprouts", line: "Sprouts and reminders paused: another Bean is scheduling",
@@ -287,6 +289,7 @@ export async function createHost(deps: HostDeps) {
     onLost: (by) => {
       schedulerLeaseHeld = false;
       leaseLost = true;
+      deps.onLease?.(false); // first: nothing more comes in
       stopScheduler?.();
       stopChatWork?.(); // before the rooms lock
       chatRooms.leaseLost();
@@ -920,7 +923,7 @@ export async function createHost(deps: HostDeps) {
     // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
     deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); chatRooms.deleted(id); },
     blocksDelete: chatRooms.blocksDelete.bind(chatRooms),
-    shares: (k) => { const c = sessions.holder(k); return c !== undefined && attachments.isClient(c); },
+    shares: (a, b) => attachments.shellOf(a) !== LOCAL_SHELL || attachments.shellOf(b) !== LOCAL_SHELL,
     listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms.activeIds()); liveTasks.sweepBound(); return list.filter((t) => !isPrivate(t.id)).map((t) => ({ ...t, activity: chatRooms.activityOf(t.id) })); }, // a shell that attaches shows what runs (#1926)
     mainLog,
     mirror: homeMirror,
@@ -1183,8 +1186,10 @@ export async function createHost(deps: HostDeps) {
     },
   });
   const ranIn = (id: string, chatId: string): string | undefined => { const d = isPrivate(chatId) ? privateRun(chatId, id) : findRun(id); return "run" in d ? d.run.projectPath : undefined; };
+  /** As `sessions.key`, for the two calls that wait before they change anything: by then their connection may be over. */
+  const freshKey: typeof sessions.key = (client, mountId) => { attachments.recheck(); return sessions.key(client, mountId); };
   const agentSend = buildRoomAgentSendHandler({
-    rooms: chatRooms, adapters: roomCalls, sessions, gate, refuseStart: () => refuseStart(), pickRefusal: liveTasks.pickRefusal,
+    rooms: chatRooms, adapters: roomCalls, sessions: { ...sessions, key: freshKey }, gate, refuseStart: () => refuseStart(), pickRefusal: liveTasks.pickRefusal,
     sessionOf: (chatId, agent) => liveTasks.sessionOf({ chatId, clientId: -1, mountId: "" }, agent), projectOf: ranIn,
     skills: loadSkills, note: async (slug) => (await loadNotes(db)).find((n) => n.slug === slug && !n.archivedAt),
     noteImage: async (id) => { const img = await loadNoteImage(db, id); return img && { data: Buffer.from(img.bytes).toString("base64"), mimeType: img.mime }; },
@@ -1208,7 +1213,7 @@ export async function createHost(deps: HostDeps) {
         return made ? made.then(view) : view();
       },
       ...buildRoomTurnHandlers(chatRooms, roomCalls.turns, { key: sessions.key, mountIn: sessions.mountIn }),
-      card: buildRoomCardHandler(roomCalls.cards, sessions.key),
+      card: buildRoomCardHandler(roomCalls.cards, freshKey),
       stageImage: buildRoomImageHandler(roomCalls.images, sessions.key),
       live: buildRoomLiveHandler({
         rooms: chatRooms, adapters: roomCalls, sessions, projectAllowed, projectView,
