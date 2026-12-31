@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -74,7 +74,9 @@ describe("the paired device's SSH bridge (#1976)", () => {
     await listen((sock) => sock.end(ack("headless")));
     expect((await run()).code).toBe(79);
     server!.close();
-    spawnSync(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(socket)}, () => { require("fs").chmodSync(${JSON.stringify(socket)}, 0o600); process.kill(process.pid, "SIGKILL"); })`]);
+    const deadApp = `const [, socket] = process.argv; require("net").createServer().listen(socket, () => { require("fs").chmodSync(socket, 0o600); process.kill(process.pid, "SIGKILL"); })`;
+    expect(spawnSync(process.execPath, ["-e", deadApp, socket]).signal).toBe("SIGKILL");
+    expect(statSync(socket).mode & 0o777).toBe(0o600);
     expect((await run()).code).toBe(79);
   });
 
