@@ -133,7 +133,7 @@ so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is 
 - **One mount, one chat:** a mount that views or works in a room can't subscribe to, or send to, another (`OTHER_CHAT`); its private mode would hit the wrong one.
 - **Whatever makes a mount part of a private room must sync its own 🕶** (`syncPrivate`: subscribe, bind, a card's tap): staging, runs and Continue read the
   mount's state, not the room's.
-- **Converting a saved chat has one order** (`ChatRoomStore.goPrivate`): owner latch, the mounts' own latches and `episodes.forget`, row delete, `roomDeleted`,
+- **Converting a saved chat has one order** (`ChatRoomStore.goPrivate`): owner latch, the host's `forgetChat` (its bubbles are private before anything below ends a run), the mounts' own latches, row delete, `roomDeleted`,
   answer. A failed delete keeps the latch, sets `saveError` and cuts other shells off; asking again retries, and until then the row is in no list or search (`shutOut` in `host.ts`, #1971). After a crash or restart before that retry the row is an ordinary chat again.
 - **A private room goes with its last viewer**, whatever it still holds; a dropped remote shell's mounts stay attached for `DISCONNECT_GRACE_MS`, which is
   its whole grace. Its id, like a deleted chat's, can't be used again (`gone`), or a late message would save it.

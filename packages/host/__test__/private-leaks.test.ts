@@ -244,6 +244,26 @@ test("a session Discord got with an unlinked thread is never continued off the r
   for (const id of ids) expect(findDelegateRun(db, id)).toMatchObject({ run: { surface: "discord", instruction: "" } });
 });
 
+test("an idle session Discord also has ends as its chat goes off the record, and says nothing here", async () => {
+  const db = join(dir, "bean.db");
+  saveDesktopChat(db, { id: A, title: `About a ${MARK}`, itemsJson: "[]" });
+  rooms().subscribe(LOCAL, A, { mountId: M });
+  await start("delegate", LOCAL, M);
+  go();
+  await until(() => item("delegate")?.state === "done" && !jobs.some((j) => j.state === "running"));
+  // Continued, nothing sent yet: it has no process, so its end comes at once.
+  expect(await rooms().live(LOCAL, { chatId: A, incarnation: room().incarnation, mountId: M, clientMsgId: crypto.randomUUID(), do: "resume", rowId: "c1" })).toEqual({ ok: true });
+  expect(jobs.find((j) => j.kind === "live")).toMatchObject({ waiting: true });
+  expect(unlinkReceipt(db, host.liveTasks.cliIdOf(A, "claude")!, "77")).toBe(true);
+  rooms().subscribe(remote.client, A, { mountId: R });
+  seen.length = 0;
+  const on = await rooms().intent(remote.client, { ...room().cursor, clientMsgId: crypto.randomUUID(), intent: { type: "setIncognito", on: true } });
+  expect(on).toMatchObject({ accepted: true });
+  expect(host.liveTasks.cliIdOf(A, "claude")).toBeUndefined();
+  expect(JSON.stringify(seen)).not.toContain(MARK);
+  expect(JSON.stringify(host.taskStatus.visibleFor(LOCAL_SHELL))).not.toContain(MARK);
+});
+
 test("a saved row that couldn't be deleted is in no list or search, gets no late work, and goes once asked again", async () => {
   const db = join(dir, "bean.db");
   saveDesktopChat(db, { id: A, title: "Old", itemsJson: JSON.stringify([{ kind: "user", id: "u1", text: "zebra", source: "typed" }]) });
