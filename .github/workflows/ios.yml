@@ -10,6 +10,12 @@ on:
       - "packages/host/src/remote.ts"
       - "packages/host/src/contract.ts"
       - "packages/host/src/attachments.ts"
+      - "packages/host/src/room-*.ts"
+      - "packages/host/src/chat-rooms.ts"
+      - "packages/host/src/bean-core.ts"
+      - "packages/host/src/attach-stdio.ts"
+      - "packages/host/src/notices.ts"
+      - "packages/host/src/phones.ts"
       - ".github/workflows/ios.yml"
   pull_request:
     paths: *paths
@@ -45,3 +51,29 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: ios/stub/smoke.sh
+
+  # Tier B: the app itself, on an iPhone and an iPad simulator beside two stub cores.
+  ios-ui:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @bean/host... build
+      - run: ios/ui-test.sh
+      - name: A failing UI test fails ui-test.sh
+        run: |
+          if BEAN_FORCE_UI_TEST_FAILURE=1 ios/ui-test.sh > forced.log 2>&1; then cat forced.log; echo "it passed" >&2; exit 1; fi
+          # On both devices, and for that reason only.
+          [ "$(grep -c 'error: .*failed on purpose' forced.log)" -ge 2 ] || { cat forced.log; exit 1; }
+      - name: Release build, without the test hooks
+        run: |
+          xcodebuild build -quiet -project ios/Bean.xcodeproj -scheme Bean -configuration Release -destination generic/platform=iOS -derivedDataPath ios/.build/xcode CODE_SIGNING_ALLOWED=NO
+          app=ios/.build/xcode/Build/Products/Release-iphoneos/Bean.app/Bean
+          [ -f "$app" ]
+          if grep -q BEAN_TEST_ "$app"; then echo "a test hook is in the Release build" >&2; exit 1; fi

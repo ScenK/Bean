@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# The app's tests on an iOS 27 iPhone and iPad simulator, beside two stub cores of its own (ports 2222 and 2223 with theirs).
+# CI's `ios-ui` job. Needs `pnpm build` first. BEAN_FORCE_UI_TEST_FAILURE=1 = only the smoke test, failing on purpose: this must then fail too.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# Every UI test there is, and the ones the iPad runs too. One that is missing here, didn't run or was skipped fails the whole run.
+smoke=SmokeTests/testTheKeyOutlivesTheAppAndTheStubCoresAnswer
+iphone_tests=("$smoke")
+ipad_tests=("$smoke")
+iphone_most=20 ipad_most=8
+iphone_only=(-only-testing:BeanTests -only-testing:BeanUITests)
+if [ "${BEAN_FORCE_UI_TEST_FAILURE:-}" = 1 ]; then
+  iphone_tests=("$smoke") ipad_tests=("$smoke") iphone_only=("-only-testing:BeanUITests/$smoke")
+fi
+ipad_only=("${ipad_tests[@]/#/-only-testing:BeanUITests/}")
+
+fail() { echo "ui-test: $1" >&2; exit 1; }
+simulators="$(xcrun simctl list devices available --json)"
+simulator() { # <iPhone or iPad>: "<udid> <state>", on the newest iOS 27 there is
+  jq -r --arg kind "$1" '[.devices | to_entries[] | select(.key | test("SimRuntime\\.iOS-27-")) | {minor: (.key | split("-")[2] | tonumber), device: .value[]}
+    | select(.device.deviceTypeIdentifier | contains("SimDeviceType." + $kind))] | sort_by(-.minor) | .[0].device // empty | "\(.udid) \(.state)"' <<< "$simulators"
+}
+read -r iphone iphone_state <<< "$(simulator iPhone)"
+read -r ipad ipad_state <<< "$(simulator iPad)"
+[ -n "$iphone" ] || fail "no iOS 27 iPhone simulator: add one in Xcode"
+[ -n "$ipad" ] || fail "no iOS 27 iPad simulator: add one in Xcode"
+
+out=.build/ui
+rm -rf "$out"
+mkdir -p "$out"
+cores=""
+cleanup() {
+  for core in $cores; do if kill -0 "$core" 2>/dev/null; then kill "$core"; fi; done
+  wait
+  # Only what this run started.
+  if [ "$iphone_state" != Booted ]; then xcrun simctl shutdown "$iphone"; fi
+  if [ "$ipad_state" != Booted ]; then xcrun simctl shutdown "$ipad"; fi
+}
+trap cleanup EXIT
+
+for n in 1 2; do
+  rm -f ".dev/$n/ios.env" ".dev/$n/ipad.env" # a killed run's
+  ./dev-core.sh --stub --port $((2221 + n)) > "$out/core-$n.log" 2>&1 &
+  cores="$cores $!"
+done
+xcrun simctl bootstatus "$iphone" -b > "$out/iphone-boot.log" & iphone_boot=$!
+xcrun simctl bootstatus "$ipad" -b > "$out/ipad-boot.log" & ipad_boot=$!
+
+xcodebuild=(xcodebuild -project Bean.xcodeproj -scheme Bean -derivedDataPath .build/xcode)
+# Signed ad hoc, never CODE_SIGNING_ALLOWED=NO: an unsigned app has no Keychain.
+"${xcodebuild[@]}" build-for-testing -quiet -destination "id=$iphone" CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+wait "$iphone_boot" || fail "the iPhone simulator didn't boot"
+wait "$ipad_boot" || fail "the iPad simulator didn't boot"
+n=0
+for core in $cores; do
+  n=$((n + 1))
+  until [ -f ".dev/$n/ipad.env" ]; do
+    kill -0 "$core" 2>/dev/null || { cat "$out/core-$n.log" >&2; fail "stub core $n didn't start"; }
+    sleep 0.2
+  done
+done
+
+# xcodebuild hands TEST_RUNNER_<name> to the tests as <name>: the first core's BEAN_DEV_…, the second's BEAN_DEV2_….
+run() ( # <ios or ipad> <udid> <result> <-only-testing:…>…
+  set -a
+  eval "$(sed 's/^/TEST_RUNNER_/' ".dev/1/$1.env")"
+  eval "$(sed 's/^BEAN_DEV_/TEST_RUNNER_BEAN_DEV2_/' ".dev/2/$1.env")"
+  TEST_RUNNER_BEAN_FORCE_UI_TEST_FAILURE="${BEAN_FORCE_UI_TEST_FAILURE:-}"
+  exec "${xcodebuild[@]}" test-without-building -destination "id=$2" -resultBundlePath "$3" -parallel-testing-enabled NO "${@:4}"
+)
+# What ran, by the result itself: xcodebuild is content with no tests at all, and with skipped ones.
+check() { # <result> <most UI tests> <expected UI test>…
+  local tests ran want
+  tests="$(xcrun xcresulttool get test-results tests --path "$1")" || return 1
+  ran="$(jq -r '.. | objects | select(.nodeType == "UI test bundle") | .. | objects | select(.nodeType == "Test Case") | "\(.nodeIdentifier | rtrimstr("()")) \(.result)"' <<< "$tests" | sort)" || return 1
+  want="$(printf '%s Passed\n' "${@:3}" | sort)"
+  echo "$1: $ran"
+  [ "$ran" = "$want" ] || { printf 'ui-test: %s: expected exactly\n%s\n' "$1" "$want" >&2; return 1; }
+  [ "$(wc -l <<< "$ran")" -le "$2" ] || { echo "ui-test: $1: more than $2 UI tests" >&2; return 1; }
+}
+unit_check() { # <result>: some unit tests ran, and all passed
+  xcrun xcresulttool get test-results tests --path "$1" | jq -e '[.. | objects | select(.nodeType == "Unit test bundle") | .. | objects | select(.nodeType == "Test Case") | .result]
+    | length > 0 and all(. == "Passed")' > /dev/null || { echo "ui-test: $1: BeanTests didn't all run and pass" >&2; return 1; }
+}
+
+rc=0
+run ios "$iphone" "$out/iphone.xcresult" "${iphone_only[@]}" || rc=$?
+run ipad "$ipad" "$out/ipad.xcresult" "${ipad_only[@]}" || rc=$?
+check "$out/iphone.xcresult" "$iphone_most" "${iphone_tests[@]}" || rc=1
+check "$out/ipad.xcresult" "$ipad_most" "${ipad_tests[@]}" || rc=1
+if [ "${BEAN_FORCE_UI_TEST_FAILURE:-}" != 1 ]; then unit_check "$out/iphone.xcresult" || rc=1; fi
+[ "$rc" = 0 ] || tail -n 50 "$out"/core-*.log
+exit "$rc"

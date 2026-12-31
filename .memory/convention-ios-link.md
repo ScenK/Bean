@@ -64,5 +64,5 @@ connection, never reused: that is what keeps a late frame of an old connection a
 ## The probe and CI
 
 - **`ios/BeanLinkProbe`** has the real app's bundle id (`dev.scenk.bean.ios`), because that is the push topic: installing one replaces the other.
-  Its README is the real-iPhone checklist.
-- **iOS CI runs on `xcode-27`, not `macos-latest`**: GitHub puts one Xcode major on each macOS image, and `macos-latest` is still macOS 26 with Xcode 26 (no iOS 27 SDK). `ios.yml` runs `swift test`, builds the probe unsigned, and runs the two stub cores (`dev-core`).
+  Its README is the real-iPhone checklist. It goes with #2009; moving a phone from it to the app: `ios/README.md`.
+- **iOS CI runs on `xcode-27`, not `macos-latest`**: GitHub puts one Xcode major on each macOS image, and `macos-latest` is still macOS 26 with Xcode 26 (no iOS 27 SDK). `ios.yml` runs `swift test`, builds the probe unsigned, runs the two stub cores (`dev-core`), and the app's own tests (`ios-ui`, [convention-ios-app.md](convention-ios-app.md)).
