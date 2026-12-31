@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomPlan, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
+  buildConfigHandlers, PHONE_ONLY, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomPlan, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -16,6 +16,7 @@ import { terminalLink, type TerminalTasks } from "./terminal-tasks.js";
 import { chatPathTarget, openChatPath } from "./chat-open-path.js";
 import type { ChatopsBot, ChatopsState } from "@bean/host";
 import type { UpdateCheckOutcome } from "./updater.js";
+import type { DeviceAccessControl } from "./phone-attach.js";
 import type { Push } from "./push.js";
 import { guardIpc, type IpcLike } from "./channel-contract.js";
 
@@ -338,6 +339,8 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   shell: ShellOps;
   /** Open chat from anywhere (#1733); `set` checks its unchecked argument. */
   chatShortcut: { state: () => ChatShortcutState; set: (next: unknown) => ChatShortcutResult; release: () => void; restore: () => void };
+  /** What a window says it shows (#1975); the argument is unchecked here. */
+  deviceAttention: (senderId: number, shown: unknown) => void;
   openComponent: (kind: ComponentKind, payload?: ComponentPayload) => void;
   getPendingDroppedUrl: () => ChatDrop | undefined;
   getPendingDashboardTarget: () => DashboardTarget | undefined;
@@ -349,6 +352,8 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   getPendingChatPrompt: () => ChatPromptPayload | undefined;
   getPendingInterruptedRunNotices: () => InterruptedRunNotice[] | undefined;
   getAppInfo: () => AppInfo;
+  /** Settings → Other devices (#1977): undefined unless this Mac runs its own core. It checks the sender and every argument itself. */
+  deviceAccess: () => Pick<DeviceAccessControl, "status" | "set" | "pairingCommand"> | undefined;
   /** The core list and the attachment's state (#811) — main.ts; every argument is unchecked here. */
   cores: {
     list: () => Promise<CoreListing>;
@@ -404,6 +409,9 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.on(IPC.dismissTask, (_e, id: unknown) => { if (typeof id === "string") host.dismissTask(id); });
   ipcMain.handle(IPC.homePending, () => host.homePending());
   ipcMain.handle(IPC.translate, (_e, text: string) => host.translate(text));
+  for (const own of [IPC.pushRegister, IPC.pushUnregister]) ipcMain.handle(own, () => { throw new Error(PHONE_ONLY); });
+  ipcMain.handle(IPC.pushStatus, () => host.push.status());
+  ipcMain.handle(IPC.pushTest, () => host.push.test());
 
   ipcMain.handle(IPC.listSkills, () => host.listSkills());
   ipcMain.handle(IPC.listProjects, () => host.listProjects());
@@ -666,6 +674,18 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.handle(IPC.getChatShortcut, () => deps.chatShortcut.state());
   ipcMain.handle(IPC.setChatShortcut, (_e, next: unknown) => deps.chatShortcut.set(next));
   ipcMain.on(IPC.recordChatShortcut, (_e, on: unknown) => (on === true ? deps.chatShortcut.release() : deps.chatShortcut.restore()));
+
+  ipcMain.on(IPC.deviceAttention, (e, shown: unknown) => deps.deviceAttention(e.sender.id, shown));
+
+  const access = (args: unknown[], count: number) => {
+    if (args.length !== count) throw new Error("Malformed device access request.");
+    const a = deps.deviceAccess();
+    if (!a) throw new Error("Other devices connect to a Mac that runs its own Bean.");
+    return a;
+  };
+  ipcMain.handle(IPC.deviceAccessStatus, (e, ...args: unknown[]) => access(args, 0).status(e.sender.id));
+  ipcMain.handle(IPC.deviceAccessSet, (e, ...args: unknown[]) => access(args, 1).set(e.sender.id, args[0]));
+  ipcMain.handle(IPC.devicePairingCommand, (e, ...args: unknown[]) => access(args, 2).pairingCommand(e.sender.id, args[0], args[1]));
 
   const updateHandlers = buildUpdateHandlers(deps);
   ipcMain.handle(IPC.checkForUpdate, () => updateHandlers.check());

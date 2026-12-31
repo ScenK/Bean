@@ -3,13 +3,25 @@
 // quote — Bean's reply. Discord groups consecutive same-author messages, so without the quote the
 // mirrored words and the reply read as one wall of text.
 
+import { DEVICES, type DeviceKind } from "../chat-transcript.js";
+
 /** Past this many characters the quoted text keeps its start and ends with `QUOTE_TRIMMED`. */
 export const QUOTE_MAX = 1_500;
-export const QUOTE_TRIMMED = "…(full text on your Mac)";
+export const QUOTE_TRIMMED = "…(full text in Bean)";
 
 export interface QuoteHeader {
   emoji: string;
   label: string;
+}
+
+/** The header over words typed in Bean on `device` (undefined = not known): the owner's own DM says "You", a shared
+ * thread names them. */
+export function deskHeader(device: DeviceKind | undefined, ownerName?: string): QuoteHeader {
+  const on = device && DEVICES[device];
+  return {
+    emoji: device === "ios" || device === "ipad" ? "📱" : "🖥",
+    label: ownerName === undefined ? `You, ${on ? `on ${on}` : "in Bean"}` : `${ownerName} · ${on ? `from ${on}` : "in Bean"}`,
+  };
 }
 
 // Inline markdown (Discord, Teams) and the `<@id>` / `<at>` mention markup; a backslash makes each literal.
@@ -64,7 +76,7 @@ export function deskExcerpt(
   return [ask, final].filter(Boolean).join("\n\n") || undefined;
 }
 
-// A generated mirror header line: 🖥 the desk, 📱 the other DM, ↩️ the quoted message (#1308).
+// A generated mirror header line: 🖥 / 📱 Bean on a computer / phone or the other DM, ↩️ the quoted message (#1308).
 const MIRROR_HEADER = /^> (?:🖥|📱|↩)️? \*\*.*\*\*$/u;
 
 /** A reacted mirror's own words (#1308): the leading generated header blocks (`MIRROR_HEADER` plus

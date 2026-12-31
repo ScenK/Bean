@@ -4,7 +4,7 @@ import type { ProposedRoutine } from "../converse.js";
 import { parseCron } from "../cron.js";
 import { DEFAULT_PERSONA } from "../persona.js";
 import { ASK_LABELS, asksOf, coordinationOf, describeCoordinationErrors } from "../coordination-types.js";
-import { isArchived, isCoordinated, memberTodoEligible, ownerApproved, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
+import { isArchived, isCoordinated, memberTodoEligible, ownerApproved, routesToDone, stopsLabel, watchEveryMinutes, type NotifyVia, type Routine, type RoutineStep } from "../routine-store.js";
 import { clock, weekdaysLabel } from "../schedule-words.js";
 import { pauseLabel } from "../sprout-switch.js";
 import { sproutChanges, type SproutChange } from "../sprout-changes.js";
@@ -124,7 +124,9 @@ export function describeStep(s: RoutineStep, i: number): string {
 export interface SinkCardContext {
   /** Settings' proactivity is "off": a feedBrain sprout's runs plant no Seeds and nobody checks in. */
   checkInsOff?: boolean;
-  /** This core has no desktop notification transport (headless): a notify sink does nothing. */
+  /** "phone" = this core has no desktop: a notify sink goes to the registered phones (#1979). */
+  notify?: NotifyVia;
+  /** Nothing delivers a notify sink now. */
   noNotify?: boolean;
 }
 
@@ -173,7 +175,10 @@ export function describeSinks(
     out.unshift(`Seeds & check-ins (${home})${r.feedBrain && ctx.checkInsOff ? " — check-ins are off in Settings" : ""}`);
   }
   if (r.sinks.note) out.push("Saved as a note");
-  if (r.sinks.notify) out.push(ctx.noNotify ? "Desktop notification — not available on this core" : "Desktop notification");
+  if (r.sinks.notify) {
+    const none = !ctx.noNotify ? "" : ctx.notify === "phone" ? " — no phone gets them yet (see Settings)" : " — not available on this core";
+    out.push(`${ctx.notify === "phone" ? "Phone" : "Desktop"} notification${none}`);
+  }
   return out.length > 0 ? out : ["Sprouts only (run history)"];
 }
 

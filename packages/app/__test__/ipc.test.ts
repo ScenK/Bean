@@ -75,6 +75,23 @@ test("Show in Finder: main finds the path from the ids, and the renderer only he
   expect(reveal).toHaveBeenCalledTimes(1);
 });
 
+test("a window here can't register for a phone's pushes, only read how they do and test them (#1978)", async () => {
+  const handles = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
+  const push = { register: vi.fn(), unregister: vi.fn(), status: () => ({ key: "missing", phoneCount: 0 }), test: async () => ({ sent: 0, total: 0 }) };
+  const any = (given: object): unknown => new Proxy(given, { get: (t, k) => (k in t ? t[k as keyof typeof t] : any({})) });
+  registerIpc({ handle: (c: string, f: never) => { handles.set(c, f); }, on: () => {} } as never,
+    any({ host: any({ push }), handshake: buildHandshake("t", "darwin", []) }) as RegisterDeps);
+  const call = (channel: string, ...a: unknown[]): unknown => handles.get(channel)!({ sender: { id: 1 } }, ...a);
+  expect(() => call(IPC.pushRegister, { token: "ab".repeat(32), mac: "a0000000-0000-4000-8000-000000000001" })).toThrow(/Only a paired iPhone or iPad/);
+  expect(() => call(IPC.pushUnregister)).toThrow(/Only a paired iPhone or iPad/);
+  expect([push.register, push.unregister].flatMap((f) => f.mock.calls)).toEqual([]);
+  expect(call(IPC.pushStatus)).toEqual({ key: "missing", phoneCount: 0 });
+  expect(await call(IPC.pushTest)).toEqual({ sent: 0, total: 0 });
+  const preload = readFileSync(join(import.meta.dirname, "../src/preload.ts"), "utf8");
+  expect(preload).toContain("IPC.pushTest");
+  expect(preload).not.toMatch(/IPC\.push(Unr|R)egister/);
+});
+
 test("dropped-url store lets a late subscriber pull the pending drop (drop race fix)", () => {
   const store = buildDroppedUrlStore();
 

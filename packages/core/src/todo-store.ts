@@ -147,6 +147,9 @@ export async function listAllTodos(file: string): Promise<TodoItem[]> {
   return rows.map(toItem);
 }
 
+/** How a quiet pass's `resultSummary` starts. */
+export const NOTHING_NEW = "nothing new: ";
+
 /** `run` = what the run that took it tells its leg. A result from a run the todo was queued again after
  * goes to that run's own leg only (#1778). */
 export async function updateTodoStatus(
@@ -164,7 +167,7 @@ export async function updateTodoStatus(
       .run(status, finished ? now().toISOString() : null, resultSummary ?? null, id);
     if (finished) {
       const runStatus = status === "done" ? "ok" : resultSummary?.startsWith("needs attention:") ? "needs-attention" : "failed";
-      closeTodoDispatches(file, id, runStatus, resultSummary, now);
+      closeTodoDispatches(file, id, runStatus, resultSummary, now, run.runId);
       settleTodoLeg(db, id, status, resultSummary, now, run);
     }
   });

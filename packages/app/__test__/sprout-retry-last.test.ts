@@ -197,3 +197,19 @@ test("a new remote core runs both, with truncated output marked and resume comma
   await act(async () => { copySsh.click(); await new Promise((r) => setTimeout(r, 0)); });
   expect(writeText).toHaveBeenCalledWith(sshCommand(target, "claude --resume abc"));
 });
+
+test("History tells main which run is open (#1975): the one opened last, none once shut or left", async () => {
+  const told = vi.fn();
+  const { root } = await openHistory({ deviceAttention: told, routinesState: { Nightly: { history: [run("boom"), run("older", { id: "rec-0" })] } } });
+  expect(told).toHaveBeenLastCalledWith({ activeReportId: "rec-1" });
+  const row = (id: string): HTMLElement => root.querySelector<HTMLElement>(`[data-run="${id}"]`)!;
+  await act(async () => { row("rec-0").click(); });
+  expect(told).toHaveBeenLastCalledWith({ activeReportId: "rec-0" });
+  await act(async () => { row("rec-0").click(); });
+  expect(told).toHaveBeenLastCalledWith({ activeReportId: "rec-1" });
+  await act(async () => { row("rec-1").click(); });
+  expect(told).toHaveBeenLastCalledWith({});
+  await act(async () => { row("rec-1").click(); });
+  await act(async () => { root.querySelector<HTMLElement>("#bean-routines-tab-recipe")!.click(); });
+  expect(told).toHaveBeenLastCalledWith({});
+});

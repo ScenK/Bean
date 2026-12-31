@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatRequest, ConverseResult } from "@bean/core";
+import { HOME_THREAD_ID, type ChatRequest, type ConverseResult } from "@bean/core";
 import {
   createAttachments, shellClientId, DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, MAX_REMOTE_SHELLS, MAX_RETAINED_SHELLS, REPLAY_LIMIT, REPLAY_MAX_BYTES, StaleAttachmentError,
   type AttachmentMessage, type AttachResult,
@@ -14,6 +14,7 @@ import { noRooms } from "./no-rooms.js";
 const SHELL_A = "5a000000-0000-4000-8000-00000000000a";
 const SHELL_B = "5b000000-0000-4000-8000-00000000000b";
 const nth = (n: number): string => `5c000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const SECRET = "c0000000-0000-4000-8000-00000000000a"; // off the record on SHELL_A
 const LOCAL = 1; // the in-process chat window (a webContents id)
 const L = "a0000000-0000-4000-8000-000000000001";
 const R = "a0000000-0000-4000-8000-000000000002";
@@ -33,6 +34,7 @@ function setup() {
   const attachments = createAttachments({
     holder: (id) => sessions.holder(id), clientOf: (id) => sessions.clientOf(id), ofClient: (c) => sessions.ofClient(c),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
+    mayView: (shell, chat) => chat !== SECRET || shell === SHELL_A,
   });
   const push = attachments.push(local);
   const sessions = createChatSessions({
@@ -57,6 +59,84 @@ const ok = (r: AttachResult): { generation: number; clientId: number } => {
 };
 
 const seqs = (msgs: AttachmentMessage[]): number[] => msgs.flatMap((m) => (m.type === "push" ? [m.seq] : []));
+
+describe("attention (#1975)", () => {
+  const CHAT = "c0000000-0000-4000-8000-000000000001";
+  const REPORT = "c0000000-0000-4000-8000-000000000002";
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const looking = { foreground: true, idleS: 0, activeChatId: CHAT };
+
+  it("goes stale at 30 s, and idle at 120 s counting the time since", () => {
+    const t = setup();
+    t.attachments.localAttention({ ...looking, idleS: 10 });
+    vi.advanceTimersByTime(29_000);
+    expect(t.attachments.isViewingChat(CHAT)).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(t.attachments.isViewingChat(CHAT)).toBe(false);
+    t.attachments.localAttention({ ...looking, idleS: 100 });
+    vi.advanceTimersByTime(19_000);
+    expect(t.attachments.isViewingChat(CHAT)).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(t.attachments.isViewingChat(CHAT)).toBe(false);
+    t.attachments.localAttention({ ...looking, foreground: false });
+    expect(t.attachments.isViewingChat(CHAT)).toBe(false);
+  });
+
+  it("any device counts for a chat; Home and a report are asked of one", () => {
+    const t = setup();
+    const a = ok(t.attachments.attach(SHELL_A, () => {}));
+    t.attachments.heartbeat(a.generation, {}, { type: "heartbeat", acks: {}, ...looking });
+    expect([t.attachments.isViewingChat(CHAT), t.attachments.isViewingChat(REPORT)]).toEqual([true, false]);
+    t.attachments.heartbeat(a.generation, {}, { ...looking, activeChatId: HOME_THREAD_ID });
+    t.attachments.localAttention({ foreground: true, idleS: 0, activeReportId: REPORT });
+    expect([SHELL_A, LOCAL_SHELL, SHELL_B, UNKNOWN_SHELL].map((s) => t.attachments.shellViewingHome(s))).toEqual([true, false, false, false]);
+    expect([SHELL_A, LOCAL_SHELL].map((s) => t.attachments.shellViewingReport(s, REPORT))).toEqual([false, true]);
+    expect(t.attachments.shellViewingReport(LOCAL_SHELL, CHAT)).toBe(false);
+  });
+
+  it.each([
+    ["none", {}], ["an older app's", { idleS: 3 }], ["both targets", { ...looking, activeReportId: REPORT }], ["no uuid", { ...looking, activeChatId: "home" }],
+    ["null target", { ...looking, activeChatId: null }], ["foreground", { ...looking, foreground: 1 }], ["negative idle", { ...looking, idleS: -1 }],
+    ["huge idle", { ...looking, idleS: 86_401 }], ["no idle", { foreground: true, activeChatId: CHAT }], ["another shell's private chat", { ...looking, activeChatId: SECRET }],
+  ])("bad fields (%s) clear only that shell's snapshot; its acks still count", (_n, bad) => {
+    const t = setup();
+    const a = ok(t.attachments.attach(SHELL_A, () => {}));
+    const b = ok(t.attachments.attach(SHELL_B, () => {}));
+    t.attachments.resume(b.generation, {});
+    t.sessions.attach(b.clientId, R);
+    t.push(R, "delegate", { type: "done" });
+    t.push(R, "delegate", { type: "done" });
+    t.attachments.heartbeat(a.generation, {}, { ...looking, activeChatId: SECRET });
+    t.attachments.heartbeat(b.generation, {}, looking);
+    expect([CHAT, SECRET].map((c) => t.attachments.isViewingChat(c))).toEqual([true, true]);
+    t.attachments.heartbeat(b.generation, { [R]: 1 }, bad);
+    expect(t.attachments.isViewingChat(CHAT)).toBe(false);
+    expect(t.attachments.isViewingChat(SECRET)).toBe(true); // A's own
+    t.attachments.heartbeat(a.generation, {}, {});
+    expect(t.attachments.isViewingChat(SECRET)).toBe(false);
+    const back = t.inbox();
+    t.attachments.resume(ok(t.attachments.attach(SHELL_B, back.send)).generation, {});
+    expect(seqs(back.msgs)).toEqual([2]);
+  });
+
+  it("goes with its connection: closed, replaced, silent or detached", () => {
+    const t = setup();
+    const look = (): number => {
+      const { generation } = ok(t.attachments.attach(SHELL_A, () => {}));
+      t.attachments.heartbeat(generation, {}, looking);
+      expect(t.attachments.isViewingChat(CHAT)).toBe(true);
+      return generation;
+    };
+    t.attachments.disconnected(look());
+    expect(t.attachments.isViewingChat(CHAT)).toBe(false);
+    look();
+    t.attachments.attach(SHELL_A, () => {});
+    expect(t.attachments.isViewingChat(CHAT)).toBe(false);
+    t.attachments.detach(look());
+    expect(t.attachments.isViewingChat(CHAT)).toBe(false);
+  });
+});
 
 describe("attachments", () => {
   beforeEach(() => { vi.useFakeTimers(); });

@@ -163,7 +163,7 @@ describe("Home mirrored to the owner DMs (#1186)", () => {
     await chat({ history: [], message: "hi *there*", source: "typed", turnId: "t1" }, 1, "a");
     expect(sent.map((m) => m.transport)).toEqual(["discord", "teams"]);
     for (const m of sent) {
-      expect(m).toEqual({ transport: m.transport, body: "> 🖥 **You, at the desk**\n> hi \\*there\\*\n\nreply", mirror: true });
+      expect(m).toEqual({ transport: m.transport, body: "> 🖥 **You, in Bean**\n> hi \\*there\\*\n\nreply", mirror: true });
     }
   });
 
@@ -190,7 +190,7 @@ describe("Home mirrored to the owner DMs (#1186)", () => {
     expect(sent.map((m) => m.body)).toEqual(["reply"]);
     replies.next = "";
     await chat({ history: [], message: "", source: "typed", turnId: "t2", images: [IMAGE] }, 1, "a");
-    expect(sent[1]?.body).toBe("> 🖥 **You, at the desk**\n> 🖼 image (on your Mac)");
+    expect(sent[1]?.body).toBe("> 🖥 **You, in Bean**\n> 🖼 image (in Bean)");
   });
 
   it("the quote is the raw message, never the log's gap marker", async () => {
@@ -199,7 +199,7 @@ describe("Home mirrored to the owner DMs (#1186)", () => {
     new DatabaseSync(dbFile).prepare("UPDATE chatops_turns SET created_at = ?").run(new Date(Date.now() - 4 * 3600_000).toISOString());
     const res = await chat({ history: [], message: "back", source: "typed", turnId: "t1" }, 1, "a");
     expect(res.gapMarker).toBeTruthy();
-    expect(sent[0]?.body).toBe("> 🖥 **You, at the desk**\n> back\n\nreply");
+    expect(sent[0]?.body).toBe("> 🖥 **You, in Bean**\n> back\n\nreply");
   });
 
   it("an enqueue failure never fails the turn", async () => {
@@ -230,7 +230,7 @@ describe("a quoted Home turn mirrors its quote with the exchange (#1306)", () =>
   it("one message per DM: the ↩️ block, the desk quote, then the reply; the log keeps the framed text", async () => {
     const { chat, sent, log } = home();
     await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [quoteTurn("t1")] }, 1, "a");
-    expect(sent.map((m) => m.body)).toEqual(Array(2).fill(`${QUOTE}\n\n> 🖥 **You, at the desk**\n> do it\n\nreply`));
+    expect(sent.map((m) => m.body)).toEqual(Array(2).fill(`${QUOTE}\n\n> 🖥 **You, in Bean**\n> do it\n\nreply`));
     expect(log()[0]).toEqual({ role: "user", content: "[framed]\n> the plan" });
   });
 
@@ -241,7 +241,7 @@ describe("a quoted Home turn mirrors its quote with the exchange (#1306)", () =>
     replies.fail = false;
     await chat({ history: [], message: "again", source: "typed", turnId: "t2", delta: [quoteTurn("t1")] }, 1, "a");
     expect(sent.some((m) => m.body.includes("↩️"))).toBe(false);
-    expect(sent.at(-1)?.body).toBe("> 🖥 **You, at the desk**\n> again\n\nreply");
+    expect(sent.at(-1)?.body).toBe("> 🖥 **You, in Bean**\n> again\n\nreply");
   });
 
   it("a stopped turn mirrors no ↩️ block either", async () => {
@@ -289,7 +289,7 @@ describe("a failed Home turn stays out of the log and the DMs (#1421)", () => {
     const res = await chat({ history: [], message: "do it", source: "typed", turnId: "t1" }, 1, "a");
     expect(res).toMatchObject({ error: "model down", actionsRan: true });
     expect(log()).toEqual([{ role: "user", content: "do it" }]);
-    expect(sent.map((m) => m.body)).toEqual(["> 🖥 **You, at the desk**\n> do it"]);
+    expect(sent.map((m) => m.body)).toEqual(["> 🖥 **You, in Bean**\n> do it"]);
   });
 
   it("a stopped turn still logs its user line and quote, as before", async () => {
@@ -527,15 +527,15 @@ describe("a bound desk chat (#1576)", () => {
       await chat({ history: [], message: "hi *there*", source: "typed", turnId: "t1", delta, bindingGeneration: g }, 1, "a");
       expect(sent).toEqual([
         thread("🖥 Waiting on the desk: note", g),
-        thread("> 🖥 **Scen · from the desk**\n> hi \\*there\\*\n\non it", g),
+        thread("> 🖥 **Scen · in Bean**\n> hi \\*there\\*\n\non it", g),
       ]);
       await chat({ history: [], message: "again", source: "loopback", turnId: "t1", delta, bindingGeneration: g }, 1, "a");
       expect(sent).toHaveLength(2); // the same turn key and delta: nothing new
-      const turns = [{ key: "c1:[card2]", role: "assistant" as const, content: "[card: note — saved]", display: "✅ note (at the desk)" }];
+      const turns = [{ key: "c1:[card2]", role: "assistant" as const, content: "[card: note — saved]", display: "✅ note (in Bean)" }];
       threads.log(DESK, turns);
       threads.log(DESK, turns);
       await Promise.resolve();
-      expect(sent.slice(2)).toEqual([thread("✅ note (at the desk)", g)]);
+      expect(sent.slice(2)).toEqual([thread("✅ note (in Bean)", g)]);
     });
 
     it("a quote heads its exchange, never alone; a failed turn mirrors nothing; incognito, stale and unbound chats enqueue nothing", async () => {
@@ -544,7 +544,7 @@ describe("a bound desk chat (#1576)", () => {
       const g = binding.generation;
       const quote = { key: "t1:quote", role: "user" as const, content: "[quoted]", display: "QUOTE" };
       await chat({ history: [], message: "hi", source: "typed", turnId: "t1", delta: [quote], bindingGeneration: g }, 1, "a");
-      expect(sent).toEqual([thread("QUOTE\n\n> 🖥 **Scen · from the desk**\n> hi\n\non it", g)]);
+      expect(sent).toEqual([thread("QUOTE\n\n> 🖥 **Scen · in Bean**\n> hi\n\non it", g)]);
       await chat({ history: [], message: "psst", source: "typed", turnId: "t2", incognito: true, bindingGeneration: g }, 1, "a");
       await chat({ history: [], message: "old", source: "typed", turnId: "t3", bindingGeneration: "old" }, 1, "a");
       threads.bind("b", "99999999-2222-4333-8444-555555555555");
@@ -552,11 +552,24 @@ describe("a bound desk chat (#1576)", () => {
       expect(sent).toHaveLength(1);
     });
 
+    it.each([
+      ["ios", "📱", "on iPhone", "from iPhone"], ["ipad", "📱", "on iPad", "from iPad"], ["mac", "🖥", "on Mac", "from Mac"],
+      ["windows", "🖥", "on Windows", "from Windows"], [undefined, "🖥", "in Bean", "in Bean"],
+    ] as const)("names the device it was sent from (%s), in the thread and in the owner's DM", async (device, emoji, home, linked) => {
+      const { binding, threads, chat, sent } = bound();
+      const origin = { device, features: new Set<never>() };
+      threads.get("a", DESK);
+      await chat({ history: [], message: "hi", source: "typed", turnId: "t1", bindingGeneration: binding.generation }, 1, "a", undefined, undefined, undefined, origin);
+      threads.get("h", HOME_TARGET);
+      await chat({ history: [], message: "hi", source: "typed", turnId: "t2" }, 1, "h", undefined, undefined, undefined, origin);
+      expect(sent.map((m) => m.body)).toEqual([`> ${emoji} **Scen · ${linked}**\n> hi\n\non it`, `> ${emoji} **You, ${home}**\n> hi\n\non it`]);
+    });
+
     it("Home's DM mirror is unchanged: no channel, no generation", async () => {
       const { threads, chat, sent } = bound();
       threads.get("h", HOME_TARGET);
       await chat({ history: [], message: "hi", source: "typed", turnId: "t1" }, 1, "h");
-      expect(sent).toEqual([{ transport: "discord", body: "> 🖥 **You, at the desk**\n> hi\n\non it", mirror: true }]);
+      expect(sent).toEqual([{ transport: "discord", body: "> 🖥 **You, in Bean**\n> hi\n\non it", mirror: true }]);
     });
 
     it("a reported failure marks this generation `unreachable`; `mirror-ok` clears it; a stale one is ignored", () => {

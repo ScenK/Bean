@@ -9,7 +9,7 @@ import {
   type RoomDocument, type RoomDocumentReply, type RoomDocumentRequest, type RoomDone, type RoomQueue, type RoomSend, type RoomSendReply, type RoomStop,
 } from "./contract.js";
 import { jsonBytes, ROOM_PAGE_BYTES, wireQueue } from "./room-wire.js";
-import { roomScope, type ClientId } from "./shell-ops.js";
+import { roomScope, type ClientId, type TurnOrigin } from "./shell-ops.js";
 
 // Bean's turns as the core runs them (#1921): `roomSend` admits a message at once (it runs, or waits its turn in the room's
 // queue) and the answer comes as room changes. Everything here is in memory: a queue that outlived the core could send words
@@ -21,8 +21,9 @@ export const SENDS_KEPT = 256;
 export const ROOM_RETAINED_BYTES = 80 * 1024 * 1024;
 
 export interface TurnRunner {
-  /** Runs Bean's turn in window `k`'s chat (or, with none open, under its `roomScope`), with the chat's linked note. Registers `ctl` before its first await. */
-  run: (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null) => Promise<ConverseResult>;
+  /** Runs Bean's turn in window `k`'s chat (or, with none open, under its `roomScope`), with the chat's linked note. Registers `ctl` before its first await.
+   * `origin` = what sent the message; undefined = nobody did (a run's outcome). */
+  run: (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null, origin?: TurnOrigin) => Promise<ConverseResult>;
   /** Why nothing new can start now (a core update), or undefined. */
   refuse: () => string | undefined;
   cancelTask: (taskId: string) => void;
@@ -56,7 +57,7 @@ interface Doc extends RoomDocument { file: PdfAttachment; sent: boolean }
 /** A message as admitted: nothing that changes later (another document, a new link) changes it. */
 interface Entry {
   id: string; rowId: string; k: string; bytes: number; text: string; source: "typed" | "skill" | "loopback"; settledTask?: string; display?: string; quote?: ChatQuote; images?: ImageAttachment[]; effort?: string;
-  coRecipients?: LiveCli[]; bindingGeneration?: string; doc?: Doc;
+  coRecipients?: LiveCli[]; bindingGeneration?: string; doc?: Doc; origin?: TurnOrigin;
 }
 /** How a run ended, for Bean to hear as a turn of its own (#1922). `id` = that turn's row. */
 export interface Outcome { id: string; send: QueuedSend }
@@ -213,7 +214,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const go = async (): Promise<void> => {
       let res: ConverseResult | undefined;
       let lost: unknown;
-      try { res = await deps.runner!.run(e.k, deps.send(begun), active.ctl, room.noteSlug); } catch (err) { lost = err; }
+      try { res = await deps.runner!.run(e.k, deps.send(begun), active.ctl, room.noteSlug, e.origin); } catch (err) { lost = err; }
       s.active = room.turn = undefined;
       if (res) deps.end(room, begun, res);
       else deps.lost(room, begun, lost);
@@ -238,7 +239,8 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const room = rooms.peek(chatId);
     return docFor(k, chatId)?.id === id ? undefined : `${(room && all.get(room)?.names.get(id)) ?? "That document"} is no longer attached. Drop it again.`;
   };
-  const send = (client: ClientId, k: string, req: RoomSend): RoomSendReply => {
+  /** `origin` = the sender as it was when a request that waited first came in. */
+  const send = (client: ClientId, k: string, req: RoomSend, origin: TurnOrigin = rooms.originOf(k)): RoomSendReply => {
     if (!deps.runner) return { refused: "Bean can't answer here." };
     const { chatId, clientMsgId: id, create, cardId, retryRowId } = req;
     const open = rooms.open(chatId);
@@ -300,7 +302,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const to = again ? others : co;
     const generation = req.bindingGeneration ?? room.meta.binding?.generation;
     const e: Entry = {
-      id, rowId: again && keepTurn ? again.turn.id : id, k, bytes, text: req.message, source: outcome ? "loopback" : req.source, ...(req.display ? { display: req.display } : {}), ...(quote ? { quote } : {}),
+      id, rowId: again && keepTurn ? again.turn.id : id, k, origin, bytes, text: req.message, source: outcome ? "loopback" : req.source, ...(req.display ? { display: req.display } : {}), ...(quote ? { quote } : {}),
       ...(images ? { images } : {}), ...(req.effort ? { effort: req.effort } : {}), ...(to?.length ? { coRecipients: to } : {}), ...(generation ? { bindingGeneration: generation } : {}), ...(doc ? { doc } : {}),
     };
     if (waits && jsonBytes(wireQueue([...room.state.queue, queued(e)])) > ROOM_PAGE_BYTES) return { refused: TOO_MUCH };
@@ -374,7 +376,9 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const generation = room.meta.binding?.generation;
     const idle = !busy(room);
     if (!room.apply({ type: "bean", step: "dequeue", ids: [id] }).ok) return { refused: "This chat can't be changed here now." };
-    enqueue(room, s, { ...e, k, bindingGeneration: generation });
+    // Still its first sender's message, but another device set it going: this computer's own controls aren't for it (#1977).
+    const remote = rooms.originOf(k).remote === true;
+    enqueue(room, s, { ...e, k, bindingGeneration: generation, ...(remote && e.origin ? { origin: { ...e.origin, remote } } : {}) });
     if (idle) settled(room, true);
     return { ok: true };
   };
@@ -405,6 +409,11 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     telling: (chatId: string): boolean => owed.get(chatId)?.stuck === false,
     /** The chat is gone, so nothing is owed there. */
     forget: (chatId: string): void => { owed.delete(chatId); },
+    /** Ends the turn running in an open chat, whichever of its windows it is under. */
+    abort: (chatId: string): void => {
+      const room = rooms.peek(chatId);
+      if (room) all.get(room)?.active?.ctl.abort();
+    },
     /** What a restart would lose: messages that wait for Bean, and every outcome Bean is owed, also where the chat can't take one now. */
     waiting: (): string[] => [...[...rooms.activeIds()].flatMap((id) => rooms.peek(id)?.state.queue.filter((m) => !m.unsent).map((m) => m.id) ?? []),
       ...[...owed.values()].flatMap((o) => o.outcomes.map((x) => x.id))],

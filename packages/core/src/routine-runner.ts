@@ -7,7 +7,7 @@ import { STOPPED_BY_YOU, type CommandStepOutcome } from "./command-step.js";
 import type { Skill } from "./types.js";
 import { FAILED_SENTINEL_INSTRUCTION, failedReason } from "./agent-rules.js";
 import type { CliName } from "./launcher.js";
-import type { TodoItem, TodoStatus } from "./todo-store.js";
+import { NOTHING_NEW, type TodoItem, type TodoStatus } from "./todo-store.js";
 import { MEMORY_CONFLICT_CLAUSE, MEMORY_CONTEXT_CLAUSE, memoriesBlock, type Memory } from "./memory/memory.js";
 import { selectRelevantMemories } from "./memory/store.js";
 import { quoteFence } from "./prompt.js";
@@ -190,7 +190,7 @@ export interface StepResult {
  * context, and "only post when a run needs me" doesn't mute it: it asks the owner something. */
 /** `outline`: a plain run's steps for its work (a task's go out with its status), and
  * `report`: what its commands reported about it. */
-export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; outline?: LegOutlineStep[]; report?: RunReport; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; todoId?: string; quiet?: true; member?: string }[]; tasks?: { id: string; ok: boolean; quiet?: true }[] }
+export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; answerIds?: string[]; ending?: "done" | "expired"; outline?: LegOutlineStep[]; report?: RunReport; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; todoId?: string; quiet?: true; member?: string }[]; tasks?: { id: string; ok: boolean; quiet?: true }[] }
 
 /** Ends a done run's delivery (#980): the recommended next step, with the archive grace spelled out. */
 export const DONE_FOOTER = `Want me to keep watching? Otherwise I'll file this away in ${ARCHIVE_GRACE_DAYS === 7 ? "a week" : `${ARCHIVE_GRACE_DAYS} days`}.`;
@@ -965,7 +965,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     if (outcome.stoppedAt !== undefined) stoppedAt = outcome.stoppedAt;
     const summary = (outcome.stoppedAt !== undefined ? STOPPED_BY_YOU
       : outcome.attention ? `needs attention: ${outcome.attention}`
-      : outcome.quiet !== undefined ? `nothing new: ${outcome.quiet}` : rawOutput);
+      : outcome.quiet !== undefined ? `${NOTHING_NEW}${outcome.quiet}` : rawOutput);
     await setStatus(item.id, outcome.status === "ok" ? "done" : "failed", summary.slice(0, SUMMARY_CAP), { runId: id, outline: outlineOf(routine.steps, scoped), summary, ...runReport(reports.values()) });
     worst(outcome.status);
     if (outcome.attention) attention.push(`${labelPrefix}${outcome.attention}`);
@@ -1001,6 +1001,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     return claimed.filter((t) => !t.createdBy);
   }
 
+  const answerIds: string[] = []; // the queued answers a plain run took
   if (routine.todoDriven && deps.todos) {
     const { claim, setStatus } = deps.todos;
     if (todo) {
@@ -1029,6 +1030,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     const claimed = answerStepIndex(routine) >= 0 && take && !retry && !deps.signal?.aborted ? await take(routine.name, MAX_ANSWERS) : [];
     // A member's todo left from when this sprout was todo-driven never passes as an owner's answer.
     const answers = await refuseMemberAnswers(claimed);
+    answerIds.push(...answers.map((a) => a.id));
     const given = answers.length ? { block: answersBlock(answers.map((a) => a.text)) } as { block: string; at?: number } : undefined;
     let outcome: PassOutcome;
     const board = new Map<number, RunSignals>();
@@ -1119,7 +1121,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   // Only the todos the digest covers: a quiet todo's origin chat mustn't decide where it goes.
   const covered = todoIds.filter((t) => !quietTodos.has(t));
   return {
-    record, digest, results: delivered, ...reported, ...(covered.length ? { todoIds: covered } : {}),
+    record, digest, results: delivered, ...reported, ...(answerIds.length ? { answerIds } : {}), ...(covered.length ? { todoIds: covered } : {}),
     ...(done ? { footer, ending: "done" as const } : {}),
   };
 }

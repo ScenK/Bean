@@ -1,12 +1,12 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
+import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest, type DeviceAccess } from "./channels.js";
 import type {
   Skill, Project, Persona, LaunchRequest, CliName,
   Memory, DreamDigest, Note, NoteDraft, AvailableModel, Routine, RoutineSave, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { DeviceKind, PushStatus, PushTestResult, Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld("bean", {
   setChatShortcut: (next: string | null): Promise<ChatShortcutResult> => ipcRenderer.invoke(IPC.setChatShortcut, next),
   recordChatShortcut: (on: boolean): void => ipcRenderer.send(IPC.recordChatShortcut, on),
   onChatFocusComposer: (cb: () => void) => ipcRenderer.on(IPC.chatFocusComposer, () => cb()),
+  deviceAttention: (shown: { activeChatId?: string; activeReportId?: string }): void => ipcRenderer.send(IPC.deviceAttention, shown),
   openComponent: (kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void> =>
     ipcRenderer.invoke(IPC.openComponent, kind, payload),
   onComponentDroppedUrl: (cb: (drop: ChatDrop) => void) =>
@@ -146,6 +147,11 @@ contextBridge.exposeInMainWorld("bean", {
   coreUpdateApply: (force: boolean): Promise<RemoteUpdateResult> => ipcRenderer.invoke(IPC.coreUpdateApply, force),
   chatCloseKept: (requestId: number): void => ipcRenderer.send(IPC.chatCloseKept, requestId),
   chatCloseStopping: (requestId: number): Promise<boolean> => ipcRenderer.invoke(IPC.chatCloseStopping, requestId),
+  deviceAccessStatus: (): Promise<DeviceAccess> => ipcRenderer.invoke(IPC.deviceAccessStatus),
+  deviceAccessSet: (enabled: boolean): Promise<{ error?: string }> => ipcRenderer.invoke(IPC.deviceAccessSet, enabled),
+  devicePairingCommand: (publicKey: string, device: DeviceKind): Promise<{ command: string } | { error: string }> => ipcRenderer.invoke(IPC.devicePairingCommand, publicKey, device),
+  pushStatus: (): Promise<PushStatus> => ipcRenderer.invoke(IPC.pushStatus),
+  pushTest: (): Promise<PushTestResult> => ipcRenderer.invoke(IPC.pushTest),
   listNotes: (opts?: { includeArchived?: boolean }): Promise<Note[]> => ipcRenderer.invoke(IPC.listNotes, opts),
   saveNote: (draft: NoteDraft, images?: ImageAttachment[], ref?: RoomRef): Promise<string> => ipcRenderer.invoke(IPC.saveNote, draft, ...withRef(images, [], ref)),
   saveNoteImage: (bytes: Uint8Array): Promise<string> => ipcRenderer.invoke(IPC.saveNoteImage, bytes),

@@ -10,7 +10,7 @@ import {
 } from "./contract.js";
 import type { LiveRef, RoomAdapters } from "./room-adapters.js";
 import { hashOf, saidBy, SENDS_KEPT } from "./room-turns.js";
-import type { ClientId } from "./shell-ops.js";
+import type { ClientId, TurnOrigin } from "./shell-ops.js";
 
 // A message to a chat's live agents (#1945), and to Bean too with `bean`: the core composes it, checks all of it before the chat
 // has anything of it, then sends each agent its own (a "leg"): to its open session, its last one here, or a new one.
@@ -21,7 +21,7 @@ export const RETRIES_KEPT = 16;
 const LABEL_MAX = 2000; // live-tasks LABEL_LIMIT
 
 export interface RoomAgentSendDeps {
-  rooms: Pick<ChatRoomStore, "open" | "peek" | "allows">;
+  rooms: Pick<ChatRoomStore, "open" | "peek" | "allows" | "originOf">;
   adapters: Pick<RoomAdapters, "chatOf" | "rejectedReceipts" | "openRow" | "rowDone" | "refuseLeg" | "ifNeverOpened" | "refuseBean" | "retriedBean" | "unknownLeg" | "say" | "images"> & { turns: Pick<RoomAdapters["turns"], "send" | "docGone"> };
   sessions: Pick<ChatSessions, "key" | "liveStart" | "liveSend" | "liveResume">;
   gate: ProjectGate;
@@ -184,8 +184,8 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     }
   };
 
-  const bean = (client: ClientId, k: string, send: RoomSend): RoomLeg => {
-    const r = turns.send(client, k, send);
+  const bean = (client: ClientId, k: string, send: RoomSend, origin: TurnOrigin): RoomLeg => {
+    const r = turns.send(client, k, send, origin);
     return "refused" in r ? { agent: "bean", state: "refused", reason: r.refused } : { agent: "bean", state: r.state === "queued" ? "queued" : "sent" };
   };
 
@@ -269,7 +269,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     return { ...room.cursor, legs: legs.map(({ code: _c, ...l }) => l) };
   };
 
-  const send = async (client: ClientId, k: string, req: Send): Promise<RoomAgentSendReply> => {
+  const send = async (client: ClientId, k: string, req: Send, origin: TurnOrigin): Promise<RoomAgentSendReply> => {
     const before = roomNow(k, req);
     if ("refused" in before) return before;
     const ready = await prepare(client, k, before.room, req);
@@ -286,7 +286,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     const rowId = req.clientMsgId;
     if (now.room?.state.items.some((it) => it.id === rowId)) return { refused: "That message was already sent." };
     // Bean's leg first: agents join its row, also while it waits in the queue.
-    const beans = ready.bean && bean(client, k, ready.bean);
+    const beans = ready.bean && bean(client, k, ready.bean, origin);
     let room: ChatRoom;
     try {
       room = adapters.openRow(k, req.chatId, rowId, ready.legs.map((l) => l.agent), ready.legs[0]!.row, req.create ?? {});
@@ -307,7 +307,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     return reply(room, beans ? [beans, ...legs] : legs);
   };
 
-  const retry = async (client: ClientId, k: string, req: Extract<RoomAgentSend, { retry: object }>): Promise<RoomAgentSendReply> => {
+  const retry = async (client: ClientId, k: string, req: Extract<RoomAgentSend, { retry: object }>, origin: TurnOrigin): Promise<RoomAgentSendReply> => {
     const { rowId, agent } = req.retry;
     const at = roomNow(k, req);
     if ("refused" in at) return at;
@@ -319,7 +319,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     const latched = deps.refuseStart();
     if (latched !== undefined) return { refused: latched };
     if ("bean" in was) {
-      const r = bean(client, k, { ...was.bean, mountId: req.mountId });
+      const r = bean(client, k, { ...was.bean, mountId: req.mountId }, origin);
       if (r.state === "refused") return { refused: r.reason! }; // its Retry stays
       mine!.delete(id);
       adapters.retriedBean(room, rowId);
@@ -354,9 +354,10 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
       const done = new Promise<void>((r) => { over = r; });
       making.set(req.chatId, { done, over });
     }
+    const origin = rooms.originOf(k); // now: its shell may be gone once the checks are done
     const job = (async () => {
       await last?.catch(() => {});
-      return req.retry ? retry(client, k, req) : send(client, k, req);
+      return req.retry ? retry(client, k, req, origin) : send(client, k, req, origin);
     })();
     const entry = { hash, reply: job, over: false };
     asked.set(id, entry);

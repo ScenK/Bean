@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { definitionSnapshot, inheritRoutineFields, sproutChanges, withDefaultUntil, type ProposedRoutine, type Routine } from "@bean/core";
-import { createAttachments } from "../src/attachments.js";
+import { createAttachments, shellAt } from "../src/attachments.js";
+import type { ShellFeature } from "../src/contract.js";
+import { HOST_CLIENT } from "../src/shell-ops.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "../src/routine-drafts.js";
 
 const check = { kind: "chat" as const, id: "check", instruction: "Is it out?",
@@ -47,11 +49,11 @@ describe("desktop sprout drafts (#982)", () => {
     expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
   });
 
-  test("notify is offered and shown only with desktop notifications; no until reads as running until off; check-ins off is said (#1222)", async () => {
+  test("notify is offered and shown as what this core has: a desktop or phones; no until reads as running until off; check-ins off is said (#1222)", async () => {
     const { until: _until, ...ongoing } = cron;
     const notifying: Routine = { ...ongoing, sinks: { notify: true } };
-    const local = setup([], { notify: true, proactivity: () => "medium" });
-    expect(local.h.authoring([]).notify).toBe(true);
+    const local = setup([], { notify: "desktop", proactivity: () => "medium" });
+    expect(local.h.authoring([]).notify).toBe("desktop");
     expect(await local.propose(notifying)).toMatchObject({
       stops: "Runs until you turn it off", tellYou: ["Seeds & check-ins (your chat with Bean)", "Desktop notification"],
     });
@@ -61,6 +63,11 @@ describe("desktop sprout drafts (#982)", () => {
       "Seeds & check-ins (your chat with Bean) — check-ins are off in Settings",
       "Desktop notification — not available on this core",
     ]);
+    for (const [ready, line] of [[true, "Phone notification"], [false, "Phone notification — no phone gets them yet (see Settings)"]] as const) {
+      const phones = setup([], { notify: "phone", phonesReady: () => ready, proactivity: () => "medium" });
+      expect(phones.h.authoring([]).notify).toBe("phone"); // offered either way: a phone may come later
+      expect((await phones.propose(notifying)).tellYou).toEqual(["Seeds & check-ins (your chat with Bean)", line]);
+    }
   });
 
   test("a feed watch saves off, then is seeded from now and turned on", async () => {
@@ -262,6 +269,11 @@ test("propose_routine reaches local windows and only the remote shells that anno
   const fresh = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {}, { features: new Set(["routineDrafts"] as const) });
   if (!fresh.ok) throw new Error(fresh.message);
   expect(canSaveDrafts(a, fresh.clientId)).toBe(true);
+  // A message's own shell decides, whoever has the chat by the time its turn runs (#1974).
+  const sentFrom = (features: ShellFeature[]) => shellAt(a, { device: "ios", features: new Set(features) });
+  for (const client of [HOST_CLIENT, 1, fresh.clientId]) expect(canSaveDrafts(sentFrom([]), client)).toBe(false);
+  expect(canSaveDrafts(sentFrom(["routineDrafts"]), old.clientId)).toBe(true);
+  expect(canSaveDrafts(shellAt(a, undefined), 1)).toBe(true);
 });
 
 test("a new schedule keeps what the sprout asks for; the card shows a changed one, and sendTo stays (#1781)", async () => {

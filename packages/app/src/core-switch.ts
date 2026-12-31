@@ -12,6 +12,8 @@ export interface CoreSwitchDeps<W> {
   busy: () => BusyItem[] | undefined;
   label: (id: string) => string;
   selected: () => string | null;
+  /** While on, nothing new starts from other devices: it would end unasked once the switch is saved. */
+  fence: (on: boolean) => void;
   /** Selects a core and saves the choice; a failed save rejects with the selection put back. */
   select: (id: string | null) => Promise<void>;
   chat: () => ChatClose<W> | undefined;
@@ -38,9 +40,24 @@ interface Switch {
   saved?: Promise<boolean>;
 }
 
+/** What leaving this Mac's core ends for its other devices (#1977), added to its work: a line per device here now, and one per
+ * off-the-record chat, a lost device's too. A chat's own running work is not listed beside it. For a switch only, never an update's busy list. */
+export function withDevices(
+  busy: readonly BusyItem[], devices: readonly { id: string; name: string; connected: boolean }[],
+  privates: readonly { chatId: string; owner: string; name: string; work: string }[],
+): BusyItem[] {
+  const said = new Set(privates.map((p) => `(private, on ${p.work})`));
+  return [
+    ...busy.filter((b) => b.kind !== "chat" || !said.has(b.name)),
+    ...devices.filter((d) => d.connected).map((d) => ({ kind: "device", name: d.name, ids: [d.id] })),
+    ...privates.map((p) => ({ kind: "private", name: p.name, ids: [`private:${p.chatId}`] })),
+  ];
+}
+
+/** A device that only connected since isn't worth asking again. */
 const arrived = (reviewed: readonly BusyItem[], now: readonly BusyItem[]): boolean => {
   const seen = new Set(reviewed.flatMap((b) => b.ids));
-  return now.some((b) => b.ids.some((id) => !seen.has(id)));
+  return now.some((b) => b.kind !== "device" && b.ids.some((id) => !seen.has(id)));
 };
 
 /** A core switch, one at a time. It waits for the chat window to close through its Keep/Stop review; a busy
@@ -57,15 +74,20 @@ export function createCoreSwitch<W>(deps: CoreSwitchDeps<W>) {
     clearTimeout(sw.unclaimed);
     sw.resolve(outcome);
     if (outcome === "restarting") return;
+    deps.fence(false);
     if (outcome === "failed") deps.chat()?.abandon();
     else void sw.saved?.then((ok) => (ok ? deps.select(sw.before) : undefined)).catch(deps.failed);
     if (sw.unclaimed !== undefined) sw.opened?.destroy(); else sw.opened?.close();
   };
-  const persist = (sw: Switch): Promise<boolean> => (sw.saved ??= deps.select(sw.id).then(() => true, (err: unknown) => {
-    settle(sw, "failed");
-    deps.failed(err);
-    return false;
-  }));
+  const persist = (sw: Switch): Promise<boolean> => {
+    if (sw.saved) return sw.saved;
+    deps.fence(true);
+    return sw.saved = deps.select(sw.id).then(() => true, (err: unknown) => {
+      settle(sw, "failed");
+      deps.failed(err);
+      return false;
+    });
+  };
   const finish = async (sw: Switch): Promise<void> => {
     if (cur !== sw || !(await persist(sw)) || cur !== sw) return;
     settle(sw, "restarting");
