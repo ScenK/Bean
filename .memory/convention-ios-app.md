@@ -57,12 +57,16 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 
 ## Tests (`ios/ui-test.sh`, CI's `ios-ui`)
 
+- **What runs where** (#2017): `beanlink` and `dev-core` on pull requests and `main`; `ios-ui` on `main` only, since GitHub's runner takes 35 to 65 minutes for it. So before a pull request
+  that touches `ios/`, run `pnpm build && ios/ui-test.sh` on a Mac (about 14 minutes; the sprout's `e2e` step does).
+- **One run at a time on a machine:** the script waits for `/tmp/bean-ios-ui-test.lock` (`lockf` on a descriptor), as all checkouts share the simulators and the ports. The lock goes with the
+  script, however it ends, as long as every child that could outlive it is started without descriptor 9. bash 3.2 leaves a copy open on 10 after `{ … } 9>&-` and `exec cmd 9>&-`: look with `lsof` on the lock when you change this. `stub/smoke.sh` and a `dev-core.sh` by hand take no lock: beside them it fails with "port in use".
 - It starts two stub cores and the newest iOS 27 iPhone and iPad simulators, builds once, and runs `BeanTests` and all UI tests on the iPhone, the iPad's list on the iPad. Both run even when the first fails.
 - **A new UI test goes in its lists** (`iphone_tests`, and `ipad_tests` if the iPad runs it). What the `.xcresult` says ran must be exactly that and passed, since
   xcodebuild is content with a skipped test or none. **At most 20 on the iPhone and 8 on the iPad**; prefer `BeanTests` or `BeanLinkTests`.
 - **Ad-hoc signing (`CODE_SIGN_IDENTITY=-`, no team), never `CODE_SIGNING_ALLOWED=NO`:** an unsigned app has no Keychain. `-parallel-testing-enabled NO`: clones would share the stub cores.
 - **What a test gets:** the first core's `BEAN_DEV_…`, the second's `BEAN_DEV2_…`; the first one's device keys get into both. `BEAN_TEST_FORGET_MACS` starts with no Macs, as they outlive a test. `NSUserName()` is empty in a simulator: `BEAN_DEV_USER`. `DevCore.swift` (with `StubControl`) is `BeanLinkTests`' own file, compiled into `BeanUITests` too.
-- **In an async test throw, don't stop by `continueAfterFailure = false`:** that leaves the test and all after it hanging. A failed `tap()` can too, hence `press` in `MacsTests` and the 10-minute allowance in `ui-test.sh`.
+- **In an async test throw, don't stop by `continueAfterFailure = false`:** that leaves the test and all after it hanging. A failed `tap()` can too, hence `press` in `MacsTests`, `takesKeys()` before every `typeText`, and the 10-minute allowance in `ui-test.sh`.
 - **A UI test knows it is connected by the `mac-pill`'s label** ("<name>, connected"). Put VoiceOver's extra words in a hint: a label longer than what is shown is "Text clipped" to the audit.
   The audit of the chat with every kind of row leaves out `.dynamicType`: rows leave the screen while it makes the text grow. That test runs again at the largest size instead.
 - **`BEAN_FORCE_UI_TEST_FAILURE=1`** makes the smoke test fail; CI checks each time that the script then fails as well. No `|| true` in it.

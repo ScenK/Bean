@@ -128,7 +128,7 @@ final class ChatTests: XCTestCase {
             _ = field.waitForExistence(timeout: 10)
             for _ in 0..<5 where !field.exists || !field.isHittable { app.swipeUp() }
             field.tap()
-            if !app.keyboards.firstMatch.waitForExistence(timeout: 5) { field.tap() } // the first may come before the page is at rest
+            try expect(field.takesKeys())
             if let there = field.value as? String, !there.isEmpty { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count)) }
             field.typeText(value)
         }

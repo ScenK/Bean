@@ -162,6 +162,7 @@ final class MacsTests: XCTestCase {
         for (field, text) in [("address", "127.0.0.1"), ("user", user), ("port", String(core.port)), ("name", core.name + "\n")] {
             let field = app.textFields[field]
             try reach(field)
+            try expect(field.takesKeys(), "no keyboard focus: \(field)")
             if let there = field.value as? String, !there.isEmpty { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count)) }
             field.typeText(text)
         }
@@ -198,5 +199,18 @@ final class MacsTests: XCTestCase {
             XCTFail("line \(line): \(issue.compactDescription): \(issue.element?.debugDescription.prefix(300) ?? "no element"). \(issue.detailedDescription)")
             return true
         }
+    }
+}
+
+extension XCUIElement {
+    /// Whether what is typed goes into this field, which was just tapped. On a slow machine that takes a while, or the tap came before the page was at rest;
+    /// `typeText` without the focus fails, and leaves an async test hanging.
+    @MainActor func takesKeys() -> Bool {
+        func focused() -> Bool {
+            XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: self)], timeout: 10) == .completed
+        }
+        if focused() { return true }
+        tap()
+        return focused()
     }
 }

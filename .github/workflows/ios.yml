@@ -53,9 +53,12 @@ jobs:
       - run: ios/stub/smoke.sh
 
   # Tier B: the app itself, on an iPhone and an iPad simulator beside two stub cores.
+  # Not on pull requests: it takes 35 to 65 minutes here, about 30 of them to build and boot the simulators. Before a pull request
+  # `ios/ui-test.sh` runs on a Mac of our own, in about 14.
   ios-ui:
+    if: github.event_name != 'pull_request'
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

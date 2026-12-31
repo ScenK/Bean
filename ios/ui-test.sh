@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
 # The app's tests on an iOS 27 iPhone and iPad simulator, beside two stub cores of its own (ports 2222 and 2223 with theirs).
-# CI's `ios-ui` job. Needs `pnpm build` first. BEAN_FORCE_UI_TEST_FAILURE=1 = only the smoke test, failing on purpose: this must then fail too.
+# One run at a time on a machine: a second one waits. CI's `ios-ui` job, on main only.
+# Needs `pnpm build` first. BEAN_FORCE_UI_TEST_FAILURE=1 = only the smoke test, failing on purpose: this must then fail too.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# Every checkout shares the simulators and the ports. The lock is on the open file, so it goes when this shell does, however that ends:
+# hence `9>&-` on each child that could outlive it.
+lock=/tmp/bean-ios-ui-test.lock
+exec 9>> "$lock"
+if ! lockf -s -t 0 9; then
+  echo "ui-test: another run is on this machine: waiting for $lock"
+  lockf 9
+fi
+# What a run killed with -9 left behind, by its parent (none) and its command line: it holds the ports, or drives a simulator.
+while pkill -P 1 -f '^bash \./dev-core\.sh --stub --port 222[23]$|xcodebuild -project Bean\.xcodeproj -scheme Bean -derivedDataPath \.build/xcode '; do sleep 1; done
 
 # Every UI test there is, and the ones the iPad runs too. One that is missing here, didn't run or was skipped fails the whole run.
 smoke=SmokeTests/testTheKeyOutlivesTheAppAndTheStubCoresAnswer
@@ -33,7 +45,7 @@ rm -rf "$out"
 mkdir -p "$out"
 cores=""
 cleanup() {
-  for core in $cores; do if kill -0 "$core" 2>/dev/null; then kill "$core"; fi; done
+  pkill -P $$ || true # the stub cores, and what a killed run was in the middle of
   wait
   # Only what this run started.
   if [ "$iphone_state" != Booted ]; then xcrun simctl shutdown "$iphone"; fi
@@ -43,15 +55,15 @@ trap cleanup EXIT
 
 for n in 1 2; do
   rm -f ".dev/$n/ios.env" ".dev/$n/ipad.env" # a killed run's
-  ./dev-core.sh --stub --port $((2221 + n)) > "$out/core-$n.log" 2>&1 &
+  ./dev-core.sh --stub --port $((2221 + n)) > "$out/core-$n.log" 2>&1 9>&- &
   cores="$cores $!"
 done
-xcrun simctl bootstatus "$iphone" -b > "$out/iphone-boot.log" & iphone_boot=$!
-xcrun simctl bootstatus "$ipad" -b > "$out/ipad-boot.log" & ipad_boot=$!
+xcrun simctl bootstatus "$iphone" -b > "$out/iphone-boot.log" 9>&- & iphone_boot=$!
+xcrun simctl bootstatus "$ipad" -b > "$out/ipad-boot.log" 9>&- & ipad_boot=$!
 
 xcodebuild=(xcodebuild -project Bean.xcodeproj -scheme Bean -derivedDataPath .build/xcode)
 # Signed ad hoc, never CODE_SIGNING_ALLOWED=NO: an unsigned app has no Keychain.
-"${xcodebuild[@]}" build-for-testing -quiet -destination "id=$iphone" CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+"${xcodebuild[@]}" build-for-testing -quiet -destination "id=$iphone" CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= 9>&-
 wait "$iphone_boot" || fail "the iPhone simulator didn't boot"
 wait "$ipad_boot" || fail "the iPad simulator didn't boot"
 n=0
@@ -67,6 +79,7 @@ for device in ios ipad; do ./dev-core.sh --dir .dev/2 --device "$device" --add "
 
 # xcodebuild hands TEST_RUNNER_<name> to the tests as <name>: the first core's BEAN_DEV_…, the second's BEAN_DEV2_….
 run() ( # <ios or ipad> <udid> <result> <-only-testing:…>…
+  exec 9>&- # by itself: on the `exec` below, bash 3.2 would leave a copy open
   set -a
   eval "$(sed 's/^/TEST_RUNNER_/' ".dev/1/$1.env")"
   eval "$(sed 's/^BEAN_DEV_/TEST_RUNNER_BEAN_DEV2_/' ".dev/2/$1.env")"

@@ -130,7 +130,8 @@ and use fresh temp `HOME`/`~/.bean` fixtures when config affects the result). CI
 (`.github/workflows/ci.yml`) runs the same two commands on every push to `main` and every PR,
 plus an `e2e` job (Playwright driving the real built Electron app — see `packages/app/e2e/`) on
 `macos-latest` (arm64; a pull request's first attempt: `macos-26-intel`): `test:e2e:ci` on pull requests, the full `test:e2e` on pushes to `main`. A red
-main e2e run doesn't block anyone — the E2E Patrol sprout reads it.
+main e2e run doesn't block anyone — the E2E Patrol sprout reads it. `ios.yml` runs the iOS jobs when their paths change; its
+`ios-ui` runs on `main` only, so run `ios/ui-test.sh` on a Mac before a pull request that touches `ios/`.
 
 ---
 
