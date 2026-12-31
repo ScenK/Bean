@@ -66,6 +66,7 @@ final class Probe {
         retry?.cancel()
         attempt += 1
         mount = UUID() // `detach` ends this one
+        unsent = nil // the next Connect may be to another Mac
         let leaving = attachment, link = link
         Task { if let leaving { await leaving.detach() } else { link?.close() } }
         drop("Disconnected.")

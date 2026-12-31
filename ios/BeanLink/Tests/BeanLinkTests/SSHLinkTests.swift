@@ -3,6 +3,12 @@ import Foundation
 import XCTest
 @testable import BeanLink
 
+/// Everything up to the end.
+private func drain(_ link: SSHLink) async -> (frames: [Frame], end: LinkEnd) {
+    var frames: [Frame] = []
+    while true { do { frames.append(try await link.next()) } catch { return (frames, error) } }
+}
+
 final class SSHLinkTests: XCTestCase {
     private let key = DeviceKey(Curve25519.Signing.PrivateKey())
 
@@ -18,12 +24,6 @@ final class SSHLinkTests: XCTestCase {
         return link
     }
 
-    /// Everything up to the end.
-    private static func drain(_ link: SSHLink) async -> (frames: [Frame], end: LinkEnd) {
-        var frames: [Frame] = []
-        while true { do { frames.append(try await link.next()) } catch { return (frames, error) } }
-    }
-
     private func until(_ what: String, _ met: () -> Bool) async throws {
         for _ in 0..<500 where !met() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(met(), what)
@@ -33,7 +33,7 @@ final class SSHLinkTests: XCTestCase {
         let server = try await server()
         let link = SSHLink(target: server.target(fingerprint: nil), key: key)
         link.open()
-        let end = await Self.drain(link).end
+        let end = await drain(link).end
         XCTAssertEqual(end, LinkEnd(.unknownHost(fingerprint: server.fingerprint)))
         XCTAssertFalse(end.mayRetry)
         try await until("hung up") { server.seen.gone == 1 }
@@ -44,7 +44,7 @@ final class SSHLinkTests: XCTestCase {
         let server = try await server()
         let link = SSHLink(target: server.target(fingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"), key: key)
         link.open()
-        let end = await Self.drain(link).end
+        let end = await drain(link).end
         XCTAssertEqual(end, LinkEnd(.hostChanged(fingerprint: server.fingerprint)))
         XCTAssertFalse(end.mayRetry)
         try await until("hung up") { server.seen.gone == 1 }
@@ -87,7 +87,7 @@ final class SSHLinkTests: XCTestCase {
 
     func testAKeyTheServerDoesNotKnow() async throws {
         let server = try await server()
-        let end = await Self.drain(link(server, key: DeviceKey(P256.Signing.PrivateKey()))).end
+        let end = await drain(link(server, key: DeviceKey(P256.Signing.PrivateKey()))).end
         XCTAssertEqual(end, LinkEnd(.keyRefused))
         XCTAssertFalse(end.mayRetry)
     }
@@ -102,7 +102,7 @@ final class SSHLinkTests: XCTestCase {
             command.complain("zsh: no such thing\n")
             command.exit(1)
         })
-        let got = await Self.drain(link(server))
+        let got = await drain(link(server))
         XCTAssertEqual(got.frames, [.bridgeAck(role: "one"), .bridgeAck(role: "two")])
         XCTAssertEqual(got.end, LinkEnd(.lost("zsh: no such thing"), exitStatus: 1))
     }
@@ -113,7 +113,7 @@ final class SSHLinkTests: XCTestCase {
                 command.complain("some words\n")
                 command.exit(code)
             })
-            let end = await Self.drain(link(server)).end
+            let end = await drain(link(server)).end
             XCTAssertEqual(end, LinkEnd(reason, exitStatus: code))
             XCTAssertTrue(end.mayRetry)
         }
@@ -125,7 +125,7 @@ final class SSHLinkTests: XCTestCase {
                 command.send(said)
                 command.exit(code)
             })
-            let got = await Self.drain(link(server))
+            let got = await drain(link(server))
             XCTAssertEqual(got.frames, [])
             return got.end
         }
@@ -149,9 +149,9 @@ final class SSHLinkTests: XCTestCase {
     }
 
     func testBytesThatAreNoFrameEndIt() async throws {
-        var got = await Self.drain(link(try await server(started: { $0.raw(Data([0xFF, 0, 0, 0])) })))
+        var got = await drain(link(try await server(started: { $0.raw(Data([0xFF, 0, 0, 0])) })))
         XCTAssertEqual(got.end.reason, .wire(.oversized(0xFF00_0000)))
-        got = await Self.drain(link(try await server(started: { command in
+        got = await drain(link(try await server(started: { command in
             command.raw(Data([0, 0, 0, 9, 1]))
             command.exit(0)
         })))
@@ -165,15 +165,18 @@ final class SSHLinkTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         let refused = SSHLink(target: target, key: key)
         refused.open()
-        guard case .unreachable = await Self.drain(refused).end.reason else { return XCTFail() }
-        let silent = await Self.drain(link(try await server(), patience: .milliseconds(500))).end
+        guard case .unreachable = await drain(refused).end.reason else { return XCTFail() }
+        let silent = await drain(link(try await server(), patience: .milliseconds(500))).end
         XCTAssertEqual(silent, LinkEnd(.noAnswer))
     }
 
     func testCancellingTheReaderHangsUp() async throws {
         let server = try await server()
         let link = link(server)
-        let reader = Task { await Self.drain(link).end }
+        let reader = Task<LinkEnd, Never> { // spelled out: Xcode 26.5 refused the one-line form
+            let got = await drain(link)
+            return got.end
+        }
         try await until("running") { server.seen.commands.count == 1 }
         reader.cancel()
         let end = await reader.value
@@ -191,7 +194,7 @@ final class SSHLinkTests: XCTestCase {
         let link = link(server)
         async let sent: Void = link.send(.detach)
         link.close()
-        let end = await Self.drain(link).end
+        let end = await drain(link).end
         XCTAssertEqual(end, LinkEnd(.closed))
         do {
             try await sent
