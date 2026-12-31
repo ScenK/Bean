@@ -1,7 +1,7 @@
 import { connect } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { bridgeAckGuard, bridgeGuard, type Bridge, type BridgeAck, type BridgeRole } from "./contract.js";
-import { encodeFrame } from "./remote.js";
+import { decodeBody, encodeFrame } from "./remote.js";
 
 // The bridge a shell comes in through over SSH: `bean-core attach`, and the Mac app's `attach.cjs` (#1976). It says who the
 // connection is on the very socket it then pipes, so nothing its client sends can claim another device's key.
@@ -49,7 +49,7 @@ export function attachStdio(path: string, input: Readable, output: Writable, pre
       sock.off("data", onAck);
       sock.pause();
       let ack: unknown;
-      try { ack = JSON.parse(head.subarray(4, end).toString("utf8")); } catch { /* refused below */ }
+      try { ack = decodeBody(head.subarray(4, end)); } catch { /* refused below */ }
       if (!bridgeAckGuard(ack)) return fail(new BridgeError("ack", "the core sent a malformed answer"));
       const { role } = ack as BridgeAck;
       if (role !== preface.expectedRole) {
