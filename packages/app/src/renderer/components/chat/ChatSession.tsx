@@ -981,7 +981,7 @@ export function ChatSession({
     const card = planCard(id);
     const again = card && planAgain(card, withLocalRows(itemsRef.current, localRef.current), work.planProgress);
     if (!again || readOnly()) return;
-    const next: ChatItem = { kind: "plan", id: newId(), plan: again.plan, state: "pending", ...(again.note ? { note: again.note } : {}) };
+    const next: ChatItem = { kind: "plan", id: newId(), plan: again.plan, state: "pending", ...(again.newNote ? { note: again.newNote } : {}) };
     slashRef.current.set(next.id, { fromCardId: id });
     addLocal(next);
   };

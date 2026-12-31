@@ -471,11 +471,12 @@ describe("plan rows and work", () => {
 
     it("goes on from the step it was at, or as a whole when a step left needs an earlier one", () => {
       const it3 = restored();
-      expect(planAgain(it3, [it3], at())).toEqual({ plan: { ...plan, steps: [plan.steps[2]] }, label: "Continue from step 3", note: "Step 3 may already have done some of this." });
+      expect(planAgain(it3, [it3], at())).toEqual({ plan: { ...plan, steps: [plan.steps[2]] }, label: "Continue from step 3",
+        note: "Step 3 may already have done some of this.", newNote: "Step 1 may already have done some of this." });
       // It only waited for approval: it did nothing yet.
-      expect(planAgain(it3, [it3], at({ statuses: ["passed", "passed", "pending"] }))?.note).toBe("");
-      expect(planAgain(it3, [it3], at({ current: 1 }))).toEqual({ plan, label: "Run the whole plan again",
-        note: "Step 2 goes back to step 1 when it fails, so the plan can only run again as a whole. Step 2 may already have done some of this." });
+      expect(planAgain(it3, [it3], at({ statuses: ["passed", "passed", "pending"] }))).toMatchObject({ note: "", newNote: "" });
+      const whole = "Step 2 goes back to step 1 when it fails, so the plan can only run again as a whole. Step 2 may already have done some of this.";
+      expect(planAgain(it3, [it3], at({ current: 1 }))).toEqual({ plan, label: "Run the whole plan again", note: whole, newNote: whole });
     });
 
     it("isn't offered on another plan, one that ended well, or once a newer one is there", () => {

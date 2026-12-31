@@ -249,7 +249,7 @@ export function createRoomCards(deps: {
     const it = items.find((x): x is PlanCard => x.kind === "plan" && x.id === from);
     if (!it || activePlan(items) || describePlanError(it.plan) !== null) return undefined;
     const again = planAgain(it, items, runner.planProgress(room.chatId));
-    return again && describePlanError(again.plan) === null ? { kind: "plan", id, plan: again.plan, state: "pending", ...(again.note ? { note: again.note } : {}) } : undefined;
+    return again && describePlanError(again.plan) === null ? { kind: "plan", id, plan: again.plan, state: "pending", ...(again.newNote ? { note: again.newNote } : {}) } : undefined;
   };
 
   /** Synchronous up to the claim, so a second tap finds the card used. A delegate's start is checked first, which waits: then all

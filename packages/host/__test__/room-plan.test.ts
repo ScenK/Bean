@@ -280,7 +280,7 @@ describe("the rest of an interrupted plan", () => {
     expect(b).toMatchObject({ accepted: false, actedBy: "ios" });
     await flush();
     expect(starts).toHaveBeenCalledExactlyOnceWith({ projectPath: P, steps: [PLAN.steps[2]] });
-    expect(card("rest")).toMatchObject({ planId: "plan-1", note: "Step 3 may already have done some of this.", actedBy: "ios" });
+    expect(card("rest")).toMatchObject({ planId: "plan-1", note: "Step 1 may already have done some of this.", actedBy: "ios" });
   });
 
   it("one that can't start stays offered, and starts from its own card", async () => {
