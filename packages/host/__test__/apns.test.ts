@@ -135,12 +135,13 @@ describe("sending", () => {
     expect(await apns.send(key, TOKEN, {})).toEqual({ ok: false, reason: "Apple returned 400" });
     expect(performance.now() - from).toBeLessThan(250); // hung up on, not waited for
 
-    let open = 0;
-    let most = 0;
-    apple.answer = (s) => { most = Math.max(most, ++open); s.on("close", () => { open--; }); }; // never answers
-    const results = await Promise.all(Array.from({ length: 12 }, () => apns.send(key, TOKEN, {})));
+    apple.answer = () => {}; // never answers
+    const hasPlace = vi.fn(() => true); // counted here: the server may hear of a new push before the end of the one it replaces
+    const out = Array.from({ length: 12 }, () => apns.send(key, TOKEN, {}, hasPlace));
+    expect(hasPlace).toHaveBeenCalledTimes(10);
+    const results = await Promise.all(out);
+    expect(hasPlace).toHaveBeenCalledTimes(12);
     expect(results).toEqual(results.map(() => ({ ok: false, reason: "Couldn't reach Apple" })));
-    expect(most).toBe(10);
     apple.close();
     expect(await apns.send(key, TOKEN, {})).toEqual({ ok: false, reason: "Couldn't reach Apple" });
   });
