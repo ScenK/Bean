@@ -1160,16 +1160,17 @@ describe("ChatWindow agent mode", () => {
     expect(btn().disabled).toBe(false);
   });
 
-  it("End on a core with neither roomLive nor the End flag still stops the session (#1925)", async () => {
+  it("End on a core without roomLive says so, and stops nothing (#1952)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("@claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     try {
-      await act(async () => { bean.handshake = (async () => ({ ...await LOCAL_CORE.handshake(), ops: ["roomSend"] })) as never; listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); }); // no liveEnd either
+      await act(async () => { bean.handshake = (async () => ({ ...await LOCAL_CORE.handshake(), ops: ["roomSend"] })) as never; listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
       await flush();
       await click("End");
-      expect(bean.liveStop!.mock.calls).toEqual([["s1", expect.any(String)]]);
+      expect(bean.liveStop).not.toHaveBeenCalled();
+      expect(root.textContent).toContain("That isn't available on remote cores yet.");
     } finally {
       bean.handshake = LOCAL_CORE.handshake as never;
       await act(async () => { listeners.onCoreStatus!({ kind: "none" }); listeners.onCoreStatus!({ kind: "local" }); });
@@ -3491,7 +3492,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { listeners.onLiveEvent!({ seq: 1, sessionId: `s-${agent}`, agent, ...e }); });
       await flush();
     };
-    const starts = (): Array<{ agent: string; ask: string; requestId: string }> => bean.liveStart!.mock.calls.map((c) => c[0]);
+    const starts = (): Array<{ agent: string; ask: string }> => bean.liveStart!.mock.calls.map((c) => c[0]);
     // What Bean's history (the shared transcript) holds after one more Bean turn.
     const sharedUser = async (): Promise<string[]> => {
       await send("@bean ok?");
@@ -3512,7 +3513,6 @@ describe("ChatWindow agent mode", () => {
       await send("帮我拟定5条例子 ,@claude,@codex,@agy");
       expect(starts().map((s) => s.agent)).toEqual(["claude", "codex", "agy"]);
       expect(starts()[1]!.ask).toMatch(/^帮我拟定5条例子\n\n\(Also sent to Claude Code, .+ — each replies separately\.\)$/);
-      expect(new Set(starts().map((s) => s.requestId))).toEqual(new Set([bean.roomAgentSend!.mock.calls[0]![0].clientMsgId])); // one send
       expect(bean.roomAgentSend).toHaveBeenCalledTimes(1);
       expect(bean.chat).not.toHaveBeenCalled(); // no Bean turn
       expect(composer().value).toBe("");

@@ -4,7 +4,7 @@ import {
   type Persona, type Routine, type RoutineSave, type CliModels, type RoutineBrief, type RoutineWatch, type OwnerSignalMutation, type GroupHoldMutation, type WorkAction, type WorkListFilter,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type LiveRef, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomPlan, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
+  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type Handshake, type HostHandlers, type RoomCard, type RoomCursor, type RoomDocumentRequest, type RoomAgentSend, type RoomLive, type RoomPlan, type RoomRelay, type RoomStageImage, type RoomQueue, type RoomSend, type RoomStop, type RoomIntentRequest, type RoomKey, type RoomRef, type RoomSubscribe, type ShellOps,
 } from "@bean/host";
 import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
@@ -402,7 +402,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   const chats = host.chat;
   ipcMain.on(IPC.chatAttach, (e, mountId: unknown) => chats.attach(e.sender.id, mountId));
   ipcMain.on(IPC.chatRelease, (e, mountId: unknown) => chats.release(e.sender.id, mountId));
-  ipcMain.handle(IPC.chatStageImage, (e, data: unknown, mime: unknown, offRecord: unknown, mountId: unknown) => chats.stageImage(e.sender.id, mountId, data, mime, offRecord));
   ipcMain.handle(IPC.getModel, () => host.getModel());
   ipcMain.on(IPC.dismissTask, (_e, id: unknown) => { if (typeof id === "string") host.dismissTask(id); });
   ipcMain.handle(IPC.homePending, () => host.homePending());
@@ -423,21 +422,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
 
   const launchHandler = buildLaunchHandler(deps);
   ipcMain.on(IPC.launch, (_e, req: LaunchRequest) => launchHandler(req));
-  ipcMain.handle(IPC.liveStart, (e, req: unknown, mountId: unknown) => chats.liveStart(e.sender.id, mountId, req));
-  ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown, ref?: LiveRef) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta, ref));
-  ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown, end: unknown) => chats.liveStop(e.sender.id, mountId, sessionId, end));
-  ipcMain.handle(IPC.liveInterrupt, (e, sessionId: unknown, mountId: unknown, turns: unknown) => chats.liveInterrupt(e.sender.id, mountId, sessionId, turns));
-  ipcMain.handle(IPC.liveBotSteer, (e, text: unknown, mountId: unknown) => chats.liveBotSteer(e.sender.id, mountId, text));
-  ipcMain.handle(IPC.liveResume, (e, sessionId: unknown, mountId: unknown, delta: unknown) => chats.liveResume(e.sender.id, mountId, sessionId, delta));
-  ipcMain.handle(IPC.liveBoundAttach, (e, mountId: unknown) => chats.liveBoundAttach(e.sender.id, mountId));
-  ipcMain.handle(IPC.liveBoundSelect, (e, sessionId: unknown, generation: unknown, mountId: unknown) => chats.liveBoundSelect(e.sender.id, mountId, sessionId, generation));
-  // Interactive plans (#1455): the host validates the plan, holds its grant and runs it.
-  ipcMain.handle(IPC.planStart, (e, plan: unknown, mountId: unknown, cardId?: string) => chats.planStart(e.sender.id, mountId, plan, cardId));
-  ipcMain.handle(IPC.planControl, (e, planId: unknown, action: unknown, generation: unknown, stepId: unknown, mountId: unknown) =>
-    chats.planControl(e.sender.id, mountId, planId, action, generation, stepId));
-  ipcMain.handle(IPC.planReassign, (e, planId: unknown, stepId: unknown, cli: unknown, generation: unknown, mountId: unknown) =>
-    chats.planReassign(e.sender.id, mountId, planId, stepId, cli, generation));
-  ipcMain.handle(IPC.planGraduate, (e, planId: unknown, name: unknown, mountId: unknown) => chats.planGraduate(e.sender.id, mountId, planId, name));
   // A chat's terminals: every call names an attached mount of the chat window, plus the tab;
   // payloads and tab ids are validated in terminal-tasks. Refused fire-and-forget calls are dropped.
   ipcMain.handle(IPC.terminalStart, (e, projectPath: unknown, cols: unknown, rows: unknown, mountId: unknown, tabId: unknown) => {
@@ -559,7 +543,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.syncedChatResume, (e, surface: unknown, conversationId: unknown, mountId: unknown) =>
     chats.syncedResume(e.sender.id, mountId, surface, conversationId));
   // Continue in Discord: the host checks the chat, Home and its incognito latch (same as over SSH).
-  ipcMain.handle(IPC.deskContinue, (e, req: unknown, mountId: unknown) => chats.deskContinue(e.sender.id, mountId, req));
   ipcMain.handle(IPC.deskContinueLink, (e, req: unknown, mountId: unknown) => chats.deskContinueLink(e.sender.id, mountId, req));
   ipcMain.handle(IPC.deskContinueRelink, (e, mountId: unknown) => chats.deskContinueRelink(e.sender.id, mountId));
   ipcMain.handle(IPC.getMemoryBatch, () => memory.batch());

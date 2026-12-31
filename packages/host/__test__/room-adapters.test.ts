@@ -44,7 +44,7 @@ const make = (): RoomAdapters => {
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holdersOf: () => [], logged: vi.fn() } as never,
     setIncognito: (_k, on) => { offRecord = on; },
     runner: { run: (_k, sent) => run(sent), refuse: () => undefined, cancelTask: vi.fn() },
-    cards: { delegateRefusal: async () => undefined, delegate: () => act(), sproutRun: () => act(), todo: () => act() } as never,
+    cards: { delegateRefusal: async () => undefined, delegate: () => act(), sproutRun: () => act(), todo: () => act(), plan: () => act() } as never,
   });
 };
 beforeEach(() => {
@@ -240,16 +240,6 @@ describe("cards", () => {
     await expect(chat("p", "t2", none, { source: "skill", cardId })).rejects.toThrow(/isn't in this chat/);
     expect(none).not.toHaveBeenCalled();
     expect(card("note").state).toBe("pending");
-  });
-
-  test("a start that carries an offer's card, as an app from before #1946 sends it, runs nothing and leaves the card", async () => {
-    await turn({ proposedLiveSession: { projectPath: "/p", instruction: "fix" } });
-    const none = vi.fn();
-    const rows = items().length;
-    expect(await adapters.liveStart(M, { agent: "claude", ask: "fix", projectPath: "/p", chatId: A, cardId: card("offer").id }, none)).toEqual({ error: "Update this app to start from that card." });
-    expect(none).not.toHaveBeenCalled();
-    expect(card("offer").state).toBe("pending");
-    expect(items()).toHaveLength(rows);
   });
 
 });
@@ -549,7 +539,7 @@ describe("a plan", () => {
   test("start, checkpoint and end move its card, whichever of the push and the answer comes first", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [{ id: "s1", kind: "agent", cli: "claude", instruction: "go", checkpoint: true }] } } as never });
     expect(room().activity).toEqual(ASKS);
-    await adapters.planStart(M, card("plan")!.id, async () => { adapters.observePlan(A, state({})); return { planId: "pl1" }; });
+    await tap(card("plan")!.id, async () => { adapters.observePlan(A, state({})); return { planId: "pl1" }; }, { incarnation: room().incarnation });
     expect(card("plan")).toMatchObject({ planId: "pl1", run: { state: "running" } });
     expect(room().activity.working).toBe(true);
     expect(room().meta.plan).toMatchObject({ planId: "pl1", state: "running", stepId: "s1", stepIndex: 0, totalSteps: 1 });
@@ -579,7 +569,7 @@ describe("a plan", () => {
 
   test("a start that's refused offers it again", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [] } } as never });
-    await adapters.planStart(M, card("plan")!.id, async () => ({ error: "busy" }));
+    await tap(card("plan")!.id, async () => ({ error: "busy" }), { incarnation: room().incarnation });
     expect(room().activity).toEqual(ASKS);
   });
 });

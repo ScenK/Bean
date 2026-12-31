@@ -267,28 +267,19 @@ describe("plan executor (#1455)", () => {
     expect(t.last()).toMatchObject({ state: "done", reason: expect.stringMatching(/wasn't written/) });
   });
 
-  it("a release, steer or handover while the project check awaits cancels the start", async () => {
-    for (const act of ["release", "steer", "freeze"] as const) {
+  it("a release or steer while the project check awaits cancels the start", async () => {
+    for (const act of ["release", "steer"] as const) {
       let open!: (v: boolean) => void;
       const t = setup({ allowed: () => new Promise((r) => { open = r; }) });
       const started = t.plans.start(K, multiHop);
       expect(await t.plans.start(K, multiHop)).toEqual({ error: expect.stringMatching(/already starting/) });
       expect(t.plans.isWorking(K)).toBe(true);
-      if (act === "freeze") t.plans.freeze(K); else t.plans[act](K);
+      t.plans[act](K);
       open(true);
       expect(await started).toEqual({ error: expect.stringMatching(/didn't start/) });
       await flush();
       expect(t.live.start).not.toHaveBeenCalled();
     }
-  });
-
-  it("no plan starts while the chat moves to Discord; a start waits for the thaw", async () => {
-    const t = setup();
-    const thaw = t.plans.freeze(K);
-    expect(await t.plans.start(K, multiHop)).toEqual({ error: expect.stringMatching(/moving to Discord/) });
-    thaw();
-    thaw(); // idempotent
-    expect(await t.plans.start(K, multiHop)).toEqual({ planId: "plan-1" });
   });
 
   it("Stop during an agent's startup: it never spawns", async () => {
@@ -609,18 +600,6 @@ describe("plan executor (#1455)", () => {
     expect(await t.plans.graduate(K, "plan-1", "Nightly")).toEqual({ error: 'A sprout named "Nightly" already exists.' });
   });
 
-  it("Continue in Discord: refused while running; a paused plan ends after its command is reaped", async () => {
-    const t = setup();
-    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }] });
-    await flush();
-    expect(await t.plans.handover(K)).toMatch(/pause or stop/);
-    t.plans.steer(K); // paused; the command runs on
-    expect(t.commands[0]!.signal.aborted).toBe(false);
-    expect(await t.plans.handover(K)).toBeUndefined();
-    expect(t.commands[0]!.signal.aborted).toBe(true);
-    expect(t.last().state).toBe("stopped");
-  });
-
   it("a release ends the plan and kills its command", async () => {
     const t = setup();
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }] });
@@ -879,8 +858,8 @@ describe("continuing an expired plan (#1643)", () => {
     expect(await press(t)).toEqual({ ok: true });
   });
 
-  it("a steer, move or 🕶 during the project check cancels it", async () => {
-    for (const act of ["steer", "freeze", "private"] as const) {
+  it("a steer or 🕶 during the project check cancels it", async () => {
+    for (const act of ["steer", "private"] as const) {
       let check: () => Promise<boolean> = async () => true;
       let saved = true;
       const t = await expired({ allowed: () => check(), saved: () => saved });
@@ -892,14 +871,6 @@ describe("continuing an expired plan (#1643)", () => {
       expect(await pressed, act).toEqual({ error: expect.any(String) });
       expect(t.last(), act).toMatchObject({ planId: "plan-1", continuable: true });
     }
-  });
-
-  it("Continue in Discord withdraws the offer", async () => {
-    const t = await expired();
-    expect(await t.plans.handover(K)).toBeUndefined();
-    expect(t.last()).toMatchObject({ state: "interrupted", expired: { stepIndex: 2 } });
-    expect(t.last().continuable).toBeUndefined();
-    expect(await press(t)).toEqual({ error: expect.any(String) });
   });
 
   it("a link landing during the project check refuses it", async () => {
@@ -927,7 +898,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
   function sessionsWith(over: Partial<Parameters<typeof createChatSessions>[0]> = {}) {
     const plans = {
       start: vi.fn(async () => ({ planId: "p" })), control: vi.fn(async () => ({ ok: true as const })), graduate: vi.fn(async () => ({ ok: true as const })),
-      steer: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), handover: vi.fn(), observe: vi.fn(),
+      steer: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), observe: vi.fn(),
     };
     const threads = buildChatThreadHandlers({
       blocksDelete: () => undefined,
@@ -992,39 +963,11 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
         } else expect(first).toHaveProperty("linked");
         expect(t.last(), `${via} ${state}`).toMatchObject({ planId: "plan-1", state });
         expect(t.last().continuable).toBeUndefined();
-        const r = await sessions.planControl(CLIENT, M, "plan-1", state === "interrupted" ? "continueExpired" : "approve", t.last().generation, "ship");
+        const r = await t.plans.control(K, "plan-1", state === "interrupted" ? "continueExpired" : "approve", t.last().generation, "ship");
         expect(r).toEqual(state === "interrupted" ? { error: expect.any(String) } : { ok: true });
         t.plans.release(K);
       }
     } finally { vi.useRealTimers(); }
-  });
-
-  it("a core update refuses continuing an expired plan (#1643)", async () => {
-    const { sessions, plans } = sessionsWith({ refuseStart: () => "Bean is updating." });
-    expect(await sessions.planControl(CLIENT, M, "p", "continueExpired", 1, "")).toEqual({ error: "Bean is updating." });
-    expect(plans.control).not.toHaveBeenCalled();
-  });
-
-  it("planReassign is mount-checked and refused during a core update (#1849)", async () => {
-    const reassign = vi.fn(async () => ({ ok: true }));
-    const { sessions } = sessionsWith({ plans: { reassign, release: vi.fn() } as never });
-    expect(await sessions.planReassign(CLIENT, M, "p", "fix", "codex", 3)).toEqual({ ok: true });
-    expect(reassign).toHaveBeenCalledExactlyOnceWith(K, "p", "fix", "codex", 3);
-    expect(await sessions.planReassign(CLIENT, "other", "p", "fix", "codex", 3)).toEqual({ error: expect.stringMatching(/Reopen/) });
-    const updating = sessionsWith({ plans: { reassign } as never, refuseStart: () => "Bean is updating." }).sessions;
-    expect(await updating.planReassign(CLIENT, M, "p", "fix", "codex", 3)).toEqual({ error: "Bean is updating." });
-    expect(reassign).toHaveBeenCalledOnce();
-  });
-
-  it("controls are mount-checked; a released window is told to reopen the chat (#1951)", async () => {
-    const { sessions, plans } = sessionsWith();
-    expect(() => sessions.planStart(CLIENT + 1, M, {})).toThrow(/chat window/);
-    await sessions.planControl(CLIENT, M, "p", "pause", 1, "");
-    expect(plans.control).toHaveBeenCalledWith(K, "p", "pause", 1, "");
-    expect(sessions.hasPlanWork(M)).toBe(true);
-    sessions.release(CLIENT, M);
-    // Released (a shell's grace ran out): the window has to open the chat again, and its card isn't over.
-    expect(await sessions.planControl(CLIENT, M, "p", "status", 0, "")).toEqual({ error: expect.stringMatching(/Reopen/) });
   });
 
   it("Stop interrupts the agent turn the plan dispatched (#1456); a pause lets it finish", async () => {
@@ -1289,7 +1232,6 @@ describe("another agent for a step whose agent failed (#1849)", () => {
       "same agent": { cli: "claude", why: /different agent/ },
       stale: { gen: 1, why: /moved on/ },
       "another step": { stepId: "report", why: /isn't the step/ },
-      moving: { prep: (t) => { t.plans.freeze(K); }, why: /moving to Discord/ },
       "off the record": { prep: () => { saved = false; }, why: /off the record/ },
       "old agent busy": { prep: (t) => { t.sessions.get("s1")!.busy = true; }, why: /Claude.* still working/ },
       "new agent busy": { prep: (t) => { t.sessions.set("x", { agent: "codex", turns: 0, busy: true, mountId: K }); }, why: /Codex.* still working/ },
@@ -1353,7 +1295,6 @@ describe("another agent for a step whose agent failed (#1849)", () => {
     const using = (re: RegExp): string[] => readdirSync(src, { recursive: true, encoding: "utf8" })
       .filter((f) => f.endsWith(".ts") && re.test(readFileSync(new URL(f, src), "utf8"))).sort();
     expect(using(/reassignPlanStep/)).toEqual(["plan-tasks.ts"]);
-    expect(using(/\.reassign\(/)).toEqual(["chat-sessions.ts", "room-plan.ts"]);
-    expect(using(/\.planReassign\(/)).toEqual(["remote.ts"]);
+    expect(using(/\.reassign\(/)).toEqual(["room-plan.ts"]);
   });
 });

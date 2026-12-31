@@ -205,32 +205,13 @@ describe("chat bot Start/Stop over a remote attach (#1538)", () => {
   });
 });
 
-describe("chat history, model preferences, mount-owned cards and staging over a remote attach (#1539)", () => {
+describe("chat history, model preferences over a remote attach (#1539)", () => {
   const ok = (op: string, ...args: unknown[]): boolean =>
     REMOTE_OPS[op]!.args.length === args.length && REMOTE_OPS[op]!.args.every((g, i) => g(args[i]));
   const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
     if (!ok(op, ...args)) throw new Error(`Malformed arguments for ${op}.`);
     return REMOTE_OPS[op]!.run({ handlers: h } as RemoteDeps, -1 as never, ...args);
   };
-
-  it("planReassign (#1849): five typed arguments, the mount last", async () => {
-    const chat = { planReassign: vi.fn() };
-    await run({ chat } as unknown as HostHandlers, "planReassign", "p1", "fix", "codex", 3, "m1");
-    expect(chat.planReassign).toHaveBeenCalledExactlyOnceWith(-1, "m1", "p1", "fix", "codex", 3);
-    for (const bad of [["p1", "fix", "codex", "3", "m1"], ["p1", "fix", null, 3, "m1"], ["p1", "fix", "codex", 3], [1, "fix", "codex", 3, "m1"]]) {
-      expect(ok("planReassign", ...bad)).toBe(false);
-    }
-  });
-
-  it("routes the mount-owned ops to the chat sessions with this client and the mount id last on the wire", async () => {
-    const chat = { planGraduate: vi.fn(), stageImage: vi.fn() };
-    const h = { chat } as unknown as HostHandlers;
-    await run(h, "planGraduate", "plan", "Nightly", "m1");
-    await run(h, "chatStageImage", "aGk=", "image/png", true, "m1");
-    expect(chat.planGraduate).toHaveBeenCalledWith(-1, "m1", "plan", "Nightly");
-    expect(chat.stageImage).toHaveBeenCalledWith(-1, "m1", "aGk=", "image/png", true);
-    expect(ok("planGraduate", "plan", "Nightly")).toBe(false);
-  });
 
   it("the history sidebar goes through the host's chat-window check", async () => {
     const threads = { list: vi.fn(), search: vi.fn(), delete: vi.fn(), star: vi.fn(), rename: vi.fn(), group: vi.fn(), groupRename: vi.fn() };

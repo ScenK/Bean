@@ -31,7 +31,9 @@ test("a waiting plan is told by its chat, counted apart from a running one, and 
     const room = host.chatRooms.open(A)!;
     const plan: InteractivePlan = { projectPath: project, steps: [{ kind: "command", id: "a", command: "true" }, { kind: "command", id: "b", command: "sleep 30", checkpoint: "push" }] };
     room.apply({ type: "card", step: "propose", cards: [{ kind: "plan", id: "card", plan, state: "pending" } as ChatItem] });
-    expect(await chat.planStart(1, M, { projectPath: "/elsewhere", steps: [] }, "card")).toEqual({ planId: expect.any(String) });
+    const said = () => ({ chatId: A, incarnation: room.incarnation, mountId: M, clientMsgId: crypto.randomUUID() });
+    host.handlers.rooms.subscribe(1, A, { mountId: M });
+    expect(await host.handlers.rooms.card(1, { ...said(), cardId: "card", do: "confirm" })).toMatchObject({ accepted: true });
     await vi.waitFor(() => expect(room.activity.plan).toBe("checkpoint"));
     expect(room.activity).toMatchObject({ working: false, awaiting: true, planNotice: { stepId: "b", step: 2, state: "checkpoint", cause: "system" } });
     const [chatId, at] = moves.at(-1)!;
@@ -41,10 +43,10 @@ test("a waiting plan is told by its chat, counted apart from a running one, and 
     expect(busy()).toEqual(["plan 1 chat plan(s) waiting for approval"]);
     expect(chat.history(1).delete(A, { force: true })).toMatchObject({ running: true });
 
-    expect(await chat.planControl(1, M, at.planId, "approve", at.generation, "b")).toEqual({ ok: true });
+    expect(await host.handlers.rooms.plan(1, { ...said(), do: "approve", planId: at.planId, generation: at.generation, stepId: "b" })).toEqual({ ok: true });
     await vi.waitFor(() => expect(room.activity).toMatchObject({ working: true, awaiting: false }));
     expect(busy()).toEqual(["plan 1 chat plan(s) running"]);
-    expect(await chat.planControl(1, M, at.planId, "stop", 0, "")).toEqual({ ok: true });
+    expect(await host.handlers.rooms.plan(1, { ...said(), do: "stop", planId: at.planId })).toEqual({ ok: true });
     expect(busy()).toEqual([]);
   } finally {
     for (const fn of quit) fn();
@@ -74,7 +76,7 @@ const running = async () => {
   const room = host.chatRooms.open(A)!;
   const plan: InteractivePlan = { projectPath: project, steps: [{ kind: "command", id: "a", command: "echo $$ > pid; exec sleep 30" }] };
   room.apply({ type: "card", step: "propose", cards: [{ kind: "plan", id: "card", plan, state: "pending" } as ChatItem] });
-  const start = () => chat.planStart(at.clientId, R, { projectPath: "/elsewhere", steps: [] }, "card");
+  const start = () => host.handlers.rooms.card(at.clientId, { chatId: A, incarnation: room.incarnation, mountId: R, clientMsgId: crypto.randomUUID(), cardId: "card", do: "confirm" });
   const pid = (): number => Number(readFileSync(join(project, "pid"), "utf8"));
   const alive = (): boolean => { try { process.kill(pid(), 0); return true; } catch { return false; } };
   return { host, chat, room, A, M, R, client: at.clientId, dir, start, alive, done: () => { for (const fn of quit) fn(); } };
@@ -83,7 +85,7 @@ const running = async () => {
 test("a saved chat's plan runs on past a lost shell's grace, and the next window finds it (#1951)", async () => {
   const t = await running();
   try {
-    expect(await t.start()).toEqual({ planId: expect.any(String) });
+    expect(await t.start()).toMatchObject({ accepted: true });
     await vi.waitFor(() => expect(t.alive()).toBe(true));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     t.host.attachments.heartbeat(t.host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn()).generation);
@@ -102,7 +104,7 @@ test("a lost lease ends a running plan and its command, and refuses the next sta
   const t = await running();
   const stops = [vi.spyOn(t.host.liveTasks, "stopAll"), vi.spyOn(t.host.delegateTasks, "cancelAll")];
   try {
-    expect(await t.start()).toEqual({ planId: expect.any(String) });
+    expect(await t.start()).toMatchObject({ accepted: true });
     await vi.waitFor(() => expect(t.alive()).toBe(true));
     const db = join(t.dir, "bean.db");
     releaseSchedulerLease(db, t.host.schedulerLease.holderId());
@@ -113,6 +115,6 @@ test("a lost lease ends a running plan and its command, and refuses the next sta
     await vi.waitFor(() => expect(t.alive()).toBe(false));
     expect(t.host.coreUpdate.busy().filter((b) => b.kind === "plan")).toEqual([]);
     expect(t.room.activity.working).toBe(false);
-    expect(await t.start()).toEqual({ error: LEASE_LOST });
+    expect(await t.start()).toMatchObject({ accepted: false, reason: LEASE_LOST });
   } finally { vi.useRealTimers(); t.done(); }
 });

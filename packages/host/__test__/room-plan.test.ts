@@ -143,15 +143,6 @@ describe("Start", () => {
     expect(card()).toMatchObject({ state: "pending", error: expect.stringMatching(/isn't configured/) });
     expect(card()?.actedBy).toBeUndefined();
   });
-
-  it("an older app's start runs only the plan on the stored card", async () => {
-    const run = vi.fn(async () => ({ planId: "x" }));
-    propose();
-    for (const id of [undefined, "other"]) expect(await adapters.planStart(M1, id, run)).toEqual({ error: expect.stringMatching(/isn't in this chat/) });
-    expect(run).not.toHaveBeenCalled();
-    await adapters.planStart(M1, "card", run);
-    expect(run).toHaveBeenCalledExactlyOnceWith(PLAN, "card");
-  });
 });
 
 describe("Pause and approval", () => {
