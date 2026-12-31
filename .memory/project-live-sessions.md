@@ -438,7 +438,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   - `Talk` records it explicitly; never infer it from the transcript, where a bubble sits where it *started*. A Stop, or a stopped, failed or
     empty turn latches `paused`, even if a sibling finishes later; only a user message to an agent (or the switch) starts a new round. One
     typed in the linked Discord thread doesn't.
-  - Over once every other agent's last line is just 🤝, or after `RELAY_MAX` in a row, which turns it off (the sessions bypass permissions).
+  - Over once **every** agent's last line is just 🤝 (one mark isn't enough: agents put it under a reply that still disagrees), or after
+    `RELAY_MAX` in a row (the sessions bypass permissions). Both turn it off, so the answer to the user's next message stays with the user.
     A lost lease or a core update stops it with a line.
 - **Catch-up cursors (#1452)**: per CLI session, a cursor `{session, anchor, seen}` (session = the CLI
   receipt id; anchor/seen = item ids) lives on that agent's newest completed reply of that session

@@ -22,11 +22,14 @@ describe("relayNext", () => {
     expect(relayNext(talk([["claude", "a"]]), ["claude", "codex"])).toEqual({ from: "claude", to: "codex" });
     expect(relayNext(newTalk(), ["claude", "codex"])).toBeUndefined();
   });
-  it("ends once every other agent has nothing to add", () => {
+  it("ends once every agent has nothing to add", () => {
     const two = talk([["claude", "a"], ["codex", "agreed\n\n🤝\n"]]);
-    expect(relayNext(two, ["claude", "codex"])).toBe("done");
+    expect(relayNext(two, ["claude", "codex"])).toEqual({ from: "codex", to: "claude" }); // one mark isn't enough
+    expect(relayNext(talk([["claude", "🤝"]], two), ["claude", "codex"])).toBe("done");
+    expect(relayNext(talk([["claude", "but Z"], ["codex", "🤝"]], two), ["claude", "codex"])).toEqual({ from: "codex", to: "claude" });
     expect(relayNext(two, ["claude", "codex", "agy"])).toEqual({ from: "codex", to: "agy" });
-    expect(relayNext(talk([["agy", "🤝"]], two), ["claude", "codex", "agy"])).toBe("done");
+    expect(relayNext(talk([["agy", "🤝"]], two), ["claude", "codex", "agy"])).toEqual({ from: "agy", to: "claude" });
+    expect(relayNext(talk([["agy", "🤝"], ["claude", "🤝"]], two), ["claude", "codex", "agy"])).toBe("done");
     expect(relayNext(talk([["codex", "🤝"]], two), ["claude", "codex", "agy"])).toEqual({ from: "codex", to: "agy" }); // the same agent twice
     expect(relayNext(talk([["claude", "a"], ["codex", "🤝 but one thing"]]), ["claude", "codex"])).toEqual({ from: "codex", to: "claude" });
   });
@@ -149,7 +152,7 @@ it("takes only its own shape, from a window in the chat on the room it has, and 
   expect(relay()).toBeUndefined();
 });
 
-it("off: nothing is passed on. On: the newest reply goes over, each answer goes back, until one is done", async () => {
+it("off: nothing is passed on. On: the newest reply goes over, each answer goes back, until both are done, which turns it off", async () => {
   expect(sent).toEqual([]);
   expect(relay()).toBeUndefined();
   await flip();
@@ -162,14 +165,22 @@ it("off: nothing is passed on. On: the newest reply goes over, each answer goes 
   await reply("claude", "Y, but Z");
   expect(sent[1]!.to).toBe("codex");
   expect(relay()).toMatchObject({ passed: 2 });
+  await reply("codex", "No, not Z. Your call?\n🤝");
+  expect(sent[2]!.to).toBe("claude"); // a mark on a disagreement doesn't cut the other one off
+  await reply("claude", "Still Z");
+  expect(sent[3]!.to).toBe("codex");
   await reply("codex", "Agreed.\n🤝");
-  expect(sent).toHaveLength(2);
+  await reply("claude", "🤝");
+  expect(sent).toHaveLength(5);
+  expect(relay()).toBeUndefined();
   expect(said().at(-1)).toBe("Claude Code and Codex are done — over to you.");
-  // Still on: the next message starts them again.
+  // The next answer is the user's; turned back on, it goes over.
   send("claude", "and tests?");
-  expect(relay()).toMatchObject({ passed: 0 });
   await reply("claude", "yes");
-  expect(sent.map((s) => s.to)).toEqual(["claude", "codex", "claude", "codex"]);
+  expect(sent.map((s) => s.to)).toEqual(["claude", "codex", "claude", "codex", "claude", "claude"]);
+  await flip();
+  expect(sent.at(-1)!.to).toBe("codex");
+  expect(relay()).toMatchObject({ passed: 1 });
 });
 
 it("a passed-on reply never steers a plan, writes no user row and starts no memory episode", async () => {
@@ -307,12 +318,11 @@ it("a lost lease or a core update turns it off with a line, and an update lets n
 
 it("is off after a restart, and its lines are still there", async () => {
   await flip();
-  await reply("claude", "🤝");
-  expect(said().at(-1)).toMatch(/over to you/);
+  expect(relay()).toBeDefined();
   rooms.closeAll();
   rooms = new ChatRoomStore({ dbFile, leaseHolder: () => "me" });
   expect(rooms.open(C)!.meta.relay).toBeUndefined();
-  expect(said().at(-1)).toMatch(/over to you/);
+  expect(said().at(-1)).toBe("Codex → Claude Code");
 });
 
 it("an agent is said to wait for the user only when nothing goes on without them (#1979)", async () => {
