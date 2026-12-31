@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
-import type { DeviceKind } from "@bean/core";
+import { DEVICES, type DeviceKind } from "@bean/core/chat-transcript";
 import { CopyButton } from "../../shared/CopyButton.js";
 
-export const DEVICES: Record<DeviceKind, string> = { mac: "Mac", windows: "Windows", ios: "iPhone", ipad: "iPad" };
+export { DEVICES };
 
 const KEEP_MS = 400;
 type Fields = Record<string, string>;

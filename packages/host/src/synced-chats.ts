@@ -1,4 +1,4 @@
-import { mapSyncedTranscript, MAX_DESK_TEXT, type ChatTurn, type ChatopsConversation, type ChatopsSurface, type ConversationKind, type DeskAckResult, type LiveCli, type SyncedChatRow } from "@bean/core";
+import { mapSyncedTranscript, MAX_DESK_TEXT, type ChatTurn, type ChatopsConversation, type ChatopsSurface, type ConversationKind, type DeskAckResult, type DeviceKind, type LiveCli, type SyncedChatRow } from "@bean/core";
 
 // Synced chats: the owner's Discord/Teams conversations (core chatops/catalog.ts) shown in the
 // desktop chat sidebar — a read view over `chatops_turns`, plus desk turns sent through the bot
@@ -37,7 +37,7 @@ export interface SyncedChatHandlerDeps {
   conversationTurns: (file: string, conversationId: string) => ChatTurn[];
   /** Conversation ids with a running live session, per surface (from the bots' `live` activity). */
   liveIds: (surface: ChatopsSurface) => ReadonlySet<string>;
-  deskTurn: (surface: ChatopsSurface, conversationId: string, text: string) => Promise<DeskAckResult>;
+  deskTurn: (surface: ChatopsSurface, conversationId: string, text: string, device?: DeviceKind) => Promise<DeskAckResult>;
   deskResume: (surface: ChatopsSurface, conversationId: string) => Promise<DeskAckResult>;
   /** The desk chat bound to a Discord conversation under `ownerId` (#1588); absent = bindings aren't wired. */
   boundDesktop?: (conversationId: string, ownerId: string) => string | undefined;
@@ -78,13 +78,13 @@ export function buildSyncedChatHandlers(deps: SyncedChatHandlerDeps) {
       const { row, ownerName } = await find(surface, conversationId);
       return mapSyncedTranscript(deps.conversationTurns(deps.dbFile, row.conversationId), row, ownerName);
     },
-    send: async (surface: unknown, conversationId: unknown, text: unknown): Promise<SyncedSendResult> => {
+    send: async (surface: unknown, conversationId: unknown, text: unknown, device?: DeviceKind): Promise<SyncedSendResult> => {
       if (typeof text !== "string" || !text.trim()) throw new Error("empty message");
       if (text.length > MAX_DESK_TEXT) return { refused: "too-long" };
       const { row } = await find(surface, conversationId);
       if (row.archivedFrom) return { refused: "no-record" };
       try {
-        return await deps.deskTurn(row.surface, row.conversationId, text);
+        return await deps.deskTurn(row.surface, row.conversationId, text, device);
       } catch (err) {
         return { failed: err instanceof Error ? err.message : String(err) };
       }

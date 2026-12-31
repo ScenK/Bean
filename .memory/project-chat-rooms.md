@@ -55,6 +55,9 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 
 - **Admission is one synchronous step**, card claim, dedupe entry and `AbortController` included. An `await` in `send` before `sent.set` would let a repeat run
   twice, so the linked note is read inside the turn (`beanTurn`'s `own`), from `room.noteSlug`.
+- **A message keeps what sent it (#1974):** `rooms.originOf(k)` (`TurnOrigin`: device + shell features) is read once, at admission, and rides the entry to
+  `chat.ts`. Mirror labels and feature gates read that, never the mount or client the turn runs with, which may be another viewer's or `HOST_CLIENT`.
+  `roomAgentSend` takes it before its checks wait. "Send" on an unsent message keeps the first one; Try again is a new message. An outcome turn has none.
 - **The queue is memory only.** Only a turn that went well sends the next one; a failure, Stop or 🕶 switch marks the rest `unsent`; a closed update latch
   only holds them (`resume`, #1922).
   Its messages ride whole in every `meta`, so `send` refuses what would take them over `ROOM_PAGE_BYTES` as JSON.
@@ -128,6 +131,8 @@ most, `host.rememberOnQuit`), and at boot. Closing or leaving a chat isn't a tri
 **Off the record (#1889).** `room.owner` = the shell a private chat belongs to (`LOCAL_SHELL`, or the attachment's shell id); set once, never unset,
 so `meta.notSaved` stays after 🕶 goes off (`meta.incognito`). Such a room is in memory only, and `rooms.allows(room, mount)` hides it from every other shell.
 
+- **Several computers in one chat (#1972):** each subscribes with its own mount and gets the same rows. Two taps on one card, plan step or resume are settled by
+  the claim before any `await`; the loser reads `actedBy` or a refusal. A tap checks its attachment again (`freshKey`) before it claims.
 - **Any new way into a room by chat id must check `allows`**, or `allowsShell` for a call that names no mount (note, skill, Check now, Schedule: the
   IPC and remote layers pass their client). A shell that lost the chat still knows its card ids.
 - **One mount, one chat:** a mount that views or works in a room can't subscribe to, or send to, another (`OTHER_CHAT`); its private mode would hit the wrong one.

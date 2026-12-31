@@ -6,13 +6,13 @@ import {
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard, type CoordinationCards, type SproutRunFacts,
   HOME_THREAD_ID, DEFAULT_PERSONA, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatListing, type DesktopChatHit, type SproutOutcome, type SproutWork,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
-  markTurnsLogged, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
+  markTurnsLogged, taskContextTail, quoteBlock, quoteWithReply, deskHeader, type QuoteHeader, outboxErrorLine, recordBeanMessage, type OutboxMessage,
   savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
-import { scopedChat, type ClientId } from "./shell-ops.js";
+import { scopedChat, type ClientId, type TurnOrigin } from "./shell-ops.js";
 import type { SyncedChatEvent } from "./bots.js";
 import type { ThreadDeleteReply } from "./contract.js";
 import { cancelReminderTool, setReminderTool } from "./action-tools.js";
@@ -46,7 +46,7 @@ export interface ChatHandlerDeps {
   planAvailable?: (mountId: string) => boolean;
   /** Whether this client saves notes and keeps a chat's note link (#1541): local windows, and a remote
    * shell that announced `noteLink`. Absent = local windows only. */
-  noteLink?: (clientId: ClientId) => boolean;
+  noteLink?: (clientId: ClientId, origin?: TurnOrigin) => boolean;
   /** Config `webSearch`, read per chat request so a Settings toggle applies without restart. */
   webSearch?: () => boolean;
   /** Its scratch workspace hosts delegates that aren't about a project (main.ts creates it). */
@@ -65,7 +65,7 @@ export interface ChatHandlerDeps {
   };
   /** Enables propose_sprout_run's set time (#1762) for a chat (Home, whose client shows such a card; else undefined):
    * the sprouts' runtime states, for the card's pending run and pause. Used on typed turns only. */
-  sproutOnce?: (clientId: ClientId, mountId: string) => (() => Promise<Record<string, RoutineState>>) | undefined;
+  sproutOnce?: (clientId: ClientId, mountId: string, origin?: TurnOrigin) => (() => Promise<Record<string, RoutineState>>) | undefined;
   /** A routine's pending todos: a todo card's "N ahead in queue" (#923). */
   todoAhead?: (routine: string) => number;
   /** The chat a mount works in: it owns the cards below. Absent = the mount itself. */
@@ -75,13 +75,16 @@ export interface ChatHandlerDeps {
   proposeSend?: (destination: string, body: string, owner: string) => SendCard;
   /** Enables propose_signal / propose_group_pause (#1673) for a chat whose client shows their cards (else
    * undefined). Never in a chat linked to a Discord thread: its replies are public there. */
-  coordination?: (clientId: ClientId) => Pick<CoordinationCards, "propose"> | undefined;
+  coordination?: (clientId: ClientId, origin?: TurnOrigin) => Pick<CoordinationCards, "propose"> | undefined;
   /** Enables propose_routine (#982) for a chat whose client can save it (else undefined): the
    * tool's names (`authoring`, from every sprout) and the card that keeps the draft for its Save. */
-  routineDrafts?: (clientId: ClientId) => {
+  routineDrafts?: (clientId: ClientId, origin?: TurnOrigin) => {
     authoring: (routines: Routine[]) => RoutineAuthoring;
     propose: (proposal: ProposedRoutine, owner: string) => Promise<RoutineDraftCard>;
   } | undefined;
+  /** `system_control` is only for a message sent from this computer's own windows (#1977): not another device's, nor a run's outcome,
+   * which nobody sent and any device may have started. Refused as it is called: the tool list stays the same for the prompt cache. */
+  systemControlHereOnly?: boolean;
   /** Enables the generate_image action tool. getModel (not a value): imageModel may live
    * behind runtime config someday; onStart drives the 🎨 working indicator of the chat (mount) that asked. */
   imageGen?: {
@@ -131,7 +134,7 @@ export interface HomeMirror {
  * placeholder), then Bean's reply. `quote` (#1306), the ↩️ block of what the turn replies to, heads it
  * — never alone. Undefined = nothing new to show. */
 export function homeMirrorBody(
-  said: string | undefined, reply: string | undefined, quote?: string, header: { emoji: string; label: string } = { emoji: "🖥", label: "You, at the desk" },
+  said: string | undefined, reply: string | undefined, quote?: string, header: QuoteHeader = deskHeader(undefined),
 ): string | undefined {
   const body = said !== undefined && reply ? quoteWithReply(header, said, reply)
     : said !== undefined ? quoteBlock(header, said)
@@ -169,9 +172,6 @@ async function mirrorAll(mirror: HomeMirror | undefined, bodies: readonly string
   if (mirror) for (const body of bodies) await mirrorToDms(mirror, body);
 }
 
-/** A bound desk exchange's header in its Discord thread (#1578): the desk echo's label, naming the owner. */
-export const deskHeader = (ownerName: string): { emoji: string; label: string } => ({ emoji: "🖥", label: `${ownerName} · from the desk` });
-
 /** Mirrors desk text newly on a bound thread's log into that thread (#1578): silent, tagged with the
  * binding generation (the bot drops it once that bind is over). No `context`: the log already holds it. */
 async function mirrorToThread(mirror: HomeMirror | undefined, b: Binding, bodies: readonly string[]): Promise<void> {
@@ -204,6 +204,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     req: ChatRequest, clientId?: ClientId, mountId?: string, signal?: AbortSignal, active?: OfferedSession,
     /** Code-built guidance for this turn only (an automatic follow-up's, #1132): system text, never history. */
     turnNote?: string,
+    /** What sent the message, as admitted: the client here may be another device's. Undefined = nobody did. */
+    origin?: TurnOrigin,
   ): Promise<ConverseResult> => {
     const owner = mountId === undefined ? undefined : deps.cardOwner?.(mountId) ?? mountId; // read now: the window may leave during the turn
     const arrived = new Date(); // the gap marker's time (#977): when the message came, not after compaction
@@ -239,7 +241,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // Archived sprouts (#980) are out of the run catalog and the todo picker (a draft may still reuse a name).
     const routines = allRoutines.filter((r) => !isArchived(r, new Date()));
     // Both cards are confirmed in the chat (mount) that asked: no chat, no card.
-    const drafts = clientId === undefined || mountId === undefined ? undefined : deps.routineDrafts?.(clientId);
+    const drafts = clientId === undefined || mountId === undefined ? undefined : deps.routineDrafts?.(clientId, origin);
     const enabled = skills.filter((s) => s.enabled !== false);
     const todoRoutines = routines.filter((r) => r.todoDriven).map((r) => r.name);
     // Per-request (not shared) so `paths` collects only this turn's generated files.
@@ -297,7 +299,10 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const setTool = req.source === "typed" && deps.remindersFile !== undefined ? setReminderTool(deps.remindersFile, true) : undefined;
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
     const switchTool = sproutIo && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, ...sproutIo }) : undefined;
-    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools, ...(cancelTool ? [cancelTool] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(notesTool ? [notesTool] : []), ...(memorySearch ? [memorySearch] : [])];
+    const own = (t: ActionTool): ActionTool => (setTool && t.spec.name === "set_reminder" ? setTool
+      : t.spec.name === "system_control" && deps.systemControlHereOnly && (!origin || origin.remote)
+        ? { ...t, run: async () => "error: system controls only work for a message sent from this Mac's own chat window" } : t);
+    const actions = [...(deps.actions ?? []).map(own), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools, ...(cancelTool ? [cancelTool] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(notesTool ? [notesTool] : []), ...(memorySearch ? [memorySearch] : [])];
     const home = deps.mainLog?.(mountId);
     // Home's main log or (#1576) a bound thread's: the same keyed flow under that conversation's id.
     // Home-only behavior (DM mirror, reply reactions) stays keyed on `home`.
@@ -349,8 +354,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     try { seeds = (await deps.seeds?.(mountId)) ?? []; } catch { /* none this turn */ }
     let schedule: ScheduleEvent[] | undefined;
     try { schedule = await deps.schedule?.(mountId); } catch { /* none this turn */ }
-    const coordination = clientId !== undefined && mountId !== undefined && !channelSafe ? deps.coordination?.(clientId) : undefined;
-    const sproutStates = req.source === "typed" && clientId !== undefined && mountId !== undefined && !channelSafe ? deps.sproutOnce?.(clientId, mountId) : undefined;
+    const coordination = clientId !== undefined && mountId !== undefined && !channelSafe ? deps.coordination?.(clientId, origin) : undefined;
+    const sproutStates = req.source === "typed" && clientId !== undefined && mountId !== undefined && !channelSafe ? deps.sproutOnce?.(clientId, mountId, origin) : undefined;
     const result = await converse({
       cacheKey: "converse-desktop",
       history,
@@ -373,7 +378,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       actions,
       linkedNote: req.linkedNote,
       // Update a note Bean read this turn (#1428): a client that saves notes and keeps the link (#1541).
-      noteUpdateAvailable: clientId === undefined || (deps.noteLink?.(clientId) ?? clientId >= 0),
+      noteUpdateAvailable: clientId === undefined || (deps.noteLink?.(clientId, origin) ?? clientId >= 0),
       delegateAvailable: deps.delegateAvailable?.() ?? false,
       availableClis: deps.availableClis?.() ?? [],
       scratchPath: deps.beanDirPath ? scratchDir(deps.beanDirPath) : undefined,
@@ -455,13 +460,13 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       }
       // Newly stored = exactly once (a re-sent turn key stores nothing). Raw text, not the log's (no gap marker).
       const typed = userNew && req.source === "typed"
-        ? [req.message, ...(req.images?.length ? ["🖼 image (on your Mac)"] : [])].filter((l) => l.trim()).join("\n")
+        ? [req.message, ...(req.images?.length ? ["🖼 image (in Bean)"] : [])].filter((l) => l.trim()).join("\n")
         : undefined;
       // A failed or stopped turn's exchange goes without its quote (#1306).
       const quote = result.error || result.stopped ? undefined : quoteShown;
       if (deps.mirror && req.incognito !== true) {
-        // Home → the owner's DMs; a bound chat (#1578) → its thread, under the desk echo's header.
-        const body = homeMirrorBody(typed, replyNew ? result.reply : undefined, quote, home ? undefined : bound && deskHeader(bound.ref.ownerName));
+        // Home → the owner's DMs; a bound chat (#1578) → its thread, naming the owner.
+        const body = homeMirrorBody(typed, replyNew ? result.reply : undefined, quote, deskHeader(origin?.device, home ? undefined : bound?.ref.ownerName));
         if (body && home) await mirrorToDms(deps.mirror, body);
         else if (body && bound) await mirrorToThread(deps.mirror, bound.binding, [body]);
       }
@@ -599,9 +604,9 @@ export interface ChatThreadHandlerDeps {
   /** The Discord bot's reach for a bound thread (#1581): `offline` = not running, `waiting` = its mirrors
    * still queued in the outbox. Absent = always reachable. */
   discordDelivery?: (conversationId: string) => { offline: boolean; waiting: number };
-  /** Whether a chat (mount) that holds a thread lets another one in (#1938): a remote shell's does, as it may be gone for
-   * good and the core has the transcript. Absent = none does. */
-  shares?: (mountId: string) => boolean;
+  /** Whether the chat (mount) that holds a thread lets this other one in: any two on different computers, or of a remote
+   * one (#1938, #1972); never two of this computer's windows. Absent = none does. */
+  shares?: (holder: string, incoming: string) => boolean;
   now?: () => Date;
   dbFile: string;
 }
@@ -657,7 +662,7 @@ export function routeSynced(e: SyncedChatEvent, out: { sidebar: (e: SyncedChatEv
 }
 
 /** Desktop chat history (see .memory/project-desktop-chat-history.md). Per chat (mount key): the
- * one thread it writes — pinned by its first save or its restore, held by two chats only past a remote shell's (`shares`) —
+ * one thread it writes — pinned by its first save or its restore, held by two chats only if one is a remote shell's (`shares`) —
  * and the sticky unsavable latch, set on incognito toggle-on *before* the row is deleted and
  * re-checked on every write, the final close write included. Toggling incognito off never clears it. */
 export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
@@ -674,7 +679,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   const holders = (id: string): string[] => [...threads].flatMap(([k, t]) => (t === id ? [k] : []));
   /** Refuses a chat that isn't in the thread yet while one that doesn't share it is. */
   const checkFree = (key: string, id: string): void => {
-    if (threads.get(key) !== id && holders(id).some((k) => !deps.shares?.(k))) throw new Error("that chat is already open");
+    if (threads.get(key) !== id && holders(id).some((k) => !deps.shares?.(k, key))) throw new Error("that chat is already open");
   };
   let store: ConversationStore | undefined;
   const boundStore = (): ConversationStore => (store ??= new ConversationStore(deps.dbFile));

@@ -114,6 +114,9 @@ describe("probeCore", () => {
     const missing = await probeCore({ host: "me@box" }, run({ code: 127, stderr: "bash: bean-core: command not found" }), "darwin");
     expect(missing).toContain("command not found");
     expect(missing).not.toContain("ssh-copy-id");
+    const app = "If that Mac runs the Bean app, set this computer up there in Settings → Other devices.";
+    for (const code of [126, 127, 255]) expect(await probeCore({ host: "me@box" }, run({ code }))).toContain(app);
+    for (const code of [0, 1, 78, null]) expect(await probeCore({ host: "me@box" }, run({ code }))).not.toContain(app);
     expect(await probeCore({ host: "me@box" }, run({ code: 0, stdout: "hello" }))).toContain("not as bean-core");
     expect(await probeCore({ host: "me@box" }, run({ code: null, error: "spawn ssh ENOENT" }))).toContain("ENOENT");
   });

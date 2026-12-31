@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isValidSessionId } from "../delegate-runs.js";
+import { DEVICES, type DeviceKind } from "../chat-transcript.js";
 import { isLiveCli, type LiveCli } from "../live-session.js";
 
 // Desk ingress: the desktop app sends a turn into a chatops conversation over the bot's Node IPC
@@ -23,8 +24,9 @@ export const DESK_CONTINUE_REFUSALS = ["no-owner", "thread-failed", "unsupported
 export type DeskContinueRefusal = (typeof DESK_CONTINUE_REFUSALS)[number];
 
 /** `generation` (#1589): a linked desk chat steering the session its thread's bot holds — only that binding's
- * generation, and only into a running session (`stale-generation` / `no-session`), never a Bean turn. */
-export type DeskTurn = { type: "desk-turn"; requestId: string; conversationId: string; text: string; generation?: string };
+ * generation, and only into a running session (`stale-generation` / `no-session`), never a Bean turn.
+ * `device` = what it was typed on, for the echo's header; absent = not known. */
+export type DeskTurn = { type: "desk-turn"; requestId: string; conversationId: string; text: string; generation?: string; device?: DeviceKind };
 /** App → bot: reopen the conversation's ended live session (Continue live). Only the
  * conversation id crosses — CLI, session id and project come from the bot's own records. */
 export type DeskResume = { type: "desk-resume"; requestId: string; conversationId: string };
@@ -90,6 +92,7 @@ export function parseDeskTurn(v: unknown): DeskTurn | undefined {
   return {
     type: "desk-turn", requestId: o.requestId, conversationId: o.conversationId, text: o.text,
     ...(o.generation !== undefined ? { generation: o.generation as string } : {}),
+    ...(typeof o.device === "string" && Object.hasOwn(DEVICES, o.device) ? { device: o.device as DeviceKind } : {}),
   };
 }
 

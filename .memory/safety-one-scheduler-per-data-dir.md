@@ -35,5 +35,7 @@ on both sides (a container has its own pids, so a missing one proves nothing), d
 - `createHost` passes `canSchedule: schedulerLease.held` to the scheduler: a standby app's manual Run-now
   still runs that one sprout, but its follow-up `tick()` (watch re-check, Check now) fires nothing.
 - The Electron single-instance lock is separate and unchanged.
+- **The remote-attach socket follows the lease (#1972)**: `HostDeps.onLease(held)` opens `bean-core`'s listener after the rooms unlock, and closes it first on loss
+  and on quit, before the release ([convention-remote-attach](convention-remote-attach.md)). `schedulerLeaseHolder(file)` reads who holds it without claiming.
 - **Chats follow the lease**: winning it after standby calls `ChatRoomStore.leaseWon()` (saved rooms close and are read again,
   off-the-record ones unlock in place); losing it calls `leaseLost()`, which is final until a restart.

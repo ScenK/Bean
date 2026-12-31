@@ -1,10 +1,22 @@
+import type { DeviceKind, ShellFeature } from "./contract.js";
+
 /** A renderer client. Electron: its webContents id — only the app's adapter knows that. */
 export type ClientId = number;
 /** The core itself, running a turn in a chat no window has open (#1922). No window's id: those start at 1, remote shells' are negative. */
 export const HOST_CLIENT: ClientId = 0;
 
+/** What sent a message, taken once as the core admits it: the turn may run much later, in another device's window or in none. */
+export interface TurnOrigin {
+  readonly device: DeviceKind | undefined;
+  readonly features: ReadonlySet<ShellFeature>;
+  /** It didn't come from this computer's own windows. */
+  readonly remote?: boolean;
+}
+
 /** The shell id of this computer's own chat windows. */
 export const LOCAL_SHELL = "local";
+/** The shell of a client or mount nobody has: it may reach no room. Never `undefined`, which a `??` would turn into LOCAL_SHELL. */
+export const UNKNOWN_SHELL = "";
 
 /** Marks what a mount in no chat holds. Chat ids are UUIDs, so none starts with it. */
 export const NO_CHAT = "mount:";

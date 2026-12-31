@@ -475,7 +475,7 @@ describe("runs cut off when Bean died (#1699)", () => {
     expect(b.disk.states.morning?.history).toEqual([expect.objectContaining({ startedAt: SINCE, status: "failed", digest: INTERRUPTED_DIGEST })]);
     expect(b.disk.states.morning?.history[0]?.stepsHash).toBeUndefined(); // no "retry from its last step"
     expect(b.disk.states.morning?.runningSince).toBeUndefined();
-    expect(b.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "morning", at: SINCE, chained: false }]);
+    expect(b.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "morning", runId: expect.any(String), at: SINCE, chained: false }]);
     expect(order).toEqual(["deliver after 1 saved"]);
     expect(b.deps.runRoutine).not.toHaveBeenCalled();
 
@@ -501,7 +501,7 @@ describe("runs cut off when Bean died (#1699)", () => {
       ["morning", INTERRUPTED_DIGEST, "failed", []], ["evening", INTERRUPTED_DIGEST, "failed", []],
     ]);
     expect(b.onInterrupted).toHaveBeenCalledExactlyOnceWith([
-      { name: "morning", at: SINCE, chained: true }, { name: "evening", at: SINCE, chained: false },
+      { name: "morning", runId: expect.any(String), at: SINCE, chained: true }, { name: "evening", runId: expect.any(String), at: SINCE, chained: false },
     ]);
     expect(logged).toHaveBeenCalledOnce();
     logged.mockRestore();

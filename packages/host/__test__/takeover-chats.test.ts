@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS } from "../src/attachments.js";
 import { createHost } from "../src/host.js";
 
-// A chat another remote shell (or this one, before it crashed) still has open, on the real host (#1938).
+// One chat open on several computers, or still open on one that crashed, on the real host (#1938, #1972).
 const A = "b0000000-0000-4000-8000-000000000001";
 const [M1, M2, M3] = ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000002", "a0000000-0000-4000-8000-000000000003"];
 const [ONE, TWO] = ["d0000000-0000-4000-8000-000000000001", "d0000000-0000-4000-8000-000000000002"];
@@ -31,9 +31,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const attach = (shellId: string) => {
-  const at = host.attachments.attach(shellId, () => {});
-  if (!at.ok) throw new Error("busy");
+const attach = (shellId: string, kind?: "mac" | "windows") => {
+  const at = host.attachments.attach(shellId, () => {}, kind ? { device: { kind } } : {});
+  if (!at.ok) throw new Error(at.message);
   return { client: at.clientId, generation: at.generation };
 };
 /** No API key here: a turn ends in its error row. */
@@ -51,7 +51,7 @@ const open = (client: number, mountId: string): void => {
 const said = () => host.chatRooms!.open(A)!.state.items.flatMap((it) => (it.kind === "user" ? [it.text] : []));
 const holders = () => host.handlers.threads.holdersOf(A);
 
-test("after a takeover both computers can send in the chat, and the first one's work gets its normal grace", async () => {
+test("two computers send in the same chat at once, and one that is lost gets its own grace", async () => {
   const one = attach(ONE);
   host.handlers.chat.attach(one.client, M1);
   await say(one.client, M1, "first");
@@ -66,17 +66,17 @@ test("after a takeover both computers can send in the chat, and the first one's 
   open(two.client, M2);
   await say(two.client, M2, "second");
   expect(holders()).toEqual([M1, M2]);
-  expect([M1, M2].map(host.attachments.connected)).toEqual([false, true]);
+  expect([M1, M2].map(host.attachments.connected)).toEqual([true, true]);
   expect(host.handlers.chat.holder(M1)).toBe(one.client);
   expect(room.activity.working).toBe(true);
 
-  expect(attach(ONE).client).toBe(one.client);
   await say(one.client, M1, "back again");
-  attach(TWO);
+  host.attachments.disconnected(one.generation);
+  expect([M1, M2].map(host.attachments.connected)).toEqual([false, true]);
   expect(stopLive).not.toHaveBeenCalled();
 
   // The first computer is gone for good: only its own mount goes.
-  const beat = () => host.attachments.heartbeat(attach(TWO).generation);
+  const beat = () => host.attachments.heartbeat(two.generation);
   for (let t = 0; t < HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS; t += HEARTBEAT_TIMEOUT_MS / 2) { beat(); vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS / 2); }
   expect(host.handlers.chat.holder(M1)).toBeUndefined();
   expect(stopLive.mock.calls).toEqual([[M1]]);
@@ -98,7 +98,7 @@ test("an app that was killed and started again on the same computer goes on with
   expect(said()).toEqual(["before", "after"]);
 });
 
-test("an off-the-record chat stays hidden from the computer that takes over", async () => {
+test("an off-the-record chat stays hidden from the other computers", async () => {
   const one = attach(ONE);
   host.handlers.chat.attach(one.client, M1);
   await say(one.client, M1, "psst", true);
@@ -107,13 +107,52 @@ test("an off-the-record chat stays hidden from the computer that takes over", as
   await expect(say(two.client, M2, "me too")).rejects.toThrow(/isn't here any more/);
 });
 
-test("a chat this computer's window works in is still refused to any other", async () => {
+test.each([["this computer first", true], ["the remote one first", false]])("this computer's window and a remote one share a chat: %s (#1972)", async (_n, localFirst) => {
+  const one = attach(ONE);
+  const [a, b] = localFirst ? [LOCAL, one.client] : [one.client, LOCAL];
+  host.handlers.chat.attach(a, M1);
+  await say(a, M1, "first");
+  open(b, M2);
+  expect(host.handlers.threads.get(M2, A)).toMatchObject({ id: A });
+  await say(b, M2, "second");
+  await say(a, M1, "third");
+  expect(said()).toEqual(["first", "second", "third"]);
+  expect(holders()).toEqual([M1, M2]);
+  // A second window here is still refused, whichever holds it first.
+  host.handlers.chat.attach(LOCAL, M3);
+  await expect(say(LOCAL, M3, "no")).rejects.toThrow(/already open/);
+});
+
+test("two computers tap the same card and send at the same moment: it runs once, and each keeps its words (#1972)", async () => {
+  const [one, two] = [attach(ONE, "mac"), attach(TWO, "windows")];
+  host.handlers.chat.attach(one.client, M1);
+  await say(one.client, M1, "first");
+  open(two.client, M2);
+  const room = host.chatRooms.peek(A)!;
+  room.apply({ type: "card", step: "propose", cards: [{ kind: "note", id: "n1", state: "pending", note: { title: "T", body: "B" } }] } as never);
+  const { incarnation } = room.cursor;
+  const tap = (at: { client: number; generation: number }, mountId: string) => host.attachments.run(at.generation, () =>
+    host.handlers.rooms.card(at.client, { chatId: A, incarnation, mountId, clientMsgId: crypto.randomUUID(), cardId: "n1", do: "confirm" }));
+  const taps = await Promise.all([tap(one, M1), tap(two, M2)]);
+  expect(taps).toMatchObject([{ accepted: true }, { accepted: false, actedBy: "mac" }]);
+  await vi.waitFor(async () => expect(await host.handlers.notes.list()).toHaveLength(1));
+  await Promise.all([say(one.client, M1, "from one"), say(two.client, M2, "from two")]);
+  // With no API key the first turn fails, so the one that waited behind it is kept as unsent.
+  expect([...said(), ...room.state.queue.map((q) => q.text)]).toEqual(["first", "from one", "from two"]);
+});
+
+test("a delegate card's tap whose connection ended while it was checked claims nothing (#1972)", async () => {
   const one = attach(ONE);
   host.handlers.chat.attach(one.client, M1);
-  await say(one.client, M1, "remote");
-  host.handlers.chat.attach(LOCAL, M2);
-  await say(LOCAL, M2, "local"); // past the remote one's
-  host.handlers.chat.attach(LOCAL, M3);
-  await expect(say(LOCAL, M3, "no")).rejects.toThrow(/already open/); // whichever holds it first
-  await say(one.client, M1, "still in it");
+  await say(one.client, M1, "first");
+  const room = host.chatRooms.peek(A)!;
+  room.apply({ type: "delegate", step: "propose", id: "d1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } });
+  let checked = (): void => {};
+  vi.spyOn(host.delegateTasks, "refusal").mockImplementation(() => new Promise((done) => { checked = () => done(undefined); }));
+  const tap = host.attachments.run(one.generation, () =>
+    host.handlers.rooms.card(one.client, { chatId: A, incarnation: room.incarnation, mountId: M1, clientMsgId: crypto.randomUUID(), cardId: "d1", do: "confirm" }));
+  attach(ONE);
+  checked();
+  await expect(tap).rejects.toThrow(/no longer attached/);
+  expect(room.state.items.find((it) => it.id === "d1")).toMatchObject({ state: "pending" });
 });

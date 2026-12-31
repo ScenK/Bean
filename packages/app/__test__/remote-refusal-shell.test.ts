@@ -256,6 +256,177 @@ describe("SettingsWindow", () => {
     expect(start.disabled).toBe(true);
     expect(start.title).toBe("This core is too old for that — update it in About.");
   });
+
+  it("another Mac's app as the core (#1977): no system controls, and its update is said to be there", async () => {
+    const remote = { coreStatus: { kind: "remote", host: "me@studio", state: "attached", app: true } };
+    stub({ ...base, ...remote, handshake: { ...local.handshake, core: "0.9.0", ops: ["getConfig"], app: true }, getConfig: config });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    expect(root.textContent).not.toContain("System controls");
+    expect(button(root, "Start")!.title).toBe("This core is Bean's Mac app. Update Bean on that Mac.");
+    expect(root.querySelector("#devices")!.textContent).toContain("This Mac uses me@studio's Bean. Add me@studio on your phone.");
+    expect(root.querySelector("#devices input")).toBeNull();
+    const { CoreUpdate } = await import("../src/renderer/components/about/CoreUpdate.js");
+    const about = await mount(CoreUpdate);
+    expect(about.textContent).toContain("This core is Bean's Mac app. Update Bean on that Mac.");
+    expect(about.querySelector("button")).toBeNull();
+  });
+
+  describe("Other devices, on this Mac's own core (#1977)", () => {
+    const access = {
+      enabled: true, devices: [{ name: "iPhone", connected: true }, { name: "iPad", connected: false, leftAt: new Date(2026, 0, 1, 14, 14).getTime() }],
+      privateOn: [] as string[], remoteLogin: "on", fingerprint: "SHA256:abc", host: "studio.local", user: "me",
+    };
+    const devices = async (status: object, more: object = {}) => {
+      stub({ ...base, getConfig: config, deviceAccessStatus: status, ...more });
+      const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+      const el = (await mount(SettingsWindow)).querySelector<HTMLElement>("#devices")!;
+      return { el, box: el.querySelector<HTMLInputElement>('input[type="checkbox"]')! };
+    };
+    const click = async (el: HTMLElement): Promise<void> => { await act(async () => { el.click(); }); await flush(); };
+
+    it("off: the switch and nothing else", async () => {
+      const { el, box } = await devices({ ...access, enabled: false });
+      expect([box.checked, box.disabled]).toEqual([false, false]);
+      expect(el.textContent).not.toContain("Fingerprint");
+    });
+
+    it("on: who is here, and a device is set up by its kind and key", async () => {
+      const devicePairingCommand = vi.fn(async () => ({ command: "(umask 077; …)" }));
+      const { el } = await devices(access, { devicePairingCommand });
+      expect(el.textContent).toContain("iPhone · connected");
+      expect(el.textContent).toMatch(/iPad · last connected 2:14\sPM/);
+      expect(el.textContent).toContain("SHA256:abc");
+      await click(button(el, "iPad")!);
+      const key = el.querySelector<HTMLInputElement>('input[type="text"]')!;
+      act(() => { key.value = "ssh-ed25519 AAAA"; key.dispatchEvent(new Event("input")); });
+      await click(button(el, "Set up")!);
+      expect(devicePairingCommand).toHaveBeenCalledWith("ssh-ed25519 AAAA", "ipad");
+      expect(el.querySelector("code")!.textContent).toBe("(umask 077; …)");
+    });
+
+    it("Remote Login off is said, and nothing is set up without a fingerprint", async () => {
+      const { el } = await devices({ ...access, remoteLogin: "off", fingerprint: undefined });
+      expect(el.textContent).toContain("Remote Login is off. Turn it on in System Settings → General → Sharing.");
+      const key = el.querySelector<HTMLInputElement>('input[type="text"]')!;
+      act(() => { key.value = "k"; key.dispatchEvent(new Event("input")); });
+      expect(button(el, "Set up")!.disabled).toBe(true);
+    });
+
+    it("turning it off asks first when a private chat ends, and says when it couldn't be saved", async () => {
+      const deviceAccessSet = vi.fn(async () => ({ error: "Devices are disconnected, but this couldn't be saved." }));
+      const { el, box } = await devices({ ...access, privateOn: ["iPhone"] }, { deviceAccessSet });
+      await click(box);
+      expect(deviceAccessSet).not.toHaveBeenCalled();
+      expect([box.checked, el.textContent]).toEqual([true, expect.stringContaining("Turning this off ends a private chat on iPhone.")]);
+      await click(button(el, "Keep on")!);
+      expect(button(el, "Turn off")).toBeUndefined();
+      await click(box);
+      await click(button(el, "Turn off")!);
+      expect(deviceAccessSet).toHaveBeenCalledWith(false);
+      expect(el.querySelector('[role="alert"]')!.textContent).toContain("couldn't be saved");
+    });
+
+    it("a private chat opened since the last poll is asked about too; none, or no answer, turns it off at once", async () => {
+      for (const [privateOn, asks] of [[["iPhone"], true], [[], false], [undefined, false]] as const) {
+        const deviceAccessSet = vi.fn(async () => ({}));
+        let reads = 0;
+        const { el, box } = await devices(async () => {
+          if (++reads === 2 && !privateOn) throw new Error("timed out");
+          return { ...access, privateOn: reads > 1 && privateOn ? privateOn : [] };
+        }, { deviceAccessSet });
+        await click(box);
+        expect(deviceAccessSet).toHaveBeenCalledTimes(asks ? 0 : 1);
+        expect(button(el, "Turn off") !== undefined).toBe(asks);
+      }
+    });
+
+    it("bean-core serves the devices: the switch is off limits, and why", async () => {
+      const { el, box } = await devices({ ...access, enabled: false, blocked: "bean-core" });
+      expect(box.disabled).toBe(true);
+      expect(el.textContent).toContain("Another Bean on this Mac (bean-core) is serving your devices. This switch doesn't control it. Stop bean-core to disconnect them.");
+    });
+  });
+});
+
+describe("Settings → Phone notifications (#1978)", () => {
+  const config = {
+    openaiApiKey: "", apiKeySet: true, model: "m1", terminalApp: "", editorApp: "", delegateCli: "claude", systemControls: false,
+    webSearch: false, autoMemory: true, disabledClis: [], gitName: "", gitEmail: "", proactivity: "medium",
+    paths: { config: "/c", skills: "/s", projects: "/p", persona: "/q" },
+  };
+  const base = { ...local, getTheme: "hearth", getConfig: config, detectedClis: [], routinesSinkRecipients: {}, destinationsList: [], channelProjectsList: [], listProjects: [], chatopsStatus: {} };
+  const remote = (ops: string[]) => ({ coreStatus: { kind: "remote", host: "me@box", state: "attached" }, handshake: { ...local.handshake, platform: "linux", ops: ["getConfig", ...ops] } });
+  const both = ["pushStatus", "pushTest"];
+  const card = async (answers: object) => {
+    vi.resetModules(); // the handshake is kept per window
+    stub({ ...base, ...answers });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    return (await mount(SettingsWindow)).querySelector<HTMLElement>("#phone-notifications");
+  };
+  const ready = { key: "ready", phoneCount: 2 };
+
+  it("says how the pushes do", async () => {
+    const at = new Date(2026, 0, 1, 14, 2).getTime();
+    for (const [pushStatus, line, tests] of [
+      [{ key: "missing", phoneCount: 0 }, "Not set up.", false],
+      [{ key: "missing", phoneCount: 2 }, "No Apple key · 2 phones registered", false],
+      [{ key: "missing", phoneCount: 1 }, "No Apple key · 1 phone registered", false],
+      [{ key: { error: "it's a link, not a file" }, phoneCount: 1 }, "Can't use ~/.bean/apns.json: it's a link, not a file", false],
+      [{ key: "ready", phoneCount: 0 }, "No phones registered. Open Bean on your phone once.", false],
+      [ready, "Ready · 2 phones", true],
+      [{ ...ready, lastFailure: { reason: "Couldn't reach Apple", at } }, "Last push failed: Couldn't reach Apple · 14:02", true],
+    ] as const) {
+      const el = (await card({ ...remote(both), pushStatus }))!;
+      expect(el.textContent).toContain(line);
+      expect(button(el, "Send test push") !== undefined, line).toBe(tests);
+    }
+  });
+
+  it("the test says what came of it, never that it was delivered", async () => {
+    for (const [answer, line] of [
+      [{ sent: 2, total: 2 }, "Sent to 2 phones"], [{ sent: 1, total: 1 }, "Sent to 1 phone"],
+      [{ sent: 1, total: 2, error: "Couldn't reach Apple" }, "Sent to 1 of 2: Couldn't reach Apple"],
+      [{ sent: 0, total: 2, error: "Apple didn't accept the key" }, "Not sent: Apple didn't accept the key"],
+      [undefined, "Not sent: timed out"],
+    ] as const) {
+      let done!: () => void;
+      const waits = new Promise<void>((r) => { done = r; });
+      const pushStatus = vi.fn(async () => ready);
+      const el = (await card({ ...remote(both), pushStatus, pushTest: async () => { await waits; if (!answer) throw ipcError("timed out"); return answer; } }))!;
+      await act(async () => { button(el, "Send test push")!.click(); });
+      expect(button(el, "Sending…")!.disabled).toBe(true);
+      const reads = pushStatus.mock.calls.length;
+      done();
+      await flush();
+      expect(el.textContent).toContain(line);
+      expect(el.textContent).not.toContain("elivered");
+      expect(pushStatus.mock.calls.length).toBe(reads + 1);
+    }
+  });
+
+  it("goes by what the core runs: no card without pushStatus, no button without pushTest; a Windows shell has it too", async () => {
+    expect(await card({ ...remote(["pushTest"]), pushStatus: ready })).toBeNull();
+    const el = (await card({ ...remote(["pushStatus"]), pushStatus: ready }))!;
+    expect([el.textContent!.includes("Ready ·"), button(el, "Send test push")]).toEqual([true, undefined]);
+    vi.doMock("../src/renderer/shared/mod-key.js", async (original) => ({ ...await original<object>(), SHELL_MAC: false }));
+    try {
+      expect(button((await card({ ...remote(both), pushStatus: ready }))!, "Send test push")).toBeDefined();
+      expect(document.body.lastElementChild!.querySelector("#devices")).toBeNull();
+    } finally { vi.doUnmock("../src/renderer/shared/mod-key.js"); }
+  });
+
+  it("on this Mac's own core only while its devices may connect", async () => {
+    const access = { enabled: true, devices: [], privateOn: [], remoteLogin: "on", fingerprint: "SHA256:abc", host: "studio.local", user: "me" };
+    let status: object = access;
+    const deviceAccessSet = async (enabled: boolean) => { status = { ...access, enabled }; return {}; };
+    const el = await card({ pushStatus: ready, deviceAccessStatus: async () => status, deviceAccessSet });
+    expect(el!.textContent).toContain("Ready · 2 phones");
+    await act(async () => { document.querySelector<HTMLInputElement>('#devices input[type="checkbox"]')!.click(); });
+    await flush();
+    expect(document.querySelector("#phone-notifications")).toBeNull();
+    for (const off of [{ ...access, enabled: false }, { ...access, blocked: "bean-core" }]) expect(await card({ pushStatus: ready, deviceAccessStatus: off })).toBeNull();
+  });
 });
 
 describe("review round 1 (#1533)", () => {

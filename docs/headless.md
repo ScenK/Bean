@@ -31,10 +31,12 @@ One data directory runs one scheduler, so run one core per `~/.bean` (or per vol
   `bean-core` (or the desktop app) on the same `~/.bean` stands by and logs
   `bean-core: Sprouts failed: Sprouts and reminders paused: another Bean is scheduling — …`. It
   takes over when the holder stops, or up to ~2 min after the holder crashes. A native install takes over
-  at once from a crashed native install on the same machine; Docker always waits.
-- Sends desktop notices (reminders without a chat target, `notify` sinks, failing watches,
+  at once from a crashed native install on the same machine; Docker always waits. While it stands by, no other
+  computer can attach to it: it opens its socket when it takes over, and closes it if it loses the lease.
+- Sends desktop notices (reminders without a chat target, failing watches,
   sprouts missed while it was down or cut off mid-run) to the owner's DM through the first configured bot (Discord,
-  then Teams). With no bot, it logs them.
+  then Teams). With no bot, it logs them. Paired iPhones and iPads get them too. A sprout's `notify` sink goes to those phones only;
+  with none, the run records that it was skipped.
 - Finds CLIs (`claude`, `codex`, `opencode`, `agy`) through the login shell's `PATH`, as the desktop app
   does, because a service gets a minimal `PATH`. `agy` (Antigravity) has no credentials file to
   check, so its auth reads `agy=unknown`; sign in by running `agy` once on that machine. agy on
@@ -92,7 +94,8 @@ bean-core audit --since 24h      # who ran what from Discord/Teams (see Run audi
 delegate, sprout run, chat turn, open agent session, or a bot's run) → it lists the work and
 changes nothing unless you confirm (or passed `--yes`). Otherwise it flips the links and exits;
 launchd / systemd start the new version. With no core running, the command updates the links
-itself and restarts the service.
+itself and restarts the service. If the core on this machine only stands by for another Bean (the desktop app on the same
+`~/.bean`, say), the command names it and changes nothing: quit that one first.
 
 Rolling back (or a release note for a downgrade): a core from before sprout signals skips sprouts that
 start after another one (`"triggered": true`) when it loads them, and ignores `requires`, so held
@@ -184,6 +187,8 @@ ssh <user@host> /usr/local/bin/bean-core attach          # native (the installer
 ssh <user@host> docker exec -i bean bean-core attach     # container named bean
 ```
 
+A key can be held to attaching, as one named device: see [Pair one device's key](#pair-one-devices-key).
+
 **On the core's machine:**
 
 1. `bean-core` is running (service or container) as the user you'll SSH in as — the socket lives
@@ -209,8 +214,13 @@ attached), enter `user@host` and, for Docker, the container name, then **Add cor
 Bean restarts attached to it. If the first attach fails, the panel shows SSH's error and the
 one-time setup line above for this OS. The Windows app has no local core, so it always attaches.
 
-One shell is attached at a time: attaching from a second machine takes over, and the first one
-shows "Attached from another machine" with a Take back button. A dropped connection keeps
+### Several devices at once
+
+Up to 10 devices can be attached at a time, in the same chats too, next to the Mac app's own windows when it is the core.
+Nobody is thrown off: one more is told "10 devices are already connected." The same install connecting again takes its own
+place. Only the core that holds the scheduler lease has the socket. A `bean-core` standing by on the same `~/.bean` has none, so
+`attach` there says `no bean-core is listening on … (it may be standing by for another Bean)`; it opens the socket when it
+takes over, and one that loses the lease drops every device. A dropped connection keeps
 live sessions running for 30 minutes and replays their output on reconnect; delegates run to their end
 (an off-the-record chat's stop after the 30 minutes too).
 
@@ -218,9 +228,50 @@ The socket refuses everything outside an allowlist: everything the core does —
 history, agent sessions, delegates, Sprouts, Skills, Persona and memories, Notes (images included),
 Dashboard, Settings with the API key write-only — but nothing that needs the core machine's desktop.
 Path opens, terminals, Mac control and the Terminal.app hand-off are never reachable remotely, so the
-shell hides them. An older core runs fewer of these; the shell says "needs a newer core" for the rest. If another
-`bean-core` is already serving the same data directory, the second one logs
-`bean-core: remote attach is off — …` and keeps running without a socket.
+shell hides them. An older core runs fewer of these; the shell says "needs a newer core" for the rest. If the socket
+can't be opened, `bean-core` logs `bean-core: remote attach is off — …` and keeps running without one.
+
+### Pair one device's key
+
+An iPhone or iPad has to be paired; for a computer it is optional. Put the device's public key in `~/.ssh/authorized_keys` of
+the user `bean-core` runs as, on one line, with a fresh UUID (`uuidgen`) per key and `mac`, `windows`, `ios` or `ipad`:
+
+```
+restrict,command="/usr/local/bin/bean-core attach --key-id <uuid> --device ios" ssh-ed25519 AAAA…
+```
+
+For the container, the command is `docker exec -i bean bean-core attach --key-id <uuid> --device ios`.
+
+- `restrict` and the forced command leave the key nothing but the attach: no shell, no terminal, no forwarding, whatever the
+  device asks for. (`bean-core --version` works too, except through `docker exec`, which doesn't pass on what was asked.)
+- The UUID is who the device is to Bean. Never use one twice, and keep it if you only replace the key.
+- Only a key with `ios` or `ipad` can register for notifications.
+
+### Notifications on an iPhone or iPad
+
+`bean-core` sends them straight to Apple, signed with your own key. Without one, phones can register but nothing is sent.
+
+1. In your Apple Developer account, make a key for the Apple Push Notifications service and download its `.p8` file.
+2. Write `~/.bean/apns.json`, readable by you only (`chmod 600`; anything looser is refused):
+   `{ "teamId": "<10 characters>", "keyId": "<10 characters>", "topic": "<the app's bundle id>", "key": "<the .p8 file's text, line breaks as \n>" }`.
+   No restart is needed.
+3. Open the app on the phone and allow notifications: it registers each time it connects. `~/.bean/phones.json` is Bean's own
+   list of them, at most 10.
+
+Only apps installed from Xcode get them (Apple's sandbox), not ones from TestFlight or the App Store.
+
+### Shut a device out
+
+A headless core has no switch for this. For a lost phone, do all three, on the core's machine:
+
+1. Delete its line from `~/.ssh/authorized_keys`: it can't connect again.
+2. End the connection it may still have: restart `bean-core` ([Native service](#native-service-a-core-used-for-coding), or
+   `docker restart bean`). That stops running work too.
+3. Delete its entry, the one whose `shellId` is `key:<uuid>` with the UUID from that line, from `~/.bean/phones.json`: until then it
+   still gets notifications. Keep the file at 0600; it is read again for each one, so no restart is needed. With no other phone in it,
+   delete the file.
+
+Deleting `~/.bean/apns.json` stops notifications to every phone.
 
 ## Owner checklist
 
@@ -248,7 +299,7 @@ container on the same volume before first start); `~/.bean` is `/data/.bean` the
      your 1:1 chat. DM the bot once first; until then Teams has no conversation to post to.
    A bot that fails to start is logged (`bean-core: discord stopped — …`) and retried twice.
 
-4. **Notices.** Desktop notifications on a Mac (reminders, a failing watch, `notify` sinks,
+4. **Notices.** Desktop notifications on a Mac (reminders, a failing watch,
    sprouts missed while `bean-core` was down or cut off when it stopped) arrive as DMs to the owner of the first configured
    bot, or as log lines with no bot. Missed sprouts do not catch up; they resume at their next slot. A run
    that was cut off is marked failed and isn't run again.

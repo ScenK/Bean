@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/prom
 import { dirname } from "node:path";
 import { deliver, type DeliverOutcome, type Transport } from "./deliver.js";
 import type { OutboxMessage } from "./outbox.js";
-import { homePostBody, insertHomePost } from "./home-posts.js";
+import { homePostBody, insertHomePost, type HomePosted } from "./home-posts.js";
 import { postTurnKey } from "./main-conversation.js";
 import { localTimeZone } from "./chatops/turn-cap.js";
 import { clock, weekdaysLabel } from "./schedule-words.js";
@@ -428,8 +428,8 @@ export const reminderPostBody = (r: Reminder): string => {
 interface OwnerPostDeps {
   reach: () => Promise<{ discord?: number; teams?: number }>;
   enqueue: ReminderDelivery["enqueue"];
-  /** The Home post: `dbFile` is `bean.db`, `name` the persona (the post's author label), `onHomePost` the bubble recount. */
-  home: { dbFile: string; name: () => string; onHomePost: () => void };
+  /** The Home post: `dbFile` is `bean.db`, `name` the persona (the post's author label), `homePosted` hears of a post once it is in. */
+  home: { dbFile: string; name: () => string; homePosted: (p: HomePosted) => void };
 }
 
 /** Posts `text` in Home as Bean's own words and answers one transport per reachable owner DM for its
@@ -442,8 +442,9 @@ async function postToOwner(text: string, d: OwnerPostDeps, unkeyed: { title?: st
   const failed: DeliverOutcome[] = [];
   let mainTurnKey: string | undefined;
   try {
-    mainTurnKey = postTurnKey(insertHomePost(d.home.dbFile, { sprout: d.home.name(), body, kind: "reminder", ...ref }));
-    d.home.onHomePost();
+    const postId = insertHomePost(d.home.dbFile, { sprout: d.home.name(), body, kind: "reminder", ...ref });
+    mainTurnKey = postTurnKey(postId);
+    d.home.homePosted({ postId, kind: "reminder", title: unkeyed.title ?? d.home.name(), preview: unkeyed.body });
   } catch (err) {
     failed.push({ name: "home", ok: false, error: err });
   }

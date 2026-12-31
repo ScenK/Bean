@@ -50,7 +50,7 @@ describe("keyedTurns", () => {
       { kind: "note", id: "n2", note: { title: "T", body: "B" }, state: "dismissed" },
     ] as ChatItem[];
     expect(keyedTurns(items, true).map((t) => t.display)).toEqual([
-      undefined, undefined, undefined, '🖥 Waiting on the desk: sprout "pr-digest"', undefined, "✅ note (at the desk)", "✖ note (at the desk)",
+      undefined, undefined, undefined, '🖥 Waiting on the desk: sprout "pr-digest"', undefined, "✅ note (in Bean)", "✖ note (in Bean)",
     ]);
     // Home's displays are unchanged.
     expect(keyedTurns(items).map((t) => t.display)).toEqual([

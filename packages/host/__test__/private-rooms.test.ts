@@ -51,7 +51,7 @@ const rooms = () => host.handlers.rooms!;
 const shell = () => {
   const got: AttachmentMessage[] = [];
   const at = host.attachments.attach(SHELL, (m) => got.push(m));
-  if (!at.ok) throw new Error("busy");
+  if (!at.ok) throw new Error(at.message);
   host.handlers.chat.attach(at.clientId, R);
   return { got, client: at.clientId, generation: at.generation };
 };
@@ -387,4 +387,21 @@ test("staged images go with the chat: abandoned, its room closed, off the record
   for (const fn of quit.splice(0)) fn();
   expect(existsSync(dirname(last))).toBe(false);
   vi.unstubAllEnvs();
+});
+
+test("a shell can't say it looks at another one's off-the-record chat (#1975)", async () => {
+  await say("psst", { incognito: true });
+  const { generation, client } = shell();
+  const looks = { foreground: true, idleS: 0, activeChatId: A };
+  host.attachments.heartbeat(generation, {}, looks);
+  expect(host.attachments.isViewingChat(A)).toBe(false);
+  host.attachments.localAttention(looks);
+  expect(host.attachments.isViewingChat(A)).toBe(true);
+  host.attachments.localAttention({});
+  // The other way round: its own is its to name.
+  await say("mine", { chatId: B, incognito: true }, client, R);
+  host.attachments.localAttention({ ...looks, activeChatId: B });
+  expect(host.attachments.isViewingChat(B)).toBe(false);
+  host.attachments.heartbeat(generation, {}, { ...looks, activeChatId: B });
+  expect(host.attachments.isViewingChat(B)).toBe(true);
 });

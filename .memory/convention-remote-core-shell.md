@@ -8,7 +8,7 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   and container must stay regex-checked (no spaces, `;`, `$`, leading `-`). Never-attached failures show
   ssh's last stderr line + `ssh-copy-id <host>` (the one-time setup).
 - **Add core probes first** (`probeCore`): `bean-core --version` over the same argv (never `attach` — that
-  would take over another shell). Only a core that answers is saved; the refusal carries ssh's last line,
+  would use one of the core's places). Only a core that answers is saved; the refusal carries ssh's last line,
   plus the one-time setup on exit 255. The no-core e2e adds `me@box.invalid` and expects the refusal.
 - **Adapter** (`registerRemoteIpc`): `REMOTE_OPS` channels go over the wire (both `handle` and `on` are
   registered — the preload decides which fires); other core channels reject (host-bound controls are hidden by `useCapabilities`, #812);
@@ -22,28 +22,27 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   "Delivery unknown", and nobody sends it again.
 - On attach main broadcasts `cliAvailabilityChanged`, so a window that fetched the catalog too early refetches.
 - **States** (`CoreStatus`, pushed on `coreStatusChanged`): reconnecting retries with backoff and leaves the
-  composer read-only; `revoked` (takeover), `busy` and `mismatch` never retry on their own — Take back / switch.
-- **Safe attach (#1379):** every attach the shell makes on its own (boot, relaunch, retries) and Take back /
-  Check again send `ifFree: true`; heartbeats carry `idleS` (`powerMonitor.getSystemIdleTime()`, omitted if
-  it throws). A `busy` reply → state `busy` (`working`, `activeAt` = now − idleS, `staleTakeover`); its
-  `generation` stays in main. Take over is the only `ifFree: false` + `takeoverGeneration`, one-shot — a retry
-  after an ssh drop is safe again. A malformed `busy` is a bad frame (retried safely), never a takeover. The
-  busy/revoked copy is `otherMachineText` (CoreBar + Cores panel share it); the avatar only dims its host
-  dot and adds a tooltip note — no popup.
+  composer read-only; `mismatch` never retries on its own (update the core, or switch).
+- **Several shells share a core (#1972, #1973): nothing takes it over**, so there is no Take back / Take over, no `busy` / `revoked` state. A
+  full core (`shell_limit`) shows "10 devices are already connected to <host>. Disconnect one to continue." and is retried on the
+  same backoff, never with the `ssh-copy-id` hint (ssh works).
+- **Older cores (before #1972) take one shell:** every attach still sends `ifFree: true` (never `takeoverGeneration`) and heartbeats still carry
+  `idleS`, so neither shell pushes the other off. Their `busy` / `revoked` end as a `mismatch` that says to update the core. Drop all
+  three only once `MIN_CONTRACT_VERSION` leaves those cores out.
 - **Switch and quit go through the chat's Keep/Stop card** (`closeChatThen`; "Keep working" sends
   `chatCloseKept` to call it off; `coreSwitch` resolves `kept` so the Cores panel re-enables), then
   relaunch / detach. A remote quit is a deliberate `detach`: the card counts only what ends with it (terminals, private
   chats' work) — a saved chat's agents, plans, delegates and Bean's turns are neither counted nor stopped, and `closeCard` says they continue on the host (#1926, #1951).
 - Keep-awake follows the remote job list (`remoteWorking`): a running delegate or a live session in a
   turn holds it, one idle at "Waiting for you" doesn't; whatever clears a bubble (sweep, release,
-  takeover) releases it — no second running set to drift.
+  mismatch) releases it — no second running set to drift.
 - **Avatar bubbles (#1440, `remote-jobs.ts`):** the core sends a shell no job feed, so main projects the
   chats' own `delegate`/`live` pushes (shape- and `mountId`-checked) and Bean's turn in each room it shows
   (`RoomMeta.turn`, whichever device asked, #1923; a failure = the error row naming that turn) onto a shell-side `TaskStatus`; lines are the fixed status labels only (no instruction, path,
   raw output or error broadcast, Bean-turn errors included — those stay in the chat). Home is kept apart (a poll can't touch work
   jobs). `dismissTask` is local, no REMOTE_OPS. A released chat's running bubbles go (the core sends no
-  `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `revoked`/`busy`/`mismatch`
-  clear the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
+  `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `mismatch`
+  clears the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
   A chat no window here `holds` gets no pushes: one generic `room:<chatId>` bubble while its `roomListChanged` row says
   `activity.working` (#1926), seeded on every attach from `chatThreadList` (only if the core `supports` it: every call main makes itself needs that gate; rows carry `activity`; an older core's don't, and seed nothing). So does a chat switched away from (#1951: shared work no longer keeps it mounted); an idle agent there shows only in the sidebar.
   Chat-window ops (`CHAT_WINDOW_OPS`) are refused from any other window (`isChatClient`).

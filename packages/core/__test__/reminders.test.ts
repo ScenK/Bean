@@ -112,7 +112,7 @@ test("deliverUntargeted: a Home post, desktop notification plus every reachable 
     const outcomes = await deliverUntargeted(r(), {
       reach: async () => { if (reach instanceof Error) throw reach; return reach; },
       enqueue: async (m) => { queued.push(m); }, notification, notificationIsDm,
-      home: { dbFile, name: () => "Bean", onHomePost: () => { recounts++; } },
+      home: { dbFile, name: () => "Bean", homePosted: () => { recounts++; } },
     });
     const posts = dbFile.endsWith(".db") ? listPendingHomePosts(dbFile) : [];
     return { notified: notified.map((m) => m.body), meta: notified[0]?.meta, queued, ok: outcomes.every((o) => o.ok), posts, recounts };

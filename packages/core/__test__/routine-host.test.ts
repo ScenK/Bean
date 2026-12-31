@@ -164,8 +164,9 @@ describe("createRoutineHost", () => {
 
   it("a quiet run is recorded only: no note, Home post, outbox entry or notification; a requested brief gets its line", async () => {
     const notify = vi.fn(async () => {});
-    const onHomePost = vi.fn();
-    const h = host({ notify, onHomePost, delegateStep: async () => ({ output: "Nothing new upstream.\nROUTE: nothing" }) });
+    const onDigest = vi.fn();
+    const onQuiet = vi.fn();
+    const h = host({ notify, onDigest, onQuiet, delegateStep: async () => ({ output: "Nothing new upstream.\nROUTE: nothing" }) });
     const r = routine([
       { kind: "delegate", id: "d", instruction: "look", route: { paths: [{ when: "news", goto: "end" }, { when: "nothing", goto: "quiet" }] } },
     ], { sinks: { note: true, notify: true, home: {}, chatops: [{ transport: "discord", channel: "c1" }] } });
@@ -173,12 +174,13 @@ describe("createRoutineHost", () => {
     expect(res.record.quiet).toBe("Nothing new upstream.");
     expect(h.status.at(-1)).toMatchObject({ type: "finish", state: "done", line: "Checked · nothing new" });
     await expect(h.deliverDigest(r, res)).resolves.toBeUndefined();
+    expect(onQuiet).toHaveBeenCalledExactlyOnceWith(res.record.id);
     await expect(h.deliverDigest(r, res, true)).resolves.toBe(res.digest);
     expect(await loadNotes(dbFile(dir))).toEqual([]);
     expect(listPendingHomePosts(dbFile(dir))).toEqual([]);
     expect(await claimOutbox(outboxDir(dir), "discord")).toEqual([]);
     expect(notify).not.toHaveBeenCalled();
-    expect(onHomePost).not.toHaveBeenCalled();
+    expect(onDigest).not.toHaveBeenCalled();
   });
 
   it("an ending (done / expiry) is chat context and isn't muted by only-on-problems; a done brief keeps the next-step line", async () => {
@@ -245,6 +247,24 @@ describe("createRoutineHost", () => {
     const r = routine([], { sinks: { notify: true } });
     expect(await host().sinkProblems(r)).toEqual([NOTIFY_SKIPPED]);
     expect(await host({ notify: async () => {} }).sinkProblems(r)).toEqual([]);
+    let ready = false; // asked each time: a phone can be paired at any moment (#1979)
+    const h = host({ phonesReady: () => ready });
+    expect(await h.sinkProblems(r)).toEqual([NOTIFY_SKIPPED]);
+    ready = true;
+    expect(await h.sinkProblems(r)).toEqual([]);
+  });
+
+  it("onDigest hears of a notify run by its record id, never a stopped one or one that only goes to a note or channel (#1979)", async () => {
+    const onDigest = vi.fn();
+    const h = host({ onDigest });
+    const record = { id: "run-1", startedAt: "2026-10-23T06:00:00.000Z", status: "ok" } as never;
+    await h.deliverDigest(routine([], { sinks: { note: true, chatops: [{ transport: "discord", channel: "c1" }] } }), { digest: "hello", results: [], record });
+    await h.deliverDigest(routine([], { sinks: { notify: true } }), { digest: "hello", results: [], record, stopped: true });
+    expect(onDigest).not.toHaveBeenCalled();
+    await h.deliverDigest(routine([], { sinks: { notify: true } }), { digest: "hello", results: [], record });
+    expect(onDigest).toHaveBeenCalledExactlyOnceWith({ sprout: "r", runId: "run-1", at: "2026-10-23T06:00:00.000Z", digest: "hello", todoIds: [] });
+    await h.deliverDigest(routine([], { sinks: { notify: true } }), { digest: "hello", results: [], record, todoIds: ["t1"], answerIds: ["a1"] });
+    expect(onDigest).toHaveBeenLastCalledWith(expect.objectContaining({ todoIds: ["t1", "a1"] }));
   });
 
   it("a failed or needs-attention digest asks for a diagnosis turn (#1136) — never an ok, stopped or member-DM one", async () => {
