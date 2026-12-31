@@ -399,7 +399,7 @@ public struct RoomLeg: Decodable, Equatable, Sendable {
     public var agent: String
     /// `starting`, `sent`, `queued` or `refused`.
     public var state: String
-    /// Why it was refused, or that nobody knows whether it got there.
+    /// Why it was refused; on any other `state`, that nobody knows whether it got there ("Delivery unknown").
     public var reason: String?
 }
 

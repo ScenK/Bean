@@ -209,6 +209,33 @@ final class RoomReplicaTests: XCTestCase {
         XCTAssertFalse(stuck.isPaging)
     }
 
+    /// The core answered after the row it was asked from had gone and come back lower down.
+    func testAPageOnTopOfAnotherFirstRowIsNotTaken() throws {
+        var it = try shown(["a", "b", "c"], more: true)
+        let ask = it.loadOlder()
+        XCTAssertEqual(it.receive(Wire.push(at(2), [Wire.remove("a")]), on: first), [])
+        XCTAssertEqual(it.receive(Wire.push(at(3), [Wire.put(Wire.row("a"), after: "b")]), on: first), [])
+        let again = it.paged(Wire.page(at(3), [Wire.row("z"), Wire.row("b")], more: false), for: ask[0].ticket)
+        guard case .loadOlder(_, at(3), "b", _)? = again.first else { return XCTFail("\(again)") }
+        XCTAssertEqual(ids(it), ["b", "a", "c"])
+        XCTAssertEqual(it.paged(Wire.page(at(3), [Wire.row("z")], more: false), for: again[0].ticket), [])
+        XCTAssertEqual(ids(it), ["z", "b", "a", "c"])
+    }
+
+    func testAViewThatFellBehindIsNoWordOfTheCoresWhenAskingFails() throws {
+        for frame in [Wire.reset(at(1)), Wire.push(at(3), [])] {
+            var it = try shown(["a"])
+            let ask = it.receive(frame, on: first)
+            it.subscribeFailed(SSHLink.OutboxFull(), for: ask[0].ticket)
+            XCTAssertNil(it.current)
+            XCTAssertEqual(ids(it), ["a"]) // still shown
+            let again = it.resubscribe()
+            XCTAssertNil(it.current)
+            XCTAssertEqual(it.subscribed(Wire.snapshot(at(3), [Wire.row("a")]), for: again[0].ticket), [])
+            XCTAssertEqual(it.current?.cursor, at(3))
+        }
+    }
+
     func testARowAboveTheTailOnlyMovesItsTime() throws {
         var it = RoomReplica(chatId: chat, tailLimit: 1)
         let ask = it.connected(first)[0]

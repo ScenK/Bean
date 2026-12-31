@@ -66,6 +66,8 @@ public struct RoomReplica: Sendable {
         /// nil while a subscribe is on its way: it goes on after that.
         var ticket: Ticket?
         let limit: Int
+        /// The first row when it was asked.
+        var before = ""
         var tries = 0
     }
 
@@ -81,7 +83,7 @@ public struct RoomReplica: Sendable {
     private var asking: Asking?
     private var paging: Paging?
     private var attempts = 0
-    /// The view was answered for, or followed, on this connection.
+    /// The view was answered for on this connection, and nothing was missed since.
     private var confirmed = false
 
     /// `tailLimit` = hold only about that many of the newest rows and page back for the rest; nil = the whole room.
@@ -94,7 +96,7 @@ public struct RoomReplica: Sendable {
     }
 
     /// The view when it is the core's word on this connection, not what was left from the last one or is being asked for again.
-    public var current: View? { confirmed && asking == nil ? view : nil }
+    public var current: View? { confirmed ? view : nil }
     public var outstanding: Set<Ticket> { Set([asking?.ticket, paging?.ticket].compactMap { $0 }) }
     public var isPaging: Bool { paging != nil }
 
@@ -104,7 +106,6 @@ public struct RoomReplica: Sendable {
     public mutating func connected(_ connection: Connection) -> [Request] {
         guard gone == nil else { return [] }
         self.connection = connection
-        confirmed = false
         paging = nil
         return ask(since: view?.cursor)
     }
@@ -183,7 +184,7 @@ public struct RoomReplica: Sendable {
     }
 
     public mutating func paged(_ page: RoomPage, for ticket: Ticket) -> [Request] {
-        guard paging?.ticket == ticket else { return [] }
+        guard let asked = paging, asked.ticket == ticket else { return [] }
         paging?.ticket = nil
         guard asking == nil, var next = view else { return [] } // it goes on once that is answered
         switch page {
@@ -193,8 +194,8 @@ public struct RoomReplica: Sendable {
         case .page(let at, let items, let hasMoreBefore, let newestAtBefore):
             // Changes that never came, or another opening.
             if at.incarnation != next.cursor.incarnation || at.rev > next.cursor.rev { return ask(since: nil) }
-            // What changed since may be in it.
-            if at.chatId != next.cursor.chatId || at.rev < next.cursor.rev { return goOnPaging() }
+            // What changed since may be in it, or the rows it goes on top of.
+            if at.chatId != next.cursor.chatId || at.rev < next.cursor.rev || next.first != asked.before { return goOnPaging() }
             paging = nil
             let rows = items.filter { !View.isNotice($0) }
             if rows.isEmpty && hasMoreBefore { return [] } // it would never get further
@@ -220,6 +221,7 @@ public struct RoomReplica: Sendable {
     private mutating func ask(since: RoomCursor?) -> [Request] {
         guard let ticket = ticket() else { return [] }
         asking = Asking(ticket: ticket, since: since)
+        confirmed = false // until an answer is in, also when this one fails
         paging?.ticket = nil
         // Asked afresh, a tail keeps what was paged in, as far as one answer goes.
         let tail = tailLimit.map { min(Self.pageMax, max($0, view?.rows.count ?? 0)) }
@@ -256,7 +258,7 @@ public struct RoomReplica: Sendable {
     private mutating func goOnPaging() -> [Request] {
         guard let page = paging, page.ticket == nil, asking == nil else { return [] }
         guard let view, view.hasMoreBefore, let before = view.first, page.tries < Self.pageTries, let ticket = ticket() else { return stopPaging() }
-        paging = Paging(ticket: ticket, limit: page.limit, tries: page.tries + 1)
+        paging = Paging(ticket: ticket, limit: page.limit, before: before, tries: page.tries + 1)
         return [.loadOlder(ticket, view.cursor, before: before, limit: page.limit)]
     }
 

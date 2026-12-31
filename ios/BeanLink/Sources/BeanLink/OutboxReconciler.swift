@@ -5,20 +5,23 @@ import Foundation
 ///
 /// The core answers the same request again as it did the first time, but only while it still knows it: for the same client (a `detach`,
 /// or the end of the grace, makes this device another one), in the same opening of the room, and for its last 256. `reconcile` sends again only when
-/// all of that holds. Everything else whose answer was lost stays `checking`, until the chat shows it or the person decides: never "not sent".
+/// all of that holds, and only a `turn` or a `card`: the room's revs say how many of those it took since. Everything else whose answer was lost stays
+/// `checking`, until the chat shows it or the person decides: never "not sent".
 public struct OutboxReconciler: Sendable {
     public enum Op: Equatable, Sendable {
         /// A `RoomSend`. A Try again keeps the row it is for when agents share that one, so its own id may never be a row's.
         case turn
-        /// A `RoomAgentSend`, Bean's leg included.
+        /// A `RoomAgentSend`, Bean's leg included. The core remembers the last of all chats together, so nothing here proves it knows this one:
+        /// it never goes out again.
         case agents
-        /// A `RoomLegRetry`.
+        /// A `RoomLegRetry`. As `agents`.
         case legRetry(rowId: String, agent: String)
         /// A `RoomCard`. `state` = the card's when it was tapped.
         case card(id: String, state: String = "pending")
         /// A `RoomPlanDo`, on the plan as the person saw it. Its own fence (`generation`) can't tell a repeat, so it never goes out again.
         case plan(id: String, generation: Int)
-        /// A `RoomStageImage`. Nothing names the image before its answer, so a lost one is only staged anew.
+        /// A `RoomStageImage`. Nothing names the image before its answer, and dropping the chat's images forgets the answers too: a lost one is
+        /// only staged anew.
         case image
     }
 
@@ -33,8 +36,8 @@ public struct OutboxReconciler: Sendable {
         case unsent
         /// The core has it.
         case taken
-        /// These agents (or `bean`) didn't get it, the others did: `legRetries`.
-        case partly([String])
+        /// These agents (or `bean`) didn't get it: `legRetries`. The others did, or with `unsure` some of them may not have, and nobody knows which.
+        case partly([String], unsure: Bool = false)
         /// The core had it waiting and has it no more: cancelled, maybe on another device. The core takes a message out of its queue one change
         /// before the turn shows, so give it a moment before saying so.
         case withdrawn
@@ -62,9 +65,11 @@ public struct OutboxReconciler: Sendable {
         /// The core's answer was as of here.
         fileprivate var admittedAt: RoomCursor?
         fileprivate var answered = false
+        /// The core itself can't say whether every agent has it ("Delivery unknown").
+        fileprivate var unsure = false
     }
 
-    /// The admissions a room remembers (`SENDS_KEPT`). Each is a rev of its own at least, so revs count them.
+    /// The messages, and the cards, a room remembers (`SENDS_KEPT`). Each is a rev of its own at least, so revs count them.
     static let kept = 256
     static let alreadySent = "That message was already sent."
 
@@ -93,8 +98,12 @@ public struct OutboxReconciler: Sendable {
             case .agents(.sent(let cursor, let legs)):
                 item.admittedAt = cursor
                 let refused = legs.filter { $0.state == "refused" }.map(\.agent)
-                item.status = refused.isEmpty ? .taken : .partly(refused)
-            case .turn(.refused(Self.alreadySent, _)), .agents(.refused(Self.alreadySent, _, _)): item.status = .taken
+                item.unsure = legs.contains { $0.state != "refused" && $0.reason != nil }
+                item.status = Self.legs(refused, unsure: item.unsure)
+            case .turn(.refused(Self.alreadySent, _)): item.status = .taken
+            case .agents(.refused(Self.alreadySent, _, _)): // not to whom
+                item.unsure = true
+                item.status = .checking
             case .turn(.refused(let why, let by)), .agents(.refused(let why, _, let by)), .card(.refused(let why, let by)), .done(.refused(let why, _, let by)):
                 item.status = .refused(why, actedBy: by)
             case .image(.refused(let why)): item.status = .refused(why)
@@ -132,10 +141,7 @@ public struct OutboxReconciler: Sendable {
             let status = Self.read(items[i], in: view)
             items[i].status = status
             guard status == .checking, !items[i].answered else { continue }
-            guard Self.isKnown(items[i], in: view, to: client) else {
-                if items[i].op == .image { items[i].status = .notStaged } // nothing can name it now
-                continue
-            }
+            guard Self.isKnown(items[i], in: view, to: client) else { continue }
             items[i].status = .sending
             again.append(items[i].id)
         }
@@ -154,7 +160,10 @@ public struct OutboxReconciler: Sendable {
     // MARK: reading the chat
 
     private static func isKnown(_ item: Item, in view: RoomReplica.View, to client: Int) -> Bool {
-        if case .plan = item.op { return false }
+        switch item.op {
+        case .turn, .card: break
+        case .agents, .legRetry, .plan, .image: return false
+        }
         guard let sentAt = item.sentAt else { return false }
         return item.client == client && sentAt.incarnation == view.cursor.incarnation && view.cursor.rev - sentAt.rev < kept
     }
@@ -166,6 +175,8 @@ public struct OutboxReconciler: Sendable {
             return retry["agent"]?.text
         }
     }
+
+    private static func legs(_ failed: [String], unsure: Bool) -> Status { failed.isEmpty ? (unsure ? .checking : .taken) : .partly(failed, unsure: unsure) }
 
     private static func read(_ item: Item, in view: RoomReplica.View) -> Status {
         let id = item.id.wire
@@ -187,13 +198,12 @@ public struct OutboxReconciler: Sendable {
             if case .refused = item.status { return item.status }
             guard row(id) != nil else { return item.status }
             let failed = failedLegs(id, in: view)
-            if !failed.isEmpty { return .partly(failed) }
             // A room opened again has no retries any more, but whoever didn't get it still didn't.
-            if case .partly = item.status, item.admittedAt?.incarnation != view.cursor.incarnation { return item.status }
-            return .taken
-        case .legRetry(let rowId, let agent):
-            guard item.status == .checking, row(rowId) != nil, item.sentAt?.incarnation == view.cursor.incarnation else { return item.status }
-            return failedLegs(rowId, in: view).contains(agent) ? .checking : .taken
+            if failed.isEmpty, case .partly = item.status, item.sentAt?.incarnation != view.cursor.incarnation { return item.status }
+            // The row says it was asked, not that everyone else has it: only the answer does.
+            return legs(failed, unsure: item.unsure || !item.answered)
+        // The chat takes back "didn't get it" as the retry starts, so that proves nothing.
+        case .legRetry: return item.status
         case .card(let cardId, let state):
             guard item.status == .checking, let now = row(cardId)?.fields["state"]?.text else { return item.status }
             return now == state ? .checking : .taken
@@ -203,6 +213,7 @@ public struct OutboxReconciler: Sendable {
             // It moved on, by this or by someone else's tap: a repeat would be refused either way.
             return plan?["planId"]?.text == planId && plan?["generation"]?.number == Double(generation) ? .checking : .taken
         case .image:
+            if item.status == .checking { return .notStaged } // nothing can name it now
             // What was staged goes with the room.
             return item.status == .taken && item.sentAt?.incarnation != view.cursor.incarnation ? .notStaged : item.status
         }

@@ -31,8 +31,10 @@ connection, never reused: that is what keeps a late frame of an old connection a
 - **`RoomReplica` is pure** and hands back requests; run them outside `onFrame`, and give each answer back under its ticket. It follows `room-view.ts`: a gap →
   subscribe with what is held; a reset, another incarnation, or a change it can't place → afresh. `rowChanges` only ever moves a row up,
   so a row new to a tail is new to the room: keep that true, `totalCount` rests on it.
-- **`OutboxReconciler` sends again only what the core surely still knows:** same `clientId`, same incarnation, under 256 revs (`SENDS_KEPT`) since it went out.
-  The same incarnation alone proves nothing: after a `detach` or the grace this device is another client, and the repeat would run twice. Everything else stays
+- **`OutboxReconciler` sends again only what the core surely still knows:** a `roomSend` or a `roomCard`, with the same `clientId`, same incarnation, under 256 revs (`SENDS_KEPT`) since it went out.
+  The same incarnation alone proves nothing: after a `detach` or the grace this device is another client, and the repeat would run twice.
+  Agents' sends never repeat: all chats share the core's memory of them (`room-agent-send.ts` `asked`), so this room's revs don't count them; nor do images (`invalidate` forgets).
+  An agent's leg that is `sent` with a `reason` is "Delivery unknown": "Checking…", with no Retry. A lost agents' answer stays that too, as the chat only shows who surely didn't get it. Everything else stays
   "Checking…", never "Not sent". Plans, and a message that makes its chat (`create`), never go out again by themselves. A leg that failed is a new request with its own id.
 - **The same decisions on both sides:** `room-replay.test.ts` records what a real room sent and what a client must ask (`room-replay.json`); `RoomReplicaTests` replays it.
   `RoomSoakTests` has its own small core: when that disagrees with the host, fix the model, and only then the replica.

@@ -147,17 +147,51 @@ final class OutboxReconcilerTests: XCTestCase {
         it.disconnected()
         let after = room(at(7), [Wire.row(id.wire), row("bean")])
         XCTAssertEqual(it.reconcile(with: after, client: me), [])
-        XCTAssertEqual(it.status(of: new), .taken) // the chat no longer says it didn't get it
+        XCTAssertEqual(it.status(of: new), .checking) // the core took the Retry back as it began, whatever came of it
         XCTAssertEqual(it.status(of: id), .partly(["bean"]))
         XCTAssertEqual(it.legRetries(of: id, in: after, mountId: mount).map(\.agent), ["bean"])
         XCTAssertEqual(it.reconcile(with: room(at(1, "other"), [Wire.row(id.wire)]), client: me), [])
         XCTAssertEqual(it.status(of: id), .partly(["bean"]))
         XCTAssertEqual(it.legRetries(of: id, in: room(at(1, "other"), [Wire.row(id.wire)]), mountId: mount), [])
 
-        // The whole answer lost: the rows tell, and nobody is asked twice.
+        // The whole answer lost: the rows tell who didn't get it, not that the others did, and nobody is asked twice.
         var blind = lost(.agents)
         XCTAssertEqual(blind.reconcile(with: replica, client: me), [])
-        XCTAssertEqual(blind.status(of: id), .partly(["codex", "bean"]))
+        XCTAssertEqual(blind.status(of: id), .partly(["codex", "bean"], unsure: true))
+        XCTAssertEqual(blind.reconcile(with: room(at(7), [Wire.row(id.wire), unknown]), client: me), [])
+        XCTAssertEqual(blind.status(of: id), .checking)
+    }
+
+    /// The answer the core gives when an agent may have the message (`wire/frames.txt`).
+    func testADeliveryNobodyKnowsStaysChecking() throws {
+        guard case .result(_, let value)? = try OpsTests.golden("result")["roomAgentSend.unknown"] else { return XCTFail() }
+        let reply: RoomAgentSendReply = try value.answer()
+        for op in [OutboxReconciler.Op.agents, .legRetry(rowId: "u1", agent: "claude")] {
+            var it = OutboxReconciler()
+            it.sending(id, op, client: me, at: at(41))
+            it.answered(id, .agents(reply))
+            XCTAssertEqual(it.status(of: id), .checking)
+            let replica = room(at(43), [Wire.row(id.wire), Wire.row("u1")])
+            XCTAssertEqual(it.reconcile(with: replica, client: me), [])
+            XCTAssertEqual(it.status(of: id), .checking)
+            XCTAssertEqual(it.legRetries(of: id, in: replica, mountId: UUID()), [])
+        }
+        var mixed = OutboxReconciler()
+        mixed.sending(id, .agents, client: me, at: at(5))
+        mixed.answered(id, .agents(.sent(at(6), legs: [.init(agent: "claude", state: "sent", reason: "Delivery unknown"), .init(agent: "codex", state: "refused", reason: "no")])))
+        XCTAssertEqual(mixed.status(of: id), .partly(["codex"], unsure: true))
+        XCTAssertEqual(mixed.reconcile(with: room(at(7), [Wire.row(id.wire)]), client: me), [])
+        XCTAssertEqual(mixed.status(of: id), .checking) // codex was asked again; claude is as before
+    }
+
+    /// Agents' sends of every chat share what the core remembers, and dropping the staged images forgets theirs: this room's revs prove nothing.
+    func testOnlyMessagesAndCardsGoOutAgain() {
+        for (op, again) in [(.turn, true), (.card(id: "c1"), true), (.agents, false), (.legRetry(rowId: "u1", agent: "claude"), false), (.plan(id: "p1", generation: 2), false), (.image, false)]
+            as [(OutboxReconciler.Op, Bool)] {
+            var it = lost(op)
+            XCTAssertEqual(it.reconcile(with: room(at(5), meta: ["plan": .object(["planId": .string("p1"), "generation": .int(2)])]), client: me), again ? [id] : [], "\(op)")
+            XCTAssertEqual(it.status(of: id), again ? .sending : op == .image ? .notStaged : .checking, "\(op)")
+        }
     }
 
     func testCardsPlansAndImagesEachHaveTheirOwnEvidence() {
@@ -175,9 +209,7 @@ final class OutboxReconcilerTests: XCTestCase {
         XCTAssertEqual(it.reconcile(with: room(at(7), meta: plan(3)), client: me), [])
         XCTAssertEqual(it.status(of: id), .taken)
 
-        it = lost(.image)
-        XCTAssertEqual(it.reconcile(with: room(at(6)), client: me), [id])
-        for (replica, client) in [(room(at(1, "other")), me), (room(at(6)), -3)] {
+        for (replica, client) in [(room(at(1, "other")), me), (room(at(6)), me)] {
             it = lost(.image)
             XCTAssertEqual(it.reconcile(with: replica, client: client), [])
             XCTAssertEqual(it.status(of: id), .notStaged)

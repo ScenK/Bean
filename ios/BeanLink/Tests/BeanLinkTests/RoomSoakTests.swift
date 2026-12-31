@@ -147,7 +147,8 @@ final class RoomSoakTests: XCTestCase {
             if let was = known.first(where: { $0.key == key }) { return was.answer }
             let answer = run(ask, id, &dice)
             switch answer { // a no isn't kept: nothing ran
-            case .turn(.refused), .agents(.refused), .card(.refused): break
+            case .turn(.refused), .card(.refused): break
+            case .agents: break // other chats' sends push these out, and this room never tells
             default: known = (known + [(key, answer)]).suffix(OutboxReconciler.kept)
             }
             return answer
@@ -179,13 +180,17 @@ final class RoomSoakTests: XCTestCase {
                         append("s-\(id.wire)-\(agent)", "status", ["deliveryRetry": .object(["rowId": .id(id), "agent": .string(agent)])])
                         return RoomLeg(agent: agent, state: "refused", reason: "no")
                     }
+                    if dice(6) == 0 { // it may have it
+                        if dice(2) == 0 { ran["\(id.wire)/\(agent)", default: 0] += 1 }
+                        return RoomLeg(agent: agent, state: "sent", reason: "Delivery unknown")
+                    }
                     ran["\(id.wire)/\(agent)", default: 0] += 1
                     return RoomLeg(agent: agent, state: "sent")
                 }
                 return .agents(.sent(cursor, legs: legs))
             case .leg(_, let retry):
                 let status = "s-\(retry.rowId)-\(retry.agent)"
-                guard retry.incarnation == cursor.incarnation, truth.contains(where: { $0.id == status }) else {
+                guard retry.incarnation == cursor.incarnation, let i = truth.firstIndex(where: { $0.id == status && $0.row["deliveryRetry"] != nil }) else {
                     return .agents(.refused("That isn't here any more.", code: nil, actedBy: nil))
                 }
                 if dice(3) == 0 {
@@ -193,8 +198,8 @@ final class RoomSoakTests: XCTestCase {
                     return .agents(.sent(cursor, legs: [RoomLeg(agent: retry.agent, state: "refused", reason: "no")]))
                 }
                 ran["\(retry.rowId)/\(retry.agent)", default: 0] += 1
-                truth.removeAll { $0.id == status }
-                change([Wire.remove(status)])
+                truth[i].row = Self.settled(truth[i].row)
+                change([Wire.put(truth[i].row)])
                 return .agents(.sent(cursor, legs: [RoomLeg(agent: retry.agent, state: "sent")]))
             case .card(_, let card):
                 let i = truth.firstIndex { $0.id == card }!
@@ -410,6 +415,8 @@ final class RoomSoakTests: XCTestCase {
                     case (_, .checking): break // it says it doesn't know
                     case (.turn, .refused): XCTAssertTrue(core.refused.contains(id), what)
                     case (.turn, .withdrawn): XCTAssertTrue(core.cancelled.contains(id), what)
+                    case (.agents, .taken):
+                        for agent in ["claude", "codex", "bean"] { XCTAssertEqual(core.ran["\(id.wire)/\(agent)"], 1, "\(what) for \(agent)") }
                     case (.turn, _), (.agents, _): XCTAssertTrue(ran, what)
                     case (.card(let card, _), _): XCTAssertEqual(core.ran[card], 1, what)
                     case (.legRetry(let row, let agent), .taken): XCTAssertEqual(core.ran["\(row)/\(agent)"], 1, what)

@@ -15,7 +15,7 @@ final class OpsTests: XCTestCase {
     private func at(_ rev: Int) -> RoomCursor { RoomCursor(chatId: chat.wire, incarnation: opening, rev: rev) }
 
     /// `call-…` and `result-…` by the rest of their names.
-    private static func golden(_ type: String) throws -> [String: Frame] {
+    static func golden(_ type: String) throws -> [String: Frame] {
         Dictionary(uniqueKeysWithValues: try FrameCodecTests.golden().filter { $0.name.hasPrefix(type + "-") }.map {
             (String($0.name.dropFirst(type.count + 1)), try JSONDecoder().decode(Frame.self, from: $0.body))
         })
