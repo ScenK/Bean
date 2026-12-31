@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { InteractivePlan, PlanProgress } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
-import { failLine, planAgain, PlanBar, PlanCard, PlanRail, railWhere, reassignAsk, sproutDisclosure, withProgress } from "../src/renderer/components/chat/PlanCard.js";
+import { didOn, endedAgents, failLine, planAsk, PlanBar, PlanCard, PlanRail, railWhere, reassignAsk, sproutDisclosure, withProgress } from "../src/renderer/components/chat/PlanCard.js";
 import { AgentPill } from "../src/renderer/components/chat/AgentPill.js";
+import { planAgain } from "../src/renderer/components/chat/chat-cards.js";
 import { activePlan, adoptPlan, offeredPlan, planCardFor, planRows, railPlan, withReassigned } from "../src/renderer/components/chat/ChatSession.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
@@ -31,7 +32,14 @@ const ev = (over: Partial<PlanStateEvent> = {}): PlanStateEvent => ({
 const runOf = ({ mountId: _m, planId: _p, command: _c, ...run }: PlanStateEvent): PlanItem["run"] => run;
 const card = (over: Partial<PlanItem> = {}): PlanItem => ({ kind: "plan", id: "c1", plan, state: "pending", ...over });
 const noop = (): void => {};
-const mount = (item: PlanItem, can = { canOpenNote: true, canGraduate: true }): HTMLElement => {
+const whereOf = (item: PlanItem) => ({ cardId: item.id, planId: item.planId, state: item.run?.state ?? "starting" as const, generation: item.run?.generation ?? 0,
+  ...(item.run?.expiresAt ? { expiresAt: item.run.expiresAt } : {}), ...(item.run?.stepIndex != null ? { stepIndex: item.run.stepIndex } : {}), totalSteps: item.plan.steps.length });
+const barOf = (item: PlanItem, over: object = {}): HTMLElement => {
+  const root = document.createElement("div");
+  act(() => render(h(PlanBar, { item, at: whereOf(item), agents: [], onReassign: async () => {}, onControl: noop, ...over }), root));
+  return root;
+};
+const mount = (item: PlanItem, can: { canOpenNote: boolean; canGraduate: boolean } = { canOpenNote: true, canGraduate: true }): HTMLElement => {
   const root = document.createElement("div");
   act(() => render(h(PlanCard, {
     item, projectName: "bean", ...can, onStart: noop, onCancel: noop, onContinue: async () => {}, onUndoNote: noop, onOpenNote: noop,
@@ -50,6 +58,7 @@ describe("PlanCard (#1456)", () => {
     expect(root.textContent).toContain("asks before it runs");
     expect(root.textContent).toContain('Save new note "Parser run"');
     expect(root.textContent).toContain("permissions bypassed");
+    expect(root.textContent).toContain("Keeps running if you close this window. Waits up to 24 hours at each approval.");
     expect(buttons(root)).toEqual(["Start", "Cancel"]);
     expect(root.querySelector("[role=status]")).toBeNull();
   });
@@ -107,18 +116,61 @@ describe("PlanCard (#1456)", () => {
       expect(root.querySelector("[role=status]")?.firstChild?.textContent).toBe("Expired");
       expect(root.textContent).toContain("Expired at step 3 after 24 hours without approval.");
       expect(railWhere(item)).toBe("Expired · step 3 of 3");
-      const bar = document.createElement("div");
-      act(() => render(h(PlanBar, { item, agents: [], onReassign: async () => {}, onControl: noop }), bar));
-      expect(bar.textContent).toBe("");
+      expect(barOf(item).textContent).toBe("");
     }
   });
 
+  it("the bar and the card say when a waiting plan ends, in a warning tone for its last hour", () => {
+    vi.useFakeTimers({ now: new Date(2026, 11, 26, 9, 14) });
+    try {
+      const expiresAt = new Date(2026, 11, 27, 9, 14).getTime();
+      const on = (state: PlanStateEvent["state"]) => card({ state: "started", planId: "p1", run: runOf(ev({ state, stepIndex: 2, active: undefined, expiresAt })) });
+      const roots = [barOf(on("checkpoint")), mount(on("checkpoint")), mount(on("paused"))];
+      const all = (selector: string) => roots.map((root) => root.querySelector(selector)?.textContent);
+      expect(all(".bean-plan-expiry")).toEqual(Array(3).fill("expires tomorrow 9:14"));
+      act(() => { vi.advanceTimersByTime(22 * 3_600_000); });
+      expect(all(".bean-plan-expiry")).toEqual(Array(3).fill("expires today 9:14"));
+      expect(all(".bean-plan-expiry--soon")).toEqual(Array(3).fill(undefined));
+      act(() => { vi.advanceTimersByTime(3_660_000); });
+      expect(all(".bean-plan-expiry--soon")).toEqual(Array(3).fill("expires today 9:14"));
+      expect(mount(on("interrupted")).querySelector(".bean-plan-expiry")).toBeNull(); // over: nothing left to expire
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("says where it was started; one the core can't be asked about says why, with nothing to press", () => {
+    expect(mount(card({ state: "started", planId: "p1", actedBy: "ios", run: runOf(ev()) })).textContent).toContain("Started on iPhone");
+    expect(mount(card({ actedBy: "ios" })).textContent).not.toContain("Started on");
+    const root = mount(card(), { canOpenNote: true, canGraduate: false, blocked: "Update Bean." } as never);
+    expect(root.textContent).toContain("Update Bean.");
+    expect(root.querySelector("button")!.disabled).toBe(true);
+    const bar = barOf(card({ state: "started", planId: "p1", run: runOf(ev()) }), { blocked: "Update Bean." });
+    expect([...bar.querySelectorAll("button")].every((b) => b.disabled)).toBe(true);
+  });
+
+  it("a press names what this window shows", () => {
+    const on = (over: Partial<PlanStateEvent>) => card({ state: "started", planId: "p1", run: runOf(ev({ generation: 4, ...over })) });
+    expect(planAsk(card({ state: "starting" }), "stop")).toEqual({ do: "stop", cardId: "c1" });
+    expect(planAsk(card({ state: "starting" }), "pause")).toBeUndefined();
+    expect(planAsk(on({}), "stop")).toEqual({ do: "stop", planId: "p1" });
+    expect(planAsk(on({}), "pause")).toEqual({ do: "pause", planId: "p1", generation: 4, state: "running", stepId: "impl" });
+    expect(planAsk(on({ state: "checkpoint", stepIndex: 2 }), "approve")).toEqual({ do: "approve", planId: "p1", stepId: "push", generation: 4 });
+    expect(planAsk(on({ state: "paused" }), "skip")).toEqual({ do: "skip", planId: "p1", generation: 4 });
+    expect(planAsk(on({ state: "done", stepIndex: null, note: { slug: "n", title: "N", version: 1 } }), "undoNote")).toEqual({ do: "undoNote", planId: "p1", version: 1 });
+    expect(didOn("approve", "windows")).toBe("Approved on Windows");
+  });
+
+  it("names the agents a waiting plan reopens: they ran, they are needed again, and have no session", () => {
+    const steps = [{ id: "impl", status: "passed" as const, rounds: 1 }, { id: "test", status: "waiting" as const, rounds: 0 }, { id: "push", status: "pending" as const, rounds: 0 }];
+    const at = (over: Partial<PlanStateEvent>) => card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", stepIndex: 1, steps, ...over })) });
+    expect(endedAgents(at({}), [])).toEqual(["claude"]); // the check goes back to it; codex never ran
+    expect(endedAgents(at({}), ["claude"])).toEqual([]);
+    expect(endedAgents(at({ state: "running" }), [])).toEqual([]);
+    expect(endedAgents(at({ state: "checkpoint", stepIndex: 2 }), [])).toEqual([]); // only codex is left
+  });
+
   it("the bar: progress and controls by state; gone once the plan ends", () => {
-    const bar = (item: PlanItem): string => {
-      const root = document.createElement("div");
-      act(() => render(h(PlanBar, { item, agents: [], onReassign: async () => {}, onControl: noop }), root));
-      return root.textContent ?? "";
-    };
+    const bar = (item: PlanItem): string => barOf(item).textContent ?? "";
+    expect(bar(card({ state: "starting" }))).toBe("●Starting the plan…Stop");
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev()) }))).toBe("●Step 1 of 3 · Claude Code workingPauseStop");
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "checkpoint", stepIndex: 2, active: undefined })) })))
       .toBe("●Step 3 of 3 · Waiting for approvalContinueStop");
@@ -428,7 +480,8 @@ describe("plan rows and work", () => {
 
     it("isn't offered on another plan, one that ended well, or once a newer one is there", () => {
       const it3 = restored();
-      for (const p of [undefined, at({ planId: "p9" }), at({ state: "done" }), at({ state: "stopped" }), at({ state: "running" })]) expect(planAgain(it3, [it3], p)).toBeUndefined();
+      for (const p of [undefined, at({ planId: "p9" }), at({ state: "done" }), at({ state: "stopped" }), at({ state: "running" }), at({ rounds: [1] }),
+        at({ steps: [{ id: "impl", who: "codex" }, { id: "test", who: "command" }, { id: "push", who: "codex" }] })]) expect(planAgain(it3, [it3], p)).toBeUndefined();
       expect(planAgain(it3, [it3, card({ id: "c2" })], at())).toBeUndefined();
       expect(planAgain(it3, [it3, card({ id: "c2", state: "cancelled" })], at())).toBeDefined();
     });

@@ -29,8 +29,8 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   rounds kept) waiting at that checkpoint again — never a revived one. The host entry keeps its outputs and sessions;
   pushes say `continuable` (the offer) and `replaces` (the card's rebind; that old id only re-pushes state). `start` and
   `continueExpired` share `admit()`. The offer ends with the chat, a newer plan, or Continue in Discord — a link (`linked`, on link or relink; plans still on are
-  untouched) as much as an older core's move (`handover`). Commands refuse every default-ignorable/format char.
-  **Another agent for a failed step (#1849):** a confirmed plan's agent changes only through the user's `planReassign`
+  untouched). Commands refuse every default-ignorable/format char.
+  **Another agent for a failed step (#1849):** a confirmed plan's agent changes only through the user's `reassign`
   (`reassignPlanStep`), always as a **new** grant whose plan differs in that one `cli`; transitions and model output still
   can't change it. Offered (`reassignable`) only on a pause marked `agentFailed` — a failed turn, an ended session, a
   failed start; never an interrupt, a busy session or another project — and never on a step in a `continues` chain. The
@@ -52,23 +52,23 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   the exact `(sessionId, turn)` they dispatched (`turnsOf`); a busy session = pause, never a queued
   send. Commands: exit code = pass/fail; timeout/abort/spawn error = pause, no round spent. Any user
   action in the chat (typed/skill turn, live start/send/stop/interrupt/resume, delegate) = `steer` →
-  paused; a Pause lets a running command finish, Stop/release/handover kill it, and Resume/Skip/approve
-  chain after the old loop (process group gone first). A shell drop (`disconnected`) pauses. Notices are
+  paused; a Pause lets a running command finish, Stop/release kill it, and Resume/Skip/approve
+  chain after the old loop (process group gone first). A shell drop or a closed window changes nothing (#1951). Notices are
   the `plan` push (`cause` user/system) — never `deps.notification`/owner DMs. Note finale =
   `summarizePlanNote` then host `saveNote` (always new), Undo = `archiveNote(…, expectedVersion)`.
-  `touchPlan` after each await: a long running step isn't idle. One `planControl` channel carries
-  every control; `planGraduate` is local-only (`createRoutine`, create-only).
+  `touchPlan` after each await: a long running step isn't idle. Every control is one
+  `roomPlan` op (below); Save as Sprout is create-only (`createRoutine`).
 - **By chat, not window (#1948).** `ownerOf(chatId)` names a connected window for a new agent session, or nobody (`clientId: -1`,
   `mountId: ""`); privacy is the room's `ephemeral` (`saved`), never a mount's. The host's `push` tells the room once (`observePlan`),
-  then every window in the chat, then the local shell (`onPlan`). Until #1951 a plan still ends with its chat's last window and pauses when
-  the last connected one drops: its agents would die under it. The cap and Discord's own session pause a step without `agentFailed`
+  then every window in the chat, then the local shell (`onPlan`). A plan ends with its chat or a lost scheduler lease (`releaseAll`), never with
+  a window (#1951). The cap and Discord's own session pause a step without `agentFailed`
   (`LiveRefusalCode`): another agent would be refused as well.
 - **Waiting isn't working (#1948).** `executingPlan` (starting, a step running, a paused step's command or the note still finishing) is
   `activity.working`: spinner, "Working…", keep-awake. A `waitingPlan` is `activity.plan` + `awaiting`; `activePlan` covers both and still
   holds the room, blocks a delete and mutes Let them talk. `coreUpdate.busy()` lists the two apart: an update would end either.
 - **Round-1 fixes** (#1455): only a saved task chat gets a grant (unsaved/off-
   the-record and Home refused), and going off the record stops it. A start awaiting its project check is
-  cancelled by a steer, drop, release or Continue in Discord (`freeze` for the whole handover). A live
+  cancelled by a steer, drop or release. A live
   start takes the step's abort signal (never spawns after Stop). claude's error `result` (`is_error` /
   `error_*`) is `failed`, and its un-echoed stdin sends (`unread`, cleared by `consumed`) read busy, so
   the result→init gap can't hand a manual turn to a plan step. The note finale stays cancellable until
@@ -84,19 +84,16 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
 - **Desktop UI (#1456):** `propose_plan` is on for task chats (`planAvailable`, never Home). `PlanCard.tsx` is the
   card + `PlanBar` (above the composer); the card's `planId` is dropped on restore, so a reloaded chat never
   controls a plan (an unfinished one reads `interrupted`). The renderer adopts a plan agent's fresh live
-  session by its `started` with no `requestId` while the plan push says that agent is active — so an
+  session by its `started` while the plan push says that agent is active — so an
   `@agent` message goes to it (and steers). A settled command rides the next push once as `command`
   (4000-char tail). Desktop notifications are the shell's (`plan-notices.ts`, main.ts), with no window on the chat too (#1948): from
   `onPlan` locally, from the sidebar row's `activity.planNotice` on a remote core (plus the pushes its windows get). Fixed wording with the step
-  and when it ends, once per (plan, generation, step, state), a click opens the chat by its id, only `cause: "system"` — so `disconnected()` pauses
-  with `cause: "user"` (the dropped shell sees it in the replay, no notice).
-- **Round-1 review (#1456):** `planControl("status")` moves nothing — it re-pushes the state; the renderer
-  sends it on a remote reattach, and `{ error, gone: true }` (no grant for that plan: core restart,
-  release) marks the card interrupted. A plan push no card knows is adopted by the card whose Start is in
-  flight or lost its reply in a drop. Save as Sprout discloses that push approvals are dropped.
+  and when it ends, once per (plan, generation, step, state), a click opens the chat by its id, only `cause: "system"` — so the user's own pause makes no notice.
+- **Round-1 review (#1456):** `status` moves nothing — it re-pushes the state, and `gone` (no grant for that plan: core restart,
+  release) marks the card interrupted. Save as Sprout discloses that push approvals are dropped.
 - **Round-2 review (#1456):** Stop interrupts the agent turn the plan dispatched (`live.interrupt`, exact turn) —
   a pause/steer still lets it finish. `oneMore` (core `oneMoreRound`) loops an exhausted backward gate back once
-  more; its next fail pauses again. A `planControl` on a mount the host released returns `gone`, not a throw.
+  more; its next fail pauses again.
 - **Round-3 review (#1456):** One more is accepted only while the grant is `exhausted` (set by the gate
   running out, dropped by Resume/Skip/One more) — an extra round paused mid-way is a plain pause. Each new
   attempt clears the step's old status, so "failed" is always this attempt's. Stop interrupts the plan's
@@ -104,9 +101,19 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   unknown project path is kept until a fresh project list confirms it (absent = scratch).
 - **Progress across a restart (#1793).** The grant stays memory-only; `emit` saves where the plan is **before** each push, as the one `plan` entry of the
   chat's work ([[project-work-store]]): step ids, who runs each, statuses, rounds, `current`, state. Never an instruction, command, approval or session.
-  It is a record, not an authority: going on from it is a new pending card (`restOfPlan`, node-free `plan-progress.ts`) through the normal `planStart`.
+  It is a record, not an authority: going on from it is a new pending card (`restOfPlan`, node-free `plan-progress.ts`) through the normal `roomCard` tap.
   A step left that loops back to, or `continues`, an earlier one can't be split off: the whole plan is offered, with why.
   On restore the card's `planId` becomes `ranAs`, which only finds the entry; `withProgress` shows it over the older state the chat had saved.
   A quit calls `releaseAll` **before** `killAllCommands`: else a killed command's exit code goes on record as a failed step.
-- **Use another agent (#1850).** `PlanBar` offers it only on a `reassignable` pause, when the core lists `planReassign` and another live agent is on. The card
+- **Use another agent (#1850).** `PlanBar` offers it only on a `reassignable` pause, when the core runs `roomPlan` and another live agent is on. The card
   keeps the new agents in its own plan (`withReassigned`, before the dispatch rows) and `run.reassigned` for "(was …)", so both survive a restore.
+- **Controls from any window (#1949).** `roomPlan` (`room-plan.ts`) carries every control; Start is `roomCard`, whose claim is saved with `actedBy`
+  before anything runs. A control names what its window saw, so races settle in the core: Pause takes (generation, state, stepId), so after an
+  approval a checkpoint's Pause is `stale`, and after a Pause the approval is. Stop names a `planId` or, while it is starting, the `cardId`, ends exactly
+  that plan (or the grant that replaced it) and is fine with one that is over; it never follows into a newer plan. A core update holds what makes a
+  plan go on, never Stop, Pause or `status`. The same press from a second device gets `actedBy` of the first.
+- **The core never runs a plan a client sends (#1949).** A tap names a card. The rest of an interrupted plan is `local: { fromCardId }`: the core takes the
+  stored card and the chat's last Works progress, and `planAgain` (core, the same rule that offers the button) checks that they are the same steps.
+  The window's own card is only a preview. The per-control plan ops are gone (#1952).
+- **The window only shows (#1949).** `PlanBar` goes by `RoomMeta.plan` and the plan's row; no window follows the `plan` push, which is for notices and older apps.
+  `expiresAt` is shown as a time, never counted down. `endedAgents` = agents a waiting plan reopens by itself: their sessions idled out during the hold.

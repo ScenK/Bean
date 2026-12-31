@@ -231,7 +231,7 @@ export type ChatItem =
   // A propose_plan card (#1456): Start hands the plan to the host, which runs it (plan-tasks.ts). `planId` =
   // the grant it got — dropped on restore: a reloaded chat never controls a plan again. `run` = its latest
   // state push; `error` = a refused Start or control; `sprout` = the name it was saved as (Save as Sprout).
-  | { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
+  | Acted & { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
       /** The id it ran under, kept when `planId` goes: only to find its saved progress (#1793). */
       ranAs?: string;
       /** On a card that goes on from an interrupted plan: what to know before Start. */
@@ -811,10 +811,11 @@ const atMs = (it: ChatItem): number => (it.kind === "user" || it.kind === "reply
 
 /** The time dividers (#977): item id → its `at`, for each item GAP_MS or more past the NEWEST
  * earlier timestamped item (not the one just above — a post lands later than its `at`). No earlier
- * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold). */
-export function timeDividers(items: readonly ChatItem[]): Map<string, string> {
+ * time = no divider. Posts in a batch count one by one (ChatPanel draws theirs inside the fold).
+ * `before` = the newest time among the earlier items that aren't in `items` (a tail's `newestAtBefore`). */
+export function timeDividers(items: readonly ChatItem[], before?: string): Map<string, string> {
   const out = new Map<string, string>();
-  let newest = -Infinity;
+  let newest = before === undefined ? -Infinity : Date.parse(before);
   for (const it of items) {
     const t = atMs(it);
     if (Number.isNaN(t)) continue;

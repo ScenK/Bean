@@ -406,8 +406,8 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     /** The chat is gone, so nothing is owed there. */
     forget: (chatId: string): void => { owed.delete(chatId); },
     /** What a restart would lose: messages that wait for Bean, and every outcome Bean is owed, also where the chat can't take one now. */
-    waiting: (): number => [...rooms.activeIds()].reduce((n, id) => n + (rooms.peek(id)?.state.queue.filter((m) => !m.unsent).length ?? 0), 0)
-      + [...owed.values()].reduce((n, o) => n + o.outcomes.length, 0),
+    waiting: (): string[] => [...[...rooms.activeIds()].flatMap((id) => rooms.peek(id)?.state.queue.filter((m) => !m.unsent).map((m) => m.id) ?? []),
+      ...[...owed.values()].flatMap((o) => o.outcomes.map((x) => x.id))],
     /** Turns can start again (a core update that didn't happen, or the scheduler lease came): every chat goes on. */
     resume: (): void => { for (const id of new Set([...owed.keys(), ...rooms.activeIds()])) wake(id); },
     release: (k: string): void => { reserved.delete(k); },

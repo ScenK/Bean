@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs } from "../src/core-store.js";
@@ -11,6 +11,15 @@ describe("core choice (#810, #811)", async () => {
     const file = coreFile(join(dir, "none"));
     expect(await loadCoreChoice(file, "darwin")).toEqual({ selected: "local", cores: [] });
     expect(await loadCoreChoice(file, "win32")).toEqual({ selected: null, cores: [] });
+  });
+
+  it("a save that fails leaves the last one whole (#1950)", async () => {
+    const file = coreFile(dir);
+    await saveCoreChoice(file, { selected: "local", cores: [] });
+    await mkdir(`${file}.tmp`); // nothing can be written there
+    await expect(saveCoreChoice(file, { selected: null, cores: [] })).rejects.toThrow();
+    expect(await loadCoreChoice(file, "darwin")).toEqual({ selected: "local", cores: [] });
+    await rm(`${file}.tmp`, { recursive: true });
   });
 
   it("keeps a saved choice; an unknown id is no core; corrupt falls back", async () => {

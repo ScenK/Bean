@@ -8,7 +8,8 @@ import { followUpRefusedText } from "./delegate-grant.js";
 import { LIVE_AGENT_NAMES } from "./handoff.js";
 import type { CliName } from "./launcher.js";
 import type { LiveCli } from "./live-session.js";
-import { isPlanStateOver } from "./plan-progress.js";
+import type { InteractivePlan } from "./plan-grant.js";
+import { isPlanStateOver, restOfPlan, type PlanProgress } from "./plan-progress.js";
 import { delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, type DelegateOutcome } from "./prompt.js";
 import { RUN_ONCE_UNKNOWN } from "./sprout-trigger.js";
 
@@ -168,6 +169,25 @@ export const planCardFor = (items: readonly ChatItem[], e: PlanUpdate): PlanItem
   const of = (planId: string): PlanItem | undefined => items.find((it): it is PlanItem => it.kind === "plan" && it.planId === planId);
   return of(e.planId) ?? (e.replaces === undefined ? undefined : of(e.replaces));
 };
+
+/** A new plan that goes on from an interrupted one (#1793). `label` = its button, `note` = what to know first. */
+export interface PlanAgain { plan: InteractivePlan; label: string; note: string }
+
+/** What `it` offers: only the chat's last plan, once it was cut off, and not when its card can still be picked up as it is.
+ * The saved progress must be of exactly this card's steps. */
+export function planAgain(it: PlanItem, items: readonly ChatItem[], p: PlanProgress | undefined): PlanAgain | undefined {
+  if (!p || (it.planId ?? it.ranAs) !== p.planId || (p.state !== "interrupted" && p.state !== "failed") || planOffered(it) || !it.plan.steps[p.current]) return undefined;
+  const { steps } = it.plan;
+  if ([p.steps, p.statuses, p.rounds].some((x) => x.length !== steps.length)
+    || steps.some((s, i) => p.steps[i]!.id !== s.id || p.steps[i]!.who !== (s.kind === "command" ? "command" : s.cli))) return undefined;
+  const at = items.findIndex((x) => x.id === it.id);
+  if (items.some((x, i) => i > at && x.kind === "plan" && x.state !== "cancelled" && x.state !== "expired")) return undefined;
+  const { plan, why } = restOfPlan(it.plan, p.current);
+  const step = `step ${p.current + 1}`;
+  // A step that only waited for approval never ran.
+  const partly = p.statuses[p.current] === "pending" ? undefined : `S${step.slice(1)} may already have done some of this.`;
+  return { plan, label: why ? "Run the whole plan again" : `Continue from ${step}`, note: [why, partly].filter(Boolean).join(" ") };
+}
 
 /** The plan the status rail follows: the active one, then still that one (`last`) once it ends — so a
  * plan restored already ended never gets a rail. */

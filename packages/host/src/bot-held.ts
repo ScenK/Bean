@@ -31,7 +31,7 @@ export const HAND_OVER_REFUSED: Record<ReleaseRefusal | "unreachable", string> =
 };
 
 const STEER_REFUSED: Partial<Record<DeskRefusal, string>> = {
-  "no-session": "That session has ended in Discord — Continue live moves it to this Mac.",
+  "no-session": "That session has ended in Discord — Continue live moves it out of Discord.",
   "stale-generation": "This chat isn't linked to that thread any more — nothing was sent.",
   "queue-full": "The session has too many messages queued — try again in a moment.",
   "channel-busy": "Someone else is driving that session in Discord — nothing was sent.",

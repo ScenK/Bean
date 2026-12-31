@@ -10,8 +10,8 @@ import { isSyncedKey, SyncedChat, syncedKey } from "./SyncedChat.js";
 import { isTerminalToggle, tabShortcut } from "./TerminalPane.js";
 import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
-import type { RoomDeleted, RoomListChange, SyncedChatListing } from "@bean/host";
-import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
+import type { RoomActivity, RoomDeleted, RoomListChange, SyncedChatListing } from "@bean/host";
+import type { ChatCloseHost, ChatCloseRequest, CoreStatus } from "../../../channels.js";
 import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
@@ -55,17 +55,40 @@ export function CoreBar({ status }: { status: CoreStatus }) {
   );
 }
 
+/** The saved chat on screen, for the next chat window: a renderer-only view pref (convention-renderer-view-prefs-in-localstorage). */
+export const LAST_CHAT_KEY = "bean.chat.last";
 /** A switch target that's a mounted chat with no saved thread yet (an avatar bubble's click). */
 const MOUNT_TARGET = "mount:";
 export const mountTarget = (mountId: string): string => `${MOUNT_TARGET}${mountId}`;
 const mountOf = (target: string): string | undefined => (target.startsWith(MOUNT_TARGET) ? target.slice(MOUNT_TARGET.length) : undefined);
 
-/** The window-close card for the chats with running tasks (one entry per chat). `host` = the remote core this window detaches from. */
+/** The window-close card for what ends with this window: running terminal commands, and off-the-record chats' work (one entry per chat). `host` = the remote core this window detaches from. */
 export function closeCard(busy: ChatTasks[], host?: string): { title: string; stop: string } {
   const card = stopCard(busy);
-  // What isn't counted (delegates, Bean's turns) runs on there (#1926).
-  const more = host !== undefined && busy.some((t) => t.live || t.plan || t.terminal);
-  return more ? { ...card, title: `${card.title} Bean's other work continues on ${host}.` } : card;
+  // What isn't counted runs on there (#1951).
+  return host !== undefined ? { ...card, title: `${card.title} Bean's other work continues on ${host}.` } : card;
+}
+/** The card for leaving the local core: what stops there, plus this window's `terminals` — the chats' other work is in `host.items` already. */
+export function switchCard({ items, to }: ChatCloseHost, terminals: number): { title: string; stop: string } {
+  const counts = new Map<string, number>();
+  const add = (what: string, n: number): void => { counts.set(what, (counts.get(what) ?? 0) + n); };
+  for (const b of items) {
+    if (b.kind === "plan") add(/waiting/.test(b.name) ? "waiting plan" : "running plan", b.ids.length);
+    else add(["live", "delegate", "routine", "run", "chat", "message"].includes(b.kind) ? b.kind : "other", b.ids.length);
+  }
+  if (terminals > 0) add("terminal", terminals);
+  const s = (n: number): string => (n === 1 ? "" : "s");
+  const parts = ([
+    ["live", (n) => `agent${s(n)}`], ["delegate", (n) => `delegate${s(n)}`], ["running plan", (n) => `running plan${s(n)}`],
+    ["waiting plan", (n) => `plan${s(n)} waiting for approval`], ["routine", (n) => `sprout${s(n)}`], ["run", (n) => `run${s(n)}`],
+    ["chat", (n) => (n === 1 ? "reply" : "replies")], ["message", (n) => `queued message${s(n)}`], ["other", (n) => `other task${s(n)}`],
+    ["terminal", (n) => `terminal command${s(n)}`],
+  ] satisfies Array<[string, (n: number) => string]>).flatMap(([what, label]) => {
+    const n = counts.get(what);
+    return n ? [`${n} ${label(n)}`] : [];
+  });
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
+  return { title: `Switching to ${to} stops ${list} on this Mac.`, stop: "Stop & switch" };
 }
 function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
   const queued = busy.reduce((n, t) => n + (t.queued ?? 0), 0);
@@ -88,7 +111,7 @@ function stopCard(busy: ChatTasks[]): { title: string; stop: string } {
 
 
 /** The chat window: the history sidebar plus the chat it shows. A switch or New chat shows the pick
- * — the BrowserWindow itself stays. The chat left behind is evicted when idle, otherwise it stays
+ * — the BrowserWindow itself stays. The chat left behind is evicted unless it holds something only this window has; then it stays
  * mounted, hidden, until it's idle at a later switch (#517); a pick already mounted is just shown.
  * The preload's `on*` bridges can't unsubscribe, so they're registered here once and routed by the
  * event's mount id (or to the shown chat), along with the one-time pulled data. */
@@ -136,6 +159,7 @@ export function ChatWindow() {
   const [threads, setThreads] = useState<DesktopChatListing[]>([]);
   const [threadsProblem, setThreadsProblem] = useState<ThreadsProblem | undefined>({ kind: "loading" });
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  const [lastShown] = useState(() => localStorage.getItem(LAST_CHAT_KEY)); // before this window shows anything
   const [homeActive, setHomeActive] = useState(false);
   // Home posts waiting (#961): the avatar's Home bubble, from the job feed every window gets.
   const [homePending, setHomePending] = useState(false);
@@ -200,6 +224,7 @@ export function ChatWindow() {
   // listener must exist by the first commit — a passive effect lags it, and a close in that gap is lost.
   useLayoutEffect(() => {
     window.bean.onReviewBeforeClose((req) => { closeReqRef.current = req; void onCloseRef.current(req); });
+    window.bean.claimPendingReview();
   }, []);
 
   // A prompt pushed from outside (Notes' Continue in chat, a Dashboard ask, a Plan run) starts its own
@@ -265,12 +290,13 @@ export function ChatWindow() {
     for (const key of syncedDraftsRef.current.keys()) if (!c.some((r) => syncedKey(r) === key)) syncedDraftsRef.current.delete(key);
   };
   const refreshSynced = (): void => { window.bean.syncedChatList().then((c) => takeSynced(c ?? []), () => {}); };
-  const pullLists = (): void => {
-    window.bean.chatThreadList().then((t) => { setThreads(t ?? []); setThreadsProblem(undefined); }, (err: unknown) => {
+  const pullLists = (): Promise<DesktopChatListing[]> => {
+    const list = window.bean.chatThreadList().then((t) => { setThreads(t ?? []); setThreadsProblem(undefined); return t ?? []; }, (err: unknown) => {
       // The last list stays; a never-loaded one says why instead of "No saved chats yet." (#1533).
       setThreadsProblem(isRemoteUnsupported(err)
         ? { kind: "unsupported", message: unsupportedCopy({ coreBehind: coreTooOld(err) }) }
         : { kind: "error", message: stripIpcPrefix(err), retry: pullLists });
+      return [];
     });
     refreshSynced();
     window.bean.chatopsStatus().then((st) => {
@@ -281,6 +307,7 @@ export function ChatWindow() {
       if (coreTooOld(err)) setBotsRefused(true);
     });
     window.bean.homePending().then((n) => setHomePending(n > 0), () => {});
+    return list;
   };
 
   useEffect(() => {
@@ -292,7 +319,7 @@ export function ChatWindow() {
     const route = (mountId: string | undefined): ChatSessionApi | undefined => (mountId === undefined ? shownApi() : sessions.get(mountId));
     window.bean.getTheme().then(setTheme);
     window.bean.onThemeChanged(setTheme);
-    pullLists();
+    const listed = pullLists();
     window.bean.onChatopsEvent((e) => setBots((prev) => ({ ...prev, [e.bot]: e.running })));
     window.bean.onSyncedChatEvent((e) => {
       refreshSynced();
@@ -305,25 +332,24 @@ export function ChatWindow() {
     });
     // Pull any URL dropped before this window's renderer finished mounting — the push below
     // (onComponentDroppedUrl) can arrive first and gets silently dropped.
-    window.bean.getPendingDroppedUrl().then((u) => { if (u) takeDrop(u); });
+    const drop = window.bean.getPendingDroppedUrl().then((u) => { if (u) takeDrop(u); return u !== undefined; });
     window.bean.onComponentDroppedUrl(takeDrop);
     // A pushed prompt (Dashboard, Notes). main stores it and also pushes it; both paths claim
     // the one stored copy, so a prompt this window already ran can't replay at its next open.
-    const claimPrompt = (): void => { window.bean.getPendingChatPrompt().then((p) => { if (p) runPushedPrompt(p); }, () => {}); };
-    claimPrompt();
+    const claimPrompt = (): Promise<boolean> => window.bean.getPendingChatPrompt().then((p) => { if (p) runPushedPrompt(p); return p !== undefined; }, () => false);
+    const prompt = claimPrompt();
     window.bean.onChatPrompt(claimPrompt);
     // A delegate run that was still going when Bean last quit — pull + push, same race fix.
     window.bean.getPendingInterruptedRunNotices().then((n) => { if (n?.length) to()?.notices(n); });
     window.bean.onInterruptedRunNotice((n) => to()?.notices(n));
     window.bean.onDelegateEvent((e) => route(e.mountId)?.delegateEvent(e));
     // A sprout's result goes only to the chat that holds its thread — never the shown one instead.
-    window.bean.onPlanState((e) => route(e.mountId)?.planState(e));
     window.bean.onRoomChanged((m) => { for (const s of sessions.values()) s.roomPush(m); });
     window.bean.onRoomListChanged((e) => onListChangeRef.current(e));
     window.bean.onRoomDeleted((e) => onRoomGoneRef.current(e));
     window.bean.onTaskStatus((jobs) => setHomePending(jobs.some((j) => j.kind === "home")));
     // The Home bubble, the avatar with posts pending, or a sprout banner: show Home.
-    window.bean.getPendingChatHome().then((h) => { if (h) openThreadRef.current("home"); }, () => {});
+    const home = window.bean.getPendingChatHome().then((h) => { if (h === true || (h && lastShown === null)) { openThreadRef.current("home"); return true; } return h; }, () => false);
     window.bean.onChatShowHome(() => openThreadRef.current("home"));
     window.bean.onChatFocusComposer(focusComposer);
     // An avatar bubble's click: show the chat that owns that task, the way a sidebar pick would.
@@ -339,7 +365,7 @@ export function ChatWindow() {
     };
     // A bot live session's bubble: show that Discord/Teams conversation.
     // Mount and push both claim the one stored target, so it opens exactly once whichever runs first.
-    const claimSynced = (): void => {
+    const claimSynced = (): Promise<boolean> =>
       window.bean.getPendingChatSynced().then((t) => {
         if (t?.surface === "desktop") {
           // A task's own chat (#1887): as mounted while this window holds it, else its saved thread.
@@ -347,12 +373,24 @@ export function ChatWindow() {
           else openThreadRef.current(t.conversationId === HOME_THREAD_ID ? "home" : t.conversationId);
         }
         else if (t) openSyncedRef.current(t.conversationId, t.surface, true);
-      }, () => {});
-    };
-    claimSynced();
+        return t !== undefined;
+      }, () => false);
+    const target = claimSynced();
     window.bean.onChatShowSynced(claimSynced);
     window.bean.onShowChatMount(showMount);
+    // Opened for nothing in particular after a close: back to the chat it showed last, while something goes on there (#1951).
+    void Promise.all([listed, home, drop, prompt, target]).then(([rows, start, ...sent]) => {
+      if (start === true || sent.some(Boolean) || shownRef.current !== mounts[0]!.mountId || syncedRef.current !== undefined || !shownApi()?.blank()) return;
+      const last = rows.find((t) => t.id === lastShown) as (DesktopChatListing & { activity?: RoomActivity }) | undefined;
+      if (last?.activity?.working || last?.activity?.live || last?.activity?.awaiting) openThreadRef.current(last.id);
+      else if (start === "default") openThreadRef.current("home");
+    }, () => {});
   }, []);
+  // A new, off-the-record or Home chat on screen leaves none to go back to.
+  useEffect(() => {
+    if (activeId !== undefined && !homeActive && threads.some((t) => t.id === activeId)) localStorage.setItem(LAST_CHAT_KEY, activeId);
+    else if (threadsProblem === undefined) localStorage.removeItem(LAST_CHAT_KEY);
+  }, [activeId, homeActive, threads]);
 
   // ChatPanel's prefill effect fires on a change to `droppedUrl` — flipping it back to
   // undefined right after handoff means a later drop of that exact same path is still a real
@@ -389,9 +427,9 @@ export function ChatWindow() {
     const req = closeReqRef.current;
     if (req) await finish(req.requestId);
   };
-  // Cmd+W: hidden, no card, when anything would be lost or stopped; otherwise saved and closed — unless
-  // work arrived during the save or some chat's latest change hasn't landed (a failed or still-running
-  // write), which hides it after all — checked right before the claim, nothing in between.
+  // Cmd+W: hidden, no card, when closing would lose something only this window has; otherwise closed — unless
+  // that arrived meanwhile or some chat couldn't be saved, which hides it after all — checked right before
+  // the claim, nothing in between.
   const tuck = async (requestId: number): Promise<void> => {
     if (shouldTuck()) { window.bean.hideChat(requestId); return; }
     await settleAll().catch(() => undefined);
@@ -399,18 +437,21 @@ export function ChatWindow() {
     if (shouldTuck() || ![...sessions.values()].every((s) => s.saved())) { window.bean.hideChat(requestId); return; }
     await finish(requestId);
   };
-  // A core switch or a remote quit: one card for every chat's running tasks (the window shown for it).
-  const review = async (requestId: number): Promise<void> => {
+  // A core switch or a remote quit: one card for what ends with this window (shown for it).
+  // Leaving the local core (`host`), main says what stops there; only the terminals are this window's to add.
+  const review = async (requestId: number, host?: ChatCloseHost): Promise<void> => {
     const all = await Promise.all([...sessions.values()].map((s) => s.tasks()));
     if (!current(requestId)) return;
-    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan || t.turn);
-    if (busy.length === 0) { void closeAll(); return; }
+    const busy = host ? all.flatMap((t): ChatTasks[] => (t.terminal ? [{ delegates: 0, terminal: t.terminal }] : []))
+      : all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan || t.turn);
+    if (busy.length === 0 && !host?.items.length) { void closeAll(); return; }
+    setClosing(host?.items.length ? switchCard(host, busy.reduce((n, t) => n + (t.terminal?.length ?? 0), 0))
+      : closeCard(busy, coreStatus.kind === "remote" ? coreStatus.host : undefined));
     window.bean.showChatForReview(requestId);
-    setClosing(closeCard(busy, coreStatus.kind === "remote" ? coreStatus.host : undefined));
   };
-  const onClose = async ({ mode, requestId }: ChatCloseRequest): Promise<void> => {
+  const onClose = async ({ mode, requestId, host }: ChatCloseRequest): Promise<void> => {
     if (mode === "tuck") await tuck(requestId);
-    else if (mode === "review") await review(requestId);
+    else if (mode === "review") await review(requestId, host);
     else await closeAll();
   };
   const onCloseRef = useRef(onClose);
@@ -421,9 +462,10 @@ export function ChatWindow() {
     const req = closeReqRef.current;
     if (!req) return;
     setClosing((c) => c && { ...c, stopping: true });
-    window.bean.chatCloseStopping(req.requestId); // the user chose: a remote quit no longer waits on the card
     (document.activeElement as HTMLElement | null)?.blur();
     try {
+      // The user chose: a remote quit no longer waits on the card, and a core switch saves its pick — or says stop nothing.
+      if ((await window.bean.chatCloseStopping(req.requestId)) === false) return;
       await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
       if (current(req.requestId)) await closeAll();
     } finally {

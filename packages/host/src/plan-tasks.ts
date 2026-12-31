@@ -84,12 +84,17 @@ type StepRun =
 
 interface Waiter { sessionId: string; turn: number; texts: string[]; settle: (r: StepRun) => void }
 
+/** What a start or continue being checked is for: its card, or the expired plan it goes on from. */
+interface PlanRef { cardId?: string; planId?: string }
+
 interface Entry {
   grant: PlanGrant;
   /** The plan as first confirmed: whose agents `reassigned` compares with. */
   confirmed: InteractivePlan;
   /** The plan `grant` replaced (continued after expiry, or a step got another agent). */
   replaces?: string;
+  /** The card it was started from. */
+  cardId?: string;
   /** The chat moved to Discord: an expired plan isn't offered any more. */
   withdrawn?: true;
   /** canonicalPath(projectPath) at grant time: where every command runs. */
@@ -109,7 +114,7 @@ interface Entry {
   /** The last agent turn the plan dispatched — kept past a pause, so Stop still ends it (live-tasks
    * refuses the interrupt once that turn is over). */
   lastTurn?: { sessionId: string; turn: number };
-  /** The running command: aborted by Stop, a release or a handover — a Pause lets it finish. */
+  /** The running command: aborted by Stop or a release — a Pause lets it finish. */
   cmd?: AbortController;
   /** Bean's review / summary turn in flight: aborted by any invalidation. */
   think: AbortController;
@@ -263,10 +268,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.idleTimer.unref();
   };
 
-  // Starts awaiting their checks, per chat: a steer, drop, handover or release cancels one.
-  const admitting = new Map<string, { cancelled: boolean }>();
-  // Chats moving to Discord (Continue in Discord in flight): no plan may start in them.
-  const frozen = new Map<string, number>();
+  // Starts awaiting their checks, per chat: a steer, drop or release cancels one.
+  const admitting = new Map<string, { cancelled: boolean; why?: string } & PlanRef>();
   const cancelAdmission = (k: string): void => { const t = admitting.get(k); if (t) t.cancelled = true; };
   /** Why the chat can't hold a plan grant now (unsaved, off the record, or Home), else undefined. */
   const identityRefusal = (k: string): string | undefined => {
@@ -485,56 +488,105 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   };
 
   /** Whether `plan` may get a grant in this chat now — a start and a continue pass the same checks. */
-  const admit = async (k: string, plan: InteractivePlan): Promise<string | undefined> => {
+  const admit = async (k: string, plan: InteractivePlan, of: PlanRef): Promise<string | undefined> => {
     const who = identityRefusal(k);
     if (who) return who;
-    if (frozen.has(k)) return "This chat is moving to Discord.";
     if (admitting.has(k)) return "A plan is already starting in this chat.";
     const old = entries.get(k);
     if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return "This chat is already running a plan — stop it first.";
     if (old?.cmd) return "The last plan's command is still stopping — try again in a moment.";
     const off = plan.steps.find((s) => s.kind === "delegate" && (!isLiveCli(s.cli) || !deps.enabledClis().includes(s.cli)));
     if (off?.kind === "delegate") return agentOff(off.cli);
-    const token = { cancelled: false };
+    const token: { cancelled: boolean; why?: string } & PlanRef = { ...of, cancelled: false };
     admitting.set(k, token);
     let allowed = false;
     try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ } finally { admitting.delete(k); }
+    if (token.why !== undefined) return token.why;
     if (!allowed) return "That project isn't configured in Bean.";
-    // Re-checked after the await: the user may have acted, the shell dropped, the chat moved to Discord,
-    // gone off the record or been released meanwhile — a stale confirm never becomes a grant.
-    if (token.cancelled || frozen.has(k)) return "The plan didn't start — the chat changed while it was being checked.";
+    // Re-checked after the await: the user may have acted, the shell dropped, the chat gone
+    // off the record or been released meanwhile — a stale confirm never becomes a grant.
+    if (token.cancelled) return "The plan didn't start — the chat changed while it was being checked.";
     const since = identityRefusal(k);
     if (since) return since;
     if (entries.get(k) !== old) return "This chat is already running a plan — stop it first.";
     return undefined;
   };
 
-  const release = (k: string): void => {
+  const release = (k: string, why = "The chat closed."): void => {
     cancelAdmission(k);
     const e = entries.get(k);
     if (!e) return;
-    invalidate(k, e, "release", "system", "The chat closed.");
+    invalidate(k, e, "release", "system", why);
     e.cmd?.abort();
     e.think.abort();
-    if (cancelFinale(e, "user", "The note wasn't written — the chat closed.")) { // all its steps ran, but its last push still waited for the note
+    if (cancelFinale(e, "user", `The note wasn't written. ${why}`)) { // all its steps ran, but its last push still waited for the note
       e.active = undefined;
       emit(k, e);
     }
     entries.delete(k);
   };
 
+  /** Ends exactly this plan: one that's starting, running or writing its note. One that ended already is fine; a newer plan never
+   * ends for an older one's Stop, except the one that took its place. */
+  const stop = async (k: string, of: PlanRef): Promise<PlanAnswer> => {
+    const same = (x: PlanRef): boolean => (of.planId === undefined ? of.cardId !== undefined && x.cardId === of.cardId : x.planId === of.planId);
+    const starting = admitting.get(k);
+    if (starting && same(starting)) {
+      starting.cancelled = true;
+      starting.why = "You stopped it before it started.";
+      return { ok: true };
+    }
+    const e = entries.get(k);
+    if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
+    if (!same({ cardId: e.cardId, planId: e.grant.id }) && !same({ planId: e.replaces })) return { error: "That card is from an earlier plan in this chat.", gone: true };
+    if (cancelFinale(e, "user", "Stopped by you — the note wasn't written.")) await e.loop;
+    else if (!isPlanEnded(e.grant)) {
+      invalidate(k, e, "cancel", "user", "Stopped by you.");
+      await e.loop;
+    }
+    return { ok: true };
+  };
+
+  /** Undoes the note of plan `planId`; `version` = the one the user saw. Checked again as it is archived, so an edit since is never lost. */
+  const undoNote = async (k: string, planId: unknown, version?: number): Promise<PlanAnswer> => {
+    const e = entries.get(k);
+    if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
+    if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
+    const { note } = e;
+    if (!note) return { error: "This plan has no note to undo." };
+    if ((version !== undefined && version !== note.version) || !(await deps.archiveNote(note.slug, note.version))) return { error: "The note changed since the plan wrote it — remove it from Notes instead." };
+    if (e.note === note) { e.note = undefined; e.cause = "user"; emit(k, e); }
+    return { ok: true };
+  };
+
   return {
-    /** A confirmed PlanCard: validated again here (the renderer's copy is untrusted), refused in Home. */
-    async start(k: string, raw: unknown): Promise<{ planId: string } | { error: string }> {
+    stop,
+    undoNote,
+    /** Pauses the plan as the user saw it: once it moved past that (an approval came first), it's refused. */
+    pause(k: string, planId: string, seen: { generation: number; state: "running" | "checkpoint"; stepId: string | null }): PlanAnswer {
+      const e = entries.get(k);
+      if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
+      if (planId !== e.grant.id && planId !== e.replaces) return { error: "That card is from an earlier plan in this chat.", gone: true };
+      if (expire(k, e)) return { error: refusalText(e, "expired") };
+      const g = e.grant;
+      if (g.state === "paused") return { ok: true };
+      if (g.state !== "running" && g.state !== "checkpoint") return { error: REFUSAL_TEXT.state };
+      if (g.generation !== seen.generation || g.state !== seen.state || g.current !== seen.stepId) return { error: REFUSAL_TEXT.stale };
+      invalidate(k, e, "steering", "user", "Paused by you.");
+      return { ok: true };
+    },
+
+    /** A confirmed PlanCard (`cardId`): validated again here, refused in Home. */
+    async start(k: string, raw: unknown, cardId?: string): Promise<{ planId: string } | { error: string }> {
       const problem = describePlanError(raw);
       if (problem) return { error: `This plan can't run: ${problem}.` };
       const plan = structuredClone(raw) as InteractivePlan;
-      const refused = await admit(k, plan);
+      const refused = await admit(k, plan, { cardId });
       if (refused) return { error: refused };
       const grant = createPlanGrant(plan, { id: deps.newId(), projectPath: plan.projectPath, actorId: DESKTOP_ACTOR, scopeKey: k }, now());
       const e: Entry = {
         grant, confirmed: grant.plan, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
-        sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user", at: 0,
+        sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user", at: 0, cardId,
       };
       entries.set(k, e);
       emit(k, e);
@@ -544,6 +596,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
 
     /** The plan's controls, by the chat that holds it. `generation` = the one the user saw. */
     async control(k: string, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> {
+      if (action === "stop") return stop(k, { planId: String(planId) });
+      if (action === "undoNote") return undoNote(k, planId);
       const e = entries.get(k);
       if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
       // Every control names the plan it was pressed on: a card of an earlier plan in this chat moves nothing.
@@ -555,7 +609,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
       if (!PLAN_CONTROLS.includes(action as PlanControl)) return { error: "Unknown plan control." };
       const gen = typeof generation === "number" ? generation : NaN;
-      if (action !== "stop" && expire(k, e)) return action === "status" ? { ok: true } : { error: refusalText(e, "expired") };
+      if (expire(k, e)) return action === "status" ? { ok: true } : { error: refusalText(e, "expired") };
       const at = now();
       // A paused step's command may still be finishing: nothing moves on until its process group is gone.
       const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore";
@@ -575,19 +629,13 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         drive(k, e);
         return { ok: true };
       };
-      switch (action as PlanControl) {
+      switch (action as Exclude<PlanControl, "stop" | "undoNote">) {
         case "status":
           emit(k, e);
           return { ok: true };
         case "pause":
           if (e.grant.state !== "running" && e.grant.state !== "checkpoint") return { error: REFUSAL_TEXT.state };
           invalidate(k, e, "steering", "user", "Paused by you.");
-          return { ok: true };
-        case "stop":
-          if (cancelFinale(e, "user", "Stopped by you — the note wasn't written.")) { await e.loop; return { ok: true }; }
-          if (isPlanEnded(e.grant)) return { error: REFUSAL_TEXT.ended };
-          invalidate(k, e, "cancel", "user", "Stopped by you.");
-          await e.loop;
           return { ok: true };
         case "resume":
         case "retry":
@@ -609,7 +657,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         case "continueExpired": {
           if (e.grant.generation !== gen) return { error: REFUSAL_TEXT.stale };
           if (!continuable(e)) return { error: REFUSAL_TEXT.state };
-          const refused = await admit(k, e.grant.plan);
+          const refused = await admit(k, e.grant.plan, { planId: e.grant.id, cardId: e.cardId });
           if (refused) return { error: refused };
           if (!continuable(e)) return { error: REFUSAL_TEXT.state }; // withdrawn while it was being checked
           const old = e.grant.id;
@@ -624,14 +672,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         }
         case "approve":
           return take(approveCheckpoint(e.grant, { stepId: typeof stepId === "string" ? stepId : "", generation: gen, actorId: DESKTOP_ACTOR }, at));
-        case "undoNote": {
-          const note = e.note;
-          if (!note) return { error: "This plan has no note to undo." };
-          // Version-checked: an edit since the plan wrote it wins — Undo never discards the user's changes.
-          if (!(await deps.archiveNote(note.slug, note.version))) return { error: "The note changed since the plan wrote it — remove it from Notes instead." };
-          if (e.note === note) { e.note = undefined; e.cause = "user"; emit(k, e); }
-          return { ok: true };
-        }
       }
     },
 
@@ -647,7 +687,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
       if (expire(k, e)) return { error: refusalText(e, "expired") };
       if (!isLiveCli(cli) || !deps.enabledClis().includes(cli)) return { error: agentOff(cli) };
-      if (frozen.has(k)) return { error: "This chat is moving to Discord." };
       const who = identityRefusal(k);
       if (who) return { error: who };
       const owner = deps.ownerOf(k);
@@ -730,46 +769,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "cancel", "user", reason);
     },
 
-    /** The last connected window in the chat dropped or was displaced: no new dispatch until the user resumes. */
-    disconnected(k: string): void {
-      cancelAdmission(k);
-      const e = entries.get(k);
-      // Cause "user": no desktop notice (#1456) — the shell that would raise it is the one that left; it
-      // sees the pause in the replay when it's back.
-      if (!e || cancelFinale(e, "user", "The note wasn't written — the connection to this chat dropped.")) return;
-      expire(k, e);
-      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", "Paused — the connection to this chat dropped.");
-    },
-
-    /** Continue in Discord is in flight for this chat: no plan starts (a pending one is cancelled) until
-     * the returned thaw. */
-    freeze(k: string): () => void {
-      cancelAdmission(k);
-      frozen.set(k, (frozen.get(k) ?? 0) + 1);
-      let thawed = false;
-      return () => {
-        if (thawed) return;
-        thawed = true;
-        const n = (frozen.get(k) ?? 1) - 1;
-        if (n > 0) frozen.set(k, n); else frozen.delete(k);
-      };
-    },
-
-    /** Continue in Discord: refused while the plan runs; a paused one ends here (its command reaped first)
-     * and nothing of it moves to Discord. */
-    async handover(k: string): Promise<string | undefined> {
-      if (admitting.has(k)) return "A plan is starting in this chat — wait for it, then pause or stop it.";
-      const e = entries.get(k);
-      if (!e) return undefined;
-      if (e.grant.state === "running" || e.grant.state === "checkpoint" || e.active?.kind === "note") {
-        return "A plan is running in this chat — pause or stop it first.";
-      }
-      if (e.grant.state === "paused") invalidate(k, e, "cancel", "user", "Ended — the chat moved to Discord.");
-      withdraw(k, e);
-      await e.loop;
-      return undefined;
-    },
-
     /** The chat was linked to a Discord thread (#1579): it stays here and its plans go on, but an expired one
      * can't be continued any more. */
     linked(k: string): void {
@@ -777,22 +776,24 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (e) withdraw(k, e);
     },
 
-    /** The chat's last window left (closed, evicted, its shell's grace ran out): the plan ends with it (until #1951). */
+    /** The chat is over (deleted, or an off-the-record one that was left), or nothing holds it any more. A window leaving ends no plan (#1951). */
     release,
 
-    /** Bean quits: called before its child processes are killed, or a killed command's exit code would go on record as a failed step. */
-    releaseAll(): void { for (const k of [...entries.keys()]) release(k); },
+    /** Bean quits, or lost its scheduler lease: called before its child processes are killed, or a killed command's exit code would go on
+     * record as a failed step. */
+    releaseAll(why: string): void { for (const k of new Set([...entries.keys(), ...admitting.keys()])) release(k, why); },
 
     /** Deliberating, running a command, or writing the note — counts as work for a remote takeover. */
     isWorking,
 
-    /** Chats whose plan is working or starting — a core update's busy check. */
-    workingCount(): number {
-      return new Set([...admitting.keys(), ...[...entries.keys()].filter(isWorking)]).size;
+    /** The plans working or starting, by id — a core update's busy check. */
+    working(): string[] {
+      return [...new Set([...admitting.keys(), ...[...entries.keys()].filter(isWorking)])]
+        .map((k) => { const t = admitting.get(k); return t ? t.planId ?? t.cardId ?? k : entries.get(k)!.grant.id; });
     },
 
-    /** Chats whose plan only waits for the user: a core update would end it too. */
-    waitingCount: (): number => [...entries].filter(([k, e]) => isPlanWaiting(e.grant) && !isWorking(k)).length,
+    /** The plans that only wait for the user: a core update would end them too. */
+    waiting: (): string[] => [...entries].filter(([k, e]) => isPlanWaiting(e.grant) && !isWorking(k)).map(([, e]) => e.grant.id),
   };
 }
 

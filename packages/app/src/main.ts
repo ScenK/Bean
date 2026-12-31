@@ -32,6 +32,7 @@ import {
 } from "./notification-permission-store.js";
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
 import { createChatClose, type ChatClose } from "./chat-close.js";
+import { createCoreSwitch } from "./core-switch.js";
 import { createPush, hostPush, roomPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createDelegateNotices, createPlanNotices, type NoticeChat } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
@@ -158,7 +159,7 @@ app.whenReady().then(async () => {
       quitReviewed = quitClosing = true;
       const closed = chatOpen ? new Promise<void>((r) => closeChatThen("quit", r)) : Promise.resolve(); // teardown runs before its `then`
       const deadline = new Promise<void>((r) => setTimeout(r, QUIT_MEMORY_WAIT_MS));
-      void Promise.race([closed.then(() => rememberOnQuit?.()), deadline]).then(() => app.quit());
+      void Promise.race([closed.then(() => rememberOnQuit?.()).then(() => coreSave.catch(() => {})), deadline]).then(() => app.quit());
       return;
     }
     quitting = true;
@@ -508,20 +509,25 @@ app.whenReady().then(async () => {
   };
   ipcMain.on(IPC.allowChatClose, (evt, requestId: unknown) => chatClose()?.allowClose(evt.sender.id, requestId));
   ipcMain.on(IPC.hideChat, (evt, requestId: unknown) => chatClose()?.hideChat(evt.sender.id, requestId));
-  ipcMain.handle(IPC.claimChatClose, (evt, requestId: unknown) => chatClose()?.claim(evt.sender.id, requestId) ?? false);
+  ipcMain.handle(IPC.claimChatClose, async (evt, requestId: unknown) =>
+    (await coreSwitch.approve(evt.sender.id, requestId)) && (chatClose()?.claim(evt.sender.id, requestId) ?? false));
   ipcMain.on(IPC.showChatForReview, (evt, requestId: unknown) => chatClose()?.showChatForReview(evt.sender.id, requestId));
-  ipcMain.on(IPC.chatCloseStopping, (evt, requestId: unknown) => chatClose()?.stopping(evt.sender.id, requestId));
+  ipcMain.handle(IPC.chatCloseStopping, (evt, requestId: unknown) => {
+    chatClose()?.stopping(evt.sender.id, requestId);
+    return coreSwitch.approve(evt.sender.id, requestId);
+  });
   // A core switch or a quit waits for the chat window to close through its review (`review`: the
   // Keep/Stop card for busy work, shown even from a tucked window; `quit`: no card); "Keep working"
   // (chatCloseKept) calls it off.
-  // A chat renderer that died (often unseen, tucked) took its chats with it: a sticky bubble says so. A
-  // remote shell's job list is only the Home bubble, so it gets a notification instead.
-  const chatCrashed = (): void => {
+  // A chat renderer that died (often unseen, tucked) took its terminals and off-the-record chats with it: a sticky
+  // bubble says so. A remote shell's job list is only the Home bubble, so it gets a notification instead.
+  const chatCrashed = (offRecord: boolean): void => {
+    const text = `The chat window closed unexpectedly. Its terminals stopped; Bean's work continues.${offRecord ? " Off-the-record chats ended." : ""}`;
     if (host) {
       host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat", line: "Chat closed unexpectedly",
-        detail: "The chat window closed unexpectedly. Its live agents and plans were stopped; Bean's other work continues." });
+        detail: text });
     } else if (Notification.isSupported()) {
-      new Notification({ title: "Bean", body: "The chat window closed unexpectedly. Its live agents and plans were stopped; Bean's other work continues." }).show();
+      new Notification({ title: "Bean", body: text }).show();
     }
   };
   const closeChatThen = (mode: "review" | "quit", run: () => void, kept?: () => void): void => {
@@ -536,21 +542,40 @@ app.whenReady().then(async () => {
     coreSave = coreSave.catch(() => {}).then(() => saveCoreChoice(corePath, snapshot));
     return coreSave;
   };
+  const coreSwitch = createCoreSwitch<number>({
+    busy: () => host?.coreUpdate.busy(),
+    label: (id) => { const c = coreChoice.cores.find((x) => x.id === id); return c ? coreLabel(c) : "This Mac"; },
+    selected: () => coreChoice.selected,
+    select: async (id) => {
+      const before = coreChoice.selected;
+      coreChoice = { ...coreChoice, selected: id };
+      try { await saveCores(); } catch (err) { coreChoice = { ...coreChoice, selected: before }; throw err; }
+    },
+    chat: chatClose,
+    openForReview: () => {
+      openComponent("chat", undefined, true);
+      const win = componentWindows.get("chat");
+      if (!win) return undefined;
+      win.once("show", () => toFront(win)); // the tray's pick may come from another app
+      win.webContents.once("did-fail-load", () => { if (!win.isDestroyed()) win.destroy(); });
+      return {
+        close: () => { if (!win.isDestroyed()) win.close(); },
+        destroy: () => { if (!win.isDestroyed()) win.destroy(); },
+      };
+    },
+    front: () => { const win = componentWindows.get("chat"); if (win) toFront(win); },
+    restart: () => { app.relaunch(); app.quit(); },
+    // A notification, not a dialog: the core and its work go on (safety-no-parentless-modal-in-main).
+    failed: (err) => {
+      console.error("core switch: couldn't save the choice", err);
+      if (Notification.isSupported()) new Notification({ title: "Bean couldn't switch cores", body: err instanceof Error ? err.message : String(err) }).show();
+    },
+    quitting: () => quitting || quitClosing,
+  });
   const switchCore = (id: unknown): Promise<CoreSwitchOutcome> => {
     const known = id === "local" ? IS_MAC : coreChoice.cores.some((c) => c.id === id);
     if (!known || id === coreChoice.selected) return Promise.resolve("refused");
-    return new Promise((resolve) => closeChatThen("review", () => {
-      const before = coreChoice.selected;
-      coreChoice = { ...coreChoice, selected: id as string };
-      saveCores().then(
-        () => { resolve("restarting"); app.relaunch(); app.quit(); },
-        (e: unknown) => {
-          coreChoice = { ...coreChoice, selected: before };
-          resolve("failed");
-          dialog.showErrorBox("Bean", `Couldn't switch cores: ${e instanceof Error ? e.message : String(e)}`);
-        },
-      );
-    }, () => resolve("kept")));
+    return coreSwitch.to(id as string);
   };
   const coreStatus = (): CoreStatus => (remote ? remote.status() : host ? { kind: "local" } : { kind: "none" });
   // Drop-race fix: a URL dropped on the avatar can reach a chat window
@@ -560,7 +585,7 @@ app.whenReady().then(async () => {
   const droppedUrlStore = buildDroppedUrlStore();
   // What to open in the Dashboard or Sprouts panel.
   const targets = buildTargetDelivery();
-  const openComponent = (requested: ComponentKind, requestedPayload?: ComponentPayload): void => {
+  const openComponent = (requested: ComponentKind, requestedPayload?: ComponentPayload, hidden = false): void => {
     // No core attached: every window that needs one opens Add a core instead (#810).
     const noCore = !host && !remote && !SHELL_ONLY_KINDS.includes(requested);
     const kind = noCore ? "cores" : requested;
@@ -572,6 +597,7 @@ app.whenReady().then(async () => {
       if (existing.isMinimized()) existing.restore();
       // A tucked chat comes back as it was; any re-summon calls off a hide still on its way.
       chatCloses.get(existing)?.summon();
+      if (kind === "chat") coreSwitch.summoned();
       existing.focus();
       targets.deliver(kind, payload, { loading: existing.webContents.isLoading(), push: (channel, target) => sendToWindow(existing, channel, target) });
       if (droppedUrl && kind === "chat") {
@@ -583,18 +609,24 @@ app.whenReady().then(async () => {
     // Defense-in-depth: with hide-on-close the avatar isn't destroyed in normal use, but never
     // call getBounds() on a destroyed window (it throws) — fall back to default placement.
     const anchor = avatar.isDestroyed() ? undefined : avatar.getBounds();
-    const win = createComponentWindow(kind, anchor);
+    const win = createComponentWindow(kind, anchor, hidden);
     trackComponentWindow(componentWindows, kind, win);
     if (kind === "chat") {
       // Captured now: the webContents is destroyed by the time `closed` fires.
       const clientId = win.webContents.id;
+      let offRecord = false; // read before the crashed window's chats are released
       const close = createChatClose(clientId, {
-        send: (req) => sendToWindow(win, IPC.reviewBeforeClose, req),
+        // A mounted page listens even before did-finish-load, and sendToWindow's wait can miss that event's
+        // delivery (isLoadingMainFrame is still true inside it).
+        send: (req) => {
+          if (chatCloses.get(win)?.mounted() && !win.webContents.isDestroyed()) win.webContents.send(IPC.reviewBeforeClose, req);
+          else sendToWindow(win, IPC.reviewBeforeClose, req);
+        },
         hide: () => { if (!win.isDestroyed()) win.hide(); },
         show: () => { if (!win.isDestroyed()) win.show(); },
         close: () => { if (!win.isDestroyed()) win.close(); },
         destroy: () => { if (!win.isDestroyed()) win.destroy(); },
-        crashed: () => chatCrashed(),
+        crashed: () => chatCrashed(offRecord),
         quitting: () => quitting,
       });
       chatCloses.set(win, close);
@@ -607,8 +639,11 @@ app.whenReady().then(async () => {
         if (close.onNativeClose()) { e.preventDefault(); return; }
         if (componentWindows.get(kind) === win) componentWindows.delete(kind);
       });
-      // A dead renderer can't answer a close or keep its chats' work: destroyed, its cleanup below.
-      win.webContents.on("render-process-gone", (_e, d) => close.renderGone(d.reason));
+      // A dead renderer can't answer a close: destroyed, its cleanup below.
+      win.webContents.on("render-process-gone", (_e, d) => {
+        offRecord = host ? host.chatRooms.hasPrivate() : remoteIpc?.hasPrivate() ?? false;
+        close.renderGone(d.reason);
+      });
       // A reload (Cmd+R) keeps this webContents but drops the page without its unmount releases: free
       // the old page's chats, or their threads stay held and the new page's restore is refused.
       // did-navigate, not did-start-navigation: a link click starts one that will-navigate cancels.
@@ -619,7 +654,6 @@ app.whenReady().then(async () => {
         remoteIpc?.reloadClient(clientId);
       });
       win.on("closed", () => {
-        host?.liveTasks.stopClient(clientId);
         host?.handlers.chat.releaseClient(clientId);
         remoteIpc?.releaseClient(clientId);
         close.closed();
@@ -637,29 +671,33 @@ app.whenReady().then(async () => {
     }
     targets.deliver(kind, payload);
   };
-  // The chat window on Home (#961): pushed to an open window, pulled by one still loading.
-  let pendingHome = false;
-  const openChatHome = (): void => {
+  // The chat window on Home (#961): pushed to an open window, pulled by one still loading. `asked` = for Home itself; else
+  // a new window may go back to the chat it showed last instead (#1951).
+  let pendingHome: boolean | "default" = false;
+  const openChatHome = (asked = true): void => {
+    const open = componentWindows.get("chat");
+    const fresh = !open || open.isDestroyed();
     openComponent("chat");
     const chat = componentWindows.get("chat");
     if (!chat || chat.isDestroyed()) return; // no core: Add a core opened instead
+    if (fresh && !asked) { pendingHome = "default"; return; }
     if (chat.webContents.isLoading()) pendingHome = true;
     sendToWindow(chat, IPC.chatShowHome, undefined);
   };
-  // The shortcut and the menu bar's Open Chat (#1733): the open chat as it was left, or Home in a new
-  // window, in front of whatever app is active and ready to type.
+  const toFront = (win: BrowserWindow): void => {
+    if (win.isDestroyed()) return;
+    if (IS_MAC) app.focus({ steal: true }); // focus() alone doesn't bring Bean over another active app
+    win.focus();
+  };
+  // The shortcut and the menu bar's Open Chat (#1733): the open chat as it was left, or a new window (openChatHome's default), in front of whatever app is active and ready to type.
   const openChat = (): void => {
     if (!avatarReady) return; // still booting: no core yet doesn't mean none is picked
     const open = (): BrowserWindow | undefined => componentWindows.get(host || remote ? "chat" : "cores");
     const existing = open();
-    if (existing && !existing.isDestroyed()) openComponent("chat"); else openChatHome();
+    if (existing && !existing.isDestroyed()) openComponent("chat"); else openChatHome(false);
     const win = open();
     if (!win || win.isDestroyed()) return;
-    const front = (): void => {
-      if (win.isDestroyed()) return;
-      if (IS_MAC) app.focus({ steal: true }); // focus() alone doesn't bring Bean over another active app
-      win.focus();
-    };
+    const front = (): void => toFront(win);
     front();
     if (win !== existing) win.once("show", front); // a new window shows once painted
     else if (host || remote) sendToWindow(win, IPC.chatFocusComposer, undefined);
@@ -856,7 +894,7 @@ app.whenReady().then(async () => {
         // In-process host on this Mac: everything; off macOS there's no Terminal.app or system controls.
         handshake: buildHandshake(pkg.version, process.platform, process.platform === "darwin"
           ? ["systemControls", "terminalHandoff", "pty", "pathOpen"] : ["pty", "pathOpen"],
-        { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: true, textDocuments: true, handoffCheck: true, workRows: true, liveEnd: true }),
+        { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: true, textDocuments: true, handoffCheck: true, workRows: true }),
         shell: shellOps,
         terminalTasks: terminals,
         isChatClient,
@@ -1025,9 +1063,9 @@ app.whenReady().then(async () => {
       // Opening chat from the avatar lands on the main conversation (#1001) — unless the chat window is
       // tucked, which comes back on the chat it was hidden on; a drop still opens its chat.
       openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()
-        ? openChatHome() : openComponent(kind, payload)),
+        ? openChatHome(false) : openComponent(kind, payload)),
       chatShortcut,
-      openChatHome,
+      openChatHome: () => openChatHome(),
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },
       getPendingDroppedUrl: droppedUrlStore.get,
       getPendingDashboardTarget: targets.takeDashboard,
@@ -1068,6 +1106,7 @@ app.whenReady().then(async () => {
         takeBack: () => remote?.takeBack(),
         takeOver: () => remote?.takeOver(),
         closeKept: (senderId, requestId) => chatClose()?.kept(senderId, requestId),
+        claimReview: (senderId) => coreSwitch.claim(senderId),
       },
     });
 

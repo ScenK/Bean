@@ -40,13 +40,8 @@ export interface LiveStartRequest {
   model?: string;
   /** Optional reasoning effort for `model`; must be in that model's clis.json `efforts`. */
   effort?: string;
-  /** The shell's id for this request (≤REQUEST_ID_LIMIT), echoed on `started`: a remote shell that
-   * lost the reply across a reconnect pairs the start by it, never by agent or project. */
-  requestId?: string;
   // Core-owned rooms only (#1886, room-adapters.ts LiveRef); ignored without them.
   chatId?: string;
-  /** The hand-off offer an app from before #1946 answers with it: refused (room-adapters.ts). */
-  cardId?: string;
   /** The user row this start delivers: one row, however many agents it goes to. */
   userRowId?: string;
   /** The words as typed, when `ask` says more. */
@@ -68,19 +63,8 @@ export type LiveResumeResult = { sessionId: string; agent: LiveCli; projectPath:
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
 export const HANDOFF_CHARS = HANDOFF_CAPS.chars;
 export const LABEL_LIMIT = 2000;
-export const REQUEST_ID_LIMIT = 200;
 // Upper bound on what main even looks at; the handoff keeps far fewer.
 const HISTORY_MAX = 200;
-/** Continue in Discord's own caps: the thread's model reads the carry as history, not a CLI's
- * opening prompt, so it keeps far more than a handoff. Core's MAX_CONTINUE_TAIL bounds the sum. */
-export const CARRY_ITEMS = 60;
-export const CARRY_CHARS = 32000;
-export const CARRY_ITEM_CHARS = 4000;
-/** The desktop chat's own summary of the messages before the carried ones — compact.ts's SUMMARY_MAX_CHARS, so a valid one is never cut. */
-export const CARRY_SUMMARY_CHARS = 8000;
-interface Caps { items: number; chars: number; itemChars: number }
-const CARRY_CAPS: Caps = { items: CARRY_ITEMS, chars: CARRY_CHARS, itemChars: CARRY_ITEM_CHARS };
-
 /** At most this many sessions at once across every chat — they run with permissions bypassed.
  * Starting and stopping ones count. */
 export const LIVE_SESSION_CAP = 10;
@@ -105,35 +89,6 @@ export interface LiveBoundSnapshot { sessions: LiveBoundSession[]; threadAgent?:
 export type ThreadAgentState = ThreadAgent & { state: BoundLiveState };
 /** A bound steer or stop's answer (core BoundAckResult). */
 export type BoundAnswer = BoundAckResult;
-
-/** The newest items that fit `caps`, oldest first, each `Who: text` passed through `shape`. */
-function pickRecent(history: readonly HandoffItem[], caps: Caps): string[] {
-  const picked: string[] = [];
-  let used = 0;
-  for (let i = history.length - 1; i >= 0 && picked.length < caps.items; i--) {
-    const item = history[i]!;
-    const text = item.text.trim();
-    if (!text) continue;
-    const body = text.length > caps.itemChars ? `${text.slice(0, caps.itemChars)}…` : text;
-    const who = item.role === "user" ? "User" : item.agent ? LIVE_AGENT_NAMES[item.agent] : "Bean";
-    const entry = `${who}: ${body}`;
-    if (used + entry.length > caps.chars) break;
-    picked.unshift(entry);
-    used += entry.length;
-  }
-  return picked;
-}
-
-/** Continue in Discord (#697): the recent chat as plain `Who: text` blocks under the carry caps,
- * led by the desktop chat's summary — the bot quotes and frames it (core `formatCarriedBlock`).
- * The renderer sends only the messages after its latest summary, so the summary covers everything
- * before them. `count` = messages carried (the summary isn't one). Untrusted renderer input. */
-export function buildCarryTail(raw: unknown, rawSummary?: unknown): { tail: string; count: number } {
-  const picked = pickRecent(parseHistory(raw), CARRY_CAPS);
-  const summary = typeof rawSummary === "string" ? rawSummary.trim().slice(0, CARRY_SUMMARY_CHARS) : "";
-  const lead = picked.length > 0 && summary ? [`Summary of the earlier messages: ${summary}`] : [];
-  return { tail: [...lead, ...picked].join("\n\n"), count: picked.length };
-}
 
 /** What the project pin compares and turns spawn in: the real directory as the OS resolves it — so
  * `/p/` and `/p` are one project and a retargeted link is another. `.native`: JS realpathSync folds
@@ -223,7 +178,7 @@ export interface LiveTasksDeps {
   dir: string;
   resolvedPath?: string;
   /** The chat's active binding (#1582), read when a window lets go of its sessions:
-   * a bound chat's are detached instead of stopped. Absent = every release stops them. */
+   * a bound chat's stay with the binding while detached. */
   boundOf?: (chatId: string) => LiveBinding | undefined;
   /** Whether `b` is still its chat's active binding — a detached session whose binding ended stops. */
   bindingActive?: (b: LiveBinding) => boolean;
@@ -246,9 +201,9 @@ interface Session {
   /** The chat that owns it, for good. */
   chatId: string;
   clientId: ClientId;
-  /** "" = detached (#1582): its window let go of it and it lives on under `bound`; only its chat's room hears it. */
+  /** "" = detached: its window let go of it and it runs on with its chat (#1951); only the chat's room hears it. */
   mountId: string;
-  /** Set while detached: the binding it belongs to, which a returning mount must match to attach it. */
+  /** Set while detached from a linked chat (#1582): the binding it belongs to, which a returning mount must match to attach it. */
   bound?: LiveBinding;
   agent: LiveCli;
   /** The authorized path as projectAllowed matched it — what records, events and receipts carry. */
@@ -260,8 +215,6 @@ interface Session {
   /** Catch-up items not yet sent — staged by a resume, merged by sends, framed (core buildDelta) into
    * the next turn the engine dispatches (frameTurn), then cleared. */
   delta: HandoffItem[];
-  /** liveStart's requestId, echoed on `started`. */
-  requestId?: string;
   /** Unset while startup awaits its checks — a stop then means "never spawn". */
   /** The project check let it start there: only then does its chat hear the project. */
   allowed?: true;
@@ -351,8 +304,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   // ponytail: in memory — a host restart forgets it (`continue` then says there's nothing to resume).
   const lastEnded = new Map<string, { generation: string; cliId: string }>();
 
-  /** The binding a session belongs to now: its chat's while held, the one it was detached under otherwise. */
-  const bindingOf = (s: Session): LiveBinding | undefined => (s.mountId ? deps.boundOf?.(s.chatId) : s.bound);
+  /** The binding a session belongs to now: the one it was detached under, else its chat's. */
+  const bindingOf = (s: Session): LiveBinding | undefined => s.bound ?? deps.boundOf?.(s.chatId);
   // A history write must never break the session's event flow.
   const logBound = (s: Session, key: string, content: string): void => {
     const b = bindingOf(s);
@@ -524,14 +477,15 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     s.handle?.stop(); // ended() fires from onExit once the process is gone
   };
 
-  // Its window let go of it (a release, a window close, a lost shell's grace): a linked chat's session is
-  // detached and runs on (#1582); any other stops.
+  // Its window let go of it (a release, a window close, a lost shell's grace): it runs on, detached (#1951). One
+  // started in no chat has nowhere to come back to: it stops.
   const letGo = (sessionId: string, s: Session): void => {
-    const b = s.stopping ? undefined : deps.boundOf?.(s.chatId);
-    if (!b) { stopSession(s); return; }
-    s.bound = b;
+    if (s.stopping || s.chatId.startsWith(NO_CHAT)) { stopSession(s); return; }
+    const b = deps.boundOf?.(s.chatId);
+    if (b) s.bound = b;
     s.mountId = "";
-    deps.onDetached?.(sessionId, s.agent, b);
+    deps.onChange?.(s.chatId);
+    if (b) deps.onDetached?.(sessionId, s.agent, b);
   };
 
   // A send the engine took (its origin already queued): busy now, Discord told it's running.
@@ -576,7 +530,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       type: "started", projectPath, handedOver,
       ...(isScratch(s) ? { scratch: true as const } : {}),
       ...(prompt === "" ? { waiting: true as const } : {}),
-      ...(s.requestId ? { requestId: s.requestId } : {}),
     });
     const wire = resolveWireModel(deps.cliModels(), agent, s.model, s.effort);
     // Before the engine: it may dispatch the opening turn (and report it consumed) inside the call.
@@ -717,10 +670,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if ((model !== undefined && typeof model !== "string") || (effort !== undefined && typeof effort !== "string")) return { error: "Invalid live session request." };
       const unoffered = pickRefusal(agent, model, effort);
       if (unoffered !== undefined) return { error: unoffered };
-      const requestId = req.requestId;
-      if (requestId !== undefined && (typeof requestId !== "string" || !requestId || requestId.length > REQUEST_ID_LIMIT)) {
-        return { error: "Invalid live session request." };
-      }
       const handoff = buildHandoff(parseHistory(req.history), req.ask);
       if ("error" in handoff) return handoff;
       const projectPath = req.projectPath || deps.scratchPath || "";
@@ -736,7 +685,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
         ask: deps.offRecord?.(owner.mountId) ? "" : label || req.ask.trim(), ...(plan ? { planTurn: true } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
-        ...(requestId ? { requestId } : {}),
       };
       register(sessionId, s);
       let allowed = false;
@@ -880,7 +828,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** The chat's sessions as its room shows them (`RoomMeta.live`), one that still starts included. `b` = its Discord link now. */
     liveOf(chatId: string, b?: LiveBinding): LiveView[] {
       const mine = inChat(chatId);
-      const steers = b && steeredOf(b, mine.filter(([, s]) => !s.stopping && (s.mountId !== "" || sameBinding(s.bound, b))));
+      const steers = b && steeredOf(b, mine.filter(([, s]) => !s.stopping && (!s.bound || sameBinding(s.bound, b))));
       return mine.map(([sessionId, s]) => ({
         agent: s.agent, sessionId, ...(s.allowed ? { project: isScratch(s) ? "" : s.projectPath } : {}), turns: s.turns,
         state: s.stopping || s.interrupting ? "stopping" : !s.handle ? "starting" : s.busy || s.queued ? "busy" : "open", // never `unread`: it could hold Stop up (#725)
@@ -898,14 +846,19 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       };
     }),
 
-    /** A window left the chat: the sessions it held go with it — a linked chat's are detached. */
-    stopMount(mountId: string): void {
+    /** A window left the chat: the sessions it held run on without it. */
+    releaseMount(mountId: string): void {
       for (const [id, s] of sessions) if (s.mountId === mountId) letGo(id, s);
     },
 
-    /** An off-the-record chat is over: every session in it stops, whichever window holds it. */
+    /** The chat is over (an off-the-record one that was left, or deleted): every session in it stops, whichever window holds it. */
     stopChat(chatId: string): void {
       for (const [, s] of inChat(chatId)) if (!s.stopping) stopSession(s);
+    },
+
+    /** This Bean may not run anything any more (its scheduler lease is lost): every session stops, one still starting included. */
+    stopAll(): void {
+      for (const s of sessions.values()) if (!s.stopping) stopSession(s);
     },
 
     /** Nothing holds the chat any more. */
@@ -926,17 +879,16 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       eraseDelegateInstructions(dbFile(deps.dir), [...ids]);
     },
 
-    /** liveBoundAttach (#1582): a mount of a linked chat takes back the sessions detached under its binding, then
+    /** liveBoundAttach (#1582): a mount takes back the chat's detached sessions (a linked chat's: under its binding), then
      * answers every open session of the chat. */
     attachBound(owner: LiveOwner): LiveBoundSnapshot {
       const b = deps.boundOf?.(owner.chatId);
-      if (b) {
-        for (const s of sessions.values()) {
-          if (s.mountId !== "" || s.stopping || !sameBinding(s.bound, b)) continue;
-          s.clientId = owner.clientId;
-          s.mountId = owner.mountId;
-          delete s.bound;
-        }
+      for (const [, s] of inChat(owner.chatId)) {
+        if (s.mountId !== "" || s.stopping || (s.bound && !(b && sameBinding(s.bound, b)))) continue;
+        s.clientId = owner.clientId;
+        s.mountId = owner.mountId;
+        delete s.bound;
+        deps.onChange?.(s.chatId);
       }
       const list = [...sessions].filter(([, s]) => owns(s, owner) && !s.stopping && s.allowed).map(([sessionId, s]) => { // before that, only its room tells of it
         const cliId = s.cliId ?? s.resumeId;
@@ -1080,11 +1032,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
      * starting. An idle open session isn't work. */
     hasWorkingClient: (clientId: ClientId, chats: readonly string[]): boolean =>
       [...sessions.values()].some((s) => ((s.mountId !== "" && s.clientId === clientId) || chats.includes(s.chatId)) && !s.stopping && (s.busy === true || s.queued || !s.handle)),
-
-    /** The chat window closed: no agent runs on without its chat — but a linked chat's (#1582). */
-    stopClient(clientId: ClientId): void {
-      for (const [id, s] of sessions) if (s.clientId === clientId && s.mountId !== "") letGo(id, s);
-    },
 
     /** before-quit: SIGKILL every session's process tree now — stop()'s 5s escalation would never
      * fire on an exiting process. Records stay for the next boot's silent sweepDeadRuns. */
