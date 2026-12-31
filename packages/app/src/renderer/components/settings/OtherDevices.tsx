@@ -38,15 +38,16 @@ function LocalDevices() {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
-  const read = async (): Promise<void> => {
+  const read = async (): Promise<DeviceAccess | undefined> => {
     const mine = ++seq.current;
     try {
       const next = await window.bean.deviceAccessStatus();
-      if (mine !== seq.current) return;
+      if (mine !== seq.current) return next;
       setS(next);
       setReadError(undefined);
       if (next.privateOn.length === 0) setAsking(false);
-    } catch (err) { if (mine === seq.current) setReadError(stripIpcPrefix(err)); }
+      return next;
+    } catch (err) { if (mine === seq.current) setReadError(stripIpcPrefix(err)); return undefined; }
   };
   useEffect(() => {
     void read();
@@ -62,6 +63,13 @@ function LocalDevices() {
     await read();
     setBusy(false);
   };
+  /** Asks first when it ends a private chat, going by who has one now, not at the last poll. */
+  const turnOff = async (shown: DeviceAccess): Promise<void> => {
+    setBusy(true);
+    const now = await read() ?? shown;
+    setBusy(false);
+    if (now.privateOn.length > 0) setAsking(true); else await set(false);
+  };
   if (!s) return readError ? <Problem text={readError} /> : <Hint>Loading…</Hint>;
   const on = s.enabled && !s.blocked;
   return (
@@ -70,9 +78,9 @@ function LocalDevices() {
         <label class="bean-chatops-row">
           <input type="checkbox" checked={on} disabled={busy || s.blocked !== undefined} onChange={(e) => {
             const box = e.target as HTMLInputElement;
-            const next = box.checked;
-            if (!next && s.privateOn.length > 0) { box.checked = true; setAsking(true); return; }
-            void set(next);
+            if (box.checked) { void set(true); return; }
+            box.checked = true; // until it is off
+            void turnOff(s);
           }} />
           <span class="bean-chatops-label">Allow my other devices to connect</span>
         </label>

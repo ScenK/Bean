@@ -327,6 +327,20 @@ describe("SettingsWindow", () => {
       expect(el.querySelector('[role="alert"]')!.textContent).toContain("couldn't be saved");
     });
 
+    it("a private chat opened since the last poll is asked about too; none, or no answer, turns it off at once", async () => {
+      for (const [privateOn, asks] of [[["iPhone"], true], [[], false], [undefined, false]] as const) {
+        const deviceAccessSet = vi.fn(async () => ({}));
+        let reads = 0;
+        const { el, box } = await devices(async () => {
+          if (++reads === 2 && !privateOn) throw new Error("timed out");
+          return { ...access, privateOn: reads > 1 && privateOn ? privateOn : [] };
+        }, { deviceAccessSet });
+        await click(box);
+        expect(deviceAccessSet).toHaveBeenCalledTimes(asks ? 0 : 1);
+        expect(button(el, "Turn off") !== undefined).toBe(asks);
+      }
+    });
+
     it("bean-core serves the devices: the switch is off limits, and why", async () => {
       const { el, box } = await devices({ ...access, enabled: false, blocked: "bean-core" });
       expect(box.disabled).toBe(true);

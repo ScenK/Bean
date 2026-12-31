@@ -379,7 +379,10 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     const generation = room.meta.binding?.generation;
     const idle = !busy(room);
     if (!room.apply({ type: "bean", step: "dequeue", ids: [id] }).ok) return { refused: "This chat can't be changed here now." };
-    enqueue(room, s, { ...e, k, bindingGeneration: generation });
+    // Still its first sender's message, but another device set it going: this computer's own controls aren't for it (#1977).
+    const remote = rooms.originOf(k).remote === true;
+    if (remote) askedHere.delete(room.chatId);
+    enqueue(room, s, { ...e, k, bindingGeneration: generation, ...(remote && e.origin ? { origin: { ...e.origin, remote } } : {}) });
     if (idle) settled(room, true);
     return { ok: true };
   };

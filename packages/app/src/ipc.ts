@@ -674,14 +674,15 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
 
   ipcMain.on(IPC.deviceAttention, (e, shown: unknown) => deps.deviceAttention(e.sender.id, shown));
 
-  const access = () => {
+  const access = (args: unknown[], count: number) => {
+    if (args.length !== count) throw new Error("Malformed device access request.");
     const a = deps.deviceAccess();
     if (!a) throw new Error("Other devices connect to a Mac that runs its own Bean.");
     return a;
   };
-  ipcMain.handle(IPC.deviceAccessStatus, (e) => access().status(e.sender.id));
-  ipcMain.handle(IPC.deviceAccessSet, (e, enabled: unknown) => access().set(e.sender.id, enabled));
-  ipcMain.handle(IPC.devicePairingCommand, (e, publicKey: unknown, device: unknown) => access().pairingCommand(e.sender.id, publicKey, device));
+  ipcMain.handle(IPC.deviceAccessStatus, (e, ...args: unknown[]) => access(args, 0).status(e.sender.id));
+  ipcMain.handle(IPC.deviceAccessSet, (e, ...args: unknown[]) => access(args, 1).set(e.sender.id, args[0]));
+  ipcMain.handle(IPC.devicePairingCommand, (e, ...args: unknown[]) => access(args, 2).pairingCommand(e.sender.id, args[0], args[1]));
 
   const updateHandlers = buildUpdateHandlers(deps);
   ipcMain.handle(IPC.checkForUpdate, () => updateHandlers.check());

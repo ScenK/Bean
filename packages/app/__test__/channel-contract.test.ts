@@ -445,4 +445,19 @@ describe("no core attached (#810)", () => {
     expect(channels.length).toBeGreaterThan(0);
     for (const c of channels) expect(ownerOf(c), c).toBe("shell");
   });
+
+  it("the device-access channels take exactly their own arguments (#1977)", () => {
+    const handles = new Map<string, (...a: unknown[]) => unknown>();
+    const access = { status: vi.fn(), set: vi.fn(), pairingCommand: vi.fn() };
+    registerShellIpc({ handle: (c: string, f: never) => { handles.set(c, f); }, on: () => {} } as never, { deviceAccess: () => access } as unknown as ShellIpcDeps);
+    const e = { sender: { id: 5 } };
+    for (const [channel, fn, args] of [
+      [IPC.deviceAccessStatus, access.status, []], [IPC.deviceAccessSet, access.set, [true]], [IPC.devicePairingCommand, access.pairingCommand, ["key", "ios"]],
+    ] as const) {
+      expect(() => handles.get(channel)!(e, ...args, "more"), channel).toThrow(/Malformed/);
+      expect(fn).not.toHaveBeenCalled();
+      handles.get(channel)!(e, ...args);
+      expect(fn).toHaveBeenCalledWith(5, ...args);
+    }
+  });
 });

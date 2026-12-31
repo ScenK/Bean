@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { hostname, userInfo } from "node:os";
@@ -30,6 +30,11 @@ export async function saveSwitch(file: string, enabled: boolean): Promise<void> 
     throw err;
   }
 }
+
+/** The file says off itself; a missing one, or one without the answer, only counts as off. */
+const savedOff = (file: string): boolean => {
+  try { return (JSON.parse(readFileSync(file, "utf8")) as { enabled?: unknown } | null)?.enabled === false; } catch { return false; }
+};
 
 /** What a device is told: never the local windows' handshake. It gets none of this Mac's own controls, and can't update the app. */
 export const macRemoteHandshake = (version: string): Handshake => buildHandshake(version, process.platform, [], {
@@ -106,7 +111,7 @@ export function createDeviceAccess(deps: DeviceAccessDeps) {
       const code = switchCode(file);
       if (code === 0) open();
       // Turned off, and not just never turned on: what devices registered before is stale.
-      else if (code === SWITCH_OFF && existsSync(file)) void host.shutdownRemote("off at start", { wipe: true });
+      else if (code === SWITCH_OFF && savedOff(file)) void host.shutdownRemote("off at start", { wipe: true });
     },
     /** Bean quits or relaunches: devices go first, and the switch stays as it is. */
     stop: (): void => {

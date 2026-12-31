@@ -123,6 +123,12 @@ describe("device access", () => {
     const off = setup();
     off.access.lease(true);
     expect(off.w.log).toEqual(["shutdown off at start wipe"]);
+    for (const unsaid of ["{}", "null", '{"enabled":0}']) {
+      writeFileSync(file, unsaid);
+      const { access: a, w: seen } = setup();
+      a.lease(true);
+      expect(seen.log, unsaid).toEqual([]); // off, but nobody turned it off
+    }
   });
 
   it("an off that can't be saved says so", async () => {
