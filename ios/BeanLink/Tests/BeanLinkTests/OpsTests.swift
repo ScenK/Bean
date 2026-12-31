@@ -143,7 +143,7 @@ final class OpsTests: XCTestCase {
         same(try await it.chatAdopt(conversationId: "123", mountId: mount), OpenedChat(id: chat.wire, title: "周末计划 🗓️"))
         same(try await it.chatThreadList().map(\.starred), [true])
         same(try await it.chatThreadSearch("周末"), [ChatHit(id: chat.wire, excerpt: "…周末…")])
-        try await it.chatThreadStar(id: chat, true)
+        same(try await it.chatThreadStar(id: chat, true), "2026-12-30T10:00:00.000Z")
         same(try await it.chatThreadRename(id: chat, title: "周末"), "周末")
         same(try await it.chatThreadDelete(id: chat), .openOn(["mac"]))
         same(try await it.chatThreadDelete(id: chat, force: true), .deleted)

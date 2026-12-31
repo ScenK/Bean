@@ -279,7 +279,9 @@ extension Attachment {
 
     public func chatThreadList() async throws -> [ChatListing] { try await run("chatThreadList").answer() }
     public func chatThreadSearch(_ query: String) async throws -> [ChatHit] { try await run("chatThreadSearch", [.string(query)]).answer() }
-    public func chatThreadStar(id: UUID, _ starred: Bool) async throws { try await run("chatThreadStar", [.id(id), .bool(starred)]) }
+    /// Returns the chat's `updatedAt`; nil = the chat is gone.
+    @discardableResult
+    public func chatThreadStar(id: UUID, _ starred: Bool) async throws -> String? { try await run("chatThreadStar", [.id(id), .bool(starred)]).answer() }
     /// Returns the title as kept; nil = the chat is gone.
     @discardableResult
     public func chatThreadRename(id: UUID, title: String) async throws -> String? { try await run("chatThreadRename", [.id(id), .string(title)]).answer() }

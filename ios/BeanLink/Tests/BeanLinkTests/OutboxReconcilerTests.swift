@@ -136,10 +136,10 @@ final class OutboxReconcilerTests: XCTestCase {
         var it = OutboxReconciler()
         it.sending(id, .agents, client: me, at: at(5))
         it.answered(id, .agents(.sent(at(6), legs: [.init(agent: "claude", state: "sent"), .init(agent: "codex", state: "refused", reason: "no"), .init(agent: "bean", state: "refused", reason: "no")])))
-        XCTAssertEqual(it.status(of: id), .partly(["codex", "bean"]))
+        XCTAssertEqual(it.status(of: id), .partly(["bean", "codex"]))
         let replica = room(at(6), [Wire.row(id.wire), row("codex"), row("bean"), unknown])
         XCTAssertEqual(it.reconcile(with: replica, client: me), [])
-        XCTAssertEqual(it.status(of: id), .partly(["codex", "bean"]))
+        XCTAssertEqual(it.status(of: id), .partly(["bean", "codex"]))
         let retries = it.legRetries(of: id, in: replica, mountId: mount) { new }
         XCTAssertEqual(retries, ["codex", "bean"].map { RoomLegRetry(chatId: chat, mountId: mount, clientMsgId: new, incarnation: "i", rowId: id.wire, agent: $0) })
 
@@ -148,18 +148,66 @@ final class OutboxReconcilerTests: XCTestCase {
         let after = room(at(7), [Wire.row(id.wire), row("bean")])
         XCTAssertEqual(it.reconcile(with: after, client: me), [])
         XCTAssertEqual(it.status(of: new), .checking) // the core took the Retry back as it began, whatever came of it
-        XCTAssertEqual(it.status(of: id), .partly(["bean"]))
+        XCTAssertEqual(it.status(of: id), .partly(["bean"], unsure: true))
         XCTAssertEqual(it.legRetries(of: id, in: after, mountId: mount).map(\.agent), ["bean"])
         XCTAssertEqual(it.reconcile(with: room(at(1, "other"), [Wire.row(id.wire)]), client: me), [])
-        XCTAssertEqual(it.status(of: id), .partly(["bean"]))
+        XCTAssertEqual(it.status(of: id), .partly(["bean"], unsure: true))
         XCTAssertEqual(it.legRetries(of: id, in: room(at(1, "other"), [Wire.row(id.wire)]), mountId: mount), [])
 
         // The whole answer lost: the rows tell who didn't get it, not that the others did, and nobody is asked twice.
         var blind = lost(.agents)
         XCTAssertEqual(blind.reconcile(with: replica, client: me), [])
-        XCTAssertEqual(blind.status(of: id), .partly(["codex", "bean"], unsure: true))
+        XCTAssertEqual(blind.status(of: id), .partly(["bean", "codex"], unsure: true))
         XCTAssertEqual(blind.reconcile(with: room(at(7), [Wire.row(id.wire), unknown]), client: me), [])
         XCTAssertEqual(blind.status(of: id), .checking)
+    }
+
+    /// The mark goes as a retry starts, so without it only the retry's own answer says the agent has the message.
+    func testARetryNobodyKnowsKeepsItsMessageOpen() {
+        let new = UUID(), start = at(6)
+        let marked = room(start, [Wire.row(id.wire), Wire.row("s", kind: "status", ["deliveryRetry": .object(["rowId": .id(id), "agent": .string("codex")])])])
+        let gone = room(at(7), [Wire.row(id.wire)]), reopened = room(at(1, "other"), [Wire.row(id.wire)])
+        /// `first`: the message made its chat, so it went out from nowhere.
+        func partly(first: Bool = false) -> OutboxReconciler {
+            var it = OutboxReconciler()
+            it.sending(id, .agents, client: me, at: first ? nil : at(5))
+            it.answered(id, .agents(.sent(start, legs: [.init(agent: "claude", state: "sent"), .init(agent: "codex", state: "refused", reason: "no")])))
+            XCTAssertEqual(it.reconcile(with: marked, client: me), [])
+            XCTAssertEqual(it.status(of: id), .partly(["codex"]))
+            return it
+        }
+        func retried(_ it: OutboxReconciler, _ leg: RoomLeg?) -> OutboxReconciler {
+            var it = it
+            it.sending(new, .legRetry(rowId: id.wire, agent: "codex"), client: me, at: start)
+            if let leg { it.answered(new, .agents(.sent(at(7), legs: [leg]))) } else { it.disconnected() }
+            return it
+        }
+        func after(_ it: OutboxReconciler, _ view: RoomReplica) -> OutboxReconciler.Status? {
+            var it = it
+            XCTAssertEqual(it.reconcile(with: view, client: me), [])
+            return it.status(of: id)
+        }
+        for first in [false, true] {
+            let it = partly(first: first)
+            for leg in [RoomLeg(agent: "codex", state: "sent", reason: "Delivery unknown"), nil] {
+                let unknown = retried(it, leg)
+                XCTAssertEqual(unknown.status(of: new), .checking)
+                XCTAssertEqual(after(unknown, gone), .checking)
+                XCTAssertEqual(after(unknown, reopened), .checking)
+            }
+            var got = retried(it, .init(agent: "codex", state: "sent"))
+            got.forget(new)
+            XCTAssertEqual(after(got, gone), .taken)
+            XCTAssertEqual(after(got, reopened), .taken)
+            // It failed after all: marked again, and only a later retry can settle that.
+            let again = room(at(8), marked.view!.rows.map { .object($0.fields) })
+            XCTAssertEqual(got.reconcile(with: again, client: me), [])
+            XCTAssertEqual(got.status(of: id), .partly(["codex"]))
+            XCTAssertEqual(after(got, room(at(9), [Wire.row(id.wire)])), .checking)
+            // Another device asked again: this one never hears how it went.
+            XCTAssertEqual(after(it, gone), .checking)
+            XCTAssertEqual(after(it, reopened), .partly(["codex"]))
+        }
     }
 
     /// The answer the core gives when an agent may have the message (`wire/frames.txt`).

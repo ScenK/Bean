@@ -197,10 +197,11 @@ final class RoomSoakTests: XCTestCase {
                     change()
                     return .agents(.sent(cursor, legs: [RoomLeg(agent: retry.agent, state: "refused", reason: "no")]))
                 }
-                ran["\(retry.rowId)/\(retry.agent)", default: 0] += 1
+                let unknown = dice(3) == 0 // it may have it; the mark goes either way
+                if !unknown || dice(2) == 0 { ran["\(retry.rowId)/\(retry.agent)", default: 0] += 1 }
                 truth[i].row = Self.settled(truth[i].row)
                 change([Wire.put(truth[i].row)])
-                return .agents(.sent(cursor, legs: [RoomLeg(agent: retry.agent, state: "sent")]))
+                return .agents(.sent(cursor, legs: [RoomLeg(agent: retry.agent, state: "sent", reason: unknown ? "Delivery unknown" : nil)]))
             case .card(_, let card):
                 let i = truth.firstIndex { $0.id == card }!
                 guard truth[i].row["state"]?.text == "pending" else {
@@ -417,6 +418,8 @@ final class RoomSoakTests: XCTestCase {
                     case (.turn, .withdrawn): XCTAssertTrue(core.cancelled.contains(id), what)
                     case (.agents, .taken):
                         for agent in ["claude", "codex", "bean"] { XCTAssertEqual(core.ran["\(id.wire)/\(agent)"], 1, "\(what) for \(agent)") }
+                    case (.agents, .partly(let failed, false)):
+                        for agent in ["claude", "codex", "bean"] where !failed.contains(agent) { XCTAssertEqual(core.ran["\(id.wire)/\(agent)"], 1, "\(what) for \(agent)") }
                     case (.turn, _), (.agents, _): XCTAssertTrue(ran, what)
                     case (.card(let card, _), _): XCTAssertEqual(core.ran[card], 1, what)
                     case (.legRetry(let row, let agent), .taken): XCTAssertEqual(core.ran["\(row)/\(agent)"], 1, what)
