@@ -6,9 +6,10 @@ import { connect, createServer } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, MAX_REMOTE_SHELLS } from "../src/attachments.js";
-import { argsOk, buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
+import { argsOk, buildHandshake, CONTRACT_VERSION, guard, type Bridge } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
-import { attachStdio, boundAttempts, createRemoteListener, decodeNoteImage, encodeFrame, frameReader, HANDSHAKE_TIMEOUT_MS, listenRemote, MAX_FRAME_BYTES, MAX_PRE_ATTACH, NOT_HELD, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { attachStdio, pairedBridge, sshCommand } from "../src/attach-stdio.js";
+import { boundAttempts, createRemoteListener, decodeNoteImage, encodeFrame, frameReader, HANDSHAKE_TIMEOUT_MS, listenRemote, MAX_FRAME_BYTES, MAX_PRE_ATTACH, NOT_HELD, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
@@ -54,7 +55,7 @@ describe("frames", () => {
 });
 
 // A shell on the other end of `bean-core attach`: frames in through the bridge's stdin, out of its stdout.
-function shellOverBridge(path: string) {
+function shellOverBridge(path: string, preface?: Bridge) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const frames: Record<string, unknown>[] = [];
@@ -63,7 +64,7 @@ function shellOverBridge(path: string) {
     frames.push(m as Record<string, unknown>);
     for (const w of waiters.splice(0)) w();
   }, (why) => { throw new Error(why); }));
-  const closed = attachStdio(path, stdin, stdout);
+  const closed = attachStdio(path, stdin, stdout, preface);
   const next = async (pred: (m: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> => {
     for (;;) {
       const i = frames.findIndex(pred);
@@ -448,8 +449,8 @@ describe("remote attach over the unix socket", () => {
     return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, server };
   }
 
-  const attachAs = async (path: string, shellId: string, more: object = {}) => {
-    const shell = shellOverBridge(path);
+  const attachAs = async (path: string, shellId: string, more: object = {}, preface?: Bridge) => {
+    const shell = shellOverBridge(path, preface);
     shell.send({ type: "attach", shellId, contract: CONTRACT_VERSION, ...more });
     return { shell, hello: await shell.next((m) => m.type === "attached" || m.type === "error") };
   };
@@ -939,6 +940,62 @@ describe("remote attach over the unix socket", () => {
     expect(getModel).not.toHaveBeenCalled();
   });
 
+  const key = (n: number, device = "ios", role: "desktop" | "headless" = "headless"): Bridge => pairedBridge(nth(n), device, role)!;
+
+  it("a paired connection is its key's install, whatever shell id it sends (#1976)", async () => {
+    const { path, attachments } = await serve();
+    const a = await attachAs(path, SHELL, {}, key(1));
+    const b = await attachAs(path, SHELL, {}, key(2, "ipad")); // another device that says it is the first
+    const c = await attachAs(path, nth(1)); // a login without a pinned key that names the first one's key as its shell id
+    expect([a, b, c].map((s) => s.hello.type)).toEqual(["attached", "attached", "attached"]);
+    const ids = [a, b, c].map((s) => attachments.installOf(s.hello.clientId as number));
+    expect(ids).toEqual([`key:${nth(1)}`, `key:${nth(2)}`, nth(1)]);
+    expect(ids.map((id) => attachments.deviceOf(id))).toEqual(["ios", "ipad", undefined]);
+    for (const { shell } of [a, b, c]) expect(await shell.call("getModel")).toMatchObject({ ok: true }); // nobody took another's place
+    const again = await attachAs(path, OTHER, { device: { kind: "ios" } }, key(1));
+    expect(again.hello.clientId).toBe(a.hello.clientId);
+    await a.shell.closed;
+    expect((await attachAs(path, SHELL, { device: { kind: "mac" } }, key(1))).hello).toMatchObject({ type: "error", message: expect.stringMatching(/another kind of device/) });
+  });
+
+  it("takes one preface, only as the first frame, and nothing but an attach after it (#1976)", async () => {
+    const update = vi.fn();
+    const { path, attachments } = await serve({ update });
+    for (const preface of [undefined, key(1)]) {
+      for (const frame of [key(2), { type: "update", force: true }]) {
+        const shell = shellOverBridge(path, preface);
+        shell.send(frame);
+        shell.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+        expect(await shell.next(() => true)).toMatchObject({ type: "error" });
+        await shell.closed;
+      }
+    }
+    const { shell } = await attachAs(path, SHELL);
+    shell.send(key(2)); // attached already
+    expect(await shell.next(() => true)).toMatchObject({ type: "error", message: "unknown frame type" });
+    for (const first of [
+      { type: "attach", shellId: SHELL, contract: CONTRACT_VERSION }, { ...key(1), keyId: "x" }, { ...key(1), device: "tv" }, { ...key(1), more: 1 },
+      { type: "bridge", mode: "legacy", expectedRole: "headless", keyId: nth(1) },
+    ]) {
+      const { sock, closed } = await raw(path);
+      const said = new Promise<unknown>((r) => sock.on("data", frameReader(r, () => {})));
+      sock.write(encodeFrame(first)!);
+      expect(await said).toMatchObject({ type: "error", message: expect.stringMatching(/bridge preface/) });
+      await closed;
+    }
+    expect(update).not.toHaveBeenCalled();
+    expect(attachments.deviceOf(`key:${nth(2)}`)).toBeUndefined();
+  });
+
+  it("a bridge that expects the other kind of Bean is let go (#1976)", async () => {
+    const { path } = await serve();
+    await expect(attachStdio(path, new PassThrough(), new PassThrough(), key(1, "ios", "desktop"))).rejects.toMatchObject({ reason: "role" });
+    close?.();
+    const desktop = await serve({ role: "desktop" });
+    await expect(attachStdio(desktop.path, new PassThrough(), new PassThrough())).rejects.toMatchObject({ reason: "role" });
+    expect((await attachAs(desktop.path, SHELL, {}, key(1, "ios", "desktop"))).hello.type).toBe("attached");
+  });
+
   it("listens only inside the 0700 directory, on a 0600 socket, and no TCP port", async () => {
     const { path } = await serve();
     expect(path).toBe(join(dir, "core.sock"));
@@ -965,7 +1022,8 @@ describe("attachStdio", () => {
     const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
     const path = join(dir, "s.sock");
     const payload = Buffer.alloc(512 * 1024, 7);
-    const server = createServer((sock) => sock.end(payload));
+    // The ack and what follows it in one chunk: nothing after the ack is lost.
+    const server = createServer((sock) => sock.end(Buffer.concat([encodeFrame({ type: "bridgeAck", role: "headless" })!, payload])));
     await new Promise<void>((r) => server.listen(path, r));
     let got = 0;
     const slow = new Writable({
@@ -978,6 +1036,27 @@ describe("attachStdio", () => {
     } finally {
       server.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails on a malformed ack or a core that hangs up first (#1976)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
+    const path = join(dir, "s.sock");
+    const answers = [encodeFrame({ type: "bridgeAck", role: "boss" })!, encodeFrame({ type: "error" })!, Buffer.alloc(8, 255), Buffer.alloc(0)];
+    const server = createServer((sock) => { sock.on("error", () => {}); sock.end(answers.shift()); });
+    await new Promise<void>((r) => server.listen(path, r));
+    try {
+      for (const reason of ["ack", "ack", "ack", "closed"]) await expect(attachStdio(path, new PassThrough(), new PassThrough())).rejects.toMatchObject({ reason });
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a key's client may ask for attach or --version, matched whole (#1976)", () => {
+    expect(["bean-core attach", "/usr/local/bin/bean-core --version"].map(sshCommand)).toEqual(["attach", "--version"]);
+    for (const no of [undefined, "", "bean-core update", "bean-core attach; id", "bean-core attach\n", " bean-core attach", "/tmp/bean-core attach", "bean-core attach --key-id x", "sh"]) {
+      expect(sshCommand(no)).toBeUndefined();
     }
   });
 });

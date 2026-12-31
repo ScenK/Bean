@@ -186,6 +186,13 @@ ssh <user@host> /usr/local/bin/bean-core attach          # native (the installer
 ssh <user@host> docker exec -i bean bean-core attach     # container named bean
 ```
 
+To let a key do nothing but attach, as one named device, put it in the core's `~/.ssh/authorized_keys` as below, with a
+fresh UUID (`uuidgen`) per key and `mac`, `windows`, `ios` or `ipad`:
+
+```
+restrict,command="/usr/local/bin/bean-core attach --key-id <uuid> --device ios" ssh-ed25519 AAAA…
+```
+
 **On the core's machine:**
 
 1. `bean-core` is running (service or container) as the user you'll SSH in as — the socket lives

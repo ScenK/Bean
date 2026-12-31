@@ -61,6 +61,8 @@ export interface AttachOptions {
   features?: ReadonlySet<ShellFeature>;
   /** What the shell runs on; an older one doesn't say. */
   device?: { kind: DeviceKind };
+  /** The SSH key a paired device came in with (#1976): it is the install, whatever `shellId` the device sends. */
+  keyId?: string;
 }
 
 export type AttachResult = { ok: true; generation: number; clientId: ClientId } | { ok: false; code: "shell_limit"; message: string };
@@ -190,8 +192,10 @@ export function createAttachments(deps: AttachmentsDeps) {
     /** Attach a shell (its persistent per-install id) beside those that are. With MAX_REMOTE_SHELLS connected another one is
      * refused, and nothing is kept of it. A reconnect from the same install keeps its client and chats, however many
      * there are; the shell then calls `resume`. */
-    attach: (shellId: unknown, send: (m: AttachmentMessage) => void, opts: AttachOptions = {}): AttachResult => {
-      if (typeof shellId !== "string" || !SHELL_ID.test(shellId)) throw new Error("malformed shell id");
+    attach: (sentId: unknown, send: (m: AttachmentMessage) => void, opts: AttachOptions = {}): AttachResult => {
+      if (typeof sentId !== "string" || !SHELL_ID.test(sentId)) throw new Error("malformed shell id");
+      // `key:` is no UUID, so a shell without a pinned key can't name a paired device's install.
+      const shellId = opts.keyId === undefined ? sentId : `key:${opts.keyId.toLowerCase()}`;
       let shell = shells.get(shellId);
       if (!shell?.conn && connected().length >= MAX_REMOTE_SHELLS) {
         return { ok: false, code: "shell_limit", message: `${MAX_REMOTE_SHELLS} devices are already connected.` };

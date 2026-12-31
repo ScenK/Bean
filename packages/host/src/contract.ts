@@ -445,7 +445,23 @@ export const roomCursorGuard: Guard = exact(roomCursor);
 export const roomSubscribeGuard: Guard = (v) => exact({ mountId: str, sinceIncarnation: opt(uuidGuard), sinceRev: opt(nat), tailLimit: opt(roomLimitGuard) })(v)
   && ((v as RoomSubscribe).sinceIncarnation === undefined) === ((v as RoomSubscribe).sinceRev === undefined);
 /** `attach.device`: what the shell runs on. Absent = an older shell. */
-export const attachDeviceGuard: Guard = opt(exact({ kind: oneOf("mac", "windows", "ios", "ipad") }));
+const deviceKindGuard = oneOf("mac", "windows", "ios", "ipad");
+export const attachDeviceGuard: Guard = opt(exact({ kind: deviceKindGuard }));
+
+/** Which kind of process serves the socket: the Mac app, or `bean-core`. */
+export type BridgeRole = "desktop" | "headless";
+/** The first frame on the socket (#1976), written by the bridge itself before it forwards a byte of its client's: `paired` =
+ * the SSH key's forced command pins who the device is, `legacy` = a login with a shell of its own. Answered with `BridgeAck`. */
+export type Bridge =
+  | { type: "bridge"; mode: "paired"; keyId: string; device: DeviceKind; expectedRole: BridgeRole }
+  | { type: "bridge"; mode: "legacy"; expectedRole: "headless" };
+export interface BridgeAck { type: "bridgeAck"; role: BridgeRole }
+const bridgeRoleGuard = oneOf("desktop", "headless");
+export const bridgeGuard: Guard = either(
+  exact({ type: oneOf("bridge"), mode: oneOf("paired"), keyId: uuidGuard, device: deviceKindGuard, expectedRole: bridgeRoleGuard }),
+  exact({ type: oneOf("bridge"), mode: oneOf("legacy"), expectedRole: oneOf("headless") }),
+);
+export const bridgeAckGuard: Guard = exact({ type: oneOf("bridgeAck"), role: bridgeRoleGuard });
 const roomDocumentShape = shape({ id: str, name: str, size: nat });
 const activityGuard = shape({
   working: bool, live: bool, awaiting: bool, plan: opt(oneOf("checkpoint", "paused")),

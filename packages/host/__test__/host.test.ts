@@ -110,8 +110,9 @@ test("a standby host serves no socket until promoted, and losing the lease cuts 
     const socks = [connect(path), connect(path)];
     const closed = socks.map((s) => new Promise<void>((r) => { s.on("error", () => {}); s.once("close", () => r()); s.resume(); }));
     const hello = new Promise<void>((r) => { socks[0]!.once("data", () => r()); });
-    socks[0]!.write(encodeFrame({ type: "attach", shellId: "5a000000-0000-4000-8000-00000000000a", contract: CONTRACT_VERSION })!);
+    socks[0]!.write(encodeFrame({ type: "bridge", mode: "legacy", expectedRole: "headless" })!);
     await hello;
+    socks[0]!.write(encodeFrame({ type: "attach", shellId: "5a000000-0000-4000-8000-00000000000a", contract: CONTRACT_VERSION })!);
 
     releaseSchedulerLease(db, host.schedulerLease.holderId());
     claimSchedulerLease(db, "next", "bean-core", Date.now(), 90_000);

@@ -27,7 +27,8 @@ export interface SshChild {
   stdout: Readable;
   stderr: Readable;
   on(event: "error", fn: (err: Error) => void): unknown;
-  on(event: "close", fn: () => void): unknown;
+  /** `code` = ssh's exit code, which is the remote command's own; null = killed. */
+  on(event: "close", fn: (code: number | null) => void): unknown;
   kill(): unknown;
 }
 
@@ -86,17 +87,34 @@ export function trimTrailingUndefined(args: readonly unknown[]): unknown[] {
   return args.slice(0, n);
 }
 
+/** What the bridge on the core's machine exits with (attach-bridge.ts), and a shell that can't run it (126, 127). ssh worked, so
+ * the setup command wouldn't help. */
+const exitCopy = (code: number | null, host: string): string | undefined => {
+  switch (code) {
+    case 78: return `Device access is off on ${host}. Turn it on there in Settings → Other devices.`;
+    case 79: return `Bean isn't available on ${host}. Open it there, and check that it's using its own core.`;
+    case 77: return `Bean on ${host} can't take connections right now. Check Settings → Other devices there.`;
+    case 126:
+    case 127: return "Bean isn't where this device expects it. On that Mac, open Settings → Other devices and set this device up again.";
+    default: return undefined;
+  }
+};
+
 const lastLine = (s: string): string | undefined => s.trim().split("\n").filter(Boolean).pop()?.slice(0, 300);
 
 export function createRemoteCore(deps: RemoteCoreDeps) {
   type State = Extract<CoreStatus, { kind: "remote" }>["state"];
   let state: State = "connecting";
   let message: string | undefined;
-  /** The message while the core is full: ssh works, so the setup command wouldn't help. */
+  /** The last try got as far as Bean's side of ssh (a full core, `exitCopy`): the setup command wouldn't help, and `message` is
+   * only true of that try. */
+  let reached = false;
   const FULL = `${MAX_REMOTE_SHELLS} devices are already connected to ${deps.label}. Disconnect one to continue.`;
   /** A mismatch where this shell is the older side: updating the core wouldn't help. */
   let shellOlder = false;
   let child: SshChild | undefined;
+  /** Why the core refused the current connection, from its `error` frame. */
+  let refused: string | undefined;
   let handshake: Handshake | undefined;
   let generation: number | undefined;
   let everAttached = false;
@@ -128,7 +146,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     kind: "remote", host: deps.label, state,
     ...(message ? { message } : {}),
     // The setup hint only while ssh has never attached: after that, a drop is the network, not the keys.
-    ...(!everAttached && message !== FULL && state === "reconnecting" ? { command: deps.setupCommand } : {}),
+    ...(!everAttached && !reached && state === "reconnecting" ? { command: deps.setupCommand } : {}),
     // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery,
     // unless this shell is the older side (#1883).
     ...(state === "mismatch" && !shellOlder && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
@@ -174,18 +192,23 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     drop();
     setState("mismatch", msg);
   };
-  const retryLater = (why: string | undefined): void => {
+  const retryLater = (why: string | undefined, got = false): void => {
     if (stopped) return;
     const steps = deps.retryMs ?? RETRY_MS;
     const delay = steps[Math.min(failures, steps.length - 1)]!;
     failures++;
-    setState("reconnecting", why ?? (message === FULL ? undefined : message)); // full is only said of the last try
+    const next = why ?? (reached ? undefined : message);
+    reached = got;
+    setState("reconnecting", next);
     retry = setTimeout(connect, delay);
   };
-  const lost = (c: SshChild, stderr: string): void => {
+  const lost = (c: SshChild, stderr: string, code: number | null = null): void => {
     if (child !== c) return;
     drop();
-    retryLater(lastLine(stderr));
+    const copy = exitCopy(code, deps.label);
+    // The bridge exits 79 whenever the core hangs up: if the core said why, that is the better reason.
+    if (copy) retryLater(code === 79 ? refused ?? copy : copy, true);
+    else retryLater(lastLine(stderr));
   };
 
   const onFrame = (c: SshChild, m: unknown): void => {
@@ -199,6 +222,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         generation = m.generation;
         everAttached = true;
         failures = 0;
+        reached = false;
         write(c, { type: "resume", acks });
         beat = setInterval(() => { if (child === c) heartbeat(c); }, HEARTBEAT_MS);
         if (deps.attention) heartbeat(c); // a new connection knows nothing of what is on screen
@@ -241,9 +265,10 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         }
         if (m.code === "shell_limit") { // ended here, so nothing ssh prints as it closes replaces the reason
           drop();
-          return retryLater(FULL);
+          return retryLater(FULL, true);
         }
-        message = why; // shown once the close lands
+        message = refused = why; // shown once the close lands
+        reached = false;
         return;
       }
     }
@@ -258,12 +283,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       return retryLater(lastLine(err instanceof Error ? err.message : "") ?? "Couldn't start ssh.");
     }
     child = c;
+    refused = undefined;
     let stderr = "";
     c.stderr.on("data", (d: Buffer) => { stderr = (stderr + d.toString("utf8")).slice(-4000); });
     c.stdout.on("data", frameReader((m) => onFrame(c, m), (why) => { message = `The core sent a bad frame: ${why}`; lost(c, ""); }));
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
-    c.on("close", () => lost(c, stderr));
+    c.on("close", (code) => lost(c, stderr, code));
     write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_RANGE.max, minContract: CONTRACT_RANGE.min, maxContract: CONTRACT_RANGE.max, ifFree: true, features: SHELL_ATTACH_FEATURES, ...SHELL_DEVICE });
   }
 

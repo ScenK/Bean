@@ -7,7 +7,8 @@ import { expect, test, vi } from "vitest";
 import { addTodo, bindWork, dbFile, openLeg, settleLeg, storeFile, WORK_FILE_MAX_BYTES, workFilesDir, type WorkDetail, type WorkFileData, type WorkPage } from "@bean/core";
 import { buildHandshake, CONTRACT_VERSION } from "../src/contract.js";
 import { createHost } from "../src/host.js";
-import { attachStdio, encodeFrame, frameReader, listenRemote } from "../src/remote.js";
+import { attachStdio } from "../src/attach-stdio.js";
+import { encodeFrame, frameReader, listenRemote } from "../src/remote.js";
 
 // #1784: the same works on the local core and through the real socket and bridge.
 test("reads a live step, a hold, a verdict and a 10 MB file, locally and over the wire", async () => {

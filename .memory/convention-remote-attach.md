@@ -6,9 +6,17 @@
   `listenRemote` refuses unless the data dir is 0700 and owned by this user. Remote = `ssh <host>
   bean-core attach` (stdio piped byte for byte to the socket). A forwarded TCP port would give any
   local process or web page on the shell machine owner-level power, so don't add one "for convenience".
+- **The bridge says who the connection is (#1976).** The socket's first frame is the preface `attachStdio` writes itself, `{type:"bridge", mode, expectedRole, …}`,
+  answered `{type:"bridgeAck", role}`; only then is the client's stdin piped. `paired` (`--key-id <uuid> --device <kind>`, fixed in an SSH key's forced command)
+  makes the install `key:<uuid>` whatever `shellId` the client sends, and pins its device; `legacy` (plain `bean-core attach`) keeps `shellId`, a UUID, so it can't name a
+  paired install. One preface, then one `attach`: a second preface or an `update` after it ends the connection (`bean-core update` sends its `update` raw, first). Never pipe before the ack.
+- **The Mac app's bridge is `attach.cjs`** (`app/src/attach-bridge.ts`): one CommonJS bundle in `Contents/Resources`, outside `app.asar`, run by the app's binary with
+  `ELECTRON_RUN_AS_NODE=1`. `phone-key.ts` writes its `authorized_keys` line; Bean never edits that file. It reads the switch (`phone-attach.json`) first, then matches
+  `SSH_ORIGINAL_COMMAND` whole. Exit codes, which `remote-core.ts` `exitCopy` turns into words: **78** = switch off or missing (read again when the connection ends, so save the switch *before*
+  dropping sockets), **79** = on but no app on the socket, `bean-core` on it, or it hung up, **77** = switch, socket or ack not to be trusted. All keep retrying, without the `ssh-copy-id` hint.
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
   before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
-  attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
+  attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame after the preface must be
   `{type:"attach", shellId, contract, minContract?, maxContract?, features?, device?}` — nothing runs before it. A full
   core answers `{type:"error", code:"shell_limit", message}` (#1972); the shell names the host, leaves out the `ssh-copy-id` hint and keeps retrying ([convention-remote-core-shell](convention-remote-core-shell.md)). A connection
   that hasn't attached is dropped after `HANDSHAKE_TIMEOUT_MS`, at most `MAX_PRE_ATTACH` of them; an `update` frame is exempt from the timeout. A call `id` is a safe
