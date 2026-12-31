@@ -51,6 +51,8 @@ final class Shell {
 
     /// What there is of a Mac in memory, also while another one is selected.
     private struct Session {
+        /// What an earlier run of the app left on its core is gone.
+        var cleared = false
         /// The last push taken, per mount: what the next connection says it has.
         var acks: [String: Int] = [:]
         var rooms: [UUID: Room] = [:]
@@ -65,6 +67,7 @@ final class Shell {
 
     private var sessions: [UUID: Session] = [:]
     private var dialed: Dialed?
+    private var attaching: Task<Void, Never>?
     /// One more with each connection, and with each end of one: what an earlier one still says is not heard.
     private var attempt = 0
     /// Tries that failed since the last that worked.
@@ -73,17 +76,24 @@ final class Shell {
     /// The Mac being removed, which nothing connects to meanwhile.
     private var leaving: UUID?
     private let dial: @MainActor (Call) -> Dialed
+    private let clear: @MainActor (Call) async throws -> Void
     private let pause: (Int) -> Duration
 
-    init(store: MacStore, dial: @escaping @MainActor (Call) -> Dialed = Shell.ssh, pause: @escaping (Int) -> Duration = { .seconds(min(15, 1 << min($0, 4))) }) {
+    init(store: MacStore, dial: @escaping @MainActor (Call) -> Dialed = Shell.ssh, clear: @escaping @MainActor (Call) async throws -> Void = Shell.detachLeftovers,
+         pause: @escaping (Int) -> Duration = { .seconds(min(15, 1 << min($0, 4))) }) {
         self.store = store
         self.dial = dial
+        self.clear = clear
         self.pause = pause
     }
 
     private static func ssh(_ call: Call) -> Dialed {
         let link = SSHLink(target: call.mac.target, key: call.key)
         return Dialed(wire: Attachment(link: link, shellId: call.shellId, device: .here, acks: call.acks, onFrame: call.onFrame, onEnd: call.onEnd)) { link.close() }
+    }
+
+    private static func detachLeftovers(_ call: Call) async throws {
+        try await Attachment.detachLeftovers(over: SSHLink(target: call.mac.target, key: call.key), shellId: call.shellId, device: .here)
     }
 
     /// The app is in front.
@@ -118,6 +128,7 @@ final class Shell {
     private func hangUp() {
         attempt += 1
         retry?.cancel()
+        attaching?.cancel()
         dialed?.close()
         dialed = nil
         for mac in sessions.keys { for chat in sessions[mac]!.rooms.keys { sessions[mac]!.rooms[chat]!.replica.disconnected() } }
@@ -127,12 +138,21 @@ final class Shell {
         hangUp()
         guard let mac = store.selected, let key else { return }
         let mine = Connection(macId: mac.id, generation: attempt)
-        let dialed = dial(Call(
+        let call = Call(
             mac: mac, key: key, shellId: store.shellId, acks: sessions[mac.id]?.acks ?? [:],
-            onFrame: { [weak self] in await self?.receive($0, on: mine) }, onEnd: { [weak self] in await self?.ended($0, mine) }))
+            onFrame: { [weak self] in await self?.receive($0, on: mine) }, onEnd: { [weak self] in await self?.ended($0, mine) })
+        let dialed = dial(call)
         self.dialed = dialed
-        Task {
-            do { _ = try await dialed.wire.attach() } catch { return ended(LinkEnd(error), mine) }
+        attaching = Task {
+            do {
+                // The mounts of an earlier run aren't known here: the core would keep them beside the new ones. Until that is certain none is opened.
+                if sessions[mac.id]?.cleared != true {
+                    try await clear(call)
+                    guard isCurrent(mine) else { return }
+                    sessions[mac.id, default: Session()].cleared = true
+                }
+                _ = try await dialed.wire.attach()
+            } catch { return ended(LinkEnd(error), mine) }
             await attached(mine)
         }
     }
@@ -282,7 +302,7 @@ final class Shell {
             while let room = sessions[mac]?.rooms[chat], room.unsaved {
                 sessions[mac]!.rooms[chat]!.unsaved = false
                 // One that fails leaves the last one, whose cursor goes with its rows.
-                if let view = room.replica.view, let pass = library.pass(for: chat) { try? await library.save(view, of: chat, pass) }
+                if let view = room.replica.view, let pass = library.pass(for: chat) { try? await library.save(view, pass) }
                 try? await Task.sleep(for: .seconds(1)) // a reply changes many times a second
             }
             sessions[mac]?.rooms[chat]?.saving = false

@@ -29,7 +29,7 @@ enum Sample {
 final class LibraryTests: XCTestCase {
     /// A device that locks: nothing protected can be opened or made. `stuck` = nothing can be removed either.
     private final class Lock: @unchecked Sendable {
-        var locked = false, stuck = false
+        var locked = false, stuck = false, unmarkable = false
         var made: [(file: URL, how: Data.WritingOptions)] = []
         var disk: Disk {
             let real = Disk()
@@ -39,6 +39,7 @@ final class LibraryTests: XCTestCase {
                 self.made.append(($1, $2))
                 if self.locked { throw CocoaError(.fileWriteNoPermission) } else { try real.create($0, $1, $2) }
             }
+            disk.makeFolder = { if self.unmarkable { throw CocoaError(.fileWriteNoPermission) } else { try real.makeFolder($0) } }
             disk.remove = { if self.stuck { throw CocoaError(.fileWriteNoPermission) } else { try real.remove($0) } }
             return disk
         }
@@ -58,11 +59,11 @@ final class LibraryTests: XCTestCase {
     /// One of everything a chat has.
     private func fill(_ library: Library, _ chat: UUID) async throws {
         let pass = try XCTUnwrap(library.pass(for: chat))
-        try await library.save(Sample.view(chat), of: chat, pass)
-        try await library.save(thumbnail: Data("small".utf8), "row/1", of: chat, pass)
-        try await library.save(draft: "not yet", of: chat, pass)
-        try await library.save(outbox: [XCTUnwrap(unsent(chat))], of: chat, pass)
-        try await library.markRead(chat, at: .now, pass)
+        try await library.save(Sample.view(chat), pass)
+        try await library.save(thumbnail: Data("small".utf8), "row/1", pass)
+        try await library.save(draft: "not yet", pass)
+        try await library.save(outbox: [XCTUnwrap(unsent(chat))], pass)
+        try await library.markRead(at: .now, pass)
         XCTAssertEqual(files(of: chat).count, 6)
     }
     private func unsent(_ chat: UUID, images: [ImageData] = [], create: RoomCreate? = nil) -> Unsent? {
@@ -72,10 +73,10 @@ final class LibraryTests: XCTestCase {
     func testAChatComesBackWhole() async throws {
         let library = Library(folder: folder), pass = try XCTUnwrap(library.pass(for: chat)), now = Date.now
         let view = Sample.view(chat, rev: 5, rows: 100), message = try XCTUnwrap(unsent(chat))
-        try await library.save(view, of: chat, pass)
-        try await library.save(draft: "Hi", of: chat, pass)
-        try await library.save(outbox: [message], of: chat, pass)
-        try await library.markRead(chat, at: now, pass)
+        try await library.save(view, pass)
+        try await library.save(draft: "Hi", pass)
+        try await library.save(outbox: [message], pass)
+        try await library.markRead(at: now, pass)
 
         let again = Library(folder: folder)
         let read = try await again.view(of: chat)
@@ -92,8 +93,9 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(outbox, [message])
         XCTAssertEqual(try XCTUnwrap(seen).timeIntervalSince(now), 0, accuracy: 0.001)
 
-        try await again.save(draft: "", of: chat, pass)
-        try await again.save(outbox: [], of: chat, pass)
+        let next = try XCTUnwrap(again.pass(for: chat))
+        try await again.save(draft: "", next)
+        try await again.save(outbox: [], next)
         XCTAssertEqual(files(of: chat), ["known", "read.json", "rows.json"])
     }
 
@@ -114,11 +116,11 @@ final class LibraryTests: XCTestCase {
     func testPicturesNeverPushOutAChat() async throws {
         let library = Library(folder: folder)
         let old = try XCTUnwrap(library.pass(for: chat)), new = try XCTUnwrap(library.pass(for: other)), megabyte = Data(count: 1024 * 1024)
-        try await library.save(Sample.view(chat), of: chat, old)
+        try await library.save(Sample.view(chat), old)
         try await library.save(megabyte, on: .sprouts)
-        for n in 0..<32 { try await library.save(thumbnail: megabyte, "\(n)", of: n < 16 ? chat : other, n < 16 ? old : new) }
+        for n in 0..<32 { try await library.save(thumbnail: megabyte, "\(n)", n < 16 ? old : new) }
         _ = try await library.thumbnail("0", of: chat) // used again, so the next one is the oldest
-        try await library.save(thumbnail: megabyte, "32", of: other, new)
+        try await library.save(thumbnail: megabyte, "32", new)
         for (n, there) in [(0, true), (1, false), (2, true), (32, true)] {
             let image = try await library.thumbnail("\(n)", of: n < 16 ? chat : other)
             XCTAssertEqual(image != nil, there, "\(n)")
@@ -128,7 +130,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertNotNil(sprouts)
 
         // And the other way: the text's own room runs out, the pictures stay, and so does what the person wrote.
-        try await library.save(draft: "mine", of: chat, old)
+        try await library.save(draft: "mine", old)
         try await library.save(Data(count: 32 * 1024 * 1024 - 10), on: .notes)
         let pushed = try await library.view(of: chat), draft = try await library.draft(of: chat), image = try await library.thumbnail("0", of: chat)
         XCTAssertNil(pushed)
@@ -146,10 +148,10 @@ final class LibraryTests: XCTestCase {
             let late = try XCTUnwrap(library.pass(for: chat))
             library.forget(chat, forGood: forGood)
             XCTAssertEqual(files(of: chat), [])
-            try await library.save(Sample.view(chat), of: chat, late)
-            try await library.save(thumbnail: Data("late".utf8), "row/1", of: chat, late)
-            try await library.save(draft: "late", of: chat, late)
-            try await library.markRead(chat, at: .now, late)
+            try await library.save(Sample.view(chat), late)
+            try await library.save(thumbnail: Data("late".utf8), "row/1", late)
+            try await library.save(draft: "late", late)
+            try await library.markRead(at: .now, late)
             XCTAssertEqual(files(of: chat), [])
             XCTAssertEqual(files(of: other).count, 6)
             XCTAssertEqual(library.pass(for: chat) == nil, forGood)
@@ -160,7 +162,7 @@ final class LibraryTests: XCTestCase {
         let library = Library(folder: folder)
         for _ in 0..<50 {
             let chat = UUID(), pass = try XCTUnwrap(library.pass(for: chat)), view = Sample.view(chat, rows: 80)
-            let writing = Task.detached { for _ in 0..<5 { try await library.save(view, of: chat, pass) } }
+            let writing = Task.detached { for _ in 0..<5 { try await library.save(view, pass) } }
             await Task.yield()
             library.forget(chat, forGood: true)
             try await writing.value
@@ -201,6 +203,54 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "forgotten").path()), [])
     }
 
+    func testWhatCouldNotBeMarkedIsForgottenOnceItCan() async throws {
+        let lock = Lock(), library = Library(folder: folder, disk: lock.disk)
+        try await fill(library, chat)
+        (lock.stuck, lock.unmarkable) = (true, true)
+        library.forget(chat, forGood: false)
+        XCTAssertEqual(files(of: chat).count, 6)
+        (lock.stuck, lock.unmarkable) = (false, false)
+        await library.catchUp()
+        XCTAssertEqual(files(of: chat), [])
+    }
+
+    func testAPassIsForOneChatOfOneLibrary() async throws {
+        let library = Library(folder: folder), mine = try XCTUnwrap(library.pass(for: chat)), theirs = try XCTUnwrap(unsent(other))
+        library.forget(other, forGood: true)
+        try await library.save(Sample.view(other), mine)
+        try await library.save(outbox: [theirs], mine)
+        XCTAssertEqual(files, [])
+
+        let elsewhere = folder.appending(path: "other Mac"), next = Library(folder: elsewhere)
+        try await next.save(Sample.view(chat), mine)
+        try await next.save(draft: "mine", mine)
+        XCTAssertEqual(files, [])
+    }
+
+    /// The Mac was paired again: its folder is the same, what is in it is the new one's.
+    func testALateClearLeavesWhatIsNewer() async throws {
+        let old = Library(folder: folder), late = try XCTUnwrap(old.pass(for: chat))
+        try await fill(old, chat)
+        old.shut()
+        try FileManager.default.removeItem(at: folder)
+        let new = Library(folder: folder)
+        try await fill(new, chat)
+        for library in [old, new] {
+            try await library.save(draft: "", late)
+            try await library.save(outbox: [], late)
+        }
+        old.forget(chat, forGood: true)
+        XCTAssertEqual(files(of: chat).count, 6)
+
+        // Nor in one library, once the chat was forgotten and written again.
+        let before = try XCTUnwrap(new.pass(for: chat))
+        new.forget(chat, forGood: false)
+        try await fill(new, chat)
+        try await new.save(draft: "", before)
+        let draft = try await new.draft(of: chat)
+        XCTAssertEqual(draft, "not yet")
+    }
+
     func testOnlyWhatMakesNoSenseIsRemoved() async throws {
         let library = Library(folder: folder)
         try await fill(library, chat)
@@ -213,7 +263,7 @@ final class LibraryTests: XCTestCase {
 
     func testChatsOffTheRecordAndPicturesAreNeverKept() async throws {
         let library = Library(folder: folder), pass = try XCTUnwrap(library.pass(for: chat))
-        for meta in [Sample.incognito, Sample.sticky, .object([:])] { try await library.save(Sample.view(chat, meta: meta), of: chat, pass) }
+        for meta in [Sample.incognito, Sample.sticky, .object([:])] { try await library.save(Sample.view(chat, meta: meta), pass) }
         XCTAssertEqual(files, [])
         XCTAssertNil(unsent(chat, images: [ImageData(data: Data(), mimeType: "image/png")]))
         XCTAssertNil(unsent(chat, create: RoomCreate(incognito: true)))
@@ -227,7 +277,7 @@ final class LibraryTests: XCTestCase {
         let pass = try XCTUnwrap(library.pass(for: chat))
         library.shut()
         try FileManager.default.removeItem(at: folder)
-        try await library.save(Sample.view(chat), of: chat, pass)
+        try await library.save(Sample.view(chat), pass)
         try await library.save(Data(), on: .notes)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path()))
         XCTAssertNil(library.pass(for: chat))

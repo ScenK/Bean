@@ -59,6 +59,9 @@ final class ShellTests: XCTestCase {
     private var store: MacStore!
     private var calls: [Shell.Call] = []
     private let hungUp = Count()
+    /// How many connections there had been at each cleaning up.
+    private var cleared: [Int] = []
+    private var clearing: Error?
     private let mac = Mac(name: "One", host: "127.0.0.1", user: "ann", fingerprint: "SHA256:one")
     private let chat = UUID(), other = UUID()
 
@@ -66,7 +69,7 @@ final class ShellTests: XCTestCase {
         root = .temporaryDirectory.appending(path: UUID().uuidString)
         store = MacStore(root: root)
         try store.add(mac)
-        calls = []
+        (calls, cleared, clearing) = ([], [], nil)
     }
     override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
@@ -75,6 +78,9 @@ final class ShellTests: XCTestCase {
         Shell(store: store, dial: { [unowned self] call in
             calls.append(call)
             return Shell.Dialed(wire: wires[min(calls.count, wires.count) - 1]) { [hungUp] in hungUp.up() }
+        }, clear: { [unowned self] _ in
+            cleared.append(calls.count)
+            if let clearing { throw clearing }
         }, pause: { _ in pause })
     }
 
@@ -92,8 +98,8 @@ final class ShellTests: XCTestCase {
     private func fill(_ chats: UUID...) async throws {
         for chat in chats {
             let pass = try XCTUnwrap(library.pass(for: chat))
-            try await library.save(Sample.view(chat), of: chat, pass)
-            try await library.save(draft: "mine", of: chat, pass)
+            try await library.save(Sample.view(chat), pass)
+            try await library.save(draft: "mine", pass)
         }
     }
     /// The chat open and its rows in the library.
@@ -121,6 +127,31 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(again.mount, mount)
         XCTAssertEqual(again.since?.rev, 1)
         try await until("hung up") { hungUp.n == 1 }
+    }
+
+    /// Within the core's grace the last run's mounts are there still.
+    func testAnAppThatStartsLetsGoOfItsOldMountsFirst() async throws {
+        clearing = LinkEnd(.lost(""))
+        let wire = FakeWire(), first = shell(wire, pause: .milliseconds(20))
+        first.open(chat)
+        first.resume()
+        try await until("tried again") { cleared.count > 2 }
+        let none = await wire.opened
+        XCTAssertTrue(none.isEmpty, "a chat was opened beside the old mounts")
+        XCTAssertNotEqual(first.state, .live)
+        clearing = nil
+        try await until("opened") { await wire.opened.count == 1 }
+        let once = cleared.count
+        first.close()
+        first.resume()
+        try await until("opened again") { await wire.opened.count == 2 }
+        XCTAssertEqual(cleared.count, once) // it knows its mounts now
+        first.close()
+
+        let next = shell(wire)
+        next.resume()
+        try await until("live") { next.state == .live }
+        XCTAssertEqual(cleared.count, once + 1)
     }
 
     func testWhatAnEarlierConnectionBringsIsDropped() async throws {
@@ -203,8 +234,8 @@ final class ShellTests: XCTestCase {
         await calls[0].onFrame(.room(delta))
         XCTAssertEqual(shell.view(of: chat)?.meta, .object(meta))
         XCTAssertEqual(shell.view(of: chat)?.rows, rows)
-        try await late.library.save(Sample.view(chat), of: chat, late.pass)
-        try await late.library.save(draft: "secret", of: chat, late.pass)
+        try await late.library.save(Sample.view(chat), late.pass)
+        try await late.library.save(draft: "secret", late.pass)
         try await Task.sleep(for: .milliseconds(1200)) // past the next save
         XCTAssertFalse(isKept(chat))
     }
@@ -230,7 +261,7 @@ final class ShellTests: XCTestCase {
         let gone = UUID(), new = UUID()
         try await fill(chat, gone, homeChat)
         let pass = try XCTUnwrap(library.pass(for: new))
-        try await library.save(draft: "the first words of a new chat", of: new, pass)
+        try await library.save(draft: "the first words of a new chat", pass)
 
         let failing = shell(FakeWire(listing: .fails))
         failing.resume()
@@ -264,7 +295,7 @@ final class ShellTests: XCTestCase {
             let late = try XCTUnwrap(shell.pass(for: chat)), folder = library.folder(of: chat)
             if remove { try shell.remove(mac) } else { try shell.pairAgain(mac.id, fingerprint: "SHA256:new") }
             XCTAssertNil(shell.view(of: chat))
-            try await late.library.save(Sample.view(chat), of: chat, late.pass)
+            try await late.library.save(Sample.view(chat), late.pass)
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path()))
             shell.close()

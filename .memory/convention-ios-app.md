@@ -16,6 +16,7 @@ Pure SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.m
 - **`Shell` is the one coordinator** (#2001), on the MainActor: the selected Mac's link and its chats' `RoomReplica`s. The transport (`Attachment`) and the disk (`Library`) are actors of their own.
   Each connection and each end of one raises `attempt`; after every `await` check `isCurrent`, and drop what came for another. `acks` are the Shell's own count of the pushes it took, not the attachment's, which also
   counts those that came too late. A chat keeps its one mount across connections. `Wire` is where a test puts its own core.
+  The first connection to a Mac in a run of the app comes after `Attachment.detachLeftovers`: the last run's mounts aren't known any more. When that fails nothing is attached.
 - **Switching Macs closes the link** (`close`, no `detach`: the other Mac keeps this device's notifications). Only `leave`, before a removal, does `pushUnregister` + `detach`,
   and what it can't confirm the person is told. An end that `mayRetry` is tried again after 1 to 15 s while the app is in front; the page stays `ended` meanwhile, so it doesn't flicker.
   `Trouble` shows `LinkEnd.message(host:)` as it is; its own hints go below.
@@ -29,7 +30,7 @@ Pure SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.m
   A chat that starts so needs `Shell.keepNothing(of:)` before anything else.
 - **All there is of a chat is in its own folder** (`chats/<id>/`), so one removal forgets it, also on a locked device. Anything new for one chat (its listing, search text, translations) goes in there or
   stays in memory: a file for several chats can't be purged while locked.
-- **`forget` comes before any `await`** when a chat is deleted or goes off the record (`Frame.lostChat`). It voids each `Pass`; a write needs one, taken together with what it writes, and runs under the same lock, so it is
+- **`forget` comes before any `await`** when a chat is deleted or goes off the record (`Frame.lostChat`). It voids each `Pass`; a write or a clear needs one, which also names the chat and the library it goes to, taken together with what it writes, and runs under the same lock, so it is
   over before the removal or refused. It never touches the replica: the owner of a chat that went off the record goes on seeing it, also with `saveError`.
 - **A purge that fails is marked** by an empty folder, `forgotten/<id>` (a locked device can't make a protected file, but should a folder), and is done before that chat is read or written again, after a restart too.
 - **A failed read is never corruption:** only bytes that were read and don't decode are removed. A locked device's `NSFileReadNoPermissionError` throws, and the file stays.

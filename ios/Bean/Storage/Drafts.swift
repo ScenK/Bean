@@ -18,15 +18,18 @@ nonisolated struct Unsent: Codable, Equatable, Sendable {
 
 /// What the person wrote. It is in the chat's folder and goes with it, but never to make room.
 extension Library {
-    func save(draft text: String, of chat: UUID, _ pass: Pass) throws { try put(text.isEmpty ? nil : text, in: "draft.json", chat, pass) }
-    func draft(of chat: UUID) throws -> String? { try value(at: folder(of: chat).appending(path: "draft.json"), of: chat) }
+    /// "" = it was sent, or taken back.
+    func save(draft text: String, _ pass: Pass) throws { try put(text.isEmpty ? nil : text, "draft.json", pass) }
+    func draft(of chat: UUID) throws -> String? { try value("draft.json", of: chat) }
 
     /// All of a chat's, in the order they went out.
-    func save(outbox: [Unsent], of chat: UUID, _ pass: Pass) throws { try put(outbox.isEmpty ? nil : outbox, in: "outbox.json", chat, pass) }
-    func outbox(of chat: UUID) throws -> [Unsent] { try value(at: folder(of: chat).appending(path: "outbox.json"), of: chat) ?? [] }
+    func save(outbox: [Unsent], _ pass: Pass) throws {
+        guard outbox.allSatisfy({ isFor($0.send.chatId, pass) }) else { return }
+        try put(outbox.isEmpty ? nil : outbox, "outbox.json", pass)
+    }
+    func outbox(of chat: UUID) throws -> [Unsent] { try value("outbox.json", of: chat) ?? [] }
 
-    private func put(_ value: (some Encodable)?, in name: String, _ chat: UUID, _ pass: Pass) throws {
-        let file = folder(of: chat).appending(path: name)
-        if let value { try write(JSONEncoder().encode(value), to: file, pass) } else { try remove(file) }
+    private func put(_ value: (some Encodable)?, _ name: String, _ pass: Pass) throws {
+        if let value { try write(JSONEncoder().encode(value), name, pass) } else { try remove(name, pass) }
     }
 }
