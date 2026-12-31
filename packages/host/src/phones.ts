@@ -61,7 +61,7 @@ export function createPhones(file: string, now: () => number = Date.now) {
     register: (p: Omit<Phone, "registeredAt" | "version">): void => {
       const all = read() ?? [];
       const others = all.filter((o) => o.ownerRole !== p.ownerRole || o.shellId !== p.shellId);
-      if (others.some((o) => o.ownerRole === p.ownerRole && o.token === p.token)) throw new Error("Another device key already registered this phone's notifications.");
+      if (others.some((o) => o.shellId !== p.shellId && o.token === p.token)) throw new Error("Another device key already registered this phone's notifications.");
       if (others.length >= MAX_PHONES) throw new Error(`${MAX_PHONES} phones already get notifications from this Bean.`);
       save([...others, { ...p, registeredAt: now(), version: randomUUID() }]);
     },

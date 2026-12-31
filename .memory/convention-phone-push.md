@@ -15,7 +15,8 @@
   (`pushRegister`, `pushUnregister`) are left out of every other attachment's handshake `ops` and refused there at dispatch (`remote.ts` `offers`), and by the
   desktop's IPC and SSH proxy. `pushStatus` / `pushTest` are every shell's. `pushStatus` never carries a token or anything of the key.
 - **Every registration has a new `version`.** Apple's "gone" (410, `Unregistered`, `BadDeviceToken`) drops that version only, and not when it was registered after
-  Apple's `timestamp`.
+  Apple's `timestamp`. Only an answer that parses says so: node ends a reset stream like a whole one, so a cut-off 410 must not count.
+- **One token belongs to one device key, across both roles.** The same key may register it with each.
 - `stop()` aborts what is out and moves the epoch: a late answer changes neither the health nor the file.
 - One try per push, no retry. People see only `PushFailure`'s fixed words; never log a token, the key or a payload. "Sent" means Apple took it, so never write "Delivered".
 - Only Apple's sandbox is wired (apps installed from Xcode). TestFlight and App Store tokens need `api.push.apple.com`, told apart per phone.

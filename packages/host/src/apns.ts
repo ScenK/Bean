@@ -109,8 +109,9 @@ export function createApns({ origin = APNS_ORIGIN, timeoutMs = TIMEOUT_MS, now =
     const said = ((): { reason?: unknown; timestamp?: unknown } | null => {
       try { return JSON.parse(body) as { reason?: unknown }; } catch { return null; } // the status says enough
     })();
-    if (status === 410 || said?.reason === "Unregistered" || said?.reason === "BadDeviceToken") {
-      const since = said?.timestamp;
+    // Only an answer that came whole (it parses) forgets a phone: one cut short may have lost its timestamp, and its stream ends like any other.
+    if (said && (status === 410 || said.reason === "Unregistered" || said.reason === "BadDeviceToken")) {
+      const since = said.timestamp;
       return { ok: false, reason: "That phone no longer accepts notifications", gone: typeof since === "number" && Number.isSafeInteger(since) ? { since } : {} };
     }
     if (said?.reason === "ExpiredProviderToken") jwt = undefined; // this computer's clock is off: the next one is made afresh

@@ -63,6 +63,19 @@ describe("phones.json", () => {
     expect(phones.list("desktop").find((p) => p.shellId === "key:3")!.token).toBe(token(3));
   });
 
+  test("a token taken with one kind of Bean is refused to another device key with the other, either way", () => {
+    for (const [first, second] of [["desktop", "headless"], ["headless", "desktop"]] as const) {
+      const phones = createPhones(file);
+      phones.register(phone(1, first));
+      expect(() => phones.register({ ...phone(2, second), token: token(1) })).toThrow(/already registered/);
+      expect(saved()).toEqual([expect.objectContaining(phone(1, first))]);
+      phones.register(phone(1, second)); // the same key may have both
+      expect(saved()).toHaveLength(2);
+      phones.unregister(first, "key:1");
+      phones.unregister(second, "key:1");
+    }
+  });
+
   test("the Mac app's phones are wiped, bean-core's stay", () => {
     const phones = createPhones(file);
     phones.wipeDesktop();

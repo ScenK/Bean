@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { createSecureServer } from "node:http2";
+import { constants, createSecureServer, type ServerHttp2Stream } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,7 +91,8 @@ describe("sending", () => {
     for (const [status, body, want] of [
       [403, { reason: "InvalidProviderToken" }, { ok: false, reason: "Apple didn't accept the key" }],
       [410, { reason: "Unregistered", timestamp: 1234 }, { ok: false, reason: "That phone no longer accepts notifications", gone: { since: 1234 } }],
-      [410, undefined, { ok: false, reason: "That phone no longer accepts notifications", gone: {} }],
+      [410, { reason: "ExpiredToken" }, { ok: false, reason: "That phone no longer accepts notifications", gone: {} }],
+      [410, undefined, { ok: false, reason: "Apple returned 410" }],
       [400, { reason: "BadDeviceToken", timestamp: "x" }, { ok: false, reason: "That phone no longer accepts notifications", gone: {} }],
       [400, { reason: "BadTopic" }, { ok: false, reason: "Apple returned 400" }],
       [301, undefined, { ok: false, reason: "Apple returned 301" }],
@@ -101,6 +102,22 @@ describe("sending", () => {
       apple.answer = says(status, body);
       expect(await apns.send(key, TOKEN, {}), String(status)).toEqual(want);
       expect(apple.got.length - before).toBe(1);
+    }
+  });
+
+  test("an answer cut short never says a phone is gone", async () => {
+    const apns = createApns({ origin: apple.origin, timeoutMs: 300 });
+    writeKey(file);
+    const key = readApnsKey(file)!;
+    const cuts: [string, (s: ServerHttp2Stream) => void][] = [
+      ["deadline", () => {}],
+      ["stream reset", (s) => { setTimeout(() => s.close(constants.NGHTTP2_INTERNAL_ERROR), 20); }],
+      ["connection lost", (s) => { setTimeout(() => s.session?.destroy(), 20); }],
+      ["too big", (s) => { s.write("y".repeat(9_000)); }],
+    ];
+    for (const [how, cut] of cuts) {
+      apple.answer = (s) => { s.respond({ ":status": 410 }); s.write('{"reason":"Unregistered","timest'); cut(s); };
+      expect(await apns.send(key, TOKEN, {}), how).toEqual({ ok: false, reason: "Apple returned 410" });
     }
   });
 
