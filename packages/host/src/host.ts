@@ -75,6 +75,7 @@ import type { RoomSubscribed, ShellFeature } from "./contract.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
 import { buildRoomHandlers, ChatRoomStore, coreName, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
+import { createRemoteAccess, type PushController } from "./remote-access.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, LEASE_LOST, UPDATING, type CoreLatch } from "./core-update.js";
 
@@ -113,6 +114,8 @@ export interface HostDeps {
   onLease?: (held: boolean) => void;
   /** Where this machine's own chat windows hear of their rooms (#1891). Absent = it has none (`bean-core`). */
   chatRooms?: RoomShell;
+  /** What pushes to the other devices, stopped when they are shut out (`shutdownRemote`). */
+  pushController?: PushController;
 }
 
 /** Where rooms' pushes go on this machine. */
@@ -868,6 +871,12 @@ export async function createHost(deps: HostDeps) {
     rankByMeaning: runtime.rankByMeaning,
     getModel: runtime.getModel,
     actions: actionTools,
+    // The Mac app's own controls are for who sits at it (#1977). A turn nobody sent is as the chat's last message was.
+    ...(deps.headless ? {} : {
+      systemControlRefusal: (chatId: string | undefined, origin?: TurnOrigin) =>
+        ((origin ? origin.remote !== true : chatId !== undefined && roomAdapters?.turns.askedHere(chatId) === true) ? undefined
+          : "error: system controls only work from this Mac's own chat window"),
+    }),
     remindersFile: remindersFile(dir),
     isHome: (mountId) => mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID,
     currentThread: (mountId) => (mountId === undefined ? undefined : threads.pinnedOf(mountId)),
@@ -1502,6 +1511,11 @@ export async function createHost(deps: HostDeps) {
     deps.onQuit(() => pulseHandle?.stop());
   }
 
+  const remoteAccess = createRemoteAccess({
+    held: schedulerLease.held, attachments, ...(deps.pushController ? { pushController: deps.pushController } : {}),
+    endPrivateTurns: () => { for (const { chatId } of chatRooms.remotePrivates()) roomCalls.turns.abort(chatId); },
+  });
+
   return {
     handlers,
     taskStatus,
@@ -1516,6 +1530,10 @@ export async function createHost(deps: HostDeps) {
     delegateTasks,
     liveTasks,
     attachments,
+    /** Lets the other devices in to this Mac app (#1977). `bean-core` runs its listener itself. */
+    openRemote: remoteAccess.open,
+    fenceRemote: remoteAccess.fence,
+    shutdownRemote: remoteAccess.shutdown,
     schedulerLease,
     chatRooms,
     /** The core quits, after its teardown: the last memory episodes, for a bounded time. */

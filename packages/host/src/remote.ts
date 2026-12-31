@@ -354,7 +354,10 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   translate: op((h, _c, text) => h.translate(text), str),
   // Never the key itself: `apiKeySet` says whether one is saved.
   getConfig: op((h) => ({ ...h.getConfig(), openaiApiKey: "" })),
-  saveConfig: op((h, _c, patch) => h.applyConfig(patch), configPatch),
+  saveConfig: { args: [configPatch], run: (d, _c, patch) => {
+    if (d.handshake.app && patch.systemControls !== undefined) throw new Error("System controls can only be changed on that Mac.");
+    return d.handlers.applyConfig(patch);
+  } },
   detectedClis: op((h) => h.detectedClis()),
   listSkills: op((h) => h.listSkills()),
   // Skills and retro proposals (#1537): the name check, built-in protection (delete touches only the user layer),
@@ -457,6 +460,10 @@ export interface RemoteDeps {
   handlers: HostHandlers;
   /** Whether this process holds the scheduler lease now: without it no shell is let in and nothing runs. Absent = always. */
   held?: () => boolean;
+  /** Devices aren't let in any more (`createRemoteAccess`): whatever comes until the socket is gone is ignored. Absent = never. */
+  over?: () => boolean;
+  /** Why nothing new is taken right now, though the connections stay. Absent = never. */
+  refusal?: () => string | undefined;
   /** The core self-update (`bean-core update`, and a shell's coreUpdateApply with the shell's `contract` range);
    * absent = refused like any unknown first frame. */
   update?: (force: boolean, contract?: ContractRange) => Promise<CoreUpdateResult>;
@@ -558,7 +565,8 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     const paired = via.mode === "paired" ? via : undefined;
     if (paired && said && said.kind !== paired.device) return fail("This device's key was set up for another kind of device.");
     const device = paired ? { kind: paired.device } : said;
-    if (deps.held?.() === false) return fail(NOT_HELD);
+    const refused = deps.held?.() === false ? NOT_HELD : deps.refusal?.();
+    if (refused !== undefined) return fail(refused);
     let result;
     try {
       result = deps.attachments.attach(msg.shellId, send, { close: drop, features, ...(device ? { device } : {}), ...(paired ? { keyId: paired.keyId } : {}) });
@@ -578,10 +586,11 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     };
     const name = msg.op;
     const remote = typeof name === "string" && Object.hasOwn(REMOTE_OPS, name) ? REMOTE_OPS[name] : undefined;
-    if (!remote) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
+    if (!remote || deps.handshake.ops?.includes(name as string) === false) return reply({ ok: false, error: `${typeof name === "string" ? name : "That operation"} is not allowed over a remote attach.` });
     const args = msg.args ?? [];
     if (!Array.isArray(args) || !argsOk(remote.args, args)) return reply({ ok: false, error: `Malformed arguments for ${name}.` });
-    if (deps.held?.() === false) return reply({ ok: false, error: NOT_HELD });
+    const refused = deps.held?.() === false ? NOT_HELD : deps.refusal?.();
+    if (refused !== undefined) return reply({ ok: false, error: refused });
     if (inFlight.size >= MAX_IN_FLIGHT) return reply({ ok: false, error: "Too many calls in flight." });
     inFlight.add(id as number);
     deps.attachments.run(a.generation, () => remote.run(a.deps, a.clientId, ...args))
@@ -614,7 +623,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     }
   };
   sock.on("data", frameReader((msg) => {
-    if (closed) return;
+    if (closed || deps.over?.()) return;
     // Whatever a frame does, a throw closes only this connection — never the core.
     try { frame(msg); } catch { fail("malformed frame"); }
   }, fail));

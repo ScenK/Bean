@@ -92,6 +92,8 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
   };
   /** Outcomes Bean hasn't been told, by chat: they outlive its room. `stuck` = the chat can't take a turn now (read-only, moved to Discord, or its thread has another owner). */
   const owed = new Map<string, { outcomes: Outcome[]; stuck: boolean }>();
+  /** Chats whose last message came from this computer's own windows, for a turn nobody sent. Not saved: after a restart none did. */
+  const askedHere = new Set<string>();
   const answering = (room: ChatRoom): boolean => all.get(room)?.active !== undefined || room.state.items.some((it) => it.kind === "working");
   const busy = (room: ChatRoom): boolean => answering(room) || room.state.queue.some((m) => !m.unsent);
 
@@ -312,6 +314,7 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     } catch (err) {
       return { refused: errorText(err) };
     }
+    if (origin.remote) askedHere.delete(chatId); else askedHere.add(chatId);
     if (held?.chatId === chatId) reserved.delete(k);
     const reply: RoomSendReply = { ...room.cursor, state: waits ? "queued" : "running" };
     s.sent.set(key, { id, hash, reply });
@@ -406,7 +409,13 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     /** An outcome of the chat goes to Bean as soon as it can. */
     telling: (chatId: string): boolean => owed.get(chatId)?.stuck === false,
     /** The chat is gone, so nothing is owed there. */
-    forget: (chatId: string): void => { owed.delete(chatId); },
+    forget: (chatId: string): void => { owed.delete(chatId); askedHere.delete(chatId); },
+    askedHere: (chatId: string): boolean => askedHere.has(chatId),
+    /** Ends the turn running in an open chat, whichever of its windows it is under. */
+    abort: (chatId: string): void => {
+      const room = rooms.peek(chatId);
+      if (room) all.get(room)?.active?.ctl.abort();
+    },
     /** What a restart would lose: messages that wait for Bean, and every outcome Bean is owed, also where the chat can't take one now. */
     waiting: (): string[] => [...[...rooms.activeIds()].flatMap((id) => rooms.peek(id)?.state.queue.filter((m) => !m.unsent).map((m) => m.id) ?? []),
       ...[...owed.values()].flatMap((o) => o.outcomes.map((x) => x.id))],

@@ -16,6 +16,7 @@ import { terminalLink, type TerminalTasks } from "./terminal-tasks.js";
 import { chatPathTarget, openChatPath } from "./chat-open-path.js";
 import type { ChatopsBot, ChatopsState } from "@bean/host";
 import type { UpdateCheckOutcome } from "./updater.js";
+import type { DeviceAccessControl } from "./phone-attach.js";
 import type { Push } from "./push.js";
 import { guardIpc, type IpcLike } from "./channel-contract.js";
 
@@ -351,6 +352,8 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   getPendingChatPrompt: () => ChatPromptPayload | undefined;
   getPendingInterruptedRunNotices: () => InterruptedRunNotice[] | undefined;
   getAppInfo: () => AppInfo;
+  /** Settings → Other devices (#1977): undefined unless this Mac runs its own core. It checks the sender and every argument itself. */
+  deviceAccess: () => Pick<DeviceAccessControl, "status" | "set" | "pairingCommand"> | undefined;
   /** The core list and the attachment's state (#811) — main.ts; every argument is unchecked here. */
   cores: {
     list: () => Promise<CoreListing>;
@@ -670,6 +673,15 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.on(IPC.recordChatShortcut, (_e, on: unknown) => (on === true ? deps.chatShortcut.release() : deps.chatShortcut.restore()));
 
   ipcMain.on(IPC.deviceAttention, (e, shown: unknown) => deps.deviceAttention(e.sender.id, shown));
+
+  const access = () => {
+    const a = deps.deviceAccess();
+    if (!a) throw new Error("Other devices connect to a Mac that runs its own Bean.");
+    return a;
+  };
+  ipcMain.handle(IPC.deviceAccessStatus, (e) => access().status(e.sender.id));
+  ipcMain.handle(IPC.deviceAccessSet, (e, enabled: unknown) => access().set(e.sender.id, enabled));
+  ipcMain.handle(IPC.devicePairingCommand, (e, publicKey: unknown, device: unknown) => access().pairingCommand(e.sender.id, publicKey, device));
 
   const updateHandlers = buildUpdateHandlers(deps);
   ipcMain.handle(IPC.checkForUpdate, () => updateHandlers.check());

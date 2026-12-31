@@ -278,6 +278,9 @@ export const CHANNEL_CONTRACT = {
   coreUpdateApply: core(bool),
   chatCloseKept: shell,
   chatCloseStopping: shell,
+  deviceAccessStatus: shell,
+  deviceAccessSet: shell,
+  devicePairingCommand: shell,
 } satisfies Record<keyof typeof IPC, ChannelContract>;
 
 const BY_CHANNEL = new Map<string, ChannelContract>(

@@ -114,6 +114,8 @@ export const shellAt = (attachments: Pick<Attachments, "isClient" | "hasFeature"
 
 export function createAttachments(deps: AttachmentsDeps) {
   const shells = new Map<string, Shell>(); // per-install shell id → its client; the disconnected ones in the order they left
+  /** Every install that was here, the last MAX_RETAINED_SHELLS of them, and when it left. For the Mac app's list of devices; gone with the process. */
+  const seen = new Map<string, { device?: DeviceKind; leftAt?: number }>();
   const buffers = new Map<string, Replay>(); // per chat (mount id)
   let generation = 0;
   // Negative: never a webContents id, so an attached shell can't collide with a local window.
@@ -181,6 +183,7 @@ export function createAttachments(deps: AttachmentsDeps) {
     if (!shell.conn) return;
     clearTimeout(shell.conn.beat);
     shell.conn = undefined;
+    seen.set(shell.id, { ...seen.get(shell.id), leftAt: Date.now() });
     shells.delete(shell.id);
     shells.set(shell.id, shell);
     shell.grace = setTimeout(() => forget(shell, deps.expire), DISCONNECT_GRACE_MS);
@@ -206,6 +209,9 @@ export function createAttachments(deps: AttachmentsDeps) {
       clearTimeout(shell.grace);
       shell.grace = undefined;
       shell.device = opts.device?.kind;
+      seen.delete(shellId);
+      seen.set(shellId, shell.device ? { device: shell.device } : {});
+      if (seen.size > MAX_RETAINED_SHELLS) seen.delete(seen.keys().next().value!);
       generation += 1;
       shell.conn = {
         generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell),
@@ -265,7 +271,19 @@ export function createAttachments(deps: AttachmentsDeps) {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn = undefined;
+      seen.set(shell.id, { ...seen.get(shell.id), leftAt: Date.now() });
       forget(shell, deps.release);
+    },
+    /** The remote shells that are here, and those that were: `leftAt` = when. */
+    seen: (): { id: string; device?: DeviceKind; connected: boolean; leftAt?: number }[] =>
+      [...seen].map(([id, s]) => ({ id, ...s, connected: shells.get(id)?.conn !== undefined })),
+    /** Every one of them is let go now, no grace. Their sockets are the caller's to end. */
+    releaseAll: (): void => {
+      for (const shell of [...shells.values()]) {
+        clearTimeout(shell.conn?.beat);
+        shell.conn = undefined;
+        forget(shell, deps.release);
+      }
     },
     /** Whether a client's current connection announced `feature`; false while it isn't connected. */
     hasFeature: (clientId: ClientId, feature: ShellFeature): boolean => shellOf(clientId)?.conn?.features.has(feature) === true,

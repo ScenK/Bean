@@ -303,6 +303,16 @@ describe("remote core over the attach bridge (#811)", () => {
     expect(spawned).toBe(1);
   });
 
+  it("Bean's Mac app as the core is updated on that Mac, never with a command from here (#1977)", async () => {
+    const app = await answered({ type: "error", handshake: { contract: 9, ...peer, app: true }, message: "mismatch" });
+    expect(app.status).toMatchObject({ state: "mismatch", app: true, message: expect.stringMatching(/The core is older.*This core is Bean's Mac app\. Update Bean on that Mac\.$/) });
+    expect(app.status.command).toBeUndefined();
+    const newer = await answered({ type: "error", handshake: { contract: 99, ...peer, app: true }, message: "mismatch" });
+    expect(newer.status.app).toBeUndefined(); // this shell is the older one
+    expect(newer.status.message).not.toContain("Mac app");
+    expect((await answered({ type: "attached", generation: 1, handshake: { contract: 11, ...peer, app: true } })).status).toMatchObject({ state: "attached", app: true });
+  });
+
   it("a newer core says to update this shell, never the core (#1883)", async () => {
     const v12 = { contract: 12, minContract: 12, maxContract: 12, ...peer };
     const check = checkHandshake(v12) as { message: string };

@@ -5,8 +5,8 @@ import type {
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
   WorkAction, WorkActResult, WorkDetail, WorkFileData, WorkListFilter, WorkPage,
 } from "@bean/core";
-import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
+import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest, DeviceAccess } from "../channels.js";
+import type { DeviceKind, Handshake, DelegateEvent, LiveEvent, TaskJob, PendingChatThread, UnbindReply, ReconnectReply, ChatReactRequest, ThreadDeleteReply, RoomAgentSend, RoomAgentSendReply, RoomPlan, RoomPlanReply, RoomRelay, RoomCard, RoomCardReply, RoomCursor, RoomDeleted, RoomIntentReply, RoomDocumentReply, RoomDocumentRequest, RoomLive, RoomLiveReply, RoomStageImage, RoomStageImageReply, RoomDone, RoomQueue, RoomSend, RoomSendReply, RoomStop, RoomIntentRequest, RoomKey, RoomListChange, RoomPage, RoomPush, RoomRef, RoomSubscribe, RoomSubscribed } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -315,6 +315,12 @@ declare global {
       chatCloseKept(requestId: number): void;
       /** Before anything stops: false = don't (a newer review is coming, or the switch failed). */
       chatCloseStopping(requestId: number): Promise<boolean>;
+      /** Settings → Other devices (#1977), on this Mac's own core only. */
+      deviceAccessStatus(): Promise<DeviceAccess>;
+      /** `error` = what to tell the person; switched off, the devices are gone either way. */
+      deviceAccessSet(enabled: boolean): Promise<{ error?: string }>;
+      /** The Terminal command that lets a device's SSH key in. */
+      devicePairingCommand(publicKey: string, device: DeviceKind): Promise<{ command: string } | { error: string }>;
       chatopsStatus(): Promise<Record<ChatopsBot, ChatopsState>>;
       /** Settings → ChatOps → Destinations: every conversation the bots have seen. */
       destinationsList(): Promise<DestinationView[]>;

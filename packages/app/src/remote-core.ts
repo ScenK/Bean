@@ -2,9 +2,9 @@ import type { Readable, Writable } from "node:stream";
 import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
   checkHandshake, CONTRACT_RANGE, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, MAX_REMOTE_SHELLS, REMOTE_OPS,
-  type DeviceKind, type Handshake, type MountPushKind, type RoomDeleted, type RoomKey, type RoomMeta, type RoomPush, type ShellFeature,
+  type DeviceKind, type Handshake, type HandshakeCheck, type MountPushKind, type RoomDeleted, type RoomKey, type RoomMeta, type RoomPush, type ShellFeature,
 } from "@bean/host";
-import { IPC, type CoreStatus } from "./channels.js";
+import { APP_CORE, IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
 import type { ShownNow } from "./device-attention.js";
 import type { Push } from "./push.js";
@@ -112,6 +112,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   const FULL = `${MAX_REMOTE_SHELLS} devices are already connected to ${deps.label}. Disconnect one to continue.`;
   /** A mismatch where this shell is the older side: updating the core wouldn't help. */
   let shellOlder = false;
+  /** The core is Bean's Mac app (#1977). */
+  let app = false;
   let child: SshChild | undefined;
   /** Why the core refused the current connection, from its `error` frame. */
   let refused: string | undefined;
@@ -149,7 +151,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     ...(!everAttached && !reached && state === "reconnecting" ? { command: deps.setupCommand } : {}),
     // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery,
     // unless this shell is the older side (#1883).
-    ...(state === "mismatch" && !shellOlder && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
+    ...(app && !(state === "mismatch" && shellOlder) ? { app: true as const } : {}),
+    ...(state === "mismatch" && !shellOlder && !app && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
     ...(deps.cli ? { cli: deps.cli } : {}),
     ...(deps.target ? { target: deps.target } : {}),
   });
@@ -192,6 +195,12 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     drop();
     setState("mismatch", msg);
   };
+  /** The core's handshake is no good here. */
+  const refuse = (check: Exclude<HandshakeCheck, { ok: true }>, msg = check.message): void => {
+    if (check.reason !== "version") return mismatch(msg);
+    app = check.app === true;
+    mismatch(app && check.older === "core" ? `${msg} ${APP_CORE}` : msg, check.older);
+  };
   const retryLater = (why: string | undefined, got = false): void => {
     if (stopped) return;
     const steps = deps.retryMs ?? RETRY_MS;
@@ -216,9 +225,10 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     switch (m.type) {
       case "attached": {
         const check = checkHandshake(m.handshake);
-        if (!check.ok) return mismatch(check.message, check.reason === "version" ? check.older : undefined);
+        if (!check.ok) return refuse(check);
         if (typeof m.generation !== "number") return mismatch("The core sent a malformed attach reply.");
         handshake = check.handshake;
+        app = handshake.app === true;
         generation = m.generation;
         everAttached = true;
         failures = 0;
@@ -259,9 +269,9 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         if (m.handshake !== undefined) {
           const check = checkHandshake(m.handshake);
           if (check.ok) return mismatch(why);
-          if (check.reason !== "version") return mismatch(check.message);
+          if (check.reason !== "version") return refuse(check);
           // A newer core's own words are kept; the advice is added when they aren't already ours.
-          return mismatch(check.older === "shell" && why !== check.message ? `${why} ${check.message}` : check.message, check.older);
+          return refuse(check, check.older === "shell" && why !== check.message ? `${why} ${check.message}` : check.message);
         }
         if (m.code === "shell_limit") { // ended here, so nothing ssh prints as it closes replaces the reason
           drop();
@@ -495,7 +505,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
     const h = deps.core.handshake();
     if (h !== undefined && !coreSupportsOp(h, key, SHELL_OPS)) {
       const behind = deps.shellVersion !== undefined && compareVersions(h.core, deps.shellVersion) < 0;
-      return Promise.reject(new Error(behind ? `${key} needs a newer core — update the core in About.` : `${key} isn't available on remote cores yet.`));
+      return Promise.reject(new Error(behind ? `${key} needs a newer core — ${h.app ? "update Bean on that Mac" : "update the core in About"}.` : `${key} isn't available on remote cores yet.`));
     }
     const mountId = args[0];
     // Recorded before the call: a chat opened while reconnecting is attached again once the core is back.

@@ -1,5 +1,5 @@
 import type { DashboardTarget, RunKey } from "@bean/core";
-import type { BusyItem } from "@bean/host";
+import type { BusyItem, DeviceKind } from "@bean/host";
 
 export type Theme = "hearth" | "graphite";
 
@@ -18,6 +18,32 @@ export const SHELL_ONLY_KINDS: readonly ComponentKind[] = ["about", "cores"];
 export const NO_CORE = "No core attached";
 export const isNoCore = (err: unknown): boolean => err instanceof Error && err.message.includes(NO_CORE);
 
+/** What to say when a remote core can't do something because it is the Mac app, which only updates itself there (#1977). */
+export const APP_CORE = "This core is Bean's Mac app. Update Bean on that Mac.";
+
+/** What another device is called on this Mac. */
+export const DEVICE_NAMES: Record<DeviceKind, string> = { ios: "iPhone", ipad: "iPad", mac: "Mac", windows: "Windows PC" };
+export const deviceName = (kind: DeviceKind | undefined): string => (kind ? DEVICE_NAMES[kind] : "another device");
+
+/** Settings → Other devices on this Mac's own core (#1977). */
+export interface DeviceAccess {
+  enabled: boolean;
+  /** Another Bean holds this data directory, so the switch does nothing here. */
+  blocked?: "bean-core" | "other";
+  /** Why devices can't connect though it is on. */
+  problem?: string;
+  /** The devices here since Bean started. `leftAt` = ms, when it last left. */
+  devices: { name: string; connected: boolean; leftAt?: number }[];
+  /** The devices with an off-the-record chat open, which ends when this is turned off. */
+  privateOn: string[];
+  /** Whether this Mac's SSH answers. */
+  remoteLogin: "on" | "off" | "unknown";
+  /** Its host key, as a device shows it on its first connection. */
+  fingerprint?: string;
+  host: string;
+  user: string;
+}
+
 /** Which core the shell is attached to, and how that attachment is doing (#811). Remote states:
  * `connecting` (first attach), `attached`, `reconnecting` (lost; retrying — the composer is read-only),
  * `mismatch` (contract version differs, or an older core another machine is using; blocking). `message` is the last ssh error, or why the
@@ -30,6 +56,8 @@ export type CoreStatus =
   | {
     kind: "remote"; host: string; state: "connecting" | "attached" | "reconnecting" | "mismatch";
     message?: string; command?: string; cli?: string;
+    /** The core is Bean's Mac app, so `bean-core` updates don't apply; not set while this shell is the older side. */
+    app?: true;
     /** The ssh target (#1534): what a "Copy as ssh command" runs through (renderer `sshCommand`). */
     target?: { host: string; container?: string };
   };
@@ -348,4 +376,8 @@ export const IPC = {
   // The user chose Stop on the Keep/Stop card (#1440): a remote quit's deadline runs from here. False = stop nothing
   // (a core switch has newer work to review, or its save failed).
   chatCloseStopping: "bean:chat-close-stopping",
+  // Settings → Other devices (#1977): only the Settings window on a Mac running its own core.
+  deviceAccessStatus: "bean:device-access-status",
+  deviceAccessSet: "bean:device-access-set",
+  devicePairingCommand: "bean:device-pairing-command",
 } as const;

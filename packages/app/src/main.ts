@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { buildHandshake, createHost, HOME_JOB_ID, homeJob, LOCAL_SHELL, shellClientId, visibleJobs, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
+import { buildHandshake, createHost, HOME_JOB_ID, homeJob, listenRemote, LOCAL_SHELL, shellClientId, visibleJobs, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
@@ -12,13 +12,13 @@ import { createMainLog, teeConsole } from "./main-log.js";
 import { app, globalShortcut, ipcMain, dialog, BrowserWindow, nativeTheme, Notification, Tray, Menu, nativeImage, shell, powerSaveBlocker, powerMonitor, screen, webContents } from "electron";
 import type { MenuItemConstructorOptions } from "electron";
 import {
-  beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, listSkillProposals,
+  beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, schedulerLeaseHolder, listSkillProposals,
   scratchDir, outboxDir, claimOutbox, ackOutbox, loadPersonaNameSync, personaFile,
 } from "@bean/core";
 import type { Transport } from "@bean/core";
 import { createAvatarWindow, loadAvatarWindow, createComponentWindow } from "./windows.js";
 import { registerIpc, registerShellIpc, buildDroppedUrlStore, buildTargetDelivery, buildChatPromptStore, buildInterruptedRunStore, notificationOpens, buildPendingUpdateStore, type ChatPromptPayload, type ComponentPayload } from "./ipc.js";
-import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
+import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome, deviceName } from "./channels.js";
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
 import { createDeviceAttention } from "./device-attention.js";
@@ -33,7 +33,8 @@ import {
 } from "./notification-permission-store.js";
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
 import { createChatClose, type ChatClose } from "./chat-close.js";
-import { createCoreSwitch } from "./core-switch.js";
+import { createCoreSwitch, withDevices } from "./core-switch.js";
+import { createDeviceAccess, macRemoteHandshake, phoneAttachFile, type DeviceAccessControl } from "./phone-attach.js";
 import { createPush, hostPush, roomPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createDelegateNotices, createPlanNotices, type NoticeChat } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
@@ -551,7 +552,14 @@ app.whenReady().then(async () => {
     return coreSave;
   };
   const coreSwitch = createCoreSwitch<number>({
-    busy: () => host?.coreUpdate.busy(),
+    busy: () => {
+      if (!host) return undefined;
+      const { attachments, chatRooms } = host;
+      const name = (shell: string): string => deviceName(attachments.deviceOf(shell));
+      return withDevices(host.coreUpdate.busy(), attachments.seen().map((d) => ({ id: d.id, name: deviceName(d.device), connected: d.connected })),
+        chatRooms.remotePrivates().map((p) => ({ ...p, name: name(p.owner), work: chatRooms.device(p.owner) })));
+    },
+    fence: (on) => host?.fenceRemote(on ? "Bean on that Mac is switching to another core." : undefined),
     label: (id) => { const c = coreChoice.cores.find((x) => x.id === id); return c ? coreLabel(c) : "This Mac"; },
     selected: () => coreChoice.selected,
     select: async (id) => {
@@ -832,6 +840,8 @@ app.whenReady().then(async () => {
 
   // The update relaunch's teardown of the local core's processes; nothing without one.
   let stopCore = (): void => {};
+  /** Other devices' way in to this Mac's own core (#1977). */
+  let deviceAccess: DeviceAccessControl | undefined;
   const shellOps = createShellOps();
   try {
     if (localCore) {
@@ -839,6 +849,7 @@ app.whenReady().then(async () => {
       // releases every chat it held), before-quit, and the update relaunch below. Created after the
       // host (it needs projectAllowed); a chat released before then has no terminals.
       let terminalTasks: TerminalTasks | undefined;
+      onQuitTeardown(() => deviceAccess?.stop()); // before the host's own steps: it gives the lease up there
       // The Electron-free host: chats, delegates, live sessions, routines + scheduler, memory (@bean/host).
       const h = host = await createHost({
         dir,
@@ -860,6 +871,7 @@ app.whenReady().then(async () => {
         notification: notificationTransport,
         isChatClient,
         onQuit: onQuitTeardown,
+        onLease: (held) => deviceAccess?.lease(held),
         // One-time heads-up the first time memory saves itself (same one-shot flag-file shape as the
         // notification-permission prompt).
         onChatRelease: (mountId) => { void terminalTasks?.stopMount(mountId); }, // never rejects; the entry is held until the shell is gone
@@ -877,6 +889,17 @@ app.whenReady().then(async () => {
         },
       });
       const { runtime } = h;
+      const access = deviceAccess = createDeviceAccess({
+        file: phoneAttachFile(userData), host: h,
+        listen: (gate) => listenRemote(dir, { handshake: macRemoteHandshake(pkg.version), role: "desktop", attachments: h.attachments, handlers: h.handlers, ...gate }),
+        leaseHolder: () => schedulerLeaseHolder(dbFile(dir))?.label,
+        isSettings: (sender) => componentWindows.get("settings")?.webContents.id === sender,
+        pairing: () => ({
+          exec: process.execPath, attach: app.isPackaged ? join(process.resourcesPath, "attach.cjs") : join(dirname(fileURLToPath(import.meta.url)), "attach.cjs"),
+          packaged: app.isPackaged, inApplications: IS_MAC && app.isInApplicationsFolder(),
+        }),
+      });
+      if (h.schedulerLease.held()) access.lease(true);
 
       // node-pty is loaded on first use, not at boot: a broken native module fails that terminal's
       // start, never the whole app. Packaged, it resolves from app.asar (spawn-helper unpacked).
@@ -893,6 +916,7 @@ app.whenReady().then(async () => {
 
       // What the update relaunch must stop first: exit() skips before-quit.
       stopCore = () => {
+        access.stop();
         h.bots.stopAll();
         h.killChildren(); // delegates, commands, live sessions: the same trees a normal quit reaps
         killAllTerminals();
@@ -1073,6 +1097,7 @@ app.whenReady().then(async () => {
       openReleasesPage: () => { void shell.openExternal("https://github.com/ScenK/Bean/releases"); },
       getCurrentTheme, setCurrentTheme,
       deviceAttention: attention.report,
+      deviceAccess: () => (IS_MAC ? deviceAccess : undefined),
       // Opening chat from the avatar lands on the main conversation (#1001) — unless the chat window is
       // tucked, which comes back on the chat it was hidden on; a drop still opens its chat.
       openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()

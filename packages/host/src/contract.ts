@@ -66,6 +66,8 @@ export interface HandshakeExtra {
   handoffCheck?: boolean;
   /** Whether a `workList` row says which run it is about and how it got stuck (`leg`, `stuck`, #1786); absent = an older core. */
   workRows?: boolean;
+  /** This core is Bean's Mac app (#1977), which updates itself on that Mac and keeps its Mac-only settings there; absent = `bean-core`. */
+  app?: boolean;
 }
 
 export interface Handshake extends HandshakeExtra {
@@ -88,6 +90,7 @@ export const buildHandshake = (core: string, platform: string, capabilities: Cap
   ...(extra.textDocuments !== undefined ? { textDocuments: extra.textDocuments } : {}),
   ...(extra.handoffCheck !== undefined ? { handoffCheck: extra.handoffCheck } : {}),
   ...(extra.workRows !== undefined ? { workRows: extra.workRows } : {}),
+  ...(extra.app !== undefined ? { app: extra.app } : {}),
 });
 
 /** A wire list of short names: an array of at most `max` strings of 1–64 chars, deduplicated; else undefined. */
@@ -127,7 +130,7 @@ export function negotiateContract(core: ContractRange, shell: ContractRange): Co
 
 export type HandshakeCheck =
   | { ok: true; handshake: Handshake }
-  | { ok: false; reason: "version"; older: "core" | "shell"; message: string }
+  | { ok: false; reason: "version"; older: "core" | "shell"; message: string; app?: boolean }
   | { ok: false; reason: "malformed"; message: string };
 
 /** A shell's check of the handshake a host sent: contract ranges that don't overlap are reported as such,
@@ -137,7 +140,7 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
   const core = obj(v) ? contractRange(v) : undefined;
   if (!obj(v) || !core) return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   const agreed = negotiateContract(core, shell);
-  if (!agreed.ok) return { ...agreed, reason: "version" };
+  if (!agreed.ok) return { ...agreed, reason: "version", ...(typeof v.app === "boolean" ? { app: v.app } : {}) };
   const caps = v.capabilities;
   if (typeof v.core !== "string" || typeof v.platform !== "string" || !Array.isArray(caps)
     || !caps.every((c) => typeof c === "string")) {
@@ -149,7 +152,8 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
     || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")
     || (v.textDocuments !== undefined && typeof v.textDocuments !== "boolean")
     || (v.handoffCheck !== undefined && typeof v.handoffCheck !== "boolean")
-    || (v.workRows !== undefined && typeof v.workRows !== "boolean")) {
+    || (v.workRows !== undefined && typeof v.workRows !== "boolean")
+    || (v.app !== undefined && typeof v.app !== "boolean")) {
     return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   }
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
@@ -162,6 +166,7 @@ export function checkHandshake(v: unknown, shell = CONTRACT_RANGE): HandshakeChe
         ...(v.textDocuments !== undefined ? { textDocuments: v.textDocuments as boolean } : {}),
         ...(v.handoffCheck !== undefined ? { handoffCheck: v.handoffCheck as boolean } : {}),
         ...(v.workRows !== undefined ? { workRows: v.workRows as boolean } : {}),
+        ...(v.app !== undefined ? { app: v.app as boolean } : {}),
       }),
       contract: agreed.contract, minContract: core.min, maxContract: core.max,
     },

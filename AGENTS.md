@@ -241,7 +241,7 @@ helpers live in `core/src/config.ts`.
   `openaiApiKey`/`model` are load-bearing. The desktop local core writes a default on first boot;
   `bean-core` exits without one (and without `TZ`). Remote shells read it with the key blanked.
 - `~/.bean/discord.json`, `~/.bean/teams.json` → each bot starts only when its file exists.
-- `~/.bean/core.sock` → `bean-core`'s remote-attach socket (0600; the dir must be 0700).
+- `~/.bean/core.sock` → the remote-attach socket (0600; the dir must be 0700): `bean-core`'s, or the Mac app's while Settings → Other devices is on.
 - `~/.bean/clis.json` → optional per-provider tweaks to the repo default `.bean/clis.json`:
   `[{ "provider": "codex", "add": ["gpt-6.1-sol"], "hide": ["gpt-6-luna"] }]` adjusts the
   default list (so shipped models still arrive); `"models": [...]` replaces it outright. Read

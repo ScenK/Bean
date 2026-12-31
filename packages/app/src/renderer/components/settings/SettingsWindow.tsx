@@ -7,6 +7,8 @@ import { PanelHeader } from "../../shared/Panel.js";
 import { ChannelProjectsList } from "./ChannelProjectsList.js";
 import { ChatShortcutRow } from "./ChatShortcutRow.js";
 import { DestinationsList } from "./DestinationsList.js";
+import { OtherDevices } from "./OtherDevices.js";
+import { SHELL_MAC } from "../../shared/mod-key.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
 import { useOnAttached } from "../../shared/core-read.js";
@@ -41,6 +43,7 @@ const SECTIONS = [
   { id: "model", label: "Model" },
   { id: "apps", label: "Apps" },
   { id: "chatbots", label: "Chat bots" },
+  ...(SHELL_MAC ? [{ id: "devices", label: "Other devices" }] : []),
   { id: "destinations", label: "Destinations" },
   { id: "channel-projects", label: "Channel projects" },
   { id: "appearance", label: "Appearance" },
@@ -78,8 +81,8 @@ export function SettingsWindow() {
   const [apiKeySet, setApiKeySet] = useState(false);
   const caps = useCapabilities();
   const handoff = caps.has("terminalHandoff");
-  // System controls drive the core's machine: offered only when that machine is a Mac.
-  const macCore = caps.platform === "darwin";
+  // System controls drive the core's machine: offered only when that machine is a Mac, and not another Mac's app (#1977).
+  const macCore = caps.platform === "darwin" && !caps.app;
   const [model, setModel] = useState("");
   const [terminalApp, setTerminalApp] = useState("");
   const [editorApp, setEditorApp] = useState("");
@@ -487,6 +490,8 @@ export function SettingsWindow() {
             ];
           })}
         </section>
+
+        {SHELL_MAC ? <OtherDevices /> : null}
 
         <section id="destinations" class="bean-settings-card">
           <div class="bean-settings-card-header">DESTINATIONS</div>

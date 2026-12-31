@@ -117,12 +117,15 @@ describe("service contract (#807)", () => {
     expect([PUSH_ROUTES[IPC.roomChanged], PUSH_ROUTES[IPC.roomDeleted], PUSH_ROUTES[IPC.roomListChanged]]).toEqual(["mount", "mount", "broadcast"]);
   });
 
-  it("nothing takes a core over any more (#1973): no such channel, 55 of the shell's own among 218 (#1975: deviceAttention)", () => {
+  it("nothing takes a core over any more (#1973): no such channel, 58 of the shell's own among 221 (#1975: deviceAttention, #1977: device access)", () => {
     expect(Object.keys(IPC).filter((k) => /takeBack|takeOver/i.test(k))).toEqual([]);
-    expect(Object.values(CHANNEL_CONTRACT).filter((c) => c.owner === "shell")).toHaveLength(55);
+    expect(Object.values(CHANNEL_CONTRACT).filter((c) => c.owner === "shell")).toHaveLength(58);
     expect(CHANNEL_CONTRACT.deviceAttention).toEqual({ owner: "shell" });
-    expect(REMOTE_OPS).not.toHaveProperty("deviceAttention");
-    expect(Object.keys(IPC)).toHaveLength(218);
+    for (const own of ["deviceAttention", "deviceAccessStatus", "deviceAccessSet", "devicePairingCommand"] as const) {
+      expect(CHANNEL_CONTRACT[own]).toEqual({ owner: "shell" });
+      expect(REMOTE_OPS).not.toHaveProperty(own);
+    }
+    expect(Object.keys(IPC)).toHaveLength(221);
   });
 
   it("a remote shell reaches every Sprouts and todo-queue op (#983, #1534, #1535)", () => {

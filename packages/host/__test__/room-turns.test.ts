@@ -528,3 +528,16 @@ test("a page's reload keeps the attached document; the window's end lets the roo
   rooms.releaseMount(M);
   expect(rooms.peek(A)).toBeUndefined();
 });
+
+test("whose message came last is known for a turn nobody sent (#1977): the Mac's controls follow it", async () => {
+  expect(adapters.turns.askedHere(A)).toBe(false);
+  say("mine");
+  expect(runs.at(-1)!.origin?.remote).toBeUndefined();
+  await answer();
+  expect(adapters.turns.askedHere(A)).toBe(true);
+  rooms.subscribe(A, { mountId: M2 });
+  say("from the phone", { mountId: M2 });
+  expect(runs.at(-1)!.origin).toMatchObject({ remote: true, device: "ios" });
+  await answer();
+  expect(adapters.turns.askedHere(A)).toBe(false);
+});
