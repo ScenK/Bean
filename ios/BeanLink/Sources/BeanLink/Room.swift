@@ -23,6 +23,12 @@ public struct WireRow: Codable, Equatable, Sendable {
 
     private enum Key: String, CodingKey { case id, kind, fallbackText }
 
+    /// One of no room.
+    public init(id: String, kind: String, _ more: [String: JSON]) {
+        (self.id, self.kind) = (id, kind)
+        fields = more.merging(["id": .string(id), "kind": .string(kind)]) { $1 }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
         id = try c.decode(String.self, forKey: .id)

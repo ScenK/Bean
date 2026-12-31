@@ -49,7 +49,9 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`. Until #2005 to #2007 no card has a button.
 - **`tailLimit` is 80 and `newestAtBefore` only ever comes from the core.** Older pages are asked for one at a time, near the top; one that failed waits for a tap.
 - **An agent's pictures (`Pictures`) are asked for one at a time**, only while on the screen, and only a thumbnail is kept. Each is known by Mac, chat, incarnation, row and path, and dropped when one of them
-  changed. The paths come from the core, but are checked again (`AgentImages`): absolute, no more than 4, percent-encoded by segment. In Low Data Mode they wait for a tap.
+  changed. The paths come from the core, but are checked again (`AgentImages`): absolute, no more than 4, percent-encoded by segment. In Low Data Mode they wait for a tap, and all wait until
+  `NWPathMonitor` has reported once (`LowData`): its `currentPath` says "not constrained" before that.
+- **"Open thread" reads the Discord thread (`syncedChatGet`, `ThreadScreen`)** and makes nothing. `chatAdopt` links a live thread to a new chat for good and refuses all others: only for a person who asks for that (#2003).
 - **Markdown never loads anything:** an image is its words and a link. A `file:` link is a path on the Mac, to copy.
 - **What a person looks at is told by `Gaze`** from their last real touch, never by a timer that says "active": the core takes a look for stale after 30 s and a person for away after 120 s.
 

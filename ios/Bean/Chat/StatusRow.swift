@@ -52,7 +52,7 @@ struct StatusRow: View {
             case .continued(let text, let conversation):
                 VStack(spacing: 0) {
                     words(text, .done)
-                    if let conversation { action("Open thread") { context.openThread(conversation) }.disabled(!context.isLive) }
+                    if let conversation { action("Open thread") { context.openThread(DiscordThread(id: conversation, title: row.text("title") ?? "")) }.disabled(!context.isLive) }
                 }
             case .inert(let text, let hint):
                 VStack(spacing: 4) {

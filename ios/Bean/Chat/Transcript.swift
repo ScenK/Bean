@@ -193,7 +193,7 @@ private struct OlderRow: View {
 }
 
 /// A table of SwiftUI rows. Not a `LazyVStack`: with rows many screens tall that one opened at an end it had only guessed, on an empty page.
-private struct Rows<Top: View>: UIViewRepresentable {
+struct Rows<Top: View>: UIViewRepresentable {
     let lines: [Line]
     let context: RowContext
     let reading: Reading
@@ -314,7 +314,7 @@ private struct Rows<Top: View>: UIViewRepresentable {
     }
 }
 
-private final class RowTable: UITableView {
+final class RowTable: UITableView {
     /// The end stays in sight as rows come in and grow.
     var followsEnd = true {
         didSet {

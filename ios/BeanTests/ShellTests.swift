@@ -53,8 +53,10 @@ actor FakeWire: Wire {
         guard let preview = previews[path] else { throw Attachment.CallFailed(message: "no such answer") }
         return preview
     }
-    func chatAttach(mountId: UUID) async throws {}
-    func chatAdopt(conversationId: String, mountId: UUID) async throws -> OpenedChat { try JSON.object(["id": .string(conversationId)]).decode(OpenedChat.self) }
+    func syncedChatGet(surface: String, conversationId: String, mountId: UUID) async throws -> [SyncedRow] {
+        guard surface == "discord", conversationId == "123", opened.contains(where: { $0.mount == mountId }) else { throw Attachment.CallFailed(message: "not a synced chat") }
+        return [SyncedRow(role: "user", text: "Ready?", name: "Ann"), SyncedRow(role: "agent", text: "Yes", agent: "claude"), SyncedRow(role: "bean", text: "Good"), SyncedRow(role: "status", text: "Later")]
+    }
     func getPersona() async throws -> Persona { Persona(name: "Mocha", tags: []) }
     func look(at attention: Attention?) async { if let attention { looks.append(attention) } }
 
@@ -318,5 +320,20 @@ final class ShellTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path()))
             shell.close()
         }
+    }
+
+    func testADiscordThreadIsOnlyRead() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        try await opened(shell)
+        try await until("current") { shell.isCurrent(chat) }
+        let rows = DiscordThread.rows(try await shell.thread("123", from: chat))
+        XCTAssertEqual(rows.map(\.kind), ["user", "reply", "reply", "status"])
+        XCTAssertEqual(rows.map { $0.text("name") ?? $0.text("agent") }, ["Ann", "claude", nil, nil])
+        XCTAssertEqual(Set(rows.map(\.id)).count, 4)
+        do { _ = try await shell.thread("9", from: chat); XCTFail("not refused") } catch {
+            XCTAssertEqual(DiscordThread.words(error, host: "One"), "That Discord thread can't be shown. Check that the Discord bot's owner is still you.")
+        }
+        let chats = await wire.opened.map(\.chat)
+        XCTAssertEqual(chats, [chat], "no chat came of it")
     }
 }

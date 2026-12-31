@@ -10,8 +10,7 @@ struct RowContext {
     let pictures: Pictures
     let folds: Folds
     let openChat: (UUID) -> Void
-    /// By its Discord conversation.
-    let openThread: (String) -> Void
+    let openThread: (DiscordThread) -> Void
 
     /// Draws every row the same.
     func isSame(_ other: RowContext) -> Bool { (names, mac, chat, incarnation, isLive) == (other.names, other.mac, other.chat, other.incarnation, other.isLive) }
@@ -66,7 +65,8 @@ private struct RowView: View {
         Bubble(isMine: true) {
             QuoteBox(quote: row.fields["quote"], names: context.names)
             if let to = Recipients.text(row, context.names) { Text(verbatim: to.shown).font(.caption).accessibilityLabel(to.spoken) }
-            Text(verbatim: said).accessibilityHint("From you")
+            if let name = row.text("name") { Text(verbatim: name).font(.footnote.bold()) }
+            Text(verbatim: said).accessibilityHint(row.text("name") == nil ? "From you" : "")
             if let document = row.fields["pdf"], let name = document["name"]?.text {
                 Text(verbatim: "📄 \(name) · \(Int64(document["size"]?.number ?? 0).formatted(.byteCount(style: .file)))").font(.footnote)
             }
@@ -107,12 +107,7 @@ private struct RowView: View {
     @ViewBuilder private var dm: some View {
         if row.text("role") == "user" {
             VStack(alignment: .trailing, spacing: 2) {
-                Bubble(isMine: true) {
-                    QuoteBox(quote: row.fields["quote"], names: context.names)
-                    if let name = row.text("name") { Text(verbatim: name).font(.footnote.bold()) }
-                    Text(verbatim: said).accessibilityHint(row.text("name") == nil ? "From you" : "")
-                    Clock(row: row, isMine: true)
-                }
+                mine
                 Text(Look.via(row)).font(.caption).foregroundStyle(Color.dim)
             }
         } else {

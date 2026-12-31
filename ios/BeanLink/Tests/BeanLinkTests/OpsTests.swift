@@ -148,6 +148,8 @@ final class OpsTests: XCTestCase {
         same(try await it.chatThreadDelete(id: chat), .openOn(["mac"]))
         same(try await it.chatThreadDelete(id: chat, force: true), .deleted)
         same(try await it.syncedChatList().map(\.boundDesktopId), [chat.wire])
+        same(try await it.syncedChatGet(surface: "discord", conversationId: "123", mountId: mount).map { [$0.role, $0.name, $0.agent] },
+             [["user", "Ann", nil], ["agent", nil, "claude"], ["bean", nil, nil], ["status", nil, nil]])
         try await it.pushRegister(token: Data(repeating: 0xAB, count: 32), mac: mount)
         try await it.pushUnregister()
         same(try await it.listSkills(), [SkillInfo(name: "plan", description: "Plans", enabled: true, target: "chat")])

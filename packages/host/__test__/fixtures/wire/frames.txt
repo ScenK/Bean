@@ -180,6 +180,8 @@ call-chatThreadDelete.force 0000006e {"type":"call","id":77,"op":"chatThreadDele
 result-chatThreadDelete.force 0000003c {"type":"result","id":77,"ok":true,"value":{"deleted":true}}
 call-syncedChatList 00000037 {"type":"call","id":78,"op":"syncedChatList","args":[]}
 result-syncedChatList 0000012c {"type":"result","id":78,"ok":true,"value":[{"surface":"discord","conversationId":"123","kind":"thread","title":"周末","updatedAt":"2026-12-30T10:00:00.000Z","live":true,"liveCli":"claude","resumable":true,"archived":false,"adoptable":true,"boundDesktopId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}]}
+call-syncedChatGet 0000006d {"type":"call","id":102,"op":"syncedChatGet","args":["discord","123","6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"]}
+result-syncedChatGet 000000f4 {"type":"result","id":102,"ok":true,"value":[{"role":"user","text":"周末去哪儿？","name":"Ann"},{"role":"agent","text":"**Done**","agent":"claude"},{"role":"bean","text":"OK"},{"role":"status","text":"Earlier messages were summarized."}]}
 call-pushRegister 000000ae {"type":"call","id":79,"op":"pushRegister","args":[{"token":"abababababababababababababababababababababababababababababababab","mac":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"}]}
 result-pushRegister 00000023 {"type":"result","id":79,"ok":true}
 call-pushUnregister 00000037 {"type":"call","id":80,"op":"pushUnregister","args":[]}

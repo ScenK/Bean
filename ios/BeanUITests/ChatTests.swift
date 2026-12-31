@@ -34,8 +34,17 @@ final class ChatTests: XCTestCase {
         try reach(text("Too large to show here (9 MB). It's on One."), .down)
         try reach(app.buttons["Handed over 2 messages"], .down)
         try expect(!text("The first detail").exists)
-        for line in ["Remembered: Tea, not coffee", "Forgot — The old address", "Bean noticed", "via Discord", "Moved to a task chat · A short task chat", "Continued in Discord · Fix the demo"] { try reach(text(line), .down) }
+        for line in ["Remembered: Tea, not coffee", "Forgot — The old address", "Bean noticed", "via Discord", "Moved to a task chat · A short task chat", "Continued in Discord · Lunch on Friday"] { try reach(text(line), .down) }
         try audit(.all.subtracting(.dynamicType)) // larger, these rows leave the screen, which counts as not growing; the rows of the next test stay
+
+        // The thread it went on in, which had no agent: only to read.
+        try reach(app.buttons["Open thread"], .down)
+        app.buttons["Open thread"].tap()
+        try expect(text("The noodle place has a table.").waitForExistence(timeout: 10))
+        for line in ["Read only here. Answer in Discord.", "Ann", "Where do we eat?"] { try expect(text(line).exists) }
+        try audit(.all.subtracting(.dynamicType))
+        app.navigationBars["Lunch on Friday"].buttons.firstMatch.tap()
+        try expect(app.navigationBars["Lunch on Friday"].waitForNonExistence(timeout: 5))
 
         // A pull on the status bar goes to the top of what is there, and the page above comes.
         let start = app.staticTexts["start-of-chat"]

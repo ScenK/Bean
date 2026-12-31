@@ -51,6 +51,14 @@ public struct SyncedChat: Decodable, Equatable, Sendable {
     public var boundDesktopId: String?
 }
 
+/// What was said in one: `role` is `user`, `bean`, `agent` or `status`.
+public struct SyncedRow: Decodable, Equatable, Sendable {
+    public var role: String, text: String
+    /// Who, when it wasn't the owner.
+    public var name: String?
+    public var agent: String?
+}
+
 public struct FilePreview: Decodable, Equatable, Sendable {
     public struct Lines: Decodable, Equatable, Sendable { public var start: Int, end: Int }
     /// `text` has `content`, `image` a `dataUrl`, `binary` a `reason`, `error` a `message`.
@@ -290,6 +298,10 @@ extension Attachment {
         try await run("chatThreadDelete", [.id(id)] + (force ? [.fields(["force": .bool(true)])] : [])).answer()
     }
     public func syncedChatList() async throws -> [SyncedChat] { try await run("syncedChatList").answer() }
+    /// Reads one, and changes nothing. `mountId` = any this connection has.
+    public func syncedChatGet(surface: String, conversationId: String, mountId: UUID) async throws -> [SyncedRow] {
+        try await run("syncedChatGet", [.string(surface), .string(conversationId), .id(mountId)]).answer()
+    }
 }
 
 // Push, catalogs, utilities.

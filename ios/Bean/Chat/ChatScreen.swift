@@ -7,20 +7,16 @@ struct ChatScreen: View {
     let mac: Mac
     let chat: UUID
     let show: (UUID) -> Void
+    let read: (DiscordThread) -> Void
     @State private var pictures: Pictures
     @State private var folds = Folds()
-    @State private var notice: Notice?
 
-    private struct Notice {
-        let title: String
-        var path: String?
-    }
-
-    init(shell: Shell, mac: Mac, chat: UUID, show: @escaping (UUID) -> Void) {
+    init(shell: Shell, mac: Mac, chat: UUID, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void) {
         self.shell = shell
         self.mac = mac
         self.chat = chat
         self.show = show
+        self.read = read
         _pictures = State(initialValue: Pictures(shell: shell))
     }
 
@@ -36,7 +32,7 @@ struct ChatScreen: View {
                 RoomNotices(meta: view.meta)
                 TranscriptView(shell: shell, chat: chat, view: view, context: RowContext(
                     names: Names(bean: shell.bean, mac: mac.name, device: DeviceKind.here.name), mac: mac.id, chat: chat, incarnation: view.cursor.incarnation,
-                    isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: openThread))
+                    isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: read))
                 .overlay(alignment: .top) { if isCatchingUp { Pill(text: "Reconnecting…").accessibilityIdentifier("reconnecting") } }
             } else if let gone = shell.gone(chat) {
                 Page { Text(Self.words(gone)).foregroundStyle(Color.ink).accessibilityIdentifier("gone") }
@@ -44,18 +40,7 @@ struct ChatScreen: View {
                 ProgressView().accessibilityLabel("Opening the chat").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            switch Markdown.tap(url) {
-            case .web(let url): return .systemAction(url)
-            case .onMac(let path): notice = Notice(title: "This file is on \(mac.name).", path: path)
-            case .nothing: break
-            }
-            return .handled
-        })
-        .alert(notice?.title ?? "", isPresented: Binding { notice != nil } set: { if !$0 { notice = nil } }, presenting: notice) { notice in
-            if let path = notice.path { Button("Copy Path") { UIPasteboard.general.string = path } }
-            Button("OK", role: .cancel) {}
-        } message: { Text(verbatim: $0.path ?? "") }
+        .modifier(Links(mac: mac.name))
         .safeAreaInset(edge: .top, spacing: 0) {
             if let refusal = shell.refusal(of: chat), !shell.isCurrent(chat) {
                 VStack(spacing: 0) {
@@ -75,18 +60,33 @@ struct ChatScreen: View {
         Button(action: act) { Text("Try Again").font(.footnote.bold()).frame(minWidth: 88, minHeight: 44).contentShape(.rect) }.buttonStyle(.plain).foregroundStyle(Color.accentInk)
     }
 
-    private func openThread(_ conversation: String) {
-        Task {
-            do {
-                if let opened = try await shell.openThread(conversation) { show(opened) } else { notice = Notice(title: "This thread can only be read in Discord.") }
-            } catch { notice = Notice(title: (error as? LinkEnd)?.message(host: mac.name) ?? error.localizedDescription) }
-        }
-    }
-
     static func words(_ gone: RoomReplica.Gone) -> String {
         guard let reason = gone.reason else { return "This chat isn't there any more." }
         let device = gone.device.map { " on \(["mac": "a Mac", "windows": "a Windows PC", "ios": "an iPhone", "ipad": "an iPad"][$0] ?? $0)" } ?? ""
         return (reason == "private" ? "Went off the record" : "Deleted") + device
+    }
+}
+
+/// What a tap on a link in a row does.
+struct Links: ViewModifier {
+    let mac: String
+    /// A file there.
+    @State private var path: String?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openURL, OpenURLAction { url in
+                switch Markdown.tap(url) {
+                case .web(let url): return .systemAction(url)
+                case .onMac(let there): path = there
+                case .nothing: break
+                }
+                return .handled
+            })
+            .alert("This file is on \(mac).", isPresented: Binding { path != nil } set: { if !$0 { path = nil } }, presenting: path) { path in
+                Button("Copy Path") { UIPasteboard.general.string = path }
+                Button("OK", role: .cancel) {}
+            } message: { Text(verbatim: $0) }
     }
 }
 

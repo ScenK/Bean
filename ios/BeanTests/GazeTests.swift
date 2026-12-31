@@ -11,6 +11,14 @@ final class GazeTests: XCTestCase {
         XCTAssertEqual(gaze.attention(at: now), Attention(foreground: true, idleS: 0, activeChatId: chat.wire))
         XCTAssertEqual(gaze.attention(at: now + .seconds(130)).idleS, 130)
         XCTAssertEqual(gaze.attention(at: now + .seconds(200_000)).idleS, 86_400) // the core refuses more
+        // A touch after a while is told at once, also right after a connection that came back told the old one; those that follow aren't each.
+        let back = now + .seconds(130)
+        gaze.told = gaze.input
+        XCTAssertTrue(gaze.touched(at: back + .seconds(1)))
+        gaze.told = gaze.input
+        XCTAssertFalse(gaze.touched(at: back + .seconds(3)))
+        XCTAssertTrue(gaze.touched(at: back + .seconds(7)))
+        gaze.input = now
         gaze.chat = nil
         XCTAssertNil(gaze.attention(at: now).activeChatId)
     }

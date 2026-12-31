@@ -67,10 +67,17 @@ const thread = "200000000000000001";
 new ConversationCatalog(file, "discord", () => ago(30)).upsert({
   conversationId: thread, place: { kind: "thread", title: "Fix the demo" }, ownerId: "100000000000000001", live: { cli: "claude", sessionId: id(3) }, scopeId: "200000000000000000",
 });
+// An ordinary one, which can only be read.
+const plain = "200000000000000002";
+new ConversationCatalog(file, "discord", () => ago(40)).upsert({
+  conversationId: plain, place: { kind: "thread", title: "Lunch on Friday" }, ownerId: "100000000000000001", scopeId: "200000000000000000",
+});
 const db = openDb(file);
 transaction(db, () => {
-  insertTurn(db, thread, { role: "user", content: "Can you fix the demo?" }, { surface: "discord" });
+  insertTurn(db, thread, { role: "user", content: "[Dev]: Can you fix the demo?" }, { surface: "discord" });
   insertTurn(db, thread, { role: "assistant", content: "Done: the README says what it is." }, { surface: "discord" });
+  insertTurn(db, plain, { role: "user", content: "[Ann]: Where do we eat?" }, { surface: "discord" });
+  insertTurn(db, plain, { role: "assistant", content: "The noodle place has a table." }, { surface: "discord" });
 });
 recordDestination(file, { surface: "discord", conversationId: "200000000000000000", kind: "channel", platformName: "general", parentName: "Stub server" });
 

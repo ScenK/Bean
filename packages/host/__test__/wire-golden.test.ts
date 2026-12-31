@@ -48,6 +48,7 @@ const answers: Record<string, Guard> = {
   chatThreadSearch: arr(shape({ id: str, excerpt: str })), chatThreadStar: opt(str), chatThreadRename: opt(str),
   chatThreadDelete: either(shape({ deleted: oneOf(true) }), shape({ openOn: arr(str) }), shape({ running: oneOf(true), reason: str })),
   syncedChatList: arr(shape({ surface: str, conversationId: str, kind: str, title: str, updatedAt: str, live: bool, liveCli: opt(str), resumable: bool, archived: bool, adoptable: bool, boundDesktopId: opt(str) })),
+  syncedChatGet: arr(shape({ role: oneOf("user", "bean", "agent", "status"), text: str, name: opt(str), agent: opt(str) })),
   pushRegister: none, pushUnregister: none, translate: str, availableClis: arr(str), getPersona: shape({ name: str, tags: arr(str) }),
   listSkills: arr(shape({ name: str, description: str, enabled: opt(bool), target: opt(str) })), listProjects: arr(shape({ name: str, path: str, skills: opt(arr(str)) })),
   availableModels: arr(shape({ id: str, label: str, availableOn: arr(str), effortsByCli: opt(shape({ claude: opt(shape({ efforts: arr(str), defaultEffort: opt(str) })) })) })),

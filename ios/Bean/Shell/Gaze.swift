@@ -8,11 +8,17 @@ nonisolated struct Gaze: Equatable {
     var inFront = false
     /// The last thing they did; nil = nothing yet.
     var input: ContinuousClock.Instant?
-    /// When the core was last told.
+    /// The `input` the core was last told of.
     var told: ContinuousClock.Instant?
 
     /// The most the core takes.
     static let longest = 86_400.0
+
+    /// Whether the core has to hear of it now: the first touch after a while at once, of those that follow one every 5 s.
+    mutating func touched(at now: ContinuousClock.Instant) -> Bool {
+        input = now
+        return told.map { $0.duration(to: now) > .seconds(5) } ?? true
+    }
 
     func attention(at now: ContinuousClock.Instant) -> Attention {
         let idle = input.map { Double($0.duration(to: now).components.seconds) } ?? Self.longest

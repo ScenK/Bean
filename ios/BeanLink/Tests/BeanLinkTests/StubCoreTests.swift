@@ -81,7 +81,17 @@ final class StubCoreTests: XCTestCase {
         let projects = try await chat.it.listProjects()
         XCTAssertEqual(projects.map(\.name), ["demo"])
         let synced = try await chat.it.syncedChatList()
-        XCTAssertEqual(synced.map(\.adoptable), [true])
+        XCTAssertEqual(synced.map(\.adoptable).sorted { $0 && !$1 }, [true, false])
+        // Reading one, live before or not, links it to no chat.
+        for one in synced {
+            let said = try await chat.it.syncedChatGet(surface: one.surface, conversationId: one.conversationId, mountId: chat.mount)
+            XCTAssertEqual(said.map(\.role).first, "user", "\(said)")
+            XCTAssertEqual(said.count, 2)
+        }
+        let after = try await chat.it.syncedChatList()
+        XCTAssertEqual(after, synced)
+        let chats = try await chat.it.chatThreadList().map(\.title)
+        XCTAssertEqual(chats, titles)
         let skills = try await chat.it.listSkills()
         XCTAssertEqual(skills.first { $0.name == "draft-reply" }?.target, "chat")
         XCTAssertNotEqual(skills.first { $0.name == "review-pr" }?.target, "chat")

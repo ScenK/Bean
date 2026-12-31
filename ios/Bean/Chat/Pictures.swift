@@ -24,7 +24,7 @@ final class Pictures {
     private static let spare = 24
 
     private let shell: Shell
-    private let isConstrained: @MainActor () -> Bool
+    private let isConstrained: @MainActor () async -> Bool
     private var looks: [Key: Look] = [:]
     @ObservationIgnored private var queue: [Key] = []
     @ObservationIgnored private var asked: Set<Key> = []
@@ -32,7 +32,7 @@ final class Pictures {
     @ObservationIgnored private var drawn: [Key] = []
     @ObservationIgnored private var working: Task<Void, Never>?
 
-    init(shell: Shell, isConstrained: @escaping @MainActor () -> Bool = { LowData.shared.isOn }) {
+    init(shell: Shell, isConstrained: @escaping @MainActor () async -> Bool = { await LowData.shared.isOn() }) {
         self.shell = shell
         self.isConstrained = isConstrained
     }
@@ -85,9 +85,10 @@ final class Pictures {
     private func load(_ key: Key) async -> Look? {
         guard isThere(key) else { return nil }
         if let kept = shell.pass(for: key.chat), let data = try? await kept.library.thumbnail(key.name, of: key.chat), let image = UIImage(data: data) { return isThere(key) ? .shown(image) : nil }
-        guard isThere(key) else { return nil }
+        let mustWait = await isConstrained()
+        guard isThere(key), visible.contains(key) else { return nil } // it may have left the screen meanwhile
         guard shell.isCurrent(key.chat) else { return .offline }
-        if isConstrained(), !asked.contains(key) { return .tapToLoad }
+        if mustWait, !asked.contains(key) { return .tapToLoad }
         let preview: FilePreview
         do { preview = try await shell.preview(AgentImages.url(key.path), in: key.chat) } catch {
             guard isThere(key) else { return nil }
@@ -111,10 +112,27 @@ final class Pictures {
 
 /// iOS's Low Data Mode, on the network in use.
 final class LowData {
-    static let shared = LowData()
+    static let shared: LowData = {
+        let it = LowData()
+        it.monitor.pathUpdateHandler = { path in MainActor.assumeIsolated { it.heard(path.isConstrained) } }
+        it.monitor.start(queue: .main)
+        return it
+    }()
     private let monitor = NWPathMonitor()
-    private init() { monitor.start(queue: .global(qos: .utility)) }
-    var isOn: Bool { monitor.currentPath.isConstrained }
+    /// nil = nothing heard yet: `currentPath` says "not constrained" until then.
+    private var last: Bool?
+    private var waiting: [CheckedContinuation<Bool, Never>] = []
+
+    func isOn() async -> Bool {
+        if let last { return last }
+        return await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func heard(_ isOn: Bool) {
+        last = isOn
+        for one in waiting { one.resume(returning: isOn) }
+        waiting = []
+    }
 }
 
 nonisolated enum AgentImages {

@@ -16,8 +16,7 @@ nonisolated protocol Wire: Sendable {
     func openRoom(chatId: UUID, mountId: UUID, since: RoomCursor?, tailLimit: Int?) async throws -> (mountId: UUID, answer: RoomSubscribed)
     func roomLoadOlder(_ cursor: RoomCursor, before rowId: String, limit: Int) async throws -> RoomPage
     func chatThreadList() async throws -> [ChatListing]
-    func chatAttach(mountId: UUID) async throws
-    func chatAdopt(conversationId: String, mountId: UUID) async throws -> OpenedChat
+    func syncedChatGet(surface: String, conversationId: String, mountId: UUID) async throws -> [SyncedRow]
     func chatPreviewFile(_ path: String, mountId: UUID) async throws -> FilePreview
     func getPersona() async throws -> Persona
     func look(at attention: Attention?) async
@@ -241,21 +240,15 @@ final class Shell {
     var bean: String { store.selected.flatMap { sessions[$0.id]?.bean } ?? "Bean" }
 
     /// Follows a chat of the selected Mac, on this connection and those that come.
-    func open(_ chat: UUID, mount: UUID = UUID()) {
+    func open(_ chat: UUID) {
         guard let mac = store.selected?.id, sessions[mac]?.rooms[chat] == nil else { return }
-        sessions[mac, default: Session()].rooms[chat] = Room(replica: RoomReplica(chatId: chat), mount: mount)
+        sessions[mac, default: Session()].rooms[chat] = Room(replica: RoomReplica(chatId: chat))
         load(chat, of: mac)
     }
 
-    /// Opens a Discord thread as a chat; nil = the core has none for it.
-    func openThread(_ conversation: String) async throws -> UUID? {
-        guard let wire = dialed?.wire, state == .live, let mac = store.selected?.id else { throw LinkEnd(.closed) }
-        let mine = Connection(macId: mac, generation: attempt), mount = UUID()
-        try await wire.chatAttach(mountId: mount)
-        let opened = try await wire.chatAdopt(conversationId: conversation, mountId: mount)
-        guard isCurrent(mine), let chat = opened.id.flatMap(UUID.init) else { return nil }
-        open(chat, mount: mount)
-        return chat
+    /// What was said in a Discord thread, asked for on `chat`'s mount. Only read: opening it as a chat (`chatAdopt`) would link the two.
+    func thread(_ conversation: String, from chat: UUID) async throws -> [SyncedRow] {
+        try await ask(from: chat) { try await $0.syncedChatGet(surface: "discord", conversationId: conversation, mountId: $1) }
     }
 
     /// Asks again after a `refusal`.
@@ -266,13 +259,18 @@ final class Shell {
         Task { await run(asks) }
     }
 
-    /// A file named in a chat. Throws a `LinkEnd` when there is no connection to ask on, or it went meanwhile.
+    /// A file named in a chat.
     func preview(_ path: String, in chat: UUID) async throws -> FilePreview {
+        try await ask(from: chat) { try await $0.chatPreviewFile(path, mountId: $1) }
+    }
+
+    /// Throws a `LinkEnd` when there is no connection to ask on, or it went meanwhile.
+    private func ask<Answer: Sendable>(from chat: UUID, _ question: (any Wire, UUID) async throws -> Answer) async throws -> Answer {
         guard isCurrent(chat), let wire = dialed?.wire, let mac = store.selected?.id, let mount = room(chat)?.mount else { throw LinkEnd(.closed) }
         let mine = Connection(macId: mac, generation: attempt)
-        let preview = try await wire.chatPreviewFile(path, mountId: mount)
+        let answer = try await question(wire, mount)
         guard isCurrent(mine) else { throw LinkEnd(.closed) }
-        return preview
+        return answer
     }
 
     // MARK: what the person looks at
@@ -284,15 +282,14 @@ final class Shell {
         tell()
     }
 
-    /// The person touched the screen. The core counts on from what it was told, so not every touch is.
+    /// The person touched the screen. The core counts on from what it was told, so not every touch is told.
     func touched() {
-        gaze.input = .now
-        if gaze.told.map({ $0.duration(to: .now) > .seconds(5) }) ?? true { tell() }
+        if gaze.touched(at: .now) { tell() }
     }
 
     private func tell() {
         guard state == .live, let wire = dialed?.wire else { return }
-        gaze.told = .now
+        gaze.told = gaze.input
         Task { await wire.look(at: gaze.attention(at: .now)) }
     }
 

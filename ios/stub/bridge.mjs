@@ -28,7 +28,7 @@ const RICH = [
   { id: "stub-pulse", kind: "post", postId: "stub-pulse", sprout: "pulse", postKind: "pulse", at, text: "You have a free hour." },
   { id: "stub-dm", kind: "dm", seq: 1, via: "discord", role: "user", name: "Ann", at, text: "Is it ready?" },
   { id: "stub-task", kind: "task-link", threadId: "00000000-0000-4000-8000-000000000002", title: "A short task chat" },
-  { id: "stub-continued", kind: "continued", surface: "discord", conversationId: "200000000000000001", title: "Fix the demo" },
+  { id: "stub-continued", kind: "continued", surface: "discord", conversationId: "200000000000000002", title: "Lunch on Friday" },
 ];
 
 if (exit !== null) {

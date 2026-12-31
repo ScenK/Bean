@@ -34,6 +34,7 @@ private struct MacView: View {
     let mac: Mac
     @State private var managing = false
     @State private var chat = homeChat
+    @State private var thread: DiscordThread?
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.scenePhase) private var phase
 
@@ -66,12 +67,14 @@ private struct MacView: View {
                 .background { if showsChat { Color.ground.ignoresSafeArea() } } // the rows go by under it
             }
             .sheet(isPresented: $managing) { MacsScreen(shell: shell) { managing = false }.presentationSizing(.page) }
+            .sheet(item: $thread) { ThreadScreen(shell: shell, mac: mac, chat: chat, thread: $0) { thread = nil }.presentationSizing(.page) }
             .onChange(of: mac.id) {
                 managing = false
+                thread = nil
                 chat = homeChat
             }
             .onChange(of: Shown(mac: mac, chat: chat, state: shell.state), initial: true) { shell.open(chat) }
-            .onChange(of: Seen(chat: managing || shell.switching || shell.view(of: chat) == nil ? nil : chat, inFront: phase == .active), initial: true) { _, seen in
+            .onChange(of: Seen(chat: managing || thread != nil || shell.switching || shell.view(of: chat) == nil ? nil : chat, inFront: phase == .active), initial: true) { _, seen in
                 shell.look(at: seen.chat, inFront: seen.inFront)
             }
             .onChange(of: shell.switching) {
@@ -83,7 +86,7 @@ private struct MacView: View {
         if let problem = shell.keyProblem {
             Page { Text(problem).foregroundStyle(Color.problem) }
         } else if showsChat {
-            ChatScreen(shell: shell, mac: mac, chat: chat) { chat = $0 }.id([mac.id, chat])
+            ChatScreen(shell: shell, mac: mac, chat: chat) { chat = $0 } read: { thread = $0 }.id([mac.id, chat])
         } else if case .ended(let end) = shell.state {
             Trouble(end: end, mac: mac, shell: shell)
         } else {

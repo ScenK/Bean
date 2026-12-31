@@ -91,6 +91,36 @@ final class PicturesTests: XCTestCase {
         try await until("shown") { if case .shown = pictures.look(one) { true } else { false } }
     }
 
+    /// The network says what it is only after a while: until then nothing is fetched.
+    func testNothingIsFetchedBeforeTheNetworkIsKnown() async throws {
+        try await open()
+        let network = LowData(), pictures = Pictures(shell: shell, isConstrained: { await network.isOn() }), one = key("/a/one.png"), gone = key("/a/gone.png")
+        pictures.want(one)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(pictures.look(one), .loading)
+        network.heard(true)
+        try await until("waits") { pictures.look(one) == .tapToLoad }
+        network.heard(false)
+        pictures.want(gone)
+        try await until("gone") { pictures.look(gone) == .gone }
+        let asked = await wire.previewed
+        XCTAssertEqual(asked, ["file:///a/gone.png"])
+    }
+
+    func testOneThatLeftTheScreenMeanwhileIsNotFetched() async throws {
+        try await open()
+        let network = LowData(), pictures = Pictures(shell: shell, isConstrained: { await network.isOn() }), one = key("/a/one.png")
+        pictures.want(one)
+        try await Task.sleep(for: .milliseconds(100))
+        pictures.leave(one)
+        network.heard(false)
+        try await Task.sleep(for: .milliseconds(100))
+        let none = await wire.previewed
+        XCTAssertEqual(none, [])
+        pictures.want(one)
+        try await until("shown") { if case .shown = pictures.look(one) { true } else { false } }
+    }
+
     func testALateOneIsDropped() async throws {
         try await open(waiting: true)
         let pictures = Pictures(shell: shell, isConstrained: { false }), one = key("/a/one.png")
