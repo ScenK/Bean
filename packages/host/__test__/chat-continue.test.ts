@@ -31,7 +31,7 @@ function setup(botHeld?: ReturnType<typeof createBotHeld>) {
     busy: (id: string) => busy.has(id),
   };
   const regranted = vi.fn();
-  const liveTasks = { stop: vi.fn(), stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
+  const liveTasks = { stop: vi.fn(), releaseMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
   const threads = buildChatThreadHandlers({
     blocksDelete: () => undefined,
     dbFile: "x", getDesktopChat: () => undefined, deleteDesktopChat: () => {},
@@ -80,12 +80,12 @@ it("the off-the-record switch reaches both agent registries, never from Home (#1
   const forgetDelegates = vi.fn();
   const forgetLive = vi.fn();
   Object.assign(t.delegateTasks, { forgetMount: forgetDelegates });
-  Object.assign(t.liveTasks, { forgetMount: forgetLive });
+  Object.assign(t.liveTasks, { forgetChat: forgetLive });
   t.sessions.setPrivate(A, false);
   expect(forgetDelegates).not.toHaveBeenCalled();
   t.sessions.setPrivate(A, true);
   expect(forgetDelegates).toHaveBeenCalledExactlyOnceWith(A);
-  expect(forgetLive).toHaveBeenCalledExactlyOnceWith(A);
+  expect(forgetLive).toHaveBeenCalledExactlyOnceWith(t.sessions.chatOf(A));
   t.sessions.attach(CLIENT, B);
   t.threads.bind(B, HOME_THREAD_ID);
   t.sessions.setPrivate(B, true);
@@ -190,6 +190,7 @@ describe("desktop cardless continuation (#1113)", () => {
     }));
     expect(await t.sessions.liveBotSteer(CLIENT, A, "stop")).toEqual({ ok: true });
     expect(deskTurn).toHaveBeenCalledWith("th1", "stop", "g1");
+    expect(await t.sessions.liveBotSteer(CLIENT, A, "go on", "g0")).toEqual({ error: expect.any(String) }); // typed under an earlier link (#1944)
     deskTurn.mockResolvedValueOnce({ refused: "no-session" });
     expect(await t.sessions.liveBotSteer(CLIENT, A, "go on")).toEqual({ error: expect.stringMatching(/ended in Discord/) });
     holding = false;

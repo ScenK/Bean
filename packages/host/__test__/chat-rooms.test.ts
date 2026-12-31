@@ -7,7 +7,8 @@ import {
   claimSchedulerLease, createDesktopChat, deleteDesktopChat, getDesktopChat, HOME_THREAD_ID, listDesktopChats, ownsSchedulerLease, renameDesktopChat,
   type ChatItem, type TranscriptAction,
 } from "@bean/core";
-import { ChatRoomStore, THREAD_SAVE_MS } from "../src/chat-rooms.js";
+import { ChatRoomStore, THREAD_SAVE_MS, type ChatRoomDeps } from "../src/chat-rooms.js";
+import { argsOk, roomMetaGuard, type RoomListChange, type RoomMeta } from "../src/contract.js";
 
 const A = "a0000000-0000-4000-8000-000000000001";
 const B = "a0000000-0000-4000-8000-000000000002";
@@ -275,4 +276,64 @@ test("streamed output is saved together, a second late; a rename since the last 
   expect(row()!.itemsJson).toMatch(/one[^]*two/);
   expect(row()!.updatedAt).toBe(T0.toISOString()); // an unfinished reply isn't conversation yet
   expect(room).toMatchObject({ title: "Renamed", dirty: false });
+});
+
+test("the room says which agents, project and bot session its chat has, in one rev per change (#1943)", () => {
+  type Lives = NonNullable<RoomMeta["live"]>;
+  let lives: Lives = [];
+  let held: "claude" | undefined;
+  let ran: string | undefined;
+  const sent: RoomListChange[] = [];
+  const deps: Partial<ChatRoomDeps> = {
+    liveOf: (id, generation) => (id === A ? lives.map((l) => ({ ...l, ...(generation ? { steersDiscord: true as const } : {}) })) : []),
+    projectOf: () => ran, projectView: (path) => ({ path, name: path ? "App" : "Scratch" }), botHeldOf: (c) => (c === "th-1" ? held : undefined), listChanged: (e) => sent.push(e),
+  };
+  store = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", ...deps });
+  const room = store.create(A, { title: "Hello" });
+  room.apply(say("u1"));
+  expect(room.meta).not.toHaveProperty("live");
+  expect(room.meta).not.toHaveProperty("project");
+  const { rev } = room;
+  const one: Lives[number] = { agent: "claude", sessionId: "s1", project: "/p", projectName: "App", state: "starting", turns: 0, model: "opus", effort: "high" };
+  lives = [one];
+  store.livesChanged(A);
+  store.livesChanged(A); // nothing new: nothing sent
+  expect(room.rev).toBe(rev + 1);
+  expect(room.meta).toMatchObject({ live: [one], project: { path: "/p", name: "App", pinned: true }, activity: { working: true, live: true } });
+  expect(argsOk([roomMetaGuard], [room.meta])).toBe(true);
+  expect(argsOk([roomMetaGuard], [{ ...room.meta, live: [{ ...one, sessionId: undefined }] }])).toBe(false);
+  expect(sent.at(-1)).toMatchObject({ kind: "upsert", row: { id: A, activity: { working: true, live: true } } });
+  lives = [{ ...one, state: "open", turns: 1 }];
+  store.livesChanged(A);
+  expect(room.activity).toEqual({ working: false, live: true, awaiting: false });
+  expect(store.evict(A)).toBe(false); // a session is open in it
+  expect(store.blocksDelete(A, true)).toMatchObject({ running: true });
+  lives = [];
+  ran = "/p";
+  store.livesChanged(A);
+  expect(room.meta.project).toEqual({ path: "/p", name: "App", pinned: false });
+
+  // A linked thread whose session the bot runs, then lets go, then is reopened here.
+  const link = { surface: "discord" as const, conversationId: "th-1", title: "T", generation: "g1", cursor: 0, delivery: { state: "ok" as const } };
+  held = "claude";
+  room.setBinding(link as never);
+  expect(room.meta.botHeld).toEqual({ agent: "claude" });
+  held = undefined;
+  room.publish();
+  expect(room.meta.botHeld).toEqual({ agent: "claude", ended: true });
+  lives = [{ ...one, state: "open" }];
+  store.livesChanged(A);
+  expect(room.meta).not.toHaveProperty("botHeld");
+  expect(room.meta.live).toMatchObject([{ sessionId: "s1", steersDiscord: true }]);
+});
+
+test("a chat whose room is closed still lists the session Discord opened in it", () => {
+  const sent: RoomListChange[] = [];
+  seed(A, []);
+  store = new ChatRoomStore({
+    dbFile: file, leaseHolder: () => "me", listChanged: (e) => sent.push(e), liveOf: () => [{ agent: "codex", sessionId: "s1", project: "", state: "busy", turns: 0 }],
+  });
+  store.livesChanged(A);
+  expect(sent).toMatchObject([{ kind: "upsert", row: { id: A, activity: { working: true, live: true, awaiting: false } } }]);
+  expect(store.peek(A)).toBeUndefined();
 });

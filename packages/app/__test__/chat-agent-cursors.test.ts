@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
-import { agentDelta, chatTurns, commitTurn, cursorOf, handoffItems, keyedTurns, lastExchange, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
+import { agentDelta, chatTurns, commitTurn, cursorOf, handoffItems, keyedTurns } from "../src/renderer/components/chat/agent-mode.js";
+import { resumableReceipt } from "@bean/core/chat-transcript";
 import { boundLive, normalizeForSave, restoreItems, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
@@ -166,13 +167,10 @@ describe("multi-recipient user rows (#1510)", () => {
     expect(texts(items, "agy")).toEqual(["hi bean", "[to Claude Code, Codex] review this", "on it", "just codex"]);
   });
 
-  it("each recipient's session is resumable from it, and its last ask reads it", () => {
+  it("each recipient's session is resumable from it", () => {
     expect(resumableReceipt(items, "claude", new Set())).toEqual({ sessionId: "cs", exiting: false, project: "/p" });
     expect(resumableReceipt([both], "codex", new Set())).toEqual({ sessionId: "xs", exiting: false, project: "/p" });
     expect(resumableReceipt([both], "agy", new Set())).toBeUndefined();
-    expect(lastExchange(items, "claude")).toEqual({ lastAsk: "[to Claude Code, Codex] review this", lastFinal: "on it" });
-    expect(lastExchange(items, "codex").lastAsk).toBe("just codex");
-    expect(lastExchange(items).lastAsk).toBe("hi bean");
   });
 });
 

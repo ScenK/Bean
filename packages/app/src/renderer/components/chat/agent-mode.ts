@@ -1,11 +1,10 @@
 import type { AvailableModel, CliName, LiveCli, Project } from "@bean/core";
 import { normalizeModelSelection, pickEffort } from "@bean/core/models";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import { newId, userLiveFor, userTargets, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
+import { newId, userTargets, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import * as core from "@bean/core/chat-transcript";
-import { handoffItems, isLiveAgent, LIVE_AGENTS } from "@bean/core/chat-transcript";
-import { activePlan } from "./chat-cards.js";
+import { isLiveAgent, LIVE_AGENTS, resumableReceipt } from "@bean/core/chat-transcript";
 
 // Agent mode's pure pieces (the history mapper is core's chat-transcript-history.ts, shared with the host) —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
@@ -17,8 +16,6 @@ export { cardItemRecord, commitCursor, cursorOf, commitTurn, isLiveAgent, LIVE_A
 
 /** The opening handoff's item cap — for the placeholder's count. */
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
-/** Renderer copy of live-tasks' CARRY_ITEMS — Continue in Discord's count (an upper bound: the char cap may carry fewer). */
-export const CARRY_ITEMS = 60;
 
 type ChatStatus = "idle" | "working" | "done" | "error";
 /** Who the chat header shows (#794): Bean while Bean's own turn runs, else the open live session's
@@ -54,12 +51,12 @@ export function stopWho(mode: AgentId, open: readonly OpenAgent[], beanBusy: boo
 
 /** An agent's badge in the `@` menu (#1453): its turn running, its session open, a recorded session
  * `@agent` would reopen, or a fresh start. `here` = the chat's project (chat terms, "" = scratch): a
- * session recorded elsewhere — or with no project, in a scratch chat — starts fresh (sendToAgent). */
+ * session recorded elsewhere — or with no project, in a scratch chat — starts fresh, as does one in `fresh`. */
 export type AgentState = "working" | "open" | "resumable" | "new";
-export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], rejected: ReadonlySet<string>, here: string): Partial<Record<LiveCli, AgentState>> {
+export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], fresh: ReadonlySet<LiveCli>, here: string): Partial<Record<LiveCli, AgentState>> {
   return Object.fromEntries(agents.map((a) => {
     const l = open.find((o) => o.agent === a);
-    const found = l ? undefined : resumableReceipt(items, a, rejected);
+    const found = l || fresh.has(a) ? undefined : resumableReceipt(items, a, new Set());
     const resumes = !!found && (found.project === undefined ? here !== "" : found.project === here);
     return [a, l ? (l.busy ? "working" : "open") : resumes ? "resumable" : "new"];
   }));
@@ -199,43 +196,10 @@ export function canContinueLive(item: ChatItem, enabled: readonly CliName[], ope
   return !!receipt?.sessionId && !!receipt.agent && enabled.includes(receipt.agent) && !open.includes(receipt.agent);
 }
 
-/** Where a live session of `agent` is recorded in the chat: an ended one's status-row receipt, a
- * message the session confirmed (`live`, saved as soon as its id arrived — success or not), or the
- * session a completed reply's cursor belongs to. */
-const sessionOf = (it: ChatItem, agent: LiveCli): string | undefined =>
-  it.kind === "status" && it.receipt?.agent === agent ? it.receipt.sessionId
-  : it.kind === "user" ? userLiveFor(it, agent)?.session
-  : it.kind === "reply" && it.agent === agent ? it.cursor?.session : undefined;
-
-/** The session `@agent` picks up again (#1452): the newest live session of that CLI recorded in this
- * chat, unless refused (`rejected`: the user then gets a fresh start — never an older one). Delegate
- * receipts never auto-resume. `exiting` = its child is still stopping; `project` = where it ran, when
- * a message it confirmed says (the caller starts fresh if the chat is on another one). Undefined = start fresh. */
-export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rejected: ReadonlySet<string>):
-  { sessionId: string; exiting: boolean; project?: string } | undefined {
-  const at = items.findLastIndex((it) => sessionOf(it, agent) !== undefined);
-  const it = items[at];
-  const sessionId = it && sessionOf(it, agent);
-  if (!sessionId || rejected.has(sessionId)) return undefined;
-  const stamped = items.find((x): x is UserItem => x.kind === "user" && userLiveFor(x, agent)?.session === sessionId);
-  const project = stamped && userLiveFor(stamped, agent)?.project;
-  return { sessionId, exiting: it.kind === "status" && it.exiting !== undefined, ...(project !== undefined ? { project } : {}) };
-}
-
 export const placeSummary = (items: ChatItem[], owners: readonly string[], summary: { text: string; covers: number } | undefined): ChatItem[] =>
   core.placeSummary(items, owners, summary, newId);
 
 export { postTurn } from "@bean/core/prompt";
-
-/** Continue in Discord's excerpt (#1189): the owner's last ask to `agent` and its last finished reply
- * (Bean's when no agent) — another agent's exchange never stands in for it (#1452). */
-export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } {
-  // Who an ask went to is read off the row: a multi-recipient row has no `to` on the wire.
-  const asked = items.findLast((it) => it.kind === "user" && userTargets(it).includes(agent ?? "bean"));
-  const ask = asked && handoffItems([asked])[0];
-  const final = handoffItems(items).findLast((h) => h.role === "reply" && h.agent === agent);
-  return { ...(ask ? { lastAsk: ask.text } : {}), ...(final ? { lastFinal: final.text } : {}) };
-}
 
 /** Renderer copy of live-tasks' LABEL_LIMIT (main-only module). */
 export const LABEL_LIMIT = 2000;
@@ -252,8 +216,7 @@ export const imageLabel = (n: number): string => `[Image #${n}]`;
 export const imageLabelNumbers = (text: string): number[] =>
   [...text.matchAll(/\[Image #(\d{1,9})\]/g)].map((m) => Number(m[1]));
 
-/** Text the user didn't write (a note), with its own `[Image #N]`s made plain: here one could name an image of this chat. */
-export const plainImageLabels = (text: string): string => text.replace(/\[Image #(\d+)\]/g, "[Image $1]");
+export { plainImageLabels } from "@bean/core/prompt";
 
 /** The labels in `text` that the map knows, once each, in number order. */
 export const mappedImageLabels = (text: string, labels: ImageLabels): number[] =>
@@ -288,7 +251,3 @@ export const consumeLive = (items: ChatItem[], session: string, key: string, age
   core.consumeLive(items, session, key, agent, count, id, new Date().toISOString());
 export const applyLiveEvent = (items: ChatItem[], e: core.LiveUpdate, nextId = newId): ChatItem[] =>
   core.applyLiveEvent(items, e, nextId, new Date().toISOString());
-
-/** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
-export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>
-  activePlan(items) ? {} : lastExchange(items, agent);

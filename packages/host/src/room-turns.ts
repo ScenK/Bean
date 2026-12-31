@@ -227,6 +227,17 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     go().catch((err: unknown) => console.error("bean: chat turn failed", room.chatId, err));
   };
 
+  /** What `k`'s next message to Bean brings along. */
+  const docFor = (k: string, chatId: string): Doc | undefined => {
+    const room = rooms.peek(chatId);
+    const held = reserved.get(k);
+    return (room && all.get(room)?.doc) ?? (held?.chatId === chatId ? held.doc : undefined);
+  };
+  /** Why document `id` can't go along, or undefined. */
+  const docGone = (k: string, chatId: string, id: string): string | undefined => {
+    const room = rooms.peek(chatId);
+    return docFor(k, chatId)?.id === id ? undefined : `${(room && all.get(room)?.names.get(id)) ?? "That document"} is no longer attached. Drop it again.`;
+  };
   const send = (client: ClientId, k: string, req: RoomSend): RoomSendReply => {
     if (!deps.runner) return { refused: "Bean can't answer here." };
     const { chatId, clientMsgId: id, create, cardId, retryRowId } = req;
@@ -246,8 +257,9 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
     if (!req.message.trim()) return { refused: "There is nothing to send." };
 
     const held = reserved.get(k);
-    const doc = known?.doc ?? (held?.chatId === chatId ? held.doc : undefined);
-    if (req.documentId !== undefined && doc?.id !== req.documentId) return { refused: `${known?.names.get(req.documentId) ?? "That document"} is no longer attached. Drop it again.` };
+    const doc = docFor(k, chatId);
+    const gone = req.documentId === undefined ? undefined : docGone(k, chatId, req.documentId);
+    if (gone !== undefined) return { refused: gone };
     const images = req.images?.length ? req.images : undefined;
     try { if (images) checkImageAttachments(images); } catch (err) { return { refused: errorText(err) }; }
     if (retained(known, doc) + bytes > ROOM_RETAINED_BYTES) return { refused: TOO_MUCH };
@@ -387,15 +399,15 @@ export function createRoomTurns<Begun>(deps: RoomTurnsDeps<Begun>) {
   };
 
   return {
-    send, stop, queue, document, unsend, settled, wake, owe,
+    send, stop, queue, document, docGone, unsend, settled, wake, owe,
     owes: (chatId: string, id: string): boolean => owed.get(chatId)?.outcomes.some((o) => o.id === id) === true,
     /** An outcome of the chat goes to Bean as soon as it can. */
     telling: (chatId: string): boolean => owed.get(chatId)?.stuck === false,
     /** The chat is gone, so nothing is owed there. */
     forget: (chatId: string): void => { owed.delete(chatId); },
     /** What a restart would lose: messages that wait for Bean, and every outcome Bean is owed, also where the chat can't take one now. */
-    waiting: (): number => [...rooms.activeIds()].reduce((n, id) => n + (rooms.peek(id)?.state.queue.filter((m) => !m.unsent).length ?? 0), 0)
-      + [...owed.values()].reduce((n, o) => n + o.outcomes.length, 0),
+    waiting: (): string[] => [...[...rooms.activeIds()].flatMap((id) => rooms.peek(id)?.state.queue.filter((m) => !m.unsent).map((m) => m.id) ?? []),
+      ...[...owed.values()].flatMap((o) => o.outcomes.map((x) => x.id))],
     /** Turns can start again (a core update that didn't happen, or the scheduler lease came): every chat goes on. */
     resume: (): void => { for (const id of new Set([...owed.keys(), ...rooms.activeIds()])) wake(id); },
     release: (k: string): void => { reserved.delete(k); },

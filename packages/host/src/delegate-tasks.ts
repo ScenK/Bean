@@ -324,6 +324,9 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     /** The chat is over (an off-the-record one that was left, or deleted): its runs stop, whichever window started them. */
     cancelChat: (chatId: string): void => cancelWhere((s) => s.chatId === chatId),
 
+    /** This Bean may not run anything any more: every run stops, one still starting included. */
+    cancelAll: (): void => cancelWhere(() => true),
+
     /** A chat (mount) went off the record (#1840): what it asked leaves the run log, and its runs still starting write none. */
     forgetMount(mountId: string): void {
       for (const slot of [...pending.values(), ...[...tasks.values()].map((t) => t.slot)]) if (slot.mountId === mountId) slot.offRecord = true;

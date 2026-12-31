@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { coreNameOf, useCoreStatus } from "../../shared/core-status.js";
 import type { LiveCli } from "@bean/core";
 import type { DestinationView } from "@bean/host";
 
@@ -11,47 +12,26 @@ const TITLE_MAX = 100;
 export const continueChannels = (rows: readonly DestinationView[]): DestinationView[] =>
   rows.filter((r) => r.surface === "discord" && r.kind === "channel" && r.label);
 
-/** What the dialog says moves (#1453): the addressed agent's session, or the chat's recent messages;
- * then every other open session, which ends here. */
-export function continueCopy(agent: LiveCli | undefined, siblings: readonly LiveCli[], count: number, summary?: boolean): string {
-  const moves = agent
-    ? `Your ${AGENT_NAMES[agent]} session moves to the thread and ends here.`
-    : `Up to ${count} recent message${count === 1 ? "" : "s"}${summary ? " and a summary of the earlier chat" : ""} go along as context.`;
-  const names = siblings.filter((s) => s !== agent).map((s) => AGENT_NAMES[s]);
-  const ends = names.length ? ` ${names.join(" and ")} ${names.length === 1 ? "doesn't move — its session ends" : "don't move — their sessions end"}.` : "";
-  return `${moves}${ends}`;
-}
-
-/** Continue in Discord (#697): the chat header's button and its picker. `disabled` = why it can't
- * run now (shown as the button's tooltip). `agent` = the addressed agent's open session, which moves;
- * `siblings` = the chat's other open sessions, which end. `onContinue` resolves to an error to show,
- * or undefined once the chat moved. */
 /** The plain chat's link copy (#1579): it stays here, linked. */
 export const LINK_COPY = "Your recent messages go along as context. This chat stays here — reply from either side. Messages you send here also post to the thread.";
 /** An agent chat's link copy (#1587): its session keeps running here, the thread steers it. */
-export const agentLinkCopy = (agent: LiveCli): string =>
-  `Your ${AGENT_NAMES[agent]} session keeps running on this Mac. The thread can steer it and shows its replies.`;
+export const agentLinkCopy = (agent: LiveCli, coreName: string): string =>
+  `Your ${AGENT_NAMES[agent]} session keeps running on ${coreName}. The thread can steer it and shows its replies.`;
 /** A chat with a plan links all the same (#1587): the plan stays off the thread. */
 export const LINK_PLAN_NOTE = "The plan keeps running here; its steps aren't posted to the thread.";
 export const LINK_RECALL = "While linked, Bean only uses what's shared in that channel — not your private memories.";
 
-export function ContinueDiscord({ disabled, title, agent, siblings = [], count, summary, planPaused, plan, links, onContinue }: {
+/** Continue in Discord (#697): the chat header's button and its picker. The chat links to the thread and stays here (#1579). `disabled` =
+ * why it can't run now (shown as the button's tooltip). `agent` = the addressed agent's open session (#1587), `plan` = the chat has a
+ * plan: both keep running here. `onContinue` resolves to an error to show, or undefined once the chat is linked. */
+export function ContinueDiscord({ disabled, title, agent, plan, onContinue }: {
   disabled?: string;
   title: string;
   agent?: LiveCli;
-  siblings?: readonly LiveCli[];
-  /** Recent messages the plain chat carries over (agent mode carries the session instead). */
-  count: number;
-  /** The chat has a summary of its older messages, which goes along too. */
-  summary?: boolean;
-  /** The chat's plan is paused (#1456): continuing ends it — nothing of it moves. */
-  planPaused?: boolean;
-  /** A chat that links to the thread and stays here (#1579; `agent` = the addressed agent, #1587), not one that moves. */
-  links?: boolean;
-  /** The chat has a plan (#1587): linking leaves it running here. */
   plan?: boolean;
   onContinue: (channelId: string, title: string) => Promise<string | undefined>;
 }) {
+  const coreName = coreNameOf(useCoreStatus());
   const [open, setOpen] = useState(false);
   const [channels, setChannels] = useState<DestinationView[] | undefined>(undefined);
   const [pick, setPick] = useState("");
@@ -126,19 +106,9 @@ export function ContinueDiscord({ disabled, title, agent, siblings = [], count, 
                     onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
                   />
                 </label>
-                {links ? (
-                  <>
-                    <div class="bean-offer-ask">{agent ? agentLinkCopy(agent) : LINK_COPY}</div>
-                    <div class="bean-offer-ask" role="note">{LINK_RECALL}</div>
-                    {plan ? <div class="bean-offer-ask" role="note">{LINK_PLAN_NOTE}</div> : null}
-                  </>
-                ) : (
-                  <div class="bean-offer-ask">
-                    {continueCopy(agent, siblings, count, summary)}
-                    {" "}This chat becomes read-only.
-                  </div>
-                )}
-                {planPaused && !links ? <div class="bean-offer-ask" role="note">The paused plan ends here and its remaining steps don't run. Its agents' sessions and replies count as this chat's — they move as described above.</div> : null}
+                <div class="bean-offer-ask">{agent ? agentLinkCopy(agent, coreName) : LINK_COPY}</div>
+                <div class="bean-offer-ask" role="note">{LINK_RECALL}</div>
+                {plan ? <div class="bean-offer-ask" role="note">{LINK_PLAN_NOTE}</div> : null}
                 <div class="bean-offer-ask" role="note">Bean opens a public thread — anyone in the channel can read it.</div>
               </>
             )}

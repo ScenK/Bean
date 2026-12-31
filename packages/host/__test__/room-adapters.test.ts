@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult } from "@bean/core";
+import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease, type ChatItem, type ChatRequest, type ConverseResult, type LiveCli, type PlanUpdate } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import { buildRoomHandlers, ChatRoomStore, type ChatRoom } from "../src/chat-rooms.js";
 import { createDelegateTasks } from "../src/delegate-tasks.js";
-import type { RoomCard, RoomSend } from "../src/contract.js";
+import { roomMetaGuard, type RoomCard, type RoomSend } from "../src/contract.js";
 import { REMOTE_OPS } from "../src/remote.js";
-import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
+import type { LiveStartResult } from "../src/live-tasks.js";
+import { createRoomAdapters, type OpenSession, type RoomAdapters } from "../src/room-adapters.js";
 
 const M = "c0000000-0000-4000-8000-000000000001"; // a chat window's mount
 const A = "a0000000-0000-4000-8000-000000000001";
@@ -30,14 +31,20 @@ const redeliver = vi.fn();
 let run: (req: ChatRequest) => Promise<ConverseResult>;
 let act: () => Promise<unknown>;
 
+/** The host's sessions, all in A. */
+let open: OpenSession[];
+const admitted = (sessionId: string, agent: string, more: Partial<OpenSession> = {}): void => {
+  open = [...open.filter((o) => o.sessionId !== sessionId), { sessionId, agent: agent as LiveCli, project: "/p", turns: 0, started: false, ...more }];
+  adapters.syncLives(A);
+};
 const make = (): RoomAdapters => {
   let n = 0;
   return createRoomAdapters({
-    redeliver, rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
+    livesIn: (id) => (id === A ? open : []), redeliver, rooms, isIncognito: () => offRecord, beanName: () => "Bean", newId: () => `n${++n}`,
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => logged, holdersOf: () => [], logged: vi.fn() } as never,
     setIncognito: (_k, on) => { offRecord = on; },
     runner: { run: (_k, sent) => run(sent), refuse: () => undefined, cancelTask: vi.fn() },
-    cards: { delegateRefusal: async () => undefined, delegate: () => act(), sproutRun: () => act(), todo: () => act() } as never,
+    cards: { delegateRefusal: async () => undefined, delegate: () => act(), sproutRun: () => act(), todo: () => act(), plan: () => act() } as never,
   });
 };
 beforeEach(() => {
@@ -47,7 +54,8 @@ beforeEach(() => {
   claimSchedulerLease(file, "me", "me", Date.now(), 90_000);
   listChanged.mockClear();
   redeliver.mockClear();
-  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", listChanged });
+  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", listChanged, opened: (r) => adapters.syncLives(r.chatId) });
+  open = [];
   logged = undefined;
   offRecord = false;
   adapters = make();
@@ -225,12 +233,11 @@ describe("cards", () => {
     await expect(adapters.note("local", { chatId: A, cardId: "gone" }, "Plan", second)).rejects.toThrow(/isn't in this chat/);
   });
 
-  test("a skill run or an agent hand-off never claims another kind of card", async () => {
+  test("a skill run never claims another kind of card", async () => {
     await turn({ proposedNote: { title: "Plan", body: "- a" } });
     const cardId = card("note").id;
     const none = vi.fn();
     await expect(chat("p", "t2", none, { source: "skill", cardId })).rejects.toThrow(/isn't in this chat/);
-    expect(await adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, cardId }, none)).toHaveProperty("error");
     expect(none).not.toHaveBeenCalled();
     expect(card("note").state).toBe("pending");
   });
@@ -351,8 +358,9 @@ describe("sprout and todo cards", () => {
 });
 
 describe("live agents", () => {
-  const started = (sessionId: string, agent: string) => adapters.observe(M, "live", { sessionId, agent, mountId: M, seq: 1, type: "started", projectPath: "/p", handedOver: 0 });
-  const event = (sessionId: string, agent: string, e: object) => adapters.observe(M, "live", { sessionId, agent, mountId: M, seq: 2, ...e });
+  const started = (sessionId: string, agent: string) => { admitted(sessionId, agent); told(sessionId, agent); };
+  const told = (sessionId: string, agent: string) => adapters.observeLive(A, { sessionId, agent, mountId: M, seq: 1, type: "started", projectPath: "/p", handedOver: 0 });
+  const event = (sessionId: string, agent: string, e: object) => adapters.observeLive(A, { sessionId, agent, mountId: M, seq: 2, ...e });
   const start = (agent: string, more: object = {}, over: object = {}) => {
     const run = vi.fn(async (_req: unknown) => { started(`s-${agent}`, agent); return { sessionId: `s-${agent}`, handedOver: 0, ...over } as never; });
     return { run, res: adapters.liveStart(M, { agent, ask: "look", projectPath: "/p", chatId: A, userRowId: "u1", ...more }, run) };
@@ -371,7 +379,7 @@ describe("live agents", () => {
 
   test("a reopened session that never opens gives back what only it was asked, and offers Retry on a shared message", async () => {
     await start("codex").res; // u1, shared below
-    adapters.liveResume(M, "cli-old", undefined, () => ({ sessionId: "s-re", agent: "claude", projectPath: "/p", scratch: false }) as never);
+    adapters.liveResume(M, "cli-old", undefined, () => { admitted("s-re", "claude"); return { sessionId: "s-re", agent: "claude", projectPath: "/p", scratch: false } as never; });
     const ok = () => ({ ok: true }) as never;
     adapters.liveSend(M, "s-re", "look", undefined, { chatId: A, userRowId: "u1", row: { text: "look" } } as never, ok);
     adapters.liveSend(M, "s-re", "just you", undefined, { chatId: A, userRowId: "u2", row: { text: "just you" } } as never, ok);
@@ -441,6 +449,81 @@ describe("live agents", () => {
     expect(items().some((it) => it.kind === "status" && it.text === "Claude Code → Codex")).toBe(true);
   });
 
+  test("a late event reaches only the opening of the room that let its session in, and opens none (#1943)", async () => {
+    await start("claude").res;
+    const was = room();
+    was.close();
+    event("s-claude", "claude", { type: "text", text: "late" });
+    expect(rooms.peek(A)).toBeUndefined();
+    const now = room();
+    const before = now.state.items;
+    event("s-claude", "claude", { type: "text", text: "late" });
+    event("s-claude", "claude", { type: "turn", result: "late" });
+    expect(adapters.liveSend(M, "s-claude", "hi", undefined, { userRowId: "u9" }, () => ({ caughtUp: 0, truncated: false }))).toEqual({ caughtUp: 0, truncated: false });
+    event("s-claude", "claude", { type: "ended", reason: "ended" });
+    expect(now.state.items).toBe(before);
+    expect(now.activity.live).toBe(false);
+    event("s-other", "claude", { type: "text", text: "whose?" }); // no such session here
+    expect(now.state.items).toBe(before);
+  });
+
+  test("one still starting is its admitting room's too: neither its start nor what follows lands in a later opening (#1943)", async () => {
+    let answer!: (r: LiveStartResult) => void;
+    const res = adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, userRowId: "u1" }, () => { admitted("s1", "claude"); return new Promise((r) => { answer = r; }); });
+    room().close();
+    const now = room();
+    const before = now.state.items;
+    told("s1", "claude");
+    event("s1", "claude", { type: "turn", result: "late" });
+    answer({ sessionId: "s1", handedOver: 0 });
+    await res;
+    expect(now.state.items).toBe(before);
+    expect(adapters.liveSend(M, "s1", "hi", undefined, { userRowId: "u9" }, () => ({ caughtUp: 0, truncated: false }))).toEqual({ caughtUp: 0, truncated: false });
+    expect(now.state.items).toBe(before);
+  });
+
+  test("one Discord started with no room open is the first room's that opens: sends and events reach it (#1943)", async () => {
+    await chat("hi", "u0", says("hello"));
+    room().close();
+    adapters = make();
+    admitted("s1", "claude", { started: true, cli: "c1", turns: 2, receipt: { sessionId: "c1", agent: "claude", label: "claude · c1" } });
+    told("s1", "claude");
+    expect(rooms.peek(A)).toBeUndefined();
+    adapters.view(M, A, () => rooms.subscribe(A, { mountId: M }));
+    const sent = vi.fn(() => ({ caughtUp: 0, truncated: false }));
+    expect(adapters.liveSend(M, "s1", "go on", undefined, { userRowId: "u1" }, sent)).toEqual({ caughtUp: 0, truncated: false });
+    expect(items().find((it) => it.id === "u1")).toMatchObject({ text: "go on", live: { session: "c1", project: "/p" } });
+    event("s1", "claude", { type: "consumed", count: 1 });
+    event("s1", "claude", { type: "turn", result: "on it" });
+    expect(items().some((it) => it.kind === "reply" && it.text === "on it")).toBe(true);
+    event("s1", "claude", { type: "ended", reason: "ended" });
+    expect(items().at(-1)).toMatchObject({ kind: "status", receipt: { sessionId: "c1" } });
+  });
+
+  test("a start the core refused leaves nothing open", async () => {
+    await adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, userRowId: "u1" }, async () => {
+      admitted("s1", "claude");
+      expect(room().activity.live).toBe(true);
+      open = [];
+      adapters.syncLives(A);
+      expect(room().activity.live).toBe(false);
+      return { error: "no" };
+    });
+  });
+
+  test("a live push to a mount isn't told a second time; one no window holds still lands (#1943)", async () => {
+    await start("claude").res;
+    const push = { sessionId: "s-claude", agent: "claude", mountId: M, seq: 3, type: "turn", result: "once" };
+    adapters.observeLive(A, push as never);
+    adapters.observe(M, "live", push);
+    expect(items().filter((it) => it.kind === "reply" && it.text === "once")).toHaveLength(1);
+    expect(adapters.mountsOf(A)).toEqual([M]);
+    rooms.open(A)!.setLive(true);
+    adapters.release(M); // a linked chat's session runs on
+    adapters.observeLive(A, { ...push, mountId: "", result: "while away" } as never);
+    expect(rooms.peek(A)!.state.items.some((it) => it.kind === "reply" && it.text === "while away")).toBe(true);
+  });
+
   test("a new chat whose only message the agent refused never was", async () => {
     const res = await adapters.liveStart(M, { agent: "claude", ask: "look", projectPath: "/p", chatId: A, spinOff: {} }, async () => ({ error: "no cli" }));
     expect(res).toEqual({ error: "no cli" });
@@ -451,35 +534,42 @@ describe("live agents", () => {
 });
 
 describe("a plan", () => {
-  const state = (over: object) => ({ mountId: M, planId: "pl1", generation: 1, state: "running", stepIndex: 0, steps: [{ id: "s1", status: "running", rounds: 0 }], cause: "system", ...over });
+  const state = (over: object) => ({ planId: "pl1", generation: 1, state: "running", stepIndex: 0, steps: [{ id: "s1", status: "running", rounds: 0 }], cause: "system", ...over }) as PlanUpdate;
 
   test("start, checkpoint and end move its card, whichever of the push and the answer comes first", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [{ id: "s1", kind: "agent", cli: "claude", instruction: "go", checkpoint: true }] } } as never });
     expect(room().activity).toEqual(ASKS);
-    await adapters.planStart(M, async () => { adapters.observe(M, "plan", state({})); return { planId: "pl1" }; });
+    await tap(card("plan")!.id, async () => { adapters.observePlan(A, state({})); return { planId: "pl1" }; }, { incarnation: room().incarnation });
     expect(card("plan")).toMatchObject({ planId: "pl1", run: { state: "running" } });
     expect(room().activity.working).toBe(true);
-    adapters.observe(M, "plan", state({ generation: 2, state: "checkpoint" }));
+    expect(room().meta.plan).toMatchObject({ planId: "pl1", state: "running", stepId: "s1", stepIndex: 0, totalSteps: 1 });
+    adapters.observePlan(A, state({ generation: 2, state: "checkpoint", expiresAt: 99 }));
     expect(card("plan")).toMatchObject({ run: { state: "checkpoint", generation: 2 } });
+    // It waits: no spinner, but it is said, and the chat can't be deleted from under it.
+    const notice = { planId: "pl1", generation: 2, stepId: "s1", step: 1, state: "checkpoint", expiresAt: 99, cause: "system" };
+    expect(room().activity).toEqual({ ...ASKS, plan: "checkpoint", planNotice: notice });
+    expect(room().meta.plan).toEqual({ cardId: card("plan")!.id, planId: "pl1", state: "checkpoint", generation: 2, expiresAt: 99, stepId: "s1", stepIndex: 0, totalSteps: 1 });
+    expect(roomMetaGuard(room().meta)).toBe(true);
+    expect(rooms.blocksDelete(A, true)).toMatchObject({ running: true, reason: expect.stringMatching(/plan is waiting/) });
+    // Work beside it still shows, and so does a paused step's command while it finishes.
+    room().apply({ type: "delegate", step: "continued", id: "d1", taskId: "t1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" }, buffered: [] });
+    expect(room().activity).toMatchObject({ working: true, awaiting: true, plan: "checkpoint" });
+    room().apply({ type: "delegate", step: "event", id: "e1", event: { taskId: "t1", type: "cancelled" } });
+    expect(room().activity.working).toBe(false);
+    adapters.observePlan(A, state({ generation: 3, state: "paused", active: { kind: "command", command: "x" }, cause: "user" }));
+    expect(room().activity).toMatchObject({ working: true, plan: "paused", planNotice: { state: "paused", cause: "user" } });
+    adapters.observePlan(A, state({ generation: 4, state: "interrupted", stepIndex: null, expired: { stepIndex: 0 }, continuable: true }));
+    expect(room().activity).toMatchObject({ working: false, planNotice: { state: "expired", step: 1 } });
+    expect(room().activity.plan).toBeUndefined();
     adapters.release(M);
-    adapters.observe(M, "plan", state({ generation: 3, state: "done", stepIndex: null, steps: [{ id: "s1", status: "done", rounds: 0 }] }));
+    adapters.observePlan(A, state({ generation: 5, state: "done", stepIndex: null, steps: [{ id: "s1", status: "done", rounds: 0 }] }));
     expect(card("plan")).toMatchObject({ run: { state: "done" } });
     expect(room().activity).toEqual(IDLE);
   });
 
-  test("an interrupted plan's rest, offered by the window alone, joins the chat once it starts; a malformed one never does", async () => {
-    await turn();
-    const cardId = "again-1";
-    await adapters.planStart(M, async () => ({ error: "bad plan" }), { plan: { steps: "x" }, cardId });
-    expect(items().some((it) => it.kind === "plan")).toBe(false);
-    const plan = { projectPath: "/p", steps: [{ id: "s1", kind: "delegate", cli: "claude", instruction: "go" }] };
-    await adapters.planStart(M, async () => ({ planId: "pl2" }), { plan, cardId });
-    expect(card("plan")).toMatchObject({ id: cardId, planId: "pl2", plan });
-  });
-
   test("a start that's refused offers it again", async () => {
     await turn({ proposedPlan: { plan: { actionLine: "Ship it", steps: [] } } as never });
-    await adapters.planStart(M, async () => ({ error: "busy" }));
+    await tap(card("plan")!.id, async () => ({ error: "busy" }), { incarnation: room().incarnation });
     expect(room().activity).toEqual(ASKS);
   });
 });

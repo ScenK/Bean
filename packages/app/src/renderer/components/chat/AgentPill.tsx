@@ -12,6 +12,7 @@ const VIEWPORT_MARGIN = 8;
 type Segment = "agent" | "project" | "model";
 
 export const PROJECT_LOCKED = "End all to change project";
+export const PLAN_PROJECT_LOCKED = "Stop the plan to change project";
 
 /**
  * The chat composer's unified agent pill: visually one single bordered pill with `·` separators,
@@ -50,9 +51,9 @@ export function AgentPill({
   /** Effective effort level (live session's effort, or next fresh start's effort). */
   effort?: string;
   /** The focused agent's open session: its model/effort are locked. */
-  live?: { projectPath: string; model?: string; effort?: string };
-  /** Any agent is open (#1453): every session shares the chat's project, so it is locked. */
-  projectLocked?: boolean;
+  live?: { projectPath?: string; model?: string; effort?: string };
+  /** Why the project can't change: an agent is open (#1453), every session sharing the chat's one, or a plan holds it. */
+  projectLocked?: string;
   onPickAgent: (agent: AgentId) => void;
   onPickProject: (path: string) => void;
   onPickModel: (model: string) => void;
@@ -167,7 +168,7 @@ export function AgentPill({
               aria-haspopup="menu"
               aria-expanded={open === "project"}
               aria-label={`Project: ${projectName}`}
-              title={projectLocked ? `Project: ${projectName} · ${PROJECT_LOCKED}` : `Project: ${projectName}`}
+              title={projectLocked ? `Project: ${projectName} · ${projectLocked}` : `Project: ${projectName}`}
               onClick={() => toggle("project")}
             >
               <span class="bean-agent-seg-text">{projectName}</span>
@@ -226,12 +227,12 @@ export function AgentPill({
             </div>
           ) : open === "project" ? (
             <div class="bean-chip-menu-list">
-              <div class="bean-chip-menu-hint">{projectLocked ? `Project · ${PROJECT_LOCKED}` : "Project"}</div>
+              <div class="bean-chip-menu-hint">{projectLocked ? `Project · ${projectLocked}` : "Project"}</div>
               {[{ path: "", name: "No project — scratch workspace" }, ...projects].map((p) => (
                 <button
                   key={p.path || "__scratch__"}
                   type="button"
-                  disabled={projectLocked}
+                  disabled={projectLocked !== undefined}
                   class={`bean-chip-menu-row${p.path === shownProjectPath ? " bean-chip-menu-row--on" : ""}${p.path ? "" : " bean-chip-menu-row--no-project"}`}
                   onClick={() => { onPickProject(p.path); close(); }}
                 >

@@ -38,6 +38,10 @@ export function agentQuoted(q: ChatQuote, text: string): string {
   return `Replying to ${author}:\n${quoteLines(q.text)}\n\n${text}`;
 }
 
+/** One leg's text: the ask, then who else got it (Bean too, #1513). */
+export const fanFrame = (ask: string, agent: LiveCli, all: readonly AgentId[]): string =>
+  `${ask}\n\n(Also sent to ${all.filter((a) => a !== agent).map((a) => NAMES[a]).join(", ")} — each replies separately.)`;
+
 /** The ↩️ block the owner's DMs show at the head of a quoted Home exchange (#1306): escaped, short. */
 export function mirrorQuote(q: ChatQuote): string {
   if (q.from === "seed") return platformQuoteBlock({ emoji: "↩️", label: "About a seed" }, q.text, 300);

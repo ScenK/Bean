@@ -68,8 +68,6 @@ export interface Capabilities {
   handoffCheck: Support;
   /** Whether the core's work rows carry what the Desk needs: a local core's do, a remote one says so in its handshake. */
   workRows: Support;
-  /** The core takes `liveStop`'s `end` (#1925). */
-  liveEnd: Support;
   /** The remote core's host (`user@host`); undefined for a local core. */
   host: string | undefined;
 }
@@ -90,7 +88,7 @@ export function supportNow(op: string): Support {
 }
 
 /** An optional feature the handshake announces; a local core has them all. */
-function announced(core: CoreStatus, feature: "textDocuments" | "handoffCheck" | "workRows" | "liveEnd"): Support {
+function announced(core: CoreStatus, feature: "textDocuments" | "handoffCheck" | "workRows"): Support {
   const remote = core.kind === "remote";
   return !coreStatusKnown() || (remote && !handshake) ? "unknown" : !remote || handshake?.[feature] ? "yes" : "no";
 }
@@ -115,7 +113,6 @@ export function useCapabilities(): Capabilities {
     textDocuments: announced(core, "textDocuments"),
     handoffCheck: announced(core, "handoffCheck"),
     workRows: announced(core, "workRows"),
-    liveEnd: announced(core, "liveEnd"),
     host: remote ? core.host : undefined,
   };
 }
