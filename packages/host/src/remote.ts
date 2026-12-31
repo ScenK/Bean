@@ -2,7 +2,7 @@ import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_B
 import { chmodSync, lstatSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
-import type { Attachments } from "./attachments.js";
+import type { AttachmentMessage, Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
   argsOk, roomAgentSendGuard, attachDeviceGuard, bridgeGuard, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, CONTRACT_RANGE, contractRange, groupHoldGuard, guard as g, homeMarkSeenGuard, mobileDevice, nameList, negotiateContract, pauseGuard, pushRegisterGuard, roomCardGuard, roomCursorGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, SHELL_FEATURES, uuidGuard, watchGuard, workActionGuard, workFilterGuard,
@@ -59,34 +59,47 @@ export const MAX_PRE_ATTACH = 32;
 /** How long a connection this side ended may take to close. */
 const CLOSE_LINGER_MS = 10_000;
 
-/** A frame, or undefined when its body is over MAX_FRAME_BYTES. */
+/** A frame, or undefined when its body is over MAX_FRAME_BYTES. Half an emoji (a text cut to a length) goes out as U+FFFD:
+ * JSON.stringify writes it as a lone `\ud83d`, and Apple's JSON parsers refuse the whole frame for one. */
 export function encodeFrame(msg: unknown): Buffer | undefined {
-  const body = Buffer.from(JSON.stringify(msg) ?? "null", "utf8");
+  let json = JSON.stringify(msg) ?? "null";
+  if (/\\ud[89a-f]/.test(json)) json = JSON.stringify(msg, (_key, v: unknown) => (typeof v === "string" ? v.replace(/\p{Surrogate}/gu, "\uFFFD") : v));
+  const body = Buffer.from(json, "utf8");
   if (body.length > MAX_FRAME_BYTES) return undefined;
   const head = Buffer.alloc(4);
   head.writeUInt32BE(body.length);
   return Buffer.concat([head, body]);
 }
 
-/** Splits a byte stream into frames. A declared length over the cap fails on the header, before its
+// `ignoreBOM` keeps a BOM in the text, where JSON.parse refuses it.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** A frame's body. Throws on bytes that aren't UTF-8 as on bad JSON: a lossy decode would pass changed text on. */
+export const decodeBody = (body: Uint8Array): unknown => JSON.parse(utf8.decode(body));
+
+/** `end` = the stream is over: an error if that cut a frame off. */
+export type FrameReader = ((chunk: Buffer) => void) & { end: () => void };
+
+/** Splits a byte stream into frames. A declared length of 0 or over the cap fails on the header, before its
  * body is buffered; after a failure every later chunk is ignored. */
-export function frameReader(onFrame: (msg: unknown) => void, onError: (why: string) => void): (chunk: Buffer) => void {
+export function frameReader(onFrame: (msg: unknown) => void, onError: (why: string) => void): FrameReader {
   let chunks: Buffer[] = [];
   let size = 0;
   let need = 4;
   let dead = false;
-  return (chunk) => {
+  const fail = (why: string): void => {
+    dead = true;
+    chunks = [];
+    onError(why);
+  };
+  const read = (chunk: Buffer): void => {
     if (dead) return;
     chunks.push(chunk);
     size += chunk.length;
     while (!dead && size >= need) {
       const buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
       const len = buf.readUInt32BE(0);
-      if (len > MAX_FRAME_BYTES) {
-        dead = true;
-        onError(`frame of ${len} bytes is over the ${MAX_FRAME_BYTES}-byte cap`);
-        return;
-      }
+      if (len === 0) return fail("empty frame");
+      if (len > MAX_FRAME_BYTES) return fail(`frame of ${len} bytes is over the ${MAX_FRAME_BYTES}-byte cap`);
       if (buf.length < 4 + len) {
         chunks = [buf];
         need = 4 + len;
@@ -97,14 +110,11 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
       size = rest.length;
       need = 4;
       let msg: unknown;
-      try { msg = JSON.parse(buf.subarray(4, 4 + len).toString("utf8")); } catch {
-        dead = true;
-        onError("malformed frame");
-        return;
-      }
+      try { msg = decodeBody(buf.subarray(4, 4 + len)); } catch { return fail("malformed frame"); }
       onFrame(msg);
     }
   };
+  return Object.assign(read, { end: () => { if (!dead && size > 0) fail("the stream ended inside a frame"); } });
 }
 
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
@@ -516,9 +526,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
   };
   const send = (m: unknown): boolean => {
     if (sock.destroyed || sock.writableEnded) return true;
-    if (sock.writableLength > MAX_OUTBOX_BYTES) { sock.destroy(); return true; }
     const frame = encodeFrame(m);
     if (!frame) return false;
+    if (sock.writableLength + frame.length > MAX_OUTBOX_BYTES) { sock.destroy(); return true; }
     sock.write(frame);
     return true;
   };
@@ -526,6 +536,9 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     send({ type: "error", message: why, ...(code ? { code } : {}) });
     close();
   };
+  /** What the core sends by itself. One too big for a frame ends the connection: left out, the shell would never know it
+   * missed something, and attaching again brings it up to date. */
+  const push = (m: AttachmentMessage): void => { if (!send(m)) fail("An update was too large to send. Connecting again to catch up."); };
   const update = (force: boolean, run: NonNullable<RemoteDeps["update"]>): void => {
     closed = true; // one request per connection
     ready();
@@ -578,7 +591,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
     if (refused !== undefined) return fail(refused);
     let result;
     try {
-      result = deps.attachments.attach(msg.shellId, send, { close: drop, features, ...(device ? { device } : {}), ...(paired ? { keyId: paired.keyId } : {}) });
+      result = deps.attachments.attach(msg.shellId, push, { close: drop, features, ...(device ? { device } : {}), ...(paired ? { keyId: paired.keyId } : {}) });
     } catch (err) { return fail(message(err)); }
     if (!result.ok) return fail(result.message, result.code);
     ready();
@@ -632,11 +645,13 @@ export function serveConnection(sock: Socket, deps: RemoteDeps, ready: () => voi
       default: return fail("unknown frame type");
     }
   };
-  sock.on("data", frameReader((msg) => {
+  const read = frameReader((msg) => {
     if (closed || deps.over?.()) return;
     // Whatever a frame does, a throw closes only this connection — never the core.
     try { frame(msg); } catch { fail("malformed frame"); }
-  }, fail));
+  }, (why) => { if (!closed) fail(why); });
+  sock.on("data", read);
+  sock.on("end", read.end);
   sock.on("error", () => {});
   sock.on("close", gone);
   return drop;
@@ -775,11 +790,13 @@ export function requestUpdate(path: string, force: boolean): Promise<CoreUpdateR
       else reject(err);
     });
     sock.once("connect", () => { sock.write(encodeFrame({ type: "update", force })!); });
-    sock.on("data", frameReader((m) => {
+    const read = frameReader((m) => {
       if (answered || !isObj(m)) return;
       if (m.type === "update" && isObj(m.result)) answer(m.result as CoreUpdateResult);
       else if (m.type === "error") answer({ status: "error", message: typeof m.message === "string" ? m.message : "The core refused the update." });
-    }, (why) => { if (!answered) answer({ status: "error", message: why }); }));
+    }, (why) => { if (!answered) answer({ status: "error", message: why }); });
+    sock.on("data", read);
+    sock.on("end", read.end);
     sock.once("close", () => { if (!answered) reject(new Error("The core closed the connection without answering.")); });
   });
 }

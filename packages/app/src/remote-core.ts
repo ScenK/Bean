@@ -296,7 +296,15 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     refused = undefined;
     let stderr = "";
     c.stderr.on("data", (d: Buffer) => { stderr = (stderr + d.toString("utf8")).slice(-4000); });
-    c.stdout.on("data", frameReader((m) => onFrame(c, m), (why) => { message = `The core sent a bad frame: ${why}`; lost(c, ""); }));
+    let ended = false;
+    const read = frameReader((m) => onFrame(c, m), (why) => {
+      if (child !== c) return;
+      message = `The core sent a bad frame: ${why}`;
+      if (!ended) lost(c, "");
+    });
+    c.stdout.on("data", read);
+    // Cut off inside a frame: its close comes next, and ssh's own words or the bridge's exit code say more than this.
+    c.stdout.on("end", () => { ended = true; read.end(); });
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", (code) => lost(c, stderr, code));

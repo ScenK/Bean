@@ -15,8 +15,10 @@
   `SSH_ORIGINAL_COMMAND` whole. Exit codes, which `remote-core.ts` `exitCopy` turns into words: **78** = switch off or missing (read again when the connection ends, so save the switch *before*
   dropping sockets), **79** = on but no app on the socket, `bean-core` on it, or it hung up, **77** = switch, socket or ack not to be trusted. All keep retrying, without the `ssh-copy-id` hint.
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
-  before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
-  attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame after the preface must be
+  before the body is buffered, and so is a length of 0; bytes that aren't UTF-8 fail like bad JSON, never decoded lossily, and an EOF inside a frame is an
+  error on both sides (#1980; the desktop shows ssh's own reason first). Queued output, the next frame included, over `MAX_OUTBOX_BYTES` drops the connection (the
+  attachment replay catches up); a push too big for a frame ends it with an `error`, never left out silently, and isn't replayed. `encodeFrame` turns half an emoji
+  (a `.slice` cut) into U+FFFD, since Swift refuses the whole frame for a lone `\ud83d`. `ios/BeanLink` reads the same golden frames ([convention-tests-read-own-package](convention-tests-read-own-package.md)); `MAX_IN_FLIGHT` calls per connection. The first frame after the preface must be
   `{type:"attach", shellId, contract, minContract?, maxContract?, features?, device?}` — nothing runs before it. A full
   core answers `{type:"error", code:"shell_limit", message}` (#1972); the shell names the host, leaves out the `ssh-copy-id` hint and keeps retrying ([convention-remote-core-shell](convention-remote-core-shell.md)). A connection
   that hasn't attached is dropped after `HANDSHAKE_TIMEOUT_MS`, at most `MAX_PRE_ATTACH` of them; an `update` frame is exempt from the timeout. A call `id` is a safe
