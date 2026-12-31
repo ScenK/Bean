@@ -1,0 +1,158 @@
+[
+ {
+  "name": "one byte at a time",
+  "chunks": ["00","00","00","11","7b","22","74","79","70","65","22","3a","22","64","65","74","61","63","68","22","7d","00","00","00","27","7b","22","74","79","70","65","22","3a","22","65","72","72","6f","72","22","2c","22","6d","65","73","73","61","67","65","22","3a","22","e5","b1","b1","f0","9f","8f","94","ef","b8","8f","22","7d"],
+  "frames": [
+   "{\"type\":\"detach\"}",
+   "{\"type\":\"error\",\"message\":\"山🏔️\"}"
+  ]
+ },
+ {
+  "name": "several frames in one chunk",
+  "chunks": ["000000117b2274797065223a22646574616368227d000000277b2274797065223a226572726f72222c226d657373616765223a22e5b1b1f09f8f94efb88f227d000000117b2274797065223a22646574616368227d"],
+  "frames": [
+   "{\"type\":\"detach\"}",
+   "{\"type\":\"error\",\"message\":\"山🏔️\"}",
+   "{\"type\":\"detach\"}"
+  ]
+ },
+ {
+  "name": "split inside a header, a body and a character",
+  "chunks": ["0000","00117b2274797065","223a22646574616368227d000000","277b2274797065223a226572726f72222c226d657373616765223a22e5b1b1f09f","8f94efb88f227d"],
+  "frames": [
+   "{\"type\":\"detach\"}",
+   "{\"type\":\"error\",\"message\":\"山🏔️\"}"
+  ]
+ },
+ {
+  "name": "zero-length header",
+  "chunks": ["00000000"],
+  "frames": [],
+  "error": "empty"
+ },
+ {
+  "name": "a good frame before a zero-length header",
+  "chunks": ["000000117b2274797065223a22646574616368227d00000000000000277b2274797065223a226572726f72222c226d657373616765223a22e5b1b1f09f8f94efb88f227d"],
+  "frames": [
+   "{\"type\":\"detach\"}"
+  ],
+  "error": "empty"
+ },
+ {
+  "name": "header one byte over 16 MiB, without its body",
+  "chunks": ["01000001"],
+  "frames": [],
+  "error": "oversized"
+ },
+ {
+  "name": "header with the top bit set",
+  "chunks": ["ffffffff"],
+  "frames": [],
+  "error": "oversized"
+ },
+ {
+  "name": "header of exactly 16 MiB waits for its body",
+  "chunks": ["01000000"],
+  "frames": [],
+  "error": "truncated"
+ },
+ {
+  "name": "a byte that is never UTF-8",
+  "chunks": ["0000000322ff22"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "an overlong slash",
+  "chunks": ["0000000422c0af22"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "a UTF-8 encoded surrogate",
+  "chunks": ["0000000522eda0bd22"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "a character cut off by the end of the frame",
+  "chunks": ["0000000422f09f8f"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "not JSON",
+  "chunks": ["000000087b2274797065223a"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "two values in one frame",
+  "chunks": ["000000047b7d7b7d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "a byte order mark",
+  "chunks": ["00000005efbbbf7b7d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "UTF-16, little-endian, no byte order mark",
+  "chunks": ["000000227b002200740079007000650022003a00220064006500740061006300680022007d00"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "UTF-16, big-endian, no byte order mark",
+  "chunks": ["00000022007b002200740079007000650022003a00220064006500740061006300680022007d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "UTF-32, little-endian, no byte order mark",
+  "chunks": ["000000447b0000002200000074000000790000007000000065000000220000003a00000022000000640000006500000074000000610000006300000068000000220000007d000000"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "a comma before a closing brace",
+  "chunks": ["000000137b2274797065223a22646574616368222c207d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "a comma before a closing bracket",
+  "chunks": ["0000001a7b2274797065223a22646574616368222c2261223a5b312c5d7d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "commas and brackets inside strings",
+  "chunks": ["0000002e7b2274797065223a226572726f72222c226d657373616765223a222c5d205c5c222c0a2261223a225c222c7d227d"],
+  "frames": [
+   "{\"type\":\"error\",\"message\":\",] \\\\\",\"a\":\"\\\",}\"}"
+  ]
+ },
+ {
+  "name": "nothing after a bad frame is read",
+  "chunks": ["000000046e6f7065","000000117b2274797065223a22646574616368227d"],
+  "frames": [],
+  "error": "malformed"
+ },
+ {
+  "name": "the stream ends inside a header",
+  "chunks": ["0000"],
+  "frames": [],
+  "error": "truncated"
+ },
+ {
+  "name": "the stream ends inside a body",
+  "chunks": ["000000117b2274797065223a22646574616368227d000000277b2274797065223a226572726f72222c226d657373616765223a22e5b1b1f09f8f94efb88f22"],
+  "frames": [
+   "{\"type\":\"detach\"}"
+  ],
+  "error": "truncated"
+ }
+]

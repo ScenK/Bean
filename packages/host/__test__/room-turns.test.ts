@@ -6,6 +6,7 @@ import { claimSchedulerLease, deleteDesktopChat, getDesktopChat, ownsSchedulerLe
 import { ChatRoom, ChatRoomStore } from "../src/chat-rooms.js";
 import { argsOk, roomMetaGuard, SHELL_FEATURES, type RoomSend, type RoomSendReply, type ShellFeature } from "../src/contract.js";
 import { createHost } from "../src/host.js";
+import type { Notices } from "../src/notices.js";
 import { encodeFrame } from "../src/remote.js";
 import { createRoomAdapters, type RoomAdapters } from "../src/room-adapters.js";
 import { buildRoomIntents } from "../src/room-intents.js";
@@ -30,6 +31,7 @@ let offRecord: boolean;
 let owned: boolean;
 let phoneShows: ShellFeature[];
 const cancelTask = vi.fn();
+const turnOver = vi.fn<Notices["turnOver"]>();
 
 beforeEach(() => {
   file = join(mkdtempSync(join(tmpdir(), "bean-room-turns-")), "bean.db");
@@ -41,9 +43,10 @@ beforeEach(() => {
   owned = true;
   phoneShows = ["noteLink"];
   cancelTask.mockClear();
+  turnOver.mockClear();
   rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => (owned ? "me" : "other"), shellOf: (m) => (m === M2 ? "phone" : "local"), deviceOf: (s): DeviceKind => (s === "phone" ? "ios" : "mac"), featuresOf: (s) => new Set(s === "phone" ? phoneShows : SHELL_FEATURES) });
   adapters = createRoomAdapters({
-    rooms, isIncognito: () => offRecord, setIncognito: (_k, on) => { offRecord = on; }, beanName: () => "Bean",
+    notices: { turnOver, agentWaits: vi.fn() }, rooms, isIncognito: () => offRecord, setIncognito: (_k, on) => { offRecord = on; }, beanName: () => "Bean",
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn() } as never,
     runner: {
       run: (k, req, ctl, noteSlug, origin) => new Promise((resolve, reject) => { runs.push({ k, req, ctl, noteSlug, origin, resolve, reject }); }),
@@ -462,6 +465,29 @@ test("a run's outcome has no sender", async () => {
   expect(runs.at(-1)!.origin).toBeUndefined();
 });
 
+test("the notices hear of a turn once, when its reply and cards are in the chat; a lost one and a run's outcome too (#1979)", async () => {
+  turnOver.mockImplementation((chatId, t) => { for (const it of t.added) expect(rooms.peek(chatId)!.state.items).toContain(it); });
+  await chat({ proposedDelegate: { cli: "claude", prompt: "do it", projectPath: "/p" } as never });
+  expect(turnOver).toHaveBeenCalledOnce();
+  expect(turnOver.mock.calls[0]).toEqual([A, expect.objectContaining({ rowId: items()[0]!.id, res: expect.objectContaining({ reply: "ok" }) })]);
+  expect(turnOver.mock.calls[0]![1].added.map((it) => it.kind)).toEqual(["reply", "delegate"]);
+  expect(turnOver.mock.calls[0]![1].outcomeOf).toBeUndefined();
+  say("again");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  runs.at(-1)!.reject(new Error("down"));
+  await flush();
+  expect(turnOver.mock.lastCall![1]).toMatchObject({ added: [] });
+  expect(turnOver.mock.lastCall![1].res).toBeUndefined();
+  adapters.turns.owe(A, { id: "outcome:r1", send: { text: "[done]", source: "loopback" } as never });
+  await flush();
+  await answer();
+  expect(turnOver.mock.lastCall![1]).toMatchObject({ outcomeOf: "r1" });
+  rooms.closeAll(); // opened again, it only shows what was
+  rooms.open(A);
+  await flush();
+  expect(turnOver).toHaveBeenCalledTimes(3);
+});
+
 test("the real host runs one, and only for the chat window", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bean-turn-host-"));
   const quit: (() => void)[] = [];
@@ -527,4 +553,23 @@ test("a page's reload keeps the attached document; the window's end lets the roo
   adapters.release(M); // closed before it viewed the chat again
   rooms.releaseMount(M);
   expect(rooms.peek(A)).toBeUndefined();
+});
+
+test("a message another device sends again is no longer this Mac's own (#1977)", async () => {
+  await chat();
+  const failWith = async (mine: string) => {
+    say("long");
+    const id = uuid();
+    say(mine, { clientMsgId: id });
+    await answer({ error: "down" });
+    return id;
+  };
+  const first = await failWith("turn it up");
+  expect(api.queue(ME, { chatId: A, id: first, do: "resend" })).toEqual({ ok: true }); // from here
+  expect(runs.at(-1)!.origin?.remote).toBeUndefined();
+  await answer();
+  const second = await failWith("turn it down");
+  rooms.subscribe(A, { mountId: M2 });
+  expect(adapters.turns.queue(M2, room(), { chatId: A, id: second, do: "resend" })).toEqual({ ok: true });
+  expect(runs.at(-1)).toMatchObject({ req: { message: "turn it down" }, origin: { device: "mac", remote: true } });
 });

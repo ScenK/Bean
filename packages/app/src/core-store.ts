@@ -124,5 +124,8 @@ export async function probeCore(
     ?? (r.code === 0 ? "it answered, but not as bean-core" : "ssh couldn't connect");
   // 255 is ssh's own failure (host, keys, host key); anything else ran on the box (e.g. no bean-core there).
   const hint = r.code === 255 ? ` If this is the first time, run once in a terminal: ${oneTimeCommand(core, platform)}` : "";
-  return `Couldn't reach a core at ${coreLabel(core)}: ${why}.${hint}`;
+  // 126, 127 = no bean-core to run there. A Mac with only the app has none, and lets in the keys its Settings set up.
+  const app = r.code === 126 || r.code === 127 || r.code === 255
+    ? " If that Mac runs the Bean app, set this computer up there in Settings → Other devices." : "";
+  return `Couldn't reach a core at ${coreLabel(core)}: ${why}.${app}${hint}`;
 }

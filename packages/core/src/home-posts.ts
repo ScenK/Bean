@@ -51,6 +51,9 @@ export const homePostBody = (body: string): string =>
  * owner reminder (#1344). */
 export type HomePostKind = "sprout" | "pulse" | "reminder";
 
+/** A post that is in, for whoever else tells of it (a push, #1979). `preview` = its whole text; `runId` = the sprout run it reports. */
+export interface HomePosted { postId: string; kind: HomePostKind; title: string; preview: string; runId?: string }
+
 /** A stored `home_posts.kind` as a HomePostKind (unknown = a sprout's). */
 const postKind = (k: string): HomePostKind => (k === "pulse" || k === "reminder" ? k : "sprout");
 

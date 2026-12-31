@@ -26,6 +26,7 @@
     },
     "files": [
       "dist/**",
+      "!dist/attach.cjs",
       "assets/**",
       "package.json"
     ],
@@ -43,6 +44,10 @@
         {
           "from": "../../.bean",
           "to": "builtin"
+        },
+        {
+          "from": "dist/attach.cjs",
+          "to": "attach.cjs"
         },
         {
           "from": "../discord/dist",

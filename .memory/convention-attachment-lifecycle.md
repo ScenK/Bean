@@ -11,6 +11,8 @@ shell never attaches, so local behavior (window close releases at once) is uncha
 - **A client nobody is = `UNKNOWN_SHELL`, never `LOCAL_SHELL`** (`installOf`/`shellOf`): a late call or push of a departed shell must not read as this
   Mac's. `UNKNOWN_SHELL` owns and may see no private chat.
 - **An older app's `ifFree` / `takeoverGeneration` / `idleS` are ignored,** and the core never sends `busy` or `revoked`. The desktop still sends the first and last, and reads those two, for older cores only (#1973).
+- **`releaseAll()` (#1977)** ends every attachment now, those in grace too, with no catch-up: the Mac app's switch, quit and lease loss. `seen()` is who was here since
+  the app started (RAM-only), for Settings → Other devices. A connected device is on the core-switch card only (`core-switch.ts` `withDevices`), never in `coreUpdate.busy()`.
 - **Generations.** Every remote request goes through `run(gen, fn)` — checked before *and after* its
   async work; a stale generation throws `StaleAttachmentError`.
   Something that can't be taken back (a card claim, a message to agents) calls `recheck()` after its last `await`, right before it.
@@ -30,6 +32,12 @@ shell never attaches, so local behavior (window close releases at once) is uncha
   the acks once per connection (a repeat is a no-op). Heartbeat acks trim. In memory only, never
   persisted. Requests are never replayed (process starts included).
 - **Chat-room pushes (`room()`, #1885) skip all of that**: no `seq`, no buffer, no wait for `resume`. They carry their own rev; the shell subscribes again on attach.
+- **Attention (#1975, `attention.ts`)** = what a device's person looks at: `foreground`, `idleS`, and `activeChatId` or `activeReportId` (a run id), never both.
+  Remote shells put it on the `heartbeat` (the desktop: every 10 s, on attach, and at once on a change); this Mac's windows go through `localAttention`, said again every 10 s.
+  Missing or bad fields, or another shell's off-the-record chat, clear that connection's snapshot and never its `acks`. It goes with the connection, is stale at 30 s
+  (`ATTENTION_STALE_MS`), and nobody is looking once `idleS` + the time since reaches 120 s (`VIEWING_IDLE_S`). In memory only: never log, save or broadcast it. Ask `isViewingChat` (any device),
+  `shellViewingHome` / `shellViewingReport` (one shell). In the app the renderer only names what it shows (`deviceAttention`); `device-attention.ts` in main decides
+  whether it is seen (focus, visibility, lock, sleep). The chat window names the room it views (`onRoom`), off the record or not; `activeId` is a saved chat only.
 - **Catch-up gap:** the host's close transcript holds only Bean `chat()` turns; agent-mode input isn't
   in it (live sends carry no typed-vs-skill provenance).
 - **Loopback dedupe** is in the core: it sends the outcome turns itself, claimed once per run ([project-chat-rooms](project-chat-rooms.md)). A replayed

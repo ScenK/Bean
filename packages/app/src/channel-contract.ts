@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, pauseGuard, roomAgentSendGuard, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, pauseGuard, pushRegisterGuard, roomAgentSendGuard, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -101,6 +101,7 @@ export const CHANNEL_CONTRACT = {
   setChatShortcut: shell,
   recordChatShortcut: shell,
   chatFocusComposer: shell,
+  deviceAttention: shell,
   openComponent: shell,
   componentDroppedUrl: shell,
   getPendingDroppedUrl: shell,
@@ -277,6 +278,13 @@ export const CHANNEL_CONTRACT = {
   coreUpdateApply: core(bool),
   chatCloseKept: shell,
   chatCloseStopping: shell,
+  deviceAccessStatus: shell,
+  deviceAccessSet: shell,
+  devicePairingCommand: shell,
+  pushRegister: core(pushRegisterGuard),
+  pushUnregister: core(),
+  pushStatus: core(),
+  pushTest: core(),
 } satisfies Record<keyof typeof IPC, ChannelContract>;
 
 const BY_CHANNEL = new Map<string, ChannelContract>(

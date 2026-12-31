@@ -578,6 +578,11 @@ export class ChatRoomStore {
     return [...this.rooms.values()].some((r) => r.owner === shell);
   }
 
+  /** The off-the-record chats open on other devices, in their grace too. */
+  remotePrivates(): { chatId: string; owner: string }[] {
+    return [...this.rooms.values()].flatMap((r) => (r.owner !== undefined && r.owner !== LOCAL_SHELL ? [{ chatId: r.chatId, owner: r.owner }] : []));
+  }
+
   /** What `mountId`'s shell runs on, when it said. */
   deviceOf(mountId: string): DeviceKind | undefined {
     return this.deps.deviceOf?.(this.shellOf(mountId));
@@ -585,7 +590,8 @@ export class ChatRoomStore {
 
   /** What `mountId`'s shell is now, for a message to keep from its admission on. */
   originOf(mountId: string): TurnOrigin {
-    return { device: this.deviceOf(mountId), features: new Set(this.deps.featuresOf?.(this.shellOf(mountId)) ?? SHELL_FEATURES) };
+    const shell = this.shellOf(mountId);
+    return { device: this.deviceOf(mountId), features: new Set(this.deps.featuresOf?.(shell) ?? SHELL_FEATURES), ...(shell === LOCAL_SHELL ? {} : { remote: true }) };
   }
 
   /** What to call a chat window's device. */

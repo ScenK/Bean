@@ -38,7 +38,7 @@ describe("sproutChanges", () => {
     ["description", { description: "Old ask." }, { description: "New ask." }, { label: "About", removed: ["Old ask."], added: ["New ask."] }],
     ["sinks.chatops", { sinks: { chatops: [{ transport: "discord", alias: "family" }] } }, {}, { label: "Chat destinations", from: "family (Discord)" }],
     ["sinks.note", {}, { sinks: { note: true } }, { label: "Saved as a note", to: "on" }],
-    ["sinks.notify", {}, { sinks: { notify: true } }, { label: "Desktop notification", to: "on" }],
+    ["sinks.notify", {}, { sinks: { notify: true } }, { label: "Notification", to: "on" }],
     ["sinks.home", { sinks: { home: {} } }, {}, { label: "Home post", from: "{}" }],
     ["sinks.chatopsOnlyOnProblems", {}, { sinks: { chatopsOnlyOnProblems: true } }, { label: "Chat only on problems", to: "on" }],
     ["sinks.chatopsVerbatim", {}, { sinks: { chatopsVerbatim: true } }, { label: "Full report in chat", to: "on" }],
