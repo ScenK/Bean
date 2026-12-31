@@ -89,10 +89,10 @@ const agentSend = buildRoomAgentSendHandler({
   gate: buildProjectGate({ sessionsIn: () => undefined, planIn: () => undefined, openRefusal: () => undefined, projectAllowed: async () => true, isFolder: () => true, projectView: view }),
   sessions: {
     key: (_c: unknown, k: unknown) => k as string,
-    liveStart: (_c: unknown, mountId: string, req: { agent: string; requestId: string }) => adapters.liveStart(mountId, req, async () => {
+    liveStart: (_c: unknown, mountId: string, req: { agent: string }) => adapters.liveStart(mountId, req, async () => {
       const id = `s-${req.agent}`;
       const live = (type: string, extra: object): void => void orphans.push(observe("live", mountId, { sessionId: id, agent: req.agent, type, ...extra }));
-      live("started", { projectPath: "/srv/scratch", scratch: true, requestId: req.requestId, handedOver: 0 });
+      live("started", { projectPath: "/srv/scratch", scratch: true, handedOver: 0 });
       live("consumed", { count: 1 });
       live("turn", { result: `recovered ${req.agent}` });
       if (++orphaned === 2) setTimeout(() => conn?.destroy(), 0);
@@ -390,7 +390,6 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect(shownChat).not.toContainText("Lost the connection");
     const sends = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<{ to?: string[]; message?: string }> });
     expect(sends.filter((c) => c.op === "roomAgentSend").map((c) => c.args[0])).toEqual([expect.objectContaining({ to: ["claude", "codex"], message: "orphan check" })]);
-    expect(sends.some((c) => c.op === "liveStart")).toBe(false);
     // The core's own row says the same, and there is one of it.
     const asked = [...fake.rooms.activeIds()].flatMap((id) => fake.rooms.peek(id)!.state.items).filter((it) => it.kind === "user" && it.text.startsWith("orphan check"));
     expect(asked.map((it) => it.kind === "user" && [...it.targets ?? []].sort())).toEqual([["claude", "codex"]]);
@@ -399,7 +398,6 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect(shownChat.getByRole("button", { name: "Continue live" })).toHaveCount(0); // neither had a CLI session to reopen
     const controls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<Record<string, unknown>> });
     expect(controls.filter((c) => c.op === "roomLive").map((c) => ({ ...c.args[0], sessionIds: [...c.args[0]!.sessionIds as string[]].sort() }))).toEqual([expect.objectContaining({ do: "end", sessionIds: ["s-claude", "s-codex"] })]);
-    expect(controls.some((c) => c.op === "liveStop")).toBe(false);
 
     // Another machine takes over: the banner stays (no reconnect of its own) until Take back.
     await composer.fill("takeover");
@@ -419,7 +417,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
     await bar.getByRole("button", { name: "Take back" }).click();
     await expect(bar).toContainText("Another machine has work running on this core (last active at ");
-    await expect(bar).toContainText("taking over stops its live agents and plans after 30 min.");
+    await expect(bar).not.toContainText("stops its live agents");
     await expect(composer).toHaveAttribute("readonly", "");
     await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
     expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
@@ -475,7 +473,6 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     const send = (await ops()).find((c) => c.op === "syncedChatSend");
     expect(send?.args.slice(0, 3)).toEqual(["discord", "th-1", "from the desk"]);
     expect((await ops()).find((c) => c.op === "deskContinueLink")?.args[0]).toEqual({ channelId: "c1", title: expect.any(String) }); // the core reads the history (#1944)
-    expect((await ops()).some((c) => c.op === "deskContinue")).toBe(false);
     // The core drops: the synced composer is read-only until it's back (#1379), like the chat's.
     const syncedComposer = synced.locator(".bean-input--composer");
     await syncedComposer.fill("drop");
@@ -724,8 +721,8 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await expect(avatar.locator(".bean-orb-badge")).toBeVisible();
     await expect(avatar.locator('.bean-bubble[data-id="t1"]')).toContainText("api");
     await expect(avatar.locator(".bean-bubble-stack")).not.toContainText("secret");
-    // Back on Home: the close tucks the window (the task chat's delegate runs, #1439), and the bubble
-    // brings it back on the task chat.
+    // Back on Home, a draft left in the task chat: the close tucks the window, and the bubble brings it back on that chat.
+    await shown.locator(".bean-input--composer").fill("half a thought");
     await chat.locator(".bean-chat-sidebar-home").click();
     await expect(chat.locator(".bean-chat-sidebar-home")).toHaveClass(/bean-chat-sidebar-home--active/);
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });

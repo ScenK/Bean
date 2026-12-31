@@ -109,7 +109,8 @@ export function useAgentSends(on: {
         if (!k.agent) continue;
         const row = v.items.find((it) => it.kind === "user" && it.id === id);
         if (row) k.seen = true;
-        else if (k.seen) handBack(id);
+        else if (k.seen && !v.hasMoreBefore) handBack(id);
+        else if (k.seen) void room.reach(id).then((there) => { if (there === false) handBack(id); }, () => {}); // it may be above the tail
         if (row?.kind === "user" && userLiveFor(row, k.agent)) kept.current.delete(id); // its session took it for good
       }
     },

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
-import { chmod, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
@@ -7,7 +8,8 @@ import { startStubOpenAI } from "./fixtures/stub-openai.js";
 
 // #724: Stop and Esc Esc end the running live turn and keep the session. A fake claude logs every
 // stdin line with its pid, starts a turn per user line that never finishes on its own, and answers
-// the stream-json interrupt with claude's `error_during_execution` result.
+// the stream-json interrupt with claude's `error_during_execution` result. #1951: the window closed for real, the
+// agent and the plan run on, and it opens on the chat that works; a core switch asks with no window open.
 const FAKE_CLAUDE = `#!/bin/sh
 pwd -P > "$HOME/claude-cwd.txt"
 printf '%s\\n' "$@" > "$HOME/claude-argv.txt"
@@ -36,7 +38,7 @@ const PLAN = { steps: [
 ] };
 
 test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a single Esc does nothing", async () => {
-  test.setTimeout(90_000); // several real child processes and two launches: 30 s can't hold them under load (#1474)
+  test.setTimeout(120_000); // several real child processes and two launches: 30 s can't hold them under load (#1474)
   const home = await makeBeanHome({ disabledClis: ["opencode", "codex", "agy"], autoMemory: false });
   const bin = join(home.homeDir, "fake-bin");
   await mkdir(bin, { recursive: true });
@@ -51,7 +53,9 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     OPENAI_BASE_URL: stub.url,
     PATH: [bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
   };
-  let app = await launchBean(env);
+  const userData = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
+  await writeFile(join(userData, "cores.json"), JSON.stringify({ selected: "local", cores: [{ id: "spare", host: "me@spare" }] }), "utf8");
+  let app = await launchBean(env, userData);
   const lines = async (): Promise<string[]> =>
     (await readFile(join(home.homeDir, "claude-stdin.txt"), "utf8").catch(() => "")).split("\n").filter(Boolean);
   const interrupts = async (): Promise<number> => (await lines()).filter((l) => l.includes('"subtype":"interrupt"')).length;
@@ -172,9 +176,48 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await expect(shown.locator(".bean-plan-bar")).toContainText("Step 3 of 3", { timeout: 15_000 });
     await expect.poll(planRuns, { timeout: 15_000 }).toBe("run\n");
 
+    // #1951: Cmd+W with an agent mid-turn and a plan running closes the window, and both run on.
+    const alive = (pid: string): boolean => { try { process.kill(Number(pid), 0); return true; } catch { return false; } };
+    const pid = (await lines()).at(-1)!.split(" ")[0]!;
+    const closeChat = async (page: Page): Promise<void> => {
+      const closed = page.waitForEvent("close");
+      await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });
+      await closed;
+    };
+    await closeChat(chat);
+    // With no window open, leaving this core opens one to ask, and says what stops; Keep working closes it again.
+    const [asking, kept] = await Promise.all([
+      app.waitForEvent("window"),
+      avatar.evaluate(() => { (window as unknown as { switched: Promise<string> }).switched = (window as unknown as { bean: { coreSwitch: (id: string) => Promise<string> } }).bean.coreSwitch("spare"); }),
+    ]).then(async ([page]) => {
+      await expect(page.locator(".bean-memory-review-title")).toHaveText("Switching to me@spare stops 1 agent and 1 running plan on this Mac.", { timeout: 15_000 });
+      const gone = page.waitForEvent("close");
+      await page.getByRole("button", { name: "Keep working" }).click();
+      await gone;
+      return [page, await avatar.evaluate(() => (window as unknown as { switched: Promise<string> }).switched)] as const;
+    });
+    expect(asking.isClosed()).toBe(true);
+    expect(kept).toBe("kept");
+    expect(alive(pid)).toBe(true);
+    // Opened again: on the chat it showed last, its plan where it was; the agent is the same process.
+    const [back] = await Promise.all([
+      app.waitForEvent("window"),
+      avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat")),
+    ]) as [Page, unknown];
+    const onScreen = back.locator(".bean-chat:not([hidden])");
+    await expect(onScreen.locator(".bean-plan-bar")).toContainText("Step 3 of 3", { timeout: 15_000 });
+    expect(await planRuns()).toBe("run\n");
+    await back.locator(".bean-chat-sidebar-row", { hasText: "first" }).locator(".bean-chat-sidebar-open").click();
+    await onScreen.locator(".bean-agent-banner").getByRole("button", { name: "Stop" }).click();
+    await expect(onScreen.getByText("— turn interrupted")).toHaveCount(3);
+    await onScreen.locator(".bean-input--composer").fill("fourth");
+    await onScreen.locator(".bean-input--composer").press("Enter");
+    await expect(onScreen.getByText("Working on turn 4")).toBeVisible();
+    expect((await lines()).at(-1)!.split(" ")[0]).toBe(pid);
+
     // #1792: the chat is one work, whatever its turns; Bean stopping cut the running one, and its row still opens the chat.
     await app.close();
-    app = await launchBean(env);
+    app = await launchBean(env, userData);
     const pet = await app.firstWindow();
     const [dashboard] = await Promise.all([
       app.waitForEvent("window"),
@@ -214,5 +257,6 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     await expect(card.last()).toContainText("Stopped");
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
+    await rm(userData, { recursive: true, force: true });
   }
 });

@@ -10,7 +10,7 @@ import {
   type RoomChange, type RoomCursor, type RoomListChange, type RoomMeta, type RoomPush, type WireRow,
 } from "../src/contract.js";
 import { MAX_FRAME_BYTES } from "../src/remote.js";
-import { countRows, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow } from "../src/room-wire.js";
+import { clientItems, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireRow } from "../src/room-wire.js";
 
 const A = "a0000000-0000-4000-8000-000000000001";
 const B = "a0000000-0000-4000-8000-000000000002";
@@ -31,7 +31,7 @@ const working = (turn: string, id: string): TranscriptAction => ({ type: "bean",
 const answer = (id: string, reply: string): TranscriptAction =>
   ({ type: "bean", step: "reply", id: `${reply}.x`, working: id, turn: "", owners: [], reply: { kind: "reply", id: reply, text: "answer" } });
 const note = (id: string): ChatItem => ({ kind: "note", id, note: { title: id, body: "" }, state: "pending" });
-const canonical = (room: ChatRoom): WireRow[] => room.state.items.map(wireRow);
+const canonical = (room: ChatRoom): WireRow[] => clientItems(room.state.items).map(wireRow);
 
 /** A client as the wire types describe one. */
 class Client {
@@ -48,13 +48,15 @@ class Client {
       if (op.op === "meta") { this.meta = op.meta; continue; }
       const id = op.op === "put" ? op.row.id : op.id;
       const at = this.rows.findIndex((r) => r.id === id);
+      if (op.op === "remove" && at < 0) { expect(this.hasMoreBefore).toBe(true); this.stale = this.lost = true; return; }
       if (op.op === "put" && op.afterId === undefined) { if (at >= 0) this.rows[at] = op.row; continue; }
       if (at >= 0) this.rows.splice(at, 1);
       if (op.op === "remove") continue;
       const after = op.afterId === null ? -1 : this.rows.findIndex((r) => r.id === op.afterId);
       if (after < 0 && (op.afterId !== null || this.hasMoreBefore)) {
         expect(this.hasMoreBefore).toBe(true); // only a place above the tail may be unknown
-        continue;
+        this.stale = this.lost = true;
+        return;
       }
       this.rows.splice(after + 1, 0, op.row);
     }
@@ -146,6 +148,10 @@ test("whatever is dropped and whenever a client subscribes again, it ends with e
         room.apply(say(`u${n++}`));
         room.apply({ type: "delegate", step: "continued", id: `d${n++}`, ...card, buffered: [] });
       },
+      () => { // a rolling summary, which no client hears of
+        const items = room.state.items.toSpliced(rand(room.state.items.length + 1), 0, { kind: "summary", id: `sum${n++}`, text: "so far" });
+        (room as { state: ChatRoom["state"] }).state = { ...room.state, items };
+      },
       () => { vi.advanceTimersByTime(rand(2) ? ROOM_PUSH_MS : THREAD_SAVE_MS); },
       () => { for (let i = rand(400); i > 0; i--) { room.setLive(true); room.setLive(false); } }, // past the ring at times
       () => { const c = clients[rand(3)]!; up.set(c.mountId, rand(2) === 0); },
@@ -235,28 +241,36 @@ test("a change too big for a frame resets the client instead of vanishing", () =
   expect(got.at(-1)).toMatchObject({ rev: 2, ops: [{ op: "remove" }, { op: "meta" }] });
 });
 
-test("without tailLimit the whole room comes, its summary uncounted and without fallback text", () => {
+test("a rolling summary stays in the room: no snapshot, change, page, count or place shows one", () => {
   const items: ChatItem[] = [user("a"), { kind: "summary", id: "sum", text: "hidden" }, ...Array.from({ length: 200 }, (_, i) => user(`u${i}`))];
   seed(A, items);
   const r = store.subscribe(A, { mountId: "m" });
   expect(r).toMatchObject({ mode: "snapshot", hasMoreBefore: false, totalCount: 202 }); // with the line that nobody answered the last one
   if (r.mode !== "snapshot") return;
-  expect(r.items.map((it) => it.id)).toEqual([...items.map((it) => it.id), "u199:unfinished"]);
-  expect(r.items[1]).toEqual({ id: "sum", kind: "summary", text: "hidden" });
+  expect(r.items.map((it) => it.id)).toEqual([...items.filter((it) => it.kind !== "summary").map((it) => it.id), "u199:unfinished"]);
   expect(r).not.toHaveProperty("newestAtBefore");
+  const room = store.peek(A)!;
+  expect(room.state.items.some((it) => it.kind === "summary")).toBe(true); // the model still reads it
+  expect(room.loadOlder(room.cursor, "u0", 5)).toMatchObject({ mode: "page", items: [{ id: "a" }], hasMoreBefore: false });
+  const a = user("a");
+  const sum: ChatItem = { kind: "summary", id: "sum", text: "x" };
+  expect(rowChanges(clientItems([a]), clientItems([a, sum, user("b")]))).toEqual([{ op: "put", row: wireRow(user("b") as never), afterId: "a" }]);
+  expect(rowChanges(clientItems([a, sum]), clientItems([a]))).toEqual([]);
+  // One before every row leaves nothing to page to.
+  expect(pageBefore(clientItems([sum, user("a")]), 1, 5)).toMatchObject({ items: [{ id: "a" }], hasMoreBefore: false });
 });
 
 test("a page keeps to its count and bytes, says what came before it, and never splits a batch that fits", () => {
-  const items = [
+  const items = clientItems([
     user("a", { at: "2026-12-01T09:00:00+01:00" }), user("b", { at: "2026-12-01T08:30:00.000Z" }), { kind: "summary", id: "sum", text: "x" } as ChatItem,
     ...["p1", "p2", "p3", "p4"].map((id) => post(id, "batch")), user("c"),
-  ];
-  expect(countRows(items)).toBe(7);
+  ]);
+  expect(items).toHaveLength(7);
   const ids = (end: number, limit: number): string[] => pageBefore(items, end, limit).items.map((r) => r.id);
-  expect(ids(8, 3)).toEqual(["c"]); // the batch would go past 3
-  expect(ids(7, 3)).toEqual(["sum", "p1", "p2", "p3", "p4"]); // but comes whole on its own
-  expect(pageBefore(items, 7, 3)).toMatchObject({ hasMoreBefore: true, newestAtBefore: "2026-12-01T08:30:00.000Z" });
-  expect(ids(8, 5)).toEqual(["sum", "p1", "p2", "p3", "p4", "c"]);
+  expect(ids(7, 3)).toEqual(["c"]); // the batch would go past 3
+  expect(ids(6, 3)).toEqual(["p1", "p2", "p3", "p4"]); // but comes whole on its own
+  expect(pageBefore(items, 6, 3)).toMatchObject({ hasMoreBefore: true, newestAtBefore: "2026-12-01T08:30:00.000Z" });
+  expect(ids(7, 5)).toEqual(["p1", "p2", "p3", "p4", "c"]);
   expect(pageBefore(items, 1, 5)).toMatchObject({ items: [{ id: "a" }], hasMoreBefore: false });
   expect(pageBefore(items, 0, 5)).toEqual({ items: [], hasMoreBefore: false });
 

@@ -76,13 +76,15 @@ const saved = (id = A): void => { saveDesktopChat(db, { id, title: "Old", itemsJ
 const onDisk = (text: string): boolean => readdirSync(dir, { recursive: true, withFileTypes: true })
   .some((f) => f.isFile() && readFileSync(join(f.parentPath, f.name)).includes(text));
 
+const stageIn = (chatId: string, mountId: string) => rooms().stageImage(LOCAL, { do: "stage", chatId, mountId, incarnation: host.chatRooms!.peek(chatId)!.incarnation, clientMsgId: crypto.randomUUID(), image: { data: PNG, mimeType: "image/png" } });
+
 test("(a) an off-the-record chat reaches no table, list, search or memory, and no agent gets an image", async () => {
   await say("walrus", { incognito: true });
   view();
   const room = host.chatRooms!.peek(A)!;
   expect(room.state.items.map((it) => it.kind)).toEqual(["user", "status"]);
   expect(room.meta).toMatchObject({ incognito: true, notSaved: true, dirty: false });
-  await expect(host.handlers.chat.stageImage(LOCAL, M, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(A, M)).toEqual({ refused: COPY });
   await intent({ type: "setNote", noteSlug: "walrus-note" });
   room.flush();
   const history = host.handlers.chat.history(LOCAL);
@@ -125,21 +127,23 @@ test("a remote shell that drops finds its private chat again inside the grace, a
   await say("psst", { incognito: true }, remote.client, R);
   view(A, remote.client, R);
   const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const stopChat = vi.spyOn(host.liveTasks, "stopChat");
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS - 1);
   expect(shell().client).toBe(remote.client);
   expect(view(A, remote.client, R)).toMatchObject({ mode: "snapshot", totalCount: 2 });
-  expect(cancelChat).not.toHaveBeenCalled();
+  for (const stop of [cancelChat, stopChat]) expect(stop).not.toHaveBeenCalled();
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.chatRooms!.peek(A)).toBeUndefined();
-  expect(cancelChat).toHaveBeenCalledWith(A); // its delegates end with it
+  for (const stop of [cancelChat, stopChat]) expect(stop).toHaveBeenCalledWith(A); // its delegates and agents end with it
 });
 
-test("a saved chat's delegate runs on past a lost shell's grace, and the chat list says so (#1926)", async () => {
+test("a saved chat's delegate and agents run on past a lost shell's grace, and the chat list says so (#1926, #1951)", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   saved();
   const remote = shell();
   view(A, remote.client, R);
   const cancelChat = vi.spyOn(host.delegateTasks, "cancelChat");
+  const stopChat = vi.spyOn(host.liveTasks, "stopChat");
   const room = host.chatRooms!.peek(A)!;
   room.apply({ type: "delegate", step: "propose", id: "d1", proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } });
   room.apply({ type: "delegate", step: "starting", id: "d1", prompt: "fix", choice: { projectPath: "/p" } });
@@ -148,7 +152,7 @@ test("a saved chat's delegate runs on past a lost shell's grace, and the chat li
   expect(working()).toEqual([true]);
   vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS + DISCONNECT_GRACE_MS);
   expect(host.handlers.chat.holder(R)).toBeUndefined();
-  expect(cancelChat).not.toHaveBeenCalled();
+  for (const stop of [cancelChat, stopChat]) expect(stop).not.toHaveBeenCalled();
   expect(working()).toEqual([true]);
   host.chatRooms!.peek(A)!.apply({ type: "delegate", step: "event", id: "e", event: { taskId: "t1", type: "done", result: "ok" } });
   expect(working()).toEqual([false]);
@@ -172,7 +176,7 @@ test("(c, d) going off the record drops a waiting save and the row, tells other 
   expect(() => view(A, remote.client, R)).toThrow(/isn't here any more/);
   vi.advanceTimersByTime(THREAD_SAVE_MS * 2);
   expect(getDesktopChat(db, A)).toBeUndefined();
-  await expect(host.handlers.chat.stageImage(LOCAL, M, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(A, M)).toEqual({ refused: COPY });
 
   expect(await intent({ type: "setIncognito", on: false })).toMatchObject({ accepted: true });
   expect(room.meta).toMatchObject({ incognito: false, notSaved: true });
@@ -236,7 +240,7 @@ test("another window of the same computer is off the record as soon as it views 
   expect(host.handlers.chat.isIncognito(M2)).toBe(false);
   view(A, LOCAL, M2);
   expect(host.handlers.chat.isIncognito(M2)).toBe(true);
-  await expect(host.handlers.chat.stageImage(LOCAL, M2, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(A, M2)).toEqual({ refused: COPY });
   await intent({ type: "setIncognito", on: false });
   host.handlers.chat.attach(LOCAL, M3);
   view(A, LOCAL, M3);
@@ -255,7 +259,7 @@ test("a window has one chat: it can't view or write to a second, so its private 
   expect(getDesktopChat(db, A)).toBeDefined();
   expect(getDesktopChat(db, B)).toBeUndefined();
   expect([M, M2].map((m) => host.handlers.chat.isIncognito(m))).toEqual([false, true]);
-  await expect(host.handlers.chat.stageImage(LOCAL, M2, PNG, "image/png")).rejects.toThrow(COPY);
+  expect(await stageIn(B, M2)).toEqual({ refused: COPY });
   expect(() => view(B)).toThrow(/different one/); // private now, and still not this window's
   const NEW = "b0000000-0000-4000-8000-000000000003";
   for (const chatId of [B, NEW, NEW]) await expect(say("hi", { chatId, incognito: true })).rejects.toThrow(/different one/);

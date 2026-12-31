@@ -205,32 +205,13 @@ describe("chat bot Start/Stop over a remote attach (#1538)", () => {
   });
 });
 
-describe("chat history, model preferences, mount-owned cards and staging over a remote attach (#1539)", () => {
+describe("chat history, model preferences over a remote attach (#1539)", () => {
   const ok = (op: string, ...args: unknown[]): boolean =>
     REMOTE_OPS[op]!.args.length === args.length && REMOTE_OPS[op]!.args.every((g, i) => g(args[i]));
   const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
     if (!ok(op, ...args)) throw new Error(`Malformed arguments for ${op}.`);
     return REMOTE_OPS[op]!.run({ handlers: h } as RemoteDeps, -1 as never, ...args);
   };
-
-  it("planReassign (#1849): five typed arguments, the mount last", async () => {
-    const chat = { planReassign: vi.fn() };
-    await run({ chat } as unknown as HostHandlers, "planReassign", "p1", "fix", "codex", 3, "m1");
-    expect(chat.planReassign).toHaveBeenCalledExactlyOnceWith(-1, "m1", "p1", "fix", "codex", 3);
-    for (const bad of [["p1", "fix", "codex", "3", "m1"], ["p1", "fix", null, 3, "m1"], ["p1", "fix", "codex", 3], [1, "fix", "codex", 3, "m1"]]) {
-      expect(ok("planReassign", ...bad)).toBe(false);
-    }
-  });
-
-  it("routes the mount-owned ops to the chat sessions with this client and the mount id last on the wire", async () => {
-    const chat = { planGraduate: vi.fn(), stageImage: vi.fn() };
-    const h = { chat } as unknown as HostHandlers;
-    await run(h, "planGraduate", "plan", "Nightly", "m1");
-    await run(h, "chatStageImage", "aGk=", "image/png", true, "m1");
-    expect(chat.planGraduate).toHaveBeenCalledWith(-1, "m1", "plan", "Nightly");
-    expect(chat.stageImage).toHaveBeenCalledWith(-1, "m1", "aGk=", "image/png", true);
-    expect(ok("planGraduate", "plan", "Nightly")).toBe(false);
-  });
 
   it("the history sidebar goes through the host's chat-window check", async () => {
     const threads = { list: vi.fn(), search: vi.fn(), delete: vi.fn(), star: vi.fn(), rename: vi.fn(), group: vi.fn(), groupRename: vi.fn() };
@@ -428,7 +409,7 @@ describe("remote attach over the unix socket", () => {
     const attachments = createAttachments({
       holder: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
-      disconnected: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
       working: (c) => working.has(c),
     });
     const send = attachments.push(() => {});
@@ -604,8 +585,8 @@ describe("remote attach over the unix socket", () => {
     dir = mkdtempSync(join(tmpdir(), "bean-remote-"));
     chmodSync(dir, 0o700);
     const answers: CoreUpdateResult[] = [
-      { status: "busy", version: "0.2.0", busy: [{ kind: "delegate", name: "bean" }] },
-      { status: "updated", from: "0.1.0", version: "0.2.0", stopped: [{ kind: "delegate", name: "bean" }] },
+      { status: "busy", version: "0.2.0", busy: [{ kind: "delegate", name: "bean", ids: ["d"] }] },
+      { status: "updated", from: "0.1.0", version: "0.2.0", stopped: [{ kind: "delegate", name: "bean", ids: ["d"] }] },
     ];
     const update = vi.fn(async (_force: boolean) => answers.shift()!);
     const onUpdated = vi.fn();
@@ -625,8 +606,8 @@ describe("remote attach over the unix socket", () => {
   // #838: an attached shell's About — status, then an apply that must keep this contract.
   it("updates from an attached shell: labelled busy list, contract pinned, exits once the answer is out", async () => {
     const update = vi.fn(async (force: boolean, _contract?: number): Promise<CoreUpdateResult> => (force
-      ? { status: "updated", from: "1.0.0", version: "1.1.0", stopped: [{ kind: "routine", name: "nightly" }] }
-      : { status: "busy", version: "1.1.0", busy: [{ kind: "delegate", name: "bean" }, { kind: "routine", name: "nightly" }] }));
+      ? { status: "updated", from: "1.0.0", version: "1.1.0", stopped: [{ kind: "routine", name: "nightly", ids: ["r"] }] }
+      : { status: "busy", version: "1.1.0", busy: [{ kind: "delegate", name: "bean", ids: ["d"] }, { kind: "routine", name: "nightly", ids: ["r"] }] }));
     const updateStatus = vi.fn(async () => ({ current: "1.0.0", latest: "1.1.0", busy: ["delegate bean"] }));
     const onUpdated = vi.fn();
     const { path } = await serve({ update, updateStatus, onUpdated });

@@ -24,7 +24,7 @@ export * from "./config.js";
 export * from "./contract.js";
 export * from "./coordination.js";
 export * from "./legacy-ops.js";
-export type { CoreUpdateStatus } from "./core-update.js";
+export type { BusyItem, CoreUpdateStatus } from "./core-update.js";
 export * from "./delegate-tasks.js";
 export * from "./desk-continue.js";
 export * from "./destinations.js";

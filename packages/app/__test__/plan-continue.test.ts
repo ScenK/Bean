@@ -94,10 +94,10 @@ describe("continuing an expired plan in the chat window", () => {
     expect(button(OFFER)?.disabled).toBe(false);
   });
 
-  it("the chat stays mounted on a switch, and a close never asks about it", async () => {
+  it("a switch lets the chat go (the core keeps the offer), and a close never asks about it", async () => {
     await click(root.querySelector(".bean-chat-sidebar-new"));
     expect(button(OFFER)).toBeUndefined();
-    expect(bean.chatRelease).not.toHaveBeenCalledWith(mountId);
+    expect(bean.chatRelease).toHaveBeenCalledWith(mountId);
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.showChatForReview).not.toHaveBeenCalled();

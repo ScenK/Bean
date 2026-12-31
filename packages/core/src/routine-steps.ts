@@ -32,6 +32,10 @@ export interface RoutineStepDeps {
   path: string;
 }
 
+const stepRuns = new Set<string>();
+/** Whether a run record is a step of a sprout running in this process: part of that sprout, not work of its own. */
+export const isSproutStepRun = (runId: string): boolean => stepRuns.has(runId);
+
 /** The delegate/command step adapters every routine host passes to `createRoutineHost`.
  *
  * Delegate: runDelegate's callback shape → a promise, prior outputs folded into the prompt,
@@ -65,12 +69,14 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
       const projectPath = req.projectPath || perTodo || scratchDir(dir); // "" = Scratch, as validation allows
       const runId = randomUUID();
       recordRun(dir, runId, projectPath, process.pid);
+      stepRuns.add(runId);
       if (perTodo) { mkdirSync(perTodo, { recursive: true }); hold?.scratch?.add(perTodo); }
       // The shared scratch workspace must exist for the spawn's cwd.
       if (!req.projectPath && !perTodo) mkdirSync(projectPath, { recursive: true });
       const cleanup = (): void => {
         req.signal?.removeEventListener("abort", onAbort);
         releaseRun(dir, runId);
+        stepRuns.delete(runId);
         if (perTodo && !hold?.scratch) rmSync(perTodo, { recursive: true, force: true });
       };
       const handle = runDelegate(

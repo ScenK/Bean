@@ -1,4 +1,4 @@
-import { reduceTranscript, type TranscriptAction } from "@bean/core/chat-transcript";
+import { newestAt, reduceTranscript, type TranscriptAction } from "@bean/core/chat-transcript";
 import type { RoomCursor, RoomDone, RoomIntent, RoomLiveDo, RoomLiveReply, RoomMeta, RoomPlanDo, RoomPlanReply, RoomPush, WireRow } from "@bean/host";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import type { ChatItem } from "../../shared/chat-types.js";
@@ -6,32 +6,54 @@ import { loadAgentImages, type LoadedImage } from "./agent-images.js";
 
 // A chat window's side of a core-owned room (#1890): it shows what the room pushes and changes nothing itself. See .memory/project-chat-rooms.md.
 
-/** What the window holds of its chat's room: every row, as of `cursor`. */
-export interface RoomView { cursor: RoomCursor; items: ChatItem[]; meta: RoomMeta }
+/** What the window holds of its chat's room, as of `cursor`: every row, or with `hasMoreBefore` only the newest ones (a link with a
+ * `tailLimit`). `newestAtBefore` = the newest time among the rows above; `totalCount` counts those too. */
+export interface RoomView { cursor: RoomCursor; items: ChatItem[]; meta: RoomMeta; hasMoreBefore: boolean; newestAtBefore?: string; totalCount: number }
+
+/** The most rows one request brings: the contract's ROOM_PAGE_MAX. */
+const PAGE_MAX = 500;
+/** The notice over a page that cut a batch isn't a row of the room: it goes once the page before is in. */
+const isNotice = (it: ChatItem): boolean => it.id.startsWith("trim:");
+const firstRow = (v: RoomView): string | undefined => v.items.find((it) => !isNotice(it))?.id;
 /** The room's rows, for the transcript dispatcher. */
 export type RoomItems = { type: "room"; items: ChatItem[] };
 
-/** The view after `m`; undefined = it holds that already; "again" = it can't follow, subscribe again. */
+/** The view after `m`; undefined = it holds that already; "again" = it can't follow, subscribe again. A put with a place names either a
+ * row held here or one above the tail, and a row new to the view is new to the room: the core only ever moves a row up (`rowChanges`). */
 export function followRoom(view: RoomView, m: RoomPush, item: (row: WireRow) => ChatItem): RoomView | "again" | undefined {
   const same = m.incarnation === view.cursor.incarnation;
   if (!same || "reset" in m) return "again"; // first: a room that closes resets at the rev this window has
   if (m.rev <= view.cursor.rev) return undefined;
   if (m.rev !== view.cursor.rev + 1) return "again";
   const items = [...view.items];
-  let { meta } = view;
+  let { meta, newestAtBefore, totalCount } = view;
   for (const op of m.ops) {
     if (op.op === "meta") { meta = op.meta; continue; }
     const id = op.op === "remove" ? op.id : op.row.id;
     const at = items.findIndex((it) => it.id === id);
-    if (op.op === "remove") { if (at >= 0) items.splice(at, 1); continue; }
+    if (op.op === "remove") {
+      if (at < 0) return "again"; // above the tail: whether some are left there, and their newest time, only the core knows
+      items.splice(at, 1);
+      totalCount--;
+      continue;
+    }
     const row = item(op.row);
-    if (op.afterId === undefined && at >= 0) { items[at] = row; continue; }
-    if (at >= 0) items.splice(at, 1);
-    const after = op.afterId === undefined ? items.length - 1 : op.afterId === null ? -1 : items.findIndex((it) => it.id === op.afterId);
+    if (op.afterId === undefined) {
+      if (at >= 0) { items[at] = row; continue; }
+      if (!view.hasMoreBefore) return "again";
+      // A row above changed where it is (a card up there streams): its page brings it, and only its time shows here.
+      const time = newestAt([row]);
+      if (time !== undefined && (newestAtBefore === undefined || time > newestAtBefore)) newestAtBefore = time;
+      continue;
+    }
+    if (at >= 0) items.splice(at, 1); else totalCount++;
+    const after = op.afterId === null ? -1 : items.findIndex((it) => it.id === op.afterId);
+    if (after < 0 && (op.afterId !== null || view.hasMoreBefore)) return "again"; // its place is above the tail
     items.splice(after + 1, 0, row);
   }
+  if (view.hasMoreBefore && items.every(isNotice)) return "again"; // nothing left to page from
   const { chatId, incarnation, rev } = m;
-  return { cursor: { chatId, incarnation, rev }, items, meta };
+  return { ...view, cursor: { chatId, incarnation, rev }, items, meta, newestAtBefore, totalCount };
 }
 
 /** What a user's action is as a request to the room; undefined = the host's executors do it, or it is this window's own.
@@ -78,6 +100,10 @@ export interface RoomLink {
   /** Views afresh, after a reconnect, the chat it holds or last asked for: a first message can reach the core without its answer. */
   rejoin: () => Promise<RoomView> | undefined;
   push: (m: RoomPush) => void;
+  /** Loads the page before the first row held, when there is one. */
+  older: (limit?: number) => Promise<void>;
+  /** Pages back until row `id` is held. False = the room has no such row; undefined = can't tell now. */
+  reach: (id: string) => Promise<boolean | undefined>;
   /** Returns why it wasn't done, or undefined. */
   intent: (intent: RoomIntent) => Promise<string | undefined>;
   /** A control on the chat's agent sessions. `id` = its request id. Returns why it wasn't done, or undefined. */
@@ -91,7 +117,8 @@ export interface RoomLink {
   leave: () => void;
 }
 
-export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: RoomView | undefined) => void; lost: (err: unknown) => void }): RoomLink {
+/** `tailLimit` = hold only about that many of the newest rows, and page back for the rest; without it, the whole room. */
+export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: RoomView | undefined) => void; lost: (err: unknown) => void }, tailLimit?: number): RoomLink {
   let view: RoomView | undefined;
   let wanted: string | undefined;
   let asking: { chatId: string; answer: Promise<RoomView> } | undefined;
@@ -109,6 +136,9 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
     const was = view;
     view = next;
     if (!left) on.view(next, was);
+    // The plan's bar needs its card, wherever that scrolled to.
+    const plan = next.meta.plan?.cardId;
+    if (plan !== undefined && next.hasMoreBefore && !next.items.some((it) => it.id === plan)) reach(plan).catch(() => {}); // the next change asks again
   };
   const picture = (rowId: string, images: readonly (string | LoadedImage)[]): void => {
     pictures.set(rowId, images);
@@ -129,9 +159,12 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
   const ask = async (chatId: string): Promise<RoomView> => {
     for (;;) {
       early = [];
-      const { mode, meta, items, ...answer } = await window.bean.roomSubscribe(chatId, { mountId }) as Extract<Awaited<ReturnType<typeof window.bean.roomSubscribe>>, { mode: "snapshot" }>;
+      // Asked afresh, a tail keeps what was paged in, as far as one answer goes.
+      const held = view?.cursor.chatId === chatId ? view.items.length : 0;
+      const tail = tailLimit === undefined ? {} : { tailLimit: Math.min(PAGE_MAX, Math.max(tailLimit, held)) };
+      const { mode, meta, items, hasMoreBefore, newestAtBefore, totalCount, ...answer } = await window.bean.roomSubscribe(chatId, { mountId, ...tail }) as Extract<Awaited<ReturnType<typeof window.bean.roomSubscribe>>, { mode: "snapshot" }>;
       if (mode !== "snapshot") throw new Error("the core sent no transcript");
-      let next: RoomView = { cursor: { chatId, incarnation: answer.incarnation, rev: answer.rev }, meta, items: items.map(item) };
+      let next: RoomView = { cursor: { chatId, incarnation: answer.incarnation, rev: answer.rev }, meta, items: items.map(item), hasMoreBefore, newestAtBefore, totalCount };
       let again = false;
       for (const m of early) { // pushed before the answer
         const r = followRoom(next, m, item);
@@ -152,9 +185,45 @@ export function createRoomLink(mountId: string, on: { view: (v: RoomView, was: R
     asking = mine;
     return mine.answer;
   };
+  const page = async (limit: number): Promise<void> => {
+    for (let tries = 0; tries < 3; tries++) {
+      await asking?.answer;
+      const from = view;
+      const before = from && firstRow(from);
+      if (left || !from?.hasMoreBefore || before === undefined) return;
+      const r = await window.bean.roomLoadOlder(from.cursor, before, limit);
+      const now = view;
+      if (left || now?.cursor.chatId !== from.cursor.chatId) return;
+      // The view was replaced or paged meanwhile: this answer is another one's.
+      if (now.cursor.incarnation !== from.cursor.incarnation || firstRow(now) !== before) continue;
+      if (r.mode === "snapshotRequired" || r.cursor.incarnation !== now.cursor.incarnation || r.cursor.rev > now.cursor.rev) { await join(now.cursor.chatId, true); continue; }
+      if (r.cursor.rev < now.cursor.rev) continue; // what changed since may be in it
+      paging = undefined; // whoever hears of it may ask for the next one
+      show({ ...now, items: [...r.items.map(item), ...now.items.filter((it) => !isNotice(it))], hasMoreBefore: r.hasMoreBefore, newestAtBefore: r.newestAtBefore });
+      return;
+    }
+  };
+  let paging: Promise<void> | undefined;
+  const older = (limit = tailLimit ?? PAGE_MAX): Promise<void> => {
+    if (paging) return paging;
+    const mine = page(limit).finally(() => { if (paging === mine) paging = undefined; });
+    return paging = mine;
+  };
+  const reach = async (id: string): Promise<boolean | undefined> => {
+    for (;;) {
+      const at = view;
+      if (!at || left) return undefined;
+      if (at.items.some((it) => it.id === id)) return true;
+      if (!at.hasMoreBefore) return false;
+      await older();
+      if (view && view.hasMoreBefore && firstRow(view) === firstRow(at)) return undefined; // got nowhere
+    }
+  };
   return {
     view: () => view,
     join,
+    older,
+    reach,
     rejoin: () => {
       const chatId = view?.cursor.chatId ?? wanted;
       return chatId === undefined ? undefined : join(chatId, true);

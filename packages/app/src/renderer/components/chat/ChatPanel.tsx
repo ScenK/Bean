@@ -40,7 +40,7 @@ import type { Refill } from "./chat-session-util.js";
 import { RoomNotices, UnknownRow } from "./RoomNotices.js";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
-import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
+import { coreNameOf, coreOffline, useCoreStatus } from "../../shared/core-status.js";
 import type { AvailableModel, CardEdit, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, RouteSuggestion, Skill } from "@bean/core";
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
@@ -63,7 +63,7 @@ const MULTI_BUSY_HINT_MS = 4000;
  * (working row). `key` changes with every turn, so an Esc armed for one never stops the next. */
 /** Copy while a Discord bot still runs an adopted thread's session (#1588, #1589: the desk steers it there). */
 export const botHeldText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · running in Discord bot`;
-export const BOT_HELD_TIP = "Tool steps show in Discord until this session ends; then Continue live moves it to this Mac.";
+export const botHeldTip = (coreName: string): string => `Tool steps show in Discord until this session ends; then Continue live moves it to ${coreName}.`;
 /** #1589: the bot stopped running it (it exited, or the session ended there) — Continue live reopens it here. */
 export const botEndedText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · ended · Continue live`;
 export interface StopTarget { key: string; kind: "live" | "bean"; agent?: LiveCli; stopping: boolean }
@@ -145,6 +145,7 @@ export function ChatPanel({
   homePosts = false,
   mountId,
   room,
+  newestAtBefore,
   onRetrySave,
   nearBottomRef,
   draftImagesRef,
@@ -223,7 +224,7 @@ export function ChatPanel({
   onOpenLinked,
   onUnlinkThread,
   onReconnect,
-  onReopen,
+  onReopen, onCardInput,
   botHeld,
   botEnded,
   onBotContinue,
@@ -368,6 +369,8 @@ export function ChatPanel({
   notSaved?: boolean;
   /** A core-owned chat (#1890): what its room says of it. */
   room?: RoomMeta;
+  /** The newest time among rows above `items` that aren't loaded: the first divider needs it. */
+  newestAtBefore?: string;
   onRetrySave?: () => void;
   /** Kept true while the transcript's end is in view. */
   nearBottomRef?: { current: boolean };
@@ -399,11 +402,13 @@ export function ChatPanel({
   onReconnect?: () => void;
   /** The core let this chat go while the shell was away (#1582): reopen its thread in a fresh chat. */
   onReopen?: () => void;
+  /** Something was typed or picked in a card. */
+  onCardInput?: (id: string) => void;
   /** #1588: the Discord bot still runs this adopted thread's session — the desk steers it there (#1589). */
   botHeld?: LiveCli;
   /** #1589: the bot held it and stopped (exited, or the session ended there) — not reopened here yet. */
   botEnded?: LiveCli;
-  /** #1589: Continue live here / Continue live — the session moves to this Mac. */
+  /** #1589: Continue live here / Continue live — the session moves to the core. */
   onBotContinue?: () => void;
   /** #1589: Stop on a bot-held session — `stop` in its thread. */
   onBotStop?: () => void;
@@ -471,7 +476,7 @@ export function ChatPanel({
   const scrollRef = useRef<HTMLDivElement>(null);
   const caps = useCapabilities();
   // A time divider (#977) above each item the chat resumed at after a quiet spell — restored chats too.
-  const dividers = timeDividers(items);
+  const dividers = timeDividers(items, newestAtBefore);
   const divider = (id: string): ComponentChildren => {
     const at = dividers.get(id);
     return at ? <div key={`gap-${id}`} class="bean-chat-divider">{dividerLabel(at)}</div> : null;
@@ -589,10 +594,10 @@ export function ChatPanel({
   const [escMultiAt, setEscMultiAt] = useState(false);
   const escMultiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const multiBusy = !stopTarget && roster.filter((r) => r.busy).length >= 2;
-  // A linked chat's session (#1583): "on this Mac"; one Discord doesn't steer says so and offers to take over.
+  // A linked chat's session (#1583): where it runs; one Discord doesn't steer says so and offers to take over.
   const linkedHint = (r: RosterAgent) => (r.onMac ? (
     <>
-      <span class="bean-agent-banner-hint">on this Mac</span>
+      <span class="bean-agent-banner-hint">on {coreName}</span>
       {r.steers === false && linked ? <span class="bean-agent-banner-hint">Not in #{linked.title}</span> : null}
       {r.steers === false && onSteerFromDiscord ? (
         <button type="button" class="bean-status-action" title="Discord's messages go to this session"
@@ -893,7 +898,7 @@ export function ChatPanel({
   // A remote core (#811): its host on the header; while it's unreachable the composer is read-only.
   const core = useCoreStatus();
   const offline = coreOffline(core);
-  const coreName = core.kind === "remote" ? core.host : "this Mac";
+  const coreName = coreNameOf(core);
   // ↑/↓ history position; null once you type or send.
   const recallRef = useRef<Recall | null>(null);
   const recalledRef = useRef(false);
@@ -1221,7 +1226,7 @@ export function ChatPanel({
                     onClick={() => {
                       setLinkMenu(false);
                       // Its open agent sessions stay with this chat (#1582).
-                      const kept = roster.length > 0 ? ` The ${roster.map((r) => AGENT_NAMES[r.agent]).join(" and ")} session${roster.length > 1 ? "s stay" : " stays"} on this Mac.` : "";
+                      const kept = roster.length > 0 ? ` The ${roster.map((r) => AGENT_NAMES[r.agent]).join(" and ")} session${roster.length > 1 ? "s stay" : " stays"} on ${coreName}.` : "";
                       if (confirm(`Unlink from #${linked.title}? Both keep their history. New messages won't cross over. This thread can't be linked again.${kept}`)) onUnlinkThread();
                     }}>Unlink</button>
                 ) : null}
@@ -1548,7 +1553,7 @@ export function ChatPanel({
           }
           if (it.kind === "note") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <NoteCard
                   note={it.note}
                   state={it.state}
@@ -1565,7 +1570,7 @@ export function ChatPanel({
           }
           if (it.kind === "skill") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <SkillCard
                   skill={it.skill}
                   skills={skills}
@@ -1598,7 +1603,7 @@ export function ChatPanel({
           }
           if (it.kind === "send") {
             return (
-              <CardRow key={it.id}>
+              <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
                 <SendCard
                   card={it.card}
                   state={it.state}
@@ -1701,6 +1706,7 @@ export function ChatPanel({
                 onCancelTask={() => onDelegateCancelTask(it.id)}
                 onPreview={setPreview}
                 notSaved={notSaved}
+                onEdited={() => onCardInput?.(it.id)}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
                 onContinueLive={!continued && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}
@@ -1710,7 +1716,7 @@ export function ChatPanel({
           if (it.kind === "summary") return null; // model history only (#975); ChatSession filters it out
           if (it.kind !== "proposal") return <UnknownRow key={(it as ChatItem).id} row={it} />; // a newer core's (#1890)
           return (
-            <CardRow key={it.id}>
+            <CardRow key={it.id} onInput={() => onCardInput?.(it.id)}>
               <ProposalCard
                 run={it.run}
                 state={it.state}
@@ -1756,7 +1762,7 @@ export function ChatPanel({
           </button>
         ) : null}
         {botHeld ? (
-          <div class="bean-agent-banner bean-agent-banner--bot" title={BOT_HELD_TIP}>
+          <div class="bean-agent-banner bean-agent-banner--bot" title={botHeldTip(coreName)}>
             <span class="bean-agent-banner-dot" aria-hidden="true">●</span>
             <AgentAvatar agent={botHeld} size={16} />
             <span>{botHeldText(botHeld)}</span>

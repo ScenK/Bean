@@ -87,7 +87,8 @@ function nearAnchor(anchor: Rectangle, size: { width: number; height: number }):
   return { x, y };
 }
 
-export function createComponentWindow(kind: ComponentKind, anchor?: Rectangle): BrowserWindow {
+/** `hidden`: not shown once painted — the caller shows it. */
+export function createComponentWindow(kind: ComponentKind, anchor?: Rectangle, hidden = false): BrowserWindow {
   // Each kind remembers its own size (clamped before nearAnchor places it).
   const sizeFile = windowSizeFile(app.getPath("userData"), kind);
   const work = (anchor ? screen.getDisplayMatching(anchor) : screen.getPrimaryDisplay()).workArea;
@@ -108,7 +109,7 @@ export function createComponentWindow(kind: ComponentKind, anchor?: Rectangle): 
     // Shown once painted: an immediately-shown window flashes blank before its first frame.
     show: false,
   });
-  win.once("ready-to-show", () => win.show());
+  if (!hidden) win.once("ready-to-show", () => win.show());
   win.on("close", () => {
     const [width = 0, height = 0] = win.getSize();
     saveWindowSize(sizeFile, { width, height });

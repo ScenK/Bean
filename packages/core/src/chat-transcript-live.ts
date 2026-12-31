@@ -16,8 +16,7 @@ export interface LiveReceipt { sessionId: string; agent: LiveCli; label: string 
  * `sessionId` is Bean's own id for the session; the CLI's id travels only in the `session` receipt. */
 export type LiveUpdate = { sessionId: string; agent: LiveCli } & (
   // `waiting` = a lazy resume (no opening turn): the agent waits on the user's first send.
-  // `requestId` = the liveStart request's own id, echoed so a reconnecting remote shell pairs it.
-  | { type: "started"; projectPath: string; scratch?: true; handedOver: number; waiting?: true; requestId?: string }
+  | { type: "started"; projectPath: string; scratch?: true; handedOver: number; waiting?: true }
   | { type: "output"; line: string }
   // One completed agent message's prose — shown in the bubble; `output` is only its tool steps.
   | { type: "text"; text: string }
