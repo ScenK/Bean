@@ -30,3 +30,18 @@ jobs:
       - run: xcodebuild -version
       - run: swift test --package-path ios/BeanLink
       - run: xcodebuild build -project ios/BeanLinkProbe/BeanLinkProbe.xcodeproj -scheme BeanLinkProbe -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO
+
+  # Tier B: BeanLink against a real bean-core and sshd, two at once, as an iPhone and as an iPad.
+  dev-core:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: ios/stub/smoke.sh
