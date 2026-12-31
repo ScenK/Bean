@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, liveEndGuard, liveRefFields, liveRefGuard, pauseGuard, PLAN_CONTROLS, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomLiveGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardRefGuard, groupHoldGuard, guard as g, homeMarkSeenGuard, pauseGuard, roomAgentSendGuard, roomCardGuard, roomCursorGuard, roomDeletedGuard, roomDocumentGuard, roomLiveGuard, roomPlanGuard, roomRelayGuard, roomStageImageGuard, roomIdGuard, roomIntentGuard, roomKeyGuard, roomLimitGuard, roomListChangeGuard, roomPushGuard, roomQueueGuard, roomSendGuard, roomStopGuard, roomSubscribeGuard, routineGuard, runOnceGuard, uuidGuard, watchGuard, workActionGuard, workFilterGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -38,18 +38,10 @@ const memory = shape({
   id: str, text: str, createdAt: str, projectPath: opt(str), subjectId: opt(str), category: opt(str),
   sourceId: opt(str), sourceTitle: opt(str),
 });
-const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
-const liveStart = shape({
-  agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)), requestId: opt(str), ...liveRefFields,
-});
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const deskContinueLink = shape({ channelId: str, title: str, threadAgent: opt(str) });
-const deskContinue = shape({
-  channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
-});
 // Sprout definitions: the same guards REMOTE_OPS runs (#1535).
 const watch = watchGuard;
 const routine = routineGuard;
@@ -69,19 +61,7 @@ export const CHANNEL_CONTRACT = {
   handshake: core(),
   launch: bound("terminalHandoff", launch),
   delegateEvent: core(delegateEvent),
-  liveStart: core(liveStart, str),
-  liveSend: core(str, str, str, opt(arr(handoffItem)), opt(liveRefGuard)),
-  liveStop: core(str, str, liveEndGuard),
-  liveInterrupt: core(str, str, num),
-  liveBotSteer: core(str, str),
-  liveResume: core(str, str, opt(arr(handoffItem))),
-  liveBoundAttach: core(str),
-  liveBoundSelect: core(str, str, str),
   liveEvent: core(liveEvent),
-  planStart: core(obj, str, opt(str)),
-  planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
-  planReassign: core(str, str, str, num, str),
-  planGraduate: core(str, str, str),
   planState: core(planState),
   terminalStart: bound("pty", str, num, num, str, str),
   terminalWrite: bound("pty", str, str, str),
@@ -100,7 +80,6 @@ export const CHANNEL_CONTRACT = {
   cliAvailabilityChanged: core(none),
   getModelMemory: core(str),
   setModelMemory: core(str, str),
-  chatStageImage: core(str, str, bool, str),
   listSkills: core(),
   listProjects: core(),
   saveProjects: core(arr(project)),
@@ -192,6 +171,9 @@ export const CHANNEL_CONTRACT = {
   roomDocument: core(roomDocumentGuard),
   roomStageImage: core(roomStageImageGuard),
   roomLive: core(roomLiveGuard),
+  roomRelay: core(roomRelayGuard),
+  roomPlan: core(roomPlanGuard),
+  roomAgentSend: core(roomAgentSendGuard),
   roomCard: core(roomCardGuard),
   homeMarkSeen: core(homeMarkSeenGuard),
   roomChanged: core(roomPushGuard),
@@ -209,7 +191,6 @@ export const CHANNEL_CONTRACT = {
   syncedChatSend: core(str, str, str, str),
   syncedChatResume: core(str, str, str),
   syncedChatEvent: core(syncedChatEvent),
-  deskContinue: core(deskContinue, str),
   deskContinueLink: core(deskContinueLink, str),
   deskContinueRelink: core(str),
   getMemoryBatch: core(),
@@ -222,6 +203,7 @@ export const CHANNEL_CONTRACT = {
   hideChat: shell,
   claimChatClose: shell,
   showChatForReview: shell,
+  claimPendingReview: shell,
   chatopsStatus: core(),
   chatopsStart: core(bot),
   chatopsStop: core(bot),

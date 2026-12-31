@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
-import { agentDelta, chatTurns, commitTurn, cursorOf, handoffItems, keyedTurns, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
+import { agentDelta, chatTurns, commitTurn, cursorOf, handoffItems, keyedTurns } from "../src/renderer/components/chat/agent-mode.js";
+import { resumableReceipt } from "@bean/core/chat-transcript";
 import { boundLive, normalizeForSave, restoreItems, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";

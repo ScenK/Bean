@@ -36,6 +36,7 @@ type TodoItem = Extract<ChatItem, { kind: "todo" }>;
 export type CardOutcome =
   | { kind: "note" | "skill" | "routine"; state: "saved" | "unknown" }
   | { kind: "send"; state: "sent" | "unknown" }
+  | { kind: "offer"; state: "started" }
   | { kind: "coordination"; state: "done" | "failed" | "unknown"; notice?: string }
   | { kind: "todo"; state: "queued" | "running"; jobId: string; result: string; held?: TodoItem["todo"]["held"] };
 
@@ -101,7 +102,7 @@ export type TranscriptAction =
   /** `actedBy` = the device of the tap. `edits` go onto the card with it, so what runs is what the card shows. */
   | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind; edits?: CardEdit }
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
-  | { type: "card"; step: "retry"; id: string; changed?: { id: string; card: CoordinationCard; notice: string } }
+  | { type: "card"; step: "retry"; id: string; error?: string; changed?: { id: string; card: CoordinationCard; notice: string } }
   | { type: "card"; step: "dismiss"; id: string }
   /** What the user changed on a waiting card (a delegate's too). */
   | { type: "card"; step: "edit"; id: string; edits: CardEdit }
@@ -169,7 +170,7 @@ export type TranscriptAction =
   | { type: "live"; step: "legRetry"; id: string }
   // Interactive plans. A plan is proposed as a card (`card` `propose`). `starting` = Start was pressed; then `started`
   // (it runs as `planId`) or `error` (offered again, with why).
-  | { type: "plan"; step: "starting"; id: string }
+  | { type: "plan"; step: "starting"; id: string; actedBy?: DeviceKind }
   | { type: "plan"; step: "started"; id: string; planId: string }
   | { type: "plan"; step: "error"; id: string; error: string }
   /** A plan's push, for card `id`; `rows` = what it adds to the chat (planRows). */
@@ -200,7 +201,7 @@ const idsFrom = (id: string): NextId => {
 };
 
 const CLAIMED: { [K in ConfirmCard["kind"]]: Extract<ConfirmCard, { kind: K }>["state"] } = {
-  proposal: "confirmed", offer: "started", note: "saving", skill: "saving", send: "sending", routine: "sending", coordination: "sending", todo: "sending",
+  proposal: "confirmed", offer: "starting", note: "saving", skill: "saving", send: "sending", routine: "sending", coordination: "sending", todo: "sending",
 };
 const isConfirmCard = (it: ChatItem): it is ConfirmCard => Object.hasOwn(CLAIMED, it.kind);
 /** A claimed card's state; a todo already queued keeps its job, so it stays a card that awaits its end. */
@@ -420,7 +421,7 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
   const waiting = it.state === "pending" || (it.kind === "todo" && it.state === "queued");
   switch (action.step) {
     case "claim":
-      return waiting ? put({ ...(action.edits ? editCard(it, action.edits) : {}), state: claimed(it), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
+      return waiting ? put({ ...(action.edits ? editCard(it, action.edits) : {}), state: claimed(it), ...(it.kind === "offer" && it.error !== undefined ? { error: undefined } : {}), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "dismiss":
       return it.state === "pending" ? put({ state: it.kind === "proposal" ? "cancelled" : "dismissed" }) : same;
     case "settle": {
@@ -433,8 +434,8 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
       return put({ state: now, jobId, result, ...(held ? { todo: { ...it.todo, held } } : {}) });
     }
     case "retry":
-      if (it.kind === "proposal" || it.kind === "offer" || it.state !== claimed(it)) return same;
-      return put({ state: it.kind === "todo" && it.jobId ? "queued" : "pending", actedBy: undefined, ...(it.kind === "coordination" ? action.changed : {}) });
+      if (it.kind === "proposal" || it.state !== claimed(it)) return same;
+      return put({ state: it.kind === "todo" && it.jobId ? "queued" : "pending", actedBy: undefined, ...(it.kind === "coordination" ? action.changed : it.kind === "offer" && action.error !== undefined ? { error: action.error } : {}) });
     default: {
       const unknown: never = action;
       throw new Error(`Unknown card step: ${JSON.stringify(unknown)}`);
@@ -668,12 +669,12 @@ function planStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     case "starting": {
       if (it.state !== "pending") return same;
       const { error: _e, ...rest } = it;
-      return to(put({ ...rest, state: "starting" }));
+      return to(put({ ...rest, state: "starting", ...(action.actedBy ? { actedBy: action.actedBy } : {}) }));
     }
     case "started": // its first push may have beaten the answer
       return it.planId === undefined ? to(adoptPlan(items, it.id, action.planId)) : same;
     case "error":
-      return it.state === "starting" && it.planId === undefined ? to(put({ ...it, state: "pending", error: action.error })) : same;
+      return it.state === "starting" && it.planId === undefined ? to(put({ ...it, state: "pending", error: action.error, actedBy: undefined })) : same;
     case "stateEvent": {
       const { planId, command: _c, ...run } = action.event;
       const known = it.planId === planId;

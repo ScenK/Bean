@@ -1,5 +1,6 @@
 import type { DesktopChatListing } from "@bean/core";
 import type { RoomActivity, RoomListChange } from "@bean/host";
+import type { AgentId } from "../../shared/chat-types.js";
 
 // The sidebar's side of core-owned chats (#1890).
 
@@ -32,3 +33,16 @@ export function markRead(id: string, newest?: string): void {
 /** A message this device hasn't shown. shortcut: only pushes carry the newest id, so one that lands while the window is closed
  * shows no dot; put it in the listing if that is missed. */
 export const unreadRoom = (id: string, newest: string | undefined): boolean => newest !== undefined && marks()[id] !== newest;
+
+const ADDRESSEE_KEY = "bean.chat.addressee"; // chat id → the agent last talked to there, on this device
+const ADDRESSEES_KEPT = 200;
+const addressees = (): Record<string, AgentId> => {
+  try { return JSON.parse(localStorage.getItem(ADDRESSEE_KEY) ?? "{}") as Record<string, AgentId>; } catch { return {}; }
+};
+export const addresseeOf = (id: string): AgentId => addressees()[id] ?? "bean";
+/** The newest ones are kept; Bean is who a chat without one talks to. */
+export function keepAddressee(id: string, to: AgentId): void {
+  const { [id]: was = "bean", ...rest } = addressees();
+  if (was === to) return;
+  localStorage.setItem(ADDRESSEE_KEY, JSON.stringify(Object.fromEntries([...Object.entries(rest), ...(to === "bean" ? [] : [[id, to]])].slice(-ADDRESSEES_KEPT))));
+}

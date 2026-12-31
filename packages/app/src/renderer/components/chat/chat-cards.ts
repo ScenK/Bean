@@ -6,11 +6,11 @@ import { newId, type ChatItem } from "../../shared/chat-types.js";
 // this window's ids (`newId`) by default.
 
 export {
-  activePlan, addDelegateProposal, adoptPlan, commitDelegateStart, continueRefusal, expirePending, failedTurnRow, hasActiveDelegates,
-  hasPendingCard, hasRunningSprouts, markDelegateStarting, offeredPlan, placeContinued, planCardFor, planEnded, planOffered, queuedRow, railPlan, retryRow, runAgainCardId,
+  activePlan, addDelegateProposal, adoptPlan, commitDelegateStart, continueRefusal, executingPlan, expirePending, failedTurnRow, hasActiveDelegates,
+  hasPendingCard, hasRunningSprouts, markDelegateStarting, offeredPlan, placeContinued, planAgain, planCardFor, planEnded, planOffered, queuedRow, railPlan, retryRow, runAgainCardId, waitingPlan,
   runAgainItems, stoppedTurnRow, withReassigned,
 } from "@bean/core/chat-transcript";
-export type { PlanItem, QueuedSend } from "@bean/core/chat-transcript";
+export type { PlanAgain, PlanItem, QueuedSend } from "@bean/core/chat-transcript";
 
 export const planRows = (card: core.PlanItem, e: core.PlanUpdate, lastKey: string | undefined, beanName: string, nextId = newId): ReturnType<typeof core.planRows> =>
   core.planRows(card, e, lastKey, beanName, nextId);

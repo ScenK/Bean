@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
+import { closeCard, switchCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { commandList, leaveTitle } from "../src/renderer/components/chat/ChatSession.js";
 
 // #664/#675: every running terminal command (one per busy tab) joins the window-close card and the
@@ -54,12 +54,12 @@ describe("close and leave cards", () => {
     expect(closeCard([{ delegates: 0, turn: true, queued: 1 }]).title).toBe("Closing stops 2 tasks in 1 chat.");
   });
 
-  it("detaching from a remote core says what goes on there (#1926)", () => {
+  it("detaching from a remote core says what goes on there (#1951)", () => {
     const more = "Bean's other work continues on me@box.";
     expect(closeCard([{ delegates: 0, live: ["claude"], terminal: ["pnpm"] }], "me@box"))
       .toEqual({ title: `Closing stops 2 tasks in 1 chat. ${more}`, stop: "Stop & close" });
     expect(closeCard([{ delegates: 0, plan: true }], "me@box").title).toContain(more);
-    expect(closeCard([{ delegates: 1 }], "me@box").title).not.toContain(more); // a private chat's
+    expect(closeCard([{ delegates: 1 }], "me@box").title).toContain(more); // a private chat's
     expect(closeCard([{ delegates: 0, live: ["claude"] }]).title).not.toContain("continues");
   });
 
@@ -72,5 +72,18 @@ describe("close and leave cards", () => {
     expect(leaveTitle({ delegates: 0, live: ["claude"], terminal: ["pnpm"] })).toBe("Leaving discards this chat and stops its task and pnpm in its terminal.");
     expect(leaveTitle({ delegates: 1, terminal: ["npm", "vim"] })).toBe("Leaving discards this chat and stops its task and npm and vim in its terminals.");
     expect(leaveTitle({ delegates: 0 })).toBeUndefined();
+  });
+
+  it("leaving a local core (#1950): what stops there, plus this window's terminals", () => {
+    const live = (id: string) => ({ kind: "live", name: "Claude Code · bean", ids: [id] });
+    const nightly = { kind: "routine", name: "nightly", ids: ["s"] };
+    expect(switchCard({ to: "studio", items: [live("a"), nightly, live("b"), { kind: "plan", name: "1 chat plan(s) waiting for approval", ids: ["p"] }] }, 0))
+      .toEqual({ title: "Switching to studio stops 2 agents, 1 plan waiting for approval and 1 sprout on this Mac.", stop: "Stop & switch" });
+    expect(switchCard({ to: "studio", items: [{ kind: "plan", name: "2 chat plan(s) running", ids: ["p", "q"] }] }, 1).title)
+      .toBe("Switching to studio stops 2 running plans and 1 terminal command on this Mac.");
+    expect(switchCard({ to: "studio", items: [{ kind: "chat", name: "Chat", ids: ["c"] }] }, 0).title).toBe("Switching to studio stops 1 reply on this Mac.");
+    // A builder agent beside a scheduled sprout is said too.
+    expect(switchCard({ to: "studio", items: [nightly, { kind: "request", name: "1 start request(s) in progress", ids: ["r"] }] }, 0).title)
+      .toBe("Switching to studio stops 1 sprout and 1 other task on this Mac.");
   });
 });

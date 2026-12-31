@@ -6,7 +6,7 @@ import { claimSchedulerLease, getDesktopChat, HOME_THREAD_ID, ownsSchedulerLease
 import type { BoundView } from "../../host/dist/chat.js";
 import { CAPABILITIES } from "../../host/dist/contract.js";
 import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
-import { buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomLiveHandler, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom, type RoomMeta } from "@bean/host";
+import { buildProjectGate, buildRoomAgentSendHandler, buildRoomCardHandler, buildRoomHandlers, buildRoomImageHandler, buildRoomIntents, buildRoomLiveHandler, buildRoomPlanHandler, buildRoomRelayHandler, buildRoomTurnHandlers, ChatRoomStore, createRoomAdapters, type ChatRoom, type RoomMeta } from "@bean/host";
 
 /** A local core with its handshake in: what the confirm cards need before they can run (#1540). */
 export const LOCAL_CORE = {
@@ -29,7 +29,9 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const unsaved = new Set<string>();
   const mountOf = new Map<string, string>(); // a session, run or plan → the chat that started it
   /** The sessions that run, as the host's registry answers its rooms (`liveOf`). */
-  const lives = new Map<string, { chatId: string; view: NonNullable<RoomMeta["live"]>[number]; reopened?: string }>();
+  const lives = new Map<string, { chatId: string; view: NonNullable<RoomMeta["live"]>[number]; reopened?: string; ending?: true }>();
+  /** Starts the core still checks: listed at once, with no project until allowed. End answers one. */
+  const checking = new Map<string, { chatId: string; view: NonNullable<RoomMeta["live"]>[number]; cancel: () => void }>();
   const botHeld = new Map<string, LiveCli>(); // a thread's conversation → the session the bot runs there
   let last = "";
   const rooms: ChatRoomStore = new ChatRoomStore({
@@ -37,7 +39,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     push: (_m, change) => { listeners.onRoomChanged?.(change); return true; },
     listChanged: (e) => listeners.onRoomListChanged?.(e),
     roomDeleted: (_m, e) => listeners.onRoomDeleted?.(e),
-    liveOf: (id) => [...lives.values()].filter((l) => l.chatId === id).map((l) => ({ ...l.view })), botHeldOf: (id) => botHeld.get(id),
+    liveOf: (id) => [...lives.values(), ...checking.values()].filter((l) => l.chatId === id).map((l) => ({ ...l.view })), botHeldOf: (id) => botHeld.get(id),
     unmade: (id) => adapters.images.unmade(id), closed: (id) => adapters.images.closed(id),
   });
   /** Sprout ends their chats still have to take, as the host's dispatch rows. */
@@ -52,6 +54,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     livesIn: (id) => [...lives.values()].filter((l) => l.chatId === id).map(({ view, reopened }) => ({
       sessionId: view.sessionId, agent: view.agent, project: view.project ?? "", turns: view.turns, started: false, ...(reopened ? { cli: reopened, reopened: true as const } : {}),
     })),
+    relaySend: (_chatId, s, text, delta) => send(s, mountOf.get(s) ?? last)(delta, text),
     redeliver: deliver, rooms, beanName: () => "Bean", isIncognito: (k) => off.has(k),
     setIncognito: (k, on) => { if (on) { off.add(k); unsaved.add(k); } else off.delete(k); },
     threads: { bind: () => {}, offRecord: (k: string) => unsaved.has(k), logOf: () => bean.logOf?.(), holdersOf: () => [], logged: () => {} } as never,
@@ -61,7 +64,11 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       coordination: (id, kind) => fake(kind === "signal" ? "chatBoardConfirm" : "chatGroupPauseConfirm", id),
       terminalSkill: async (name) => ((await fake("listSkills")) ?? []).find((s: { name: string; target?: string }) => s.name === name && s.target !== "chat"),
       delegateRefusal: async (req) => fake("delegateRefusal", req), delegate: (k, req) => own(fake("delegateStart", req, k), k),
+      offerRefusal: async (chatId, choice) => ([...lives.values()].some((l) => l.chatId === chatId && l.view.agent === choice.cli) ? "This chat already has a session of it — end it first." : fake("offerRefusal", choice)),
+      offer: (_c, k, chatId, { cli, projectPath, model, effort }, ask) =>
+        agents.liveStart({ chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, k),
       sproutRun: (k, chatId, name, _keepBrief, force) => fake("chatSproutRun", name, chatId, k, force), sproutCheck: (name, force) => fake("routinesCheckNow", name, force),
+      plan: (_chatId, plan, cardId) => own(fake("planStart", plan, last, cardId), last, "planId"), planProgress: () => bean.planProgress?.(),
       sproutOnce: (name, once) => fake("routinesRunOnce", name, once), todo: (k, chatId, t, mode, force) => fake("chatTodoDispatch", t.routine, t.text, mode, chatId, k, force),
     },
     // Bean's turns are the core's: each asks the test's `chat`, or answers nothing. A Stop ends it at once, unless the test says `stopWaits` and answers itself.
@@ -86,16 +93,21 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   };
   const post = (posts: HomePost[]): void => { rooms.open(HOME_THREAD_ID)!.apply({ type: "homePosts", id: randomUUID(), posts }); };
   // As the host's pull does. An unlink through `roomBean` ends it.
+  const steers = (sessionId: string): void => {
+    const chat = lives.get(sessionId)?.chatId;
+    for (const [id, l] of lives) if (l.chatId === chat) { if (id === sessionId) l.view.steersDiscord = true; else delete l.view.steersDiscord; }
+    publish();
+  };
   const bind = (id: string, binding: BoundView): void => { rooms.open(id)!.setBinding(binding); rooms.peek(id)!.publish(); };
   const seed = (id: string, was: { title?: string; items?: unknown[]; noteSlug?: string | null; posts?: HomePost[]; binding?: BoundView } | undefined): void => {
     if (was?.items) saveDesktopChat(dbFile, { id, title: was.title || "chat", itemsJson: JSON.stringify(was.items), noteSlug: was.noteSlug ?? null });
     if (was?.posts) post(was.posts);
     if (was?.binding) bind(id, was.binding);
   };
-  const live = (k: string, e: any): void => {
+  const live = (k: string, e: any, picks: { model?: string; effort?: string } = {}): void => {
     if (e.type === "started" && lives.has(e.sessionId)) return;
-    const chatId = adapters.chatOf(k);
-    if (e.type === "started") lives.set(e.sessionId, { chatId, view: { agent: e.agent, sessionId: e.sessionId, project: e.scratch ? "" : e.projectPath ?? "", state: "open", turns: 0 } });
+    const chatId = lives.get(e.sessionId)?.chatId ?? adapters.chatOf(k); // its window may have left
+    if (e.type === "started") lives.set(e.sessionId, { chatId, view: { agent: e.agent, sessionId: e.sessionId, project: e.scratch ? "" : e.projectPath ?? "", state: "open", turns: 0, mountId: k, ...picks } });
     if (e.type === "started") adapters.syncLives(chatId);
     const view = lives.get(e.sessionId)?.view;
     if (view && e.type === "turn") { view.turns++; view.state = "open"; }
@@ -114,32 +126,41 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     key: (_c, m) => m as string,
     mountIn: (_c, id) => rooms.peek(id)?.viewerIds()[0],
   });
-  const calls: Record<string, Fn> = {
-    roomSend: async (req: any) => { last = req.mountId; await bean.roomSend?.(req); return turns.send(1, req); },
-    roomStop: async (req: any) => { await bean.roomStop?.(req); return turns.stop(1, req); },
-    roomQueue: async (req: any) => { await bean.roomQueue?.(req); return turns.queue(1, req); },
-    roomDocument: async (req: any) => { await bean.roomDocument?.(req); return turns.document(1, req); },
-    chatAttach: (k: string) => { last = k; return fake("chatAttach", k); },
-    chatRelease: (k: string) => { adapters.release(k); rooms.releaseMount(k); return fake("chatRelease", k); },
+  const send = (s: string, k: string) => (d: unknown, t: unknown): any => {
+    const r = fake("liveSend", ...given([s, t, k, d]));
+    const l = lives.get(s);
+    if (l && !r?.error) l.view.state = "busy";
+    return r;
+  };
+  /** Told to end: it stays listed until its `ended`. */
+  const stop = (s: string, ...rest: unknown[]): void => {
+    fake("liveStop", s, ...rest);
+    const l = lives.get(s);
+    if (l) { l.ending = true; l.view.state = "stopping"; rooms.livesChanged(l.chatId); }
+    checking.get(s)?.cancel();
+  };
+  /** The sessions' own calls inside the core: no window has them (#1952). */
+  const agents = {
     liveStart: (req: unknown, k: string) => { last = k; return own(adapters.liveStart(k, req, async (r) => {
-      const res = await fake("liveStart", r, k);
-      const { agent, projectPath } = req as { agent: LiveCli; projectPath: string };
-      if (res?.sessionId) live(k, { type: "started", sessionId: res.sessionId, agent, projectPath, handedOver: res.handedOver ?? 0 }); // as the host does, whether or not a test says so
+      const { agent, projectPath, model, effort } = req as { agent: LiveCli; projectPath: string; model?: string; effort?: string };
+      const id = `checking-${randomUUID()}`;
+      const chatId = adapters.chatOf(k)!;
+      const res = await new Promise<any>((resolve, reject) => {
+        checking.set(id, { chatId, view: { agent, sessionId: id, state: "starting", turns: 0, mountId: k }, cancel: () => resolve({ error: "Stopped before it started." }) });
+        rooms.livesChanged(chatId);
+        Promise.resolve(fake("liveStart", r, k)).then(resolve, reject);
+      }).finally(() => { checking.delete(id); });
+      rooms.livesChanged(chatId);
+      if (res?.sessionId) live(k, { type: "started", sessionId: res.sessionId, agent, projectPath, handedOver: res.handedOver ?? 0 }, { ...(model ? { model } : {}), ...(effort ? { effort } : {}) }); // as the host does, whether or not a test says so
       const l = lives.get(res?.sessionId);
       if (l && l.view.turns === 0) l.view.state = "busy";
       return res;
     }), k, "sessionId"); },
-    liveSend: async (s: string, text: string, k: string, delta: unknown, ref: any) => adapters.liveSend(k, s, text, delta, ref, (d, t) => {
-      const r = fake("liveSend", ...given([s, t, k, d]));
-      const l = lives.get(s);
-      if (l && !r?.error) l.view.state = "busy";
-      return r;
-    }),
     liveResume: async (s: string, k: string, delta: unknown) => { last = k; return own(adapters.liveResume(k, s, delta, () => {
       const r = fake("liveResume", s, k);
       if (r?.sessionId && !lives.has(r.sessionId)) {
         const chatId = adapters.chatOf(k);
-        lives.set(r.sessionId, { chatId, reopened: s, view: { agent: r.agent, sessionId: r.sessionId, project: r.scratch ? "" : r.projectPath, state: "open", turns: 0 } });
+        lives.set(r.sessionId, { chatId, reopened: s, view: { agent: r.agent, sessionId: r.sessionId, project: r.scratch ? "" : r.projectPath, state: "open", turns: 0, mountId: k, ...(r.model ? { model: r.model } : {}) } });
         adapters.syncLives(chatId);
         adapters.observeLive(chatId, { type: "started", sessionId: r.sessionId, agent: r.agent, projectPath: r.projectPath, handedOver: 0, waiting: true, ...(r.scratch ? { scratch: true } : {}) } as never);
       }
@@ -153,13 +174,20 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       if (l) rooms.livesChanged(l.chatId);
       return ok;
     },
-    planStart: (plan: unknown, k: string, cardId?: string) => { last = k; return own(adapters.planStart(k, () => fake("planStart", ...given([plan, k, cardId])), { plan, ...(cardId ? { cardId } : {}) }), k, "planId"); },
-    planControl: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planControl", id, ...rest)),
-    planReassign: (id: string, ...rest: unknown[]) => adapters.planControl(rest.at(-1) as string, id, () => fake("planReassign", id, ...rest)),
-    planGraduate: (id: string, name: string, k: string) => adapters.planGraduate(k, id, name, () => fake("planGraduate", id, name, k)),
+  } satisfies Record<string, Fn>;
+  const calls: Record<string, Fn> = {
+    roomSend: async (req: any) => { last = req.mountId; await bean.roomSend?.(req); return turns.send(1, req); },
+    roomStop: async (req: any) => { await bean.roomStop?.(req); return turns.stop(1, req); },
+    roomQueue: async (req: any) => { await bean.roomQueue?.(req); return turns.queue(1, req); },
+    roomDocument: async (req: any) => { await bean.roomDocument?.(req); return turns.document(1, req); },
+    chatAttach: (k: string) => { last = k; return fake("chatAttach", k); },
+    chatRelease: (k: string) => { adapters.release(k); rooms.releaseMount(k); return fake("chatRelease", k); },
+    roomPlan: async (req: any) => { await bean.roomPlan?.(req); return plan(1, req); },
     roomStageImage: async (req: any) => { await bean.roomStageImage?.(req); return stageImage(1, req); },
     roomLive: async (req: any) => { await bean.roomLive?.(req); return control(1, req); },
-    roomCard: async (req: any) => { await bean.roomCard?.(req); return card(1, req); },
+    roomRelay: async (req: any) => { await bean.roomRelay?.(req); return relay(1, req); },
+    roomAgentSend: async (req: any) => { last = req.mountId; await bean.roomAgentSend?.(req); return agentSend(1, req); },
+    roomCard: async (req: any) => { last = req.mountId; await bean.roomCard?.(req); return card(1, req); },
     deskContinueLink: async (req: any, k: string) => { const r = await fake("deskContinueLink", req, k); if (r && !("failed" in r)) adapters.linked(k, r, req.title); return r; },
     deskContinueRelink: async (k: string) => { const r = await fake("deskContinueRelink", k); if (r) adapters.linked(k, r); return r; },
     chatReconnect: async (id: string, k: string) => { const r = await fake("chatReconnect", id, k); if (r && !("failed" in r)) adapters.linked(k, r); return r; },
@@ -170,34 +198,65 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
       return r;
     },
     chatUnbind: async (generation: string, k: string) => { const r = await fake("chatUnbind", generation, k); if (r && !("failed" in r)) adapters.unlinked(k, r); return r; },
-    roomSubscribe: async (chatId: string, opts: any) => { last = opts.mountId; await fake("roomSubscribe", chatId, opts); if (!rooms.peek(chatId) && !getDesktopChat(dbFile, chatId)) seed(chatId, await fake("savedChat", chatId)); return handlers.subscribe(1, chatId, opts); },
+    roomSubscribe: async (chatId: string, opts: any) => { last = opts.mountId; await fake("roomSubscribe", chatId, opts); if (!rooms.peek(chatId) && !getDesktopChat(dbFile, chatId)) seed(chatId, await fake("savedChat", chatId)); const made = agentSend.made(chatId); if (made) await made; return handlers.subscribe(1, chatId, opts); },
     roomLoadOlder: async (...a: any[]) => handlers.loadOlder(1, a[0], a[1], a[2]),
     roomUnsubscribe: async (key: any, k: string) => handlers.unsubscribe(1, key, k),
     roomIntent: async (req: any) => { await fake("roomIntent", req); return intent(1, req); },
   };
+  const projectView = (path: string): { path: string; name: string } => ({ path, name: path.split("/").at(-1) || "Scratch" });
+  const agentSend = buildRoomAgentSendHandler({
+    rooms, adapters, refuseStart: () => undefined, pickRefusal: () => undefined, projectOf: (id) => bean.ranIn?.(id), beanName: () => "Bean",
+    gate: buildProjectGate({
+      sessionsIn: (id) => [...lives.values()].find((l) => l.chatId === id)?.view.project, planIn: () => undefined,
+      openRefusal: () => undefined, projectView, isFolder: () => true,
+      projectAllowed: async (path) => ((await fake("listProjects")) ?? []).some((p: { path: string }) => p.path === path),
+    }),
+    sessionOf: (id, agent) => { const l = [...lives.values()].find((x) => x.chatId === id && x.view.agent === agent && !x.ending)?.view; return l && { sessionId: l.sessionId, busy: l.state === "busy" }; },
+    skills: async () => (await fake("listSkills")) ?? [], note: async (slug) => ((await fake("listNotes")) ?? []).find((n: { slug: string }) => n.slug === slug),
+    noteImage: async (id) => { const url: string | undefined = await fake("noteImage", id); return url ? { mimeType: url.slice(5, url.indexOf(";")), data: url.slice(url.indexOf(",") + 1) } : undefined; },
+    sessions: {
+      key: (_c: unknown, m: unknown) => m as string,
+      liveStart: (_c: unknown, k: string, req: unknown) => agents.liveStart(req, k),
+      liveResume: async (_c: unknown, k: string, s: string) => {
+        return agents.liveResume(s, k, undefined);
+      },
+      liveSend: (_c: unknown, k: string, s: string, text: string, _d: unknown, ref: unknown) => adapters.liveSend(k, s, text, undefined, ref as never, send(s, k)),
+    } as never,
+  });
   // The controls reach the test's fakes of the calls they came from.
   const control = buildRoomLiveHandler({
     rooms, adapters, projectAllowed: async (path) => path !== "/gone", projectOf: (id) => bean.ranIn?.(id),
-    projectView: (path) => ({ path, name: path.split("/").at(-1) || "Scratch" }),
+    projectView,
     isOpen: (id, agent) => [...lives.values()].some((l) => l.chatId === id && l.view.agent === agent),
     sessions: {
       key: (_c: unknown, m: unknown) => m as string,
-      liveStop: (_c: unknown, k: string, s: string, end?: true) => { fake("liveStop", s, k, ...(end ? [true] : [])); },
-      liveInterrupt: (_c: unknown, k: string, s: string, turns: number) => calls.liveInterrupt!(s, k, turns),
-      liveResume: (_c: unknown, k: string, s: string) => calls.liveResume!(s, k, undefined),
+      liveStop: (_c: unknown, k: string, s: string, end?: true) => { stop(s, k, ...(end ? [true] : [])); },
+      liveInterrupt: (_c: unknown, k: string, s: string, turns: number) => agents.liveInterrupt(s, k, turns).then((ok: unknown) => { if (ok !== false) adapters.relay.stopped(adapters.chatOf(k)!); return ok; }),
+      liveResume: (_c: unknown, k: string, s: string) => agents.liveResume(s, k, undefined),
       liveBoundSelect: (_c: unknown, k: string, s: string, gen: string) => {
         const r = fake("liveBoundSelect", s, gen, k);
-        for (const [id, l] of lives) if (l.chatId === adapters.chatOf(k)) { if (id === s) l.view.steersDiscord = true; else delete l.view.steersDiscord; }
-        publish();
+        steers(s);
         return r;
       },
       liveBotSteer: (_c: unknown, k: string, text: string, gen: string) => fake("liveBotSteer", text, k, gen),
     } as never,
   });
+  const relay = buildRoomRelayHandler({ rooms, adapters, sessions: { key: (_c, m) => m as string }, relay: adapters.relay, refuseStart: () => undefined });
+  // Each control reaches the test's `planControl`, by its name; it answers as the executor does.
+  const did = async (...args: unknown[]): Promise<any> => (await fake("planControl", ...args)) ?? { ok: true };
+  const plan = buildRoomPlanHandler({
+    rooms, adapters, sessions: { key: (_c, m) => m as string }, refuseStart: () => undefined,
+    plans: {
+      stop: (_id, of) => did(of.planId ?? of.cardId, "stop"), pause: (_id, planId, { generation, stepId }) => did(planId, "pause", generation, stepId) as never,
+      control: (_id, planId, act, generation, stepId) => did(planId, act, generation, ...(stepId ? [stepId] : [])), undoNote: (_id, planId, version) => did(planId, "undoNote", version),
+      reassign: (_id, planId, stepId, cli, generation) => did(planId, "reassign", generation, stepId, cli), graduate: (_id, planId, name) => did(planId, "graduate", name),
+    },
+  });
+  /** The core hears these itself; a live event reaches no chat window. */
   const heard: Record<string, (e: any) => void> = {
     onLiveEvent: (e) => live(mountOf.get(e.sessionId) ?? e.mountId ?? last, e),
     onDelegateEvent: (e) => adapters.observe(mountOf.get(e.taskId) ?? e.mountId ?? last, "delegate", e),
-    onPlanState: (e) => adapters.observe(mountOf.get(e.planId) ?? e.mountId ?? last, "plan", e),
+    onPlanState: ({ mountId, ...e }) => { const id = adapters.chatOf(mountOf.get(e.planId) ?? mountId ?? last); if (id) adapters.observePlan(id, e); },
   };
   for (const k in heard) listeners[k] = (e: unknown) => { heard[k]!(e); publish(); }; // the room hears these whether or not the window does
   const window_ = new Proxy(bean, {
@@ -215,6 +274,8 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
     bind,
     /** The bot runs `cli`'s session in that thread; undefined = it let go. */
     botHolds: (conversationId: string, cli: LiveCli | undefined): void => { if (cli) botHeld.set(conversationId, cli); else botHeld.delete(conversationId); publish(); },
+    /** The one of a chat's sessions its linked thread talks to. */
+    steers,
     /** The core's own live event, which no window heard. */
     live,
     /** By call: what becomes of an answer on its way back to the window (late, or lost). The room has it already. */

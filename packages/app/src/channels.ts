@@ -1,4 +1,5 @@
 import type { DashboardTarget, RunKey } from "@bean/core";
+import type { BusyItem } from "@bean/host";
 
 export type Theme = "hearth" | "graphite";
 
@@ -40,7 +41,9 @@ export type CoreSwitchOutcome = "restarting" | "kept" | "refused" | "failed";
  * any chat has work or unsaved state, closed otherwise. `review` = a core switch or a remote quit: busy
  * work gets the Keep/Stop card. `quit` = a local-core quit: close, no card. */
 export type ChatCloseMode = "tuck" | "review" | "quit";
-export interface ChatCloseRequest { mode: ChatCloseMode; requestId: number }
+/** Leaving the local core: what stops with it, and the core switched to. Counts the chats' own agents, plans, delegates and turns too. */
+export interface ChatCloseHost { items: BusyItem[]; to: string }
+export interface ChatCloseRequest { mode: ChatCloseMode; requestId: number; host?: ChatCloseHost }
 /** The Cores panel's list: the saved remote cores, which one is selected, and whether this machine can
  * run its own core. */
 export interface CoreListing {
@@ -96,20 +99,8 @@ export const IPC = {
   handshake: "bean:handshake",
   launch: "bean:launch",
   delegateEvent: "bean:delegate-event",
-  liveStart: "bean:live-start",
-  liveSend: "bean:live-send",
-  liveStop: "bean:live-stop",
-  liveInterrupt: "bean:live-interrupt",
-  liveBotSteer: "bean:live-bot-steer",
-  liveResume: "bean:live-resume",
-  liveBoundAttach: "bean:live-bound-attach",
-  liveBoundSelect: "bean:live-bound-select",
   liveEvent: "bean:live-event",
-  // chat window ⇄ main: an interactive plan (#1455, plan-tasks.ts) — host-run, mount-tagged state pushes.
-  planStart: "bean:plan-start",
-  planControl: "bean:plan-control",
-  planReassign: "bean:plan-reassign",
-  planGraduate: "bean:plan-graduate",
+  // main → chat window: an interactive plan (#1455, plan-tasks.ts) moved.
   planState: "bean:plan-state",
   // chat window ⇄ main: the chat's own terminal (terminal-tasks.ts), mount-tagged both ways.
   terminalStart: "bean:terminal-start",
@@ -129,8 +120,6 @@ export const IPC = {
   cliAvailabilityChanged: "bean:cli-availability-changed",
   getModelMemory: "bean:get-model-memory",
   setModelMemory: "bean:set-model-memory",
-  // chat window → main: Stop / Esc Esc for Bean's own running turn (that mount + turnId only).
-  chatStageImage: "bean:chat-stage-image",
   listSkills: "bean:list-skills",
   listProjects: "bean:list-projects",
   saveProjects: "bean:save-projects",
@@ -230,6 +219,9 @@ export const IPC = {
   roomDocument: "bean:room-document",
   roomStageImage: "bean:room-stage-image",
   roomLive: "bean:room-live",
+  roomRelay: "bean:room-relay",
+  roomPlan: "bean:room-plan",
+  roomAgentSend: "bean:room-agent-send",
   roomCard: "bean:room-card",
   homeMarkSeen: "bean:home-mark-seen",
   roomChanged: "bean:room-changed",
@@ -250,8 +242,6 @@ export const IPC = {
   syncedChatSend: "bean:synced-chat-send",
   syncedChatResume: "bean:synced-chat-resume",
   syncedChatEvent: "bean:synced-chat-event",
-  // chat window → main: Continue in Discord (desk-continue.ts) — open a thread and move this chat there.
-  deskContinue: "bean:desk-continue",
   // chat window → main: Continue in Discord from a plain chat (#1579) — link it to a thread, then retry.
   deskContinueLink: "bean:desk-continue-link",
   deskContinueRelink: "bean:desk-continue-relink",
@@ -268,6 +258,8 @@ export const IPC = {
   // chat window → main: about to send close-time memory and close — true = committed (chat-close.ts).
   claimChatClose: "bean:claim-chat-close",
   showChatForReview: "bean:show-chat-for-review",
+  // chat window → main: mounted and listening — hand over the core-switch review waiting for it (core-switch.ts).
+  claimPendingReview: "bean:claim-pending-review",
   chatopsStatus: "bean:chatops-status",
   chatopsStart: "bean:chatops-start",
   chatopsStop: "bean:chatops-stop",
@@ -357,6 +349,7 @@ export const IPC = {
   coreTakeOver: "bean:core-take-over",
   // Chat → main: the Keep/Stop card's "Keep working" — a close waiting on it (a core switch, a quit) is off.
   chatCloseKept: "bean:chat-close-kept",
-  // The user chose Stop & close on the Keep/Stop card (#1440): a remote quit's deadline runs from here.
+  // The user chose Stop on the Keep/Stop card (#1440): a remote quit's deadline runs from here. False = stop nothing
+  // (a core switch has newer work to review, or its save failed).
   chatCloseStopping: "bean:chat-close-stopping",
 } as const;

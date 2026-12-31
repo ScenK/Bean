@@ -1,7 +1,7 @@
 import { activePlan, LIVE_AGENT_NAMES, type LiveCli } from "@bean/core";
 import type { ChatSessions } from "./chat-sessions.js";
 import { ROOM_GONE, type ChatRoom, type ChatRoomStore } from "./chat-rooms.js";
-import { argsOk, roomLiveGuard, type RoomLive, type RoomLiveReply } from "./contract.js";
+import { argsOk, roomLiveGuard, type Guard, type RoomKey, type RoomLive, type RoomLiveReply } from "./contract.js";
 import type { RoomAdapters } from "./room-adapters.js";
 import { hashOf, saidBy, SENDS_KEPT } from "./room-turns.js";
 import type { ClientId } from "./shell-ops.js";
@@ -11,8 +11,35 @@ import type { ClientId } from "./shell-ops.js";
 
 export const ALREADY_OPEN = "Already open in this chat.";
 
-export interface RoomLiveDeps {
+export interface FenceDeps {
   rooms: Pick<ChatRoomStore, "peek" | "allows">;
+  adapters: Pick<RoomAdapters, "chatOf">;
+  sessions: Pick<ChatSessions, "key">;
+}
+/** A control only for a window in the chat, on the room it has. The same `clientMsgId` again gets the first answer; nothing runs twice. */
+export function fencedCalls<Q extends RoomKey & { mountId: string; clientMsgId: string }, R>(
+  { rooms, adapters, sessions }: FenceDeps, guard: Guard, run: (client: ClientId, k: string, room: ChatRoom, req: Q) => R | Promise<R>,
+) {
+  const asked = new WeakMap<ChatRoom, Map<string, { hash: string; reply: Promise<R> }>>();
+  return async (client: ClientId, req: Q): Promise<R | { refused: string; code?: "gone" }> => {
+    if (!argsOk([guard], [req])) throw new Error("malformed room request");
+    const k = sessions.key(client, req.mountId);
+    const room = rooms.peek(req.chatId);
+    if (!room || req.incarnation !== room.incarnation || !rooms.allows(room, k) || adapters.chatOf(k) !== req.chatId) return { refused: ROOM_GONE, code: "gone" };
+    const kept = asked.get(room) ?? new Map<string, { hash: string; reply: Promise<R> }>();
+    asked.set(room, kept);
+    const id = `${client}:${req.clientMsgId}`;
+    const hash = hashOf(saidBy(req));
+    const before = kept.get(id);
+    if (before) return before.hash === hash ? before.reply : { refused: "That request id was already used for something else." };
+    const reply = (async () => run(client, k, room, req))();
+    kept.set(id, { hash, reply });
+    if (kept.size > SENDS_KEPT) kept.delete(kept.keys().next().value!);
+    return reply;
+  };
+}
+
+export interface RoomLiveDeps extends FenceDeps {
   adapters: Pick<RoomAdapters, "chatOf" | "rejectedReceipts">;
   sessions: Pick<ChatSessions, "key" | "liveStop" | "liveInterrupt" | "liveResume" | "liveBoundSelect" | "liveBotSteer">;
   /** `agent` has a session in the chat that isn't ending. */
@@ -25,8 +52,7 @@ export interface RoomLiveDeps {
 }
 
 export function buildRoomLiveHandler(deps: RoomLiveDeps) {
-  const { rooms, adapters, sessions } = deps;
-  const asked = new WeakMap<ChatRoom, Map<string, { hash: string; reply: Promise<RoomLiveReply> }>>();
+  const { adapters, sessions } = deps;
   /** The agents a Continue live is on its way for: the bot may have to let go of the session first. */
   const opening = new WeakMap<ChatRoom, Set<LiveCli>>();
 
@@ -77,21 +103,5 @@ export function buildRoomLiveHandler(deps: RoomLiveDeps) {
     return "error" in r ? { refused: r.error } : { ok: true };
   };
 
-  /** Only for a window in the chat, on the room it has. The same `clientMsgId` again gets the first answer; nothing runs twice. */
-  return async (client: ClientId, req: RoomLive): Promise<RoomLiveReply> => {
-    if (!argsOk([roomLiveGuard], [req])) throw new Error("malformed room request");
-    const k = sessions.key(client, req.mountId);
-    const room = rooms.peek(req.chatId);
-    if (!room || req.incarnation !== room.incarnation || !rooms.allows(room, k) || adapters.chatOf(k) !== req.chatId) return { refused: ROOM_GONE, code: "gone" };
-    const kept = asked.get(room) ?? new Map<string, { hash: string; reply: Promise<RoomLiveReply> }>();
-    asked.set(room, kept);
-    const id = `${client}:${req.clientMsgId}`;
-    const hash = hashOf(saidBy(req));
-    const before = kept.get(id);
-    if (before) return before.hash === hash ? before.reply : { refused: "That request id was already used for something else." };
-    const reply = run(client, k, room, req);
-    kept.set(id, { hash, reply });
-    if (kept.size > SENDS_KEPT) kept.delete(kept.keys().next().value!);
-    return reply;
-  };
+  return fencedCalls<RoomLive, RoomLiveReply>(deps, roomLiveGuard, run);
 }

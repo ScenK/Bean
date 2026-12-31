@@ -629,13 +629,14 @@ test("a chat whose latest card waits on you shows the Awaiting your OK ring, und
   const noop = () => {};
   await act(async () => {
     render(h(ChatSidebar, {
-      threads: [row("waits"), row("both"), row("idle")], synced: [], activeId: "idle", busy: false,
-      working: new Set(["both"]), unread: new Set(["waits"]), awaiting: new Set(["waits", "both"]), live: none, terminal: none,
+      threads: [row("waits"), row("both"), row("idle"), { ...row("plan"), activity: { working: false, live: false, awaiting: true, plan: "paused" } }], synced: [], activeId: "idle", busy: false,
+      working: new Set(["both"]), unread: new Set(["waits"]), awaiting: new Set(["waits", "both", "plan"]), live: none, terminal: none,
       overlay: false, onNew: noop, onOpen: noop, onDelete: noop, onStar: async () => {}, onRename: async () => {},
     }), root);
   });
   const line = (id: string) => [...root.querySelectorAll(".bean-chat-sidebar-row")].find((r) => r.textContent?.includes(id))!;
   expect(line("waits").querySelector('[aria-label="Awaiting your OK"]')).not.toBeNull();
+  expect(line("plan").querySelector('[aria-label="Plan paused — waiting for you"]')).not.toBeNull(); // (#1948)
   expect(line("waits").querySelector(".bean-chat-sidebar-dot")).toBeNull(); // the ring, not the unread dot
   expect(line("both").querySelector(".bean-chat-sidebar-spinner")).not.toBeNull();
   expect(line("both").querySelector(".bean-chat-sidebar-awaiting")).toBeNull();
