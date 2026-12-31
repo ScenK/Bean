@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CoreStatus } from "../../channels.js";
 import { useCapabilities } from "./capabilities.js";
-import { coreOffline, coreStatusKnown, coreStatusNow, onCoreStatusChange, otherMachineText } from "./core-status.js";
+import { coreOffline, coreStatusKnown, coreStatusNow, onCoreStatusChange } from "./core-status.js";
 import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "./remote-refusal.js";
 
 // A panel's core read (#1532): an empty message only on `ready` with nothing in it, an error with Retry
@@ -32,7 +32,7 @@ export function useOnAttached(fn: () => void): void {
 /** What a panel says while its remote core is away; undefined while it's usable. */
 export function coreAwayText(s: CoreStatus): string | undefined {
   if (s.kind !== "remote" || !coreOffline(s)) return undefined;
-  return otherMachineText(s) ?? (s.state === "mismatch" ? s.message ?? `Can't use ${s.host} from this shell.` : `Reconnecting to ${s.host}…`);
+  return s.state === "mismatch" ? s.message ?? `Can't use ${s.host} from this shell.` : `Reconnecting to ${s.host}…`;
 }
 
 /** Reads `op` through `read`: unsupported when the core doesn't run it (nothing sent), the last answer

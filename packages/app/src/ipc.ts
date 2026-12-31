@@ -358,8 +358,6 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
      * "kept" = Keep working called it off; "refused" = not a core to switch to; "failed" = the save failed. */
     switchTo: (id: unknown) => Promise<CoreSwitchOutcome>;
     status: () => CoreStatus;
-    takeBack: () => void;
-    takeOver: () => void;
     /** The Keep/Stop card's "Keep working": whatever was waiting on the chat closing is off. */
     closeKept: (senderId: number, requestId: unknown) => void;
     /** The chat page mounted: it takes the core-switch review waiting for it. */
@@ -688,8 +686,6 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.handle(IPC.coreRemove, (_e, id: unknown) => deps.cores.remove(id));
   ipcMain.handle(IPC.coreSwitch, (_e, id: unknown) => deps.cores.switchTo(id));
   ipcMain.handle(IPC.coreStatus, () => deps.cores.status());
-  ipcMain.on(IPC.coreTakeBack, () => deps.cores.takeBack());
-  ipcMain.on(IPC.coreTakeOver, () => deps.cores.takeOver());
   ipcMain.on(IPC.chatCloseKept, (evt, requestId: unknown) => deps.cores.closeKept(evt.sender.id, requestId));
   ipcMain.on(IPC.claimPendingReview, (evt) => deps.cores.claimReview(evt.sender.id));
 

@@ -81,10 +81,10 @@ describe("useCoreRead", () => {
 });
 
 describe("coreAwayText", () => {
-  it("names the host while reconnecting, the other machine when taken over, nothing while usable", async () => {
+  it("names the host while reconnecting, why when it can't be used, nothing while usable", async () => {
     const { coreAwayText } = await import("../src/renderer/shared/core-read.js");
     expect(coreAwayText({ kind: "remote", host: "me@box", state: "reconnecting" })).toBe("Reconnecting to me@box…");
-    expect(coreAwayText({ kind: "remote", host: "me@box", state: "revoked" })).toBe("Another machine took over this core.");
+    expect(coreAwayText({ kind: "remote", host: "me@box", state: "mismatch", message: "Too old." })).toBe("Too old.");
     expect(coreAwayText({ kind: "remote", host: "me@box", state: "attached" })).toBeUndefined();
     expect(coreAwayText({ kind: "local" })).toBeUndefined();
   });

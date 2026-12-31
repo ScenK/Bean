@@ -142,8 +142,6 @@ contextBridge.exposeInMainWorld("bean", {
   coreStatus: (): Promise<CoreStatus> => ipcRenderer.invoke(IPC.coreStatus),
   onCoreStatus: (cb: (s: CoreStatus) => void) => ipcRenderer.on(IPC.coreStatusChanged, (_e, s: CoreStatus) => cb(s)),
   onAwayChanged: (cb: (bots: ChatopsBot[]) => void) => ipcRenderer.on(IPC.awayChanged, (_e, bots: ChatopsBot[]) => cb(bots)),
-  coreTakeBack: (): void => ipcRenderer.send(IPC.coreTakeBack),
-  coreTakeOver: (): void => ipcRenderer.send(IPC.coreTakeOver),
   coreUpdateStatus: (): Promise<CoreUpdateStatus> => ipcRenderer.invoke(IPC.coreUpdateStatus),
   coreUpdateApply: (force: boolean): Promise<RemoteUpdateResult> => ipcRenderer.invoke(IPC.coreUpdateApply, force),
   chatCloseKept: (requestId: number): void => ipcRenderer.send(IPC.chatCloseKept, requestId),

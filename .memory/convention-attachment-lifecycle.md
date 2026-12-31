@@ -10,7 +10,7 @@ shell never attaches, so local behavior (window close releases at once) is uncha
 - **Disconnected shells are kept for their grace,** at most `MAX_RETAINED_SHELLS` (32); past that the one gone longest is expired early.
 - **A client nobody is = `UNKNOWN_SHELL`, never `LOCAL_SHELL`** (`installOf`/`shellOf`): a late call or push of a departed shell must not read as this
   Mac's. `UNKNOWN_SHELL` owns and may see no private chat.
-- **An older app's `ifFree` / `takeoverGeneration` / `idleS` are ignored,** and the core never sends `busy` or `revoked`. The desktop still knows both until #1973.
+- **An older app's `ifFree` / `takeoverGeneration` / `idleS` are ignored,** and the core never sends `busy` or `revoked`. The desktop still sends the first and last, and reads those two, for older cores only (#1973).
 - **Generations.** Every remote request goes through `run(gen, fn)` — checked before *and after* its
   async work; a stale generation throws `StaleAttachmentError`.
   Something that can't be taken back (a card claim, a message to agents) calls `recheck()` after its last `await`, right before it.

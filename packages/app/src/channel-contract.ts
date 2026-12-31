@@ -273,8 +273,6 @@ export const CHANNEL_CONTRACT = {
   coreStatus: shell,
   coreStatusChanged: shell,
   awayChanged: shell,
-  coreTakeBack: shell,
-  coreTakeOver: shell,
   coreUpdateStatus: core(),
   coreUpdateApply: core(bool),
   chatCloseKept: shell,

@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { expirePending } from "../src/renderer/components/chat/ChatSession.js";
 import { agentLinkCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
-import { coreNameOf, otherMachineText } from "../src/renderer/shared/core-status.js";
+import { coreNameOf } from "../src/renderer/shared/core-status.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { LOCAL_CORE, roomBean } from "./room-bean.js";
 
@@ -142,7 +142,6 @@ describe("Continue in Discord", () => {
     expect(button.disabled).toBe(true);
     expect(button.title).toBe("Update the core on me@box to continue in Discord.");
     expect(agentLinkCopy("claude", coreNameOf(remote as never))).toContain("keeps running on me@box.");
-    expect(otherMachineText({ ...remote, state: "busy", working: true } as never)).toBe("Another machine has work running on this core.");
     await act(async () => { listeners.onCoreStatus?.({ kind: "local" }); });
   });
 

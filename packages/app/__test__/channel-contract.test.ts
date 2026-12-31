@@ -117,11 +117,10 @@ describe("service contract (#807)", () => {
     expect([PUSH_ROUTES[IPC.roomChanged], PUSH_ROUTES[IPC.roomDeleted], PUSH_ROUTES[IPC.roomListChanged]]).toEqual(["mount", "mount", "broadcast"]);
   });
 
-  it("Take back / Check again / Take over (#1379) are the shell's own, never sent to a core", () => {
-    for (const k of ["coreTakeBack", "coreTakeOver"] as const) {
-      expect(CHANNEL_CONTRACT[k].owner, k).toBe("shell");
-      expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
-    }
+  it("nothing takes a core over any more (#1973): no such channel, 54 of the shell's own among 217", () => {
+    expect(Object.keys(IPC).filter((k) => /takeBack|takeOver/i.test(k))).toEqual([]);
+    expect(Object.values(CHANNEL_CONTRACT).filter((c) => c.owner === "shell")).toHaveLength(54);
+    expect(Object.keys(IPC)).toHaveLength(217);
   });
 
   it("a remote shell reaches every Sprouts and todo-queue op (#983, #1534, #1535)", () => {

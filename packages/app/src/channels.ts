@@ -20,18 +20,16 @@ export const isNoCore = (err: unknown): boolean => err instanceof Error && err.m
 
 /** Which core the shell is attached to, and how that attachment is doing (#811). Remote states:
  * `connecting` (first attach), `attached`, `reconnecting` (lost; retrying — the composer is read-only),
- * `revoked` (another machine took the core over; no automatic reconnect), `busy` (another machine is using
- * it, so this safe attach didn't take it — `working` = it has work running, `activeAt` = when its user was
- * last active (ms), `staleTakeover` = a Take over named a machine that has since changed; no automatic
- * reconnect), `mismatch` (contract version differs; blocking). `message` is the last ssh error; `command` the one-time setup to run in a terminal
+ * `mismatch` (contract version differs, or an older core another machine is using; blocking). `message` is the last ssh error, or why the
+ * core refused; `command` the one-time setup to run in a terminal
  * (on a mismatch: the core's own update, unless this shell is the older side). `cli` runs a `bean-core` subcommand on the core's machine
  * from a terminal here (`ssh me@box`), for the About window's recovery hints (#838). */
 export type CoreStatus =
   | { kind: "local" }
   | { kind: "none" }
   | {
-    kind: "remote"; host: string; state: "connecting" | "attached" | "reconnecting" | "revoked" | "busy" | "mismatch";
-    message?: string; command?: string; cli?: string; working?: boolean; activeAt?: number; staleTakeover?: boolean;
+    kind: "remote"; host: string; state: "connecting" | "attached" | "reconnecting" | "mismatch";
+    message?: string; command?: string; cli?: string;
     /** The ssh target (#1534): what a "Copy as ssh command" runs through (renderer `sshCommand`). */
     target?: { host: string; container?: string };
   };
@@ -335,7 +333,7 @@ export const IPC = {
   coreAdd: "bean:core-add",
   coreRemove: "bean:core-remove",
   coreSwitch: "bean:core-switch",
-  // The attachment's state (host badge, reconnect bar, takeover and version banners), pulled + pushed.
+  // The attachment's state (host badge, reconnect bar, version banner), pulled + pushed.
   coreStatus: "bean:core-status",
   coreStatusChanged: "bean:core-status-changed",
   // Main → avatar: the surfaces with the owner's away mode on (local core; bean.db polled by main).
@@ -343,10 +341,6 @@ export const IPC = {
   // A remote core's own update from About (#838): its version + a newer release + busy work, then apply.
   coreUpdateStatus: "bean:core-update-status",
   coreUpdateApply: "bean:core-update-apply",
-  // "Take back" after another machine took the core over.
-  coreTakeBack: "bean:core-take-back",
-  // "Take over" a core another machine is using (a `busy` attach), once, for the generation it named.
-  coreTakeOver: "bean:core-take-over",
   // Chat → main: the Keep/Stop card's "Keep working" — a close waiting on it (a core switch, a quit) is off.
   chatCloseKept: "bean:chat-close-kept",
   // The user chose Stop on the Keep/Stop card (#1440): a remote quit's deadline runs from here. False = stop nothing

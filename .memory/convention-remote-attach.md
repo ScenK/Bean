@@ -10,7 +10,7 @@
   before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
   attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
   `{type:"attach", shellId, contract, minContract?, maxContract?, features?, device?}` — nothing runs before it. A full
-  core answers `{type:"error", code:"shell_limit", message}` (#1972); the shell shows the message and leaves out the `ssh-copy-id` hint. A connection
+  core answers `{type:"error", code:"shell_limit", message}` (#1972); the shell names the host, leaves out the `ssh-copy-id` hint and keeps retrying ([convention-remote-core-shell](convention-remote-core-shell.md)). A connection
   that hasn't attached is dropped after `HANDSHAKE_TIMEOUT_MS`, at most `MAX_PRE_ATTACH` of them; an `update` frame is exempt from the timeout. A call `id` is a safe
   integer not already in flight, else the connection fails ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
 - **Default deny:** only `REMOTE_OPS` run. Each must be a `core` channel in `CHANNEL_CONTRACT` with the

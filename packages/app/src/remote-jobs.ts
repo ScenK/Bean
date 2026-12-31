@@ -89,7 +89,7 @@ export function createRemoteJobs(deps: {
   };
   const work = createTaskStatus(send, timers, deps.chatOf);
   let stale: ReturnType<typeof setTimeout> | undefined;
-  /** Taken over, busy or mismatched: no failure is a bubble to chase — the core is another machine's now. */
+  /** Mismatched: no failure is a bubble to chase — this shell doesn't get the core back. */
   let gone = false;
 
   const clearWork = (): void => {
@@ -102,7 +102,7 @@ export function createRemoteJobs(deps: {
   /** Whether that ended anything. */
   const over = (chatId: string): boolean => { const was = rooms.delete(chatId); return detached.delete(chatId) || was; };
   const detach = (chatId: string): boolean => !detached.has(chatId) && detached.set(chatId, Date.now()) !== undefined;
-  /** A later event for a job this shell no longer shows (cleared by a sweep, then a Take back resumed
+  /** A later event for a job this shell no longer shows (cleared by a sweep, then a reattach resumed
    * past its acked `started`): rebuilt with a generic label, so `output`/`turn` or a failure don't drop
    * on the floor. */
   const ensure = (id: string, job: Omit<TaskJob, "id" | "line" | "detail" | "startedAt" | "state">): void => {
@@ -186,11 +186,11 @@ export function createRemoteJobs(deps: {
       for (const j of work.list()) if (j.kind === "delegate" && j.state === "running" && j.chatId !== undefined && idle.has(j.chatId)) work.dismiss(j.id);
       send();
     },
-    /** The connection's state: a core this shell lost for good (taken over, busy, mismatch) clears every
+    /** The connection's state: a core this shell lost for good (mismatch) clears every
      * work bubble at once; reconnecting clears them only if it's still down after the core's grace. */
     onStatus(status: CoreStatus): void {
       if (status.kind !== "remote") return;
-      gone = status.state === "revoked" || status.state === "busy" || status.state === "mismatch";
+      gone = status.state === "mismatch";
       if (gone) {
         if (stale !== undefined) { timers.clear(stale); stale = undefined; }
         clearWork();

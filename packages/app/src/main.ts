@@ -1103,8 +1103,6 @@ app.whenReady().then(async () => {
         },
         switchTo: switchCore,
         status: coreStatus,
-        takeBack: () => remote?.takeBack(),
-        takeOver: () => remote?.takeOver(),
         closeKept: (senderId, requestId) => chatClose()?.kept(senderId, requestId),
         claimReview: (senderId) => coreSwitch.claim(senderId),
       },
