@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Routine } from "@bean/core";
 import { nextRunShort, nextRunView, scheduleZone, UNKNOWN_TZ, whenLabel } from "../src/renderer/components/routines/core-zone.js";
 import { watchNextText, watchStatusLine } from "../src/renderer/components/routines/watch-status.js";
-import { canDesktopNotify, destinations } from "../src/renderer/components/routines/chat-sinks.js";
+import { destinations, notifyVia } from "../src/renderer/components/routines/chat-sinks.js";
 import type { SproutStanding } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import { nextRunText } from "../src/renderer/components/routines/HistoryTab.js";
@@ -103,16 +103,20 @@ describe("schedule text in the core's zone", () => {
   });
 });
 
-describe("desktop notification sinks on a headless core", () => {
-  it("only a local core (or one that says so) can raise one", () => {
-    expect(canDesktopNotify({ host: undefined, desktopNotify: undefined })).toBe(true);
-    expect(canDesktopNotify({ host: undefined, desktopNotify: true })).toBe(true);
-    expect(canDesktopNotify({ host: "devbox", desktopNotify: false })).toBe(false);
-    expect(canDesktopNotify({ host: "devbox", desktopNotify: undefined })).toBe(false);
+describe("notification sinks on a headless core", () => {
+  it("a Mac's go to its screen, a headless core's to the phones when it can push, an older one's nowhere", () => {
+    const can = (yes: boolean) => ({ support: (op: string) => (yes && op === "pushStatus" ? "yes" as const : "no" as const) });
+    expect(notifyVia({ host: undefined, desktopNotify: undefined, ...can(true) })).toBe("desktop");
+    expect(notifyVia({ host: undefined, desktopNotify: true, ...can(false) })).toBe("desktop");
+    expect(notifyVia({ host: "devbox", desktopNotify: false, ...can(true) })).toBe("phone");
+    expect(notifyVia({ host: "devbox", desktopNotify: false, ...can(false) })).toBeUndefined();
+    expect(notifyVia({ host: "devbox", desktopNotify: undefined, ...can(false) })).toBeUndefined();
   });
   it("the review list doesn't offer it, and names a saved one as unreachable", () => {
-    expect(destinations({}, false, "Bean", false).off).not.toContain("no desktop notification");
-    expect(destinations({ notify: true }, false, "Bean", false).on).toEqual(["Desktop notification — this core can't raise one; uncheck it in the editor"]);
+    expect(destinations({}, false, "Bean", "none").off.join()).not.toContain("notification");
+    expect(destinations({ notify: true }, false, "Bean", "none").on).toEqual(["Notification — this core can't send one; uncheck it in the editor"]);
+    expect(destinations({ notify: true }, false, "Bean", "phone").on).toEqual(["Phone notification"]);
+    expect(destinations({}, false, "Bean", "phone").off).toContain("no phone notification");
     expect(destinations({ notify: true }).on).toEqual(["Desktop notification"]);
   });
 });

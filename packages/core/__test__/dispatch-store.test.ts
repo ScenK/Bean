@@ -170,8 +170,8 @@ describe("dispatch-store", () => {
     const idb = openDispatch(file, { surface: "teams", routine: "q", todoId: b.id });
     expect(closeDispatch(file, ida, { status: "failed" })).toBe(false); // the trigger's end doesn't close it
     await claimTodo(file, "q");
-    await updateTodoStatus(file, a.id, "done", "shipped it");
-    expect(getDispatch(file, ida)).toMatchObject({ status: "ok", brief: "shipped it" });
+    await updateTodoStatus(file, a.id, "done", "shipped it", undefined, { runId: "r1" });
+    expect(getDispatch(file, ida)).toMatchObject({ status: "ok", brief: "shipped it", runIds: ["r1"] });
     expect(interruptOpenDispatches(file)).toBe(0);
     expect(getDispatch(file, idb)?.status).toBeUndefined();
     // Its todo claimed, then the core died mid-run: recovery fails the todo, the row is interrupted.

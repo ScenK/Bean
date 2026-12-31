@@ -18,7 +18,7 @@ import { searchMemoriesTool } from "../memory/search.js";
 import { HOME_THREAD_ID } from "../desktop-chats.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  caseClash, chatRoutineProblem, definitionSnapshot, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, unreadableNameProblem, type Routine, type RoutineState,
+  caseClash, chatRoutineProblem, definitionSnapshot, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, unreadableNameProblem, type Routine, type RoutineState, type NotifyVia,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
@@ -398,9 +398,8 @@ export interface TeamsBotDeps {
     destinations?: () => Destination[];
     /** Cards name the owner DMs a Home post is copied to (#1069), read live; absent = none. */
     homeDms?: () => Promise<HomeDms | undefined>;
-    /** The core that spawned this bot raises desktop notifications (absent headless or standalone):
-     * the owner's 1:1 may draft `sinks.notify` (#1222). */
-    notify?: boolean;
+    /** How the core that spawned this bot notifies the owner (absent standalone): their 1:1 may draft `sinks.notify` (#1222). */
+    notify?: NotifyVia;
     /** Settings' proactivity, read per card so a feedBrain draft can say check-ins are off (#1222). */
     proactivity?: () => Promise<Proactivity | undefined>;
     proposals: RoutineProposalStore;
@@ -1342,7 +1341,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       recipients: isOwner ? await deps.routines.recipients() : [],
       ...(at.direct || !at.scopeId ? {} : { channelId: at.scopeId }),
       ...(isOwner && at.direct === true ? { home: true } : {}),
-      ...(isOwner && at.direct === true && deps.routines.notify ? { notify: true } : {}),
+      ...(isOwner && at.direct === true && deps.routines.notify ? { notify: deps.routines.notify } : {}),
       cliModels: deps.cliModels,
       ...(deps.routines.destinations ? { destinations: deps.routines.destinations() } : {}),
       ...(deps.roles.ownerId ? { ownerIds: [deps.roles.ownerId] } : {}),
@@ -1433,7 +1432,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (!proposal.problem && at.direct !== true && target?.feedBrain) proposal = { ...proposal, problem: feedBrainChannelEdit(target.name) };
       const context = {
         ...(proposal.routine.feedBrain && (await deps.routines.proactivity?.()) === "off" ? { checkInsOff: true } : {}),
-        ...(proposal.routine.sinks?.notify && !deps.routines.notify ? { noNotify: true } : {}),
+        ...(proposal.routine.sinks?.notify ? (deps.routines.notify ? { notify: deps.routines.notify } : { noNotify: true }) : {}),
       };
       const { proposals } = deps.routines;
       const draft = {

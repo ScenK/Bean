@@ -331,7 +331,10 @@ export function createAttachments(deps: AttachmentsDeps) {
       const b = buffers.get(mountId) ?? { seq: 0, events: [] };
       buffers.set(mountId, b);
       const push: Push = { type: "push", mountId, seq: ++b.seq, kind, payload };
-      b.events.push({ push, bytes: isOutputLine(payload) ? 0 : Buffer.byteLength(JSON.stringify(payload) ?? "") });
+      const size = Buffer.byteLength(JSON.stringify(payload) ?? "");
+      // An output line that big isn't kept either: one over the frame cap would end every connection that replays it.
+      if (!isOutputLine(payload)) b.events.push({ push, bytes: size });
+      else if (size <= REPLAY_MAX_BYTES) b.events.push({ push, bytes: 0 });
       // Bounded: the oldest output lines go past REPLAY_LIMIT, the oldest of the rest past REPLAY_MAX_BYTES.
       for (let i = 0; b.events.length > REPLAY_LIMIT && i < b.events.length;) {
         if (b.events[i]!.bytes > 0) i++;

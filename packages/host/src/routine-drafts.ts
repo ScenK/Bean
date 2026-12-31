@@ -1,6 +1,6 @@
 import {
   caseClash, chatRoutineProblem, definitionSnapshot, draftNames, draftReplaces, hasEnded, homeDestination, ownerApproved, routineDraftCard, sproutChanges, unreadableNameProblem,
-  type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
+  type CliModels, type HomeDms, type NotifyVia, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
 
@@ -34,8 +34,10 @@ export interface RoutineDraftDeps {
   personaName?: () => string;
   /** The owner DMs a Home post is copied to, named on the card too (#1069). */
   homeDms?: () => Promise<HomeDms>;
-  /** This core raises desktop notifications (absent headless): the tool offers `sinks.notify` (#1222). */
-  notify?: boolean;
+  /** How this core notifies the owner: the tool offers `sinks.notify` (#1222). Absent = it can't. */
+  notify?: NotifyVia;
+  /** With "phone": whether one would get it now, read per card. */
+  phonesReady?: () => boolean;
   /** Settings' proactivity, read per card: a feedBrain draft says when check-ins are off (#1222). */
   proactivity?: () => Proactivity;
   now?: () => Date;
@@ -62,7 +64,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       return {
         transport: "desktop", existing: names.existing, saved: routines, listed: { live: names.live, archived: names.archived },
         recipients: [], cliModels: deps.cliModels(), destinations: deps.destinations(),
-        ...(deps.notify ? { notify: true } : {}),
+        ...(deps.notify ? { notify: deps.notify } : {}),
       };
     },
     /** Builds the card and keeps the draft for its Save. */
@@ -80,7 +82,9 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
       const context = {
         ...(shown.routine.feedBrain && deps.proactivity?.() === "off" ? { checkInsOff: true } : {}),
-        ...(shown.routine.sinks?.notify && !deps.notify ? { noNotify: true } : {}),
+        ...(shown.routine.sinks?.notify ? {
+          ...(deps.notify ? { notify: deps.notify } : {}), ...(!deps.notify || (deps.notify === "phone" && !deps.phonesReady?.()) ? { noNotify: true } : {}),
+        } : {}),
       };
       const card = routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", await deps.homeDms?.()), context);
       const prior = problem ? undefined : routines.find((r) => r.name === name);

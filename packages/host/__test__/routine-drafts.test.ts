@@ -49,11 +49,11 @@ describe("desktop sprout drafts (#982)", () => {
     expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
   });
 
-  test("notify is offered and shown only with desktop notifications; no until reads as running until off; check-ins off is said (#1222)", async () => {
+  test("notify is offered and shown as what this core has: a desktop or phones; no until reads as running until off; check-ins off is said (#1222)", async () => {
     const { until: _until, ...ongoing } = cron;
     const notifying: Routine = { ...ongoing, sinks: { notify: true } };
-    const local = setup([], { notify: true, proactivity: () => "medium" });
-    expect(local.h.authoring([]).notify).toBe(true);
+    const local = setup([], { notify: "desktop", proactivity: () => "medium" });
+    expect(local.h.authoring([]).notify).toBe("desktop");
     expect(await local.propose(notifying)).toMatchObject({
       stops: "Runs until you turn it off", tellYou: ["Seeds & check-ins (your chat with Bean)", "Desktop notification"],
     });
@@ -63,6 +63,11 @@ describe("desktop sprout drafts (#982)", () => {
       "Seeds & check-ins (your chat with Bean) — check-ins are off in Settings",
       "Desktop notification — not available on this core",
     ]);
+    for (const [ready, line] of [[true, "Phone notification"], [false, "Phone notification — no phone gets them yet (see Settings)"]] as const) {
+      const phones = setup([], { notify: "phone", phonesReady: () => ready, proactivity: () => "medium" });
+      expect(phones.h.authoring([]).notify).toBe("phone"); // offered either way: a phone may come later
+      expect((await phones.propose(notifying)).tellYou).toEqual(["Seeds & check-ins (your chat with Bean)", line]);
+    }
   });
 
   test("a feed watch saves off, then is seeded from now and turned on", async () => {

@@ -103,7 +103,7 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
   arrives meanwhile stays unseen, since only a known id is cleared. Don't clear it on open, or by which chat is visible.
 - The bubble is one job `home:posts` (kind `home`, state `done` — never `running`, so no spinner,
   Stop, keep-awake or update block; `count` = pending posts), built by `homeJob()` in
-  `task-status.ts`. Host `home-bubble.ts` recounts it on insert (`RoutineHostDeps.onHomePost`, lease
+  `task-status.ts`. Host `home-bubble.ts` recounts it on insert (`ownerPost.home.homePosted`, lease
   holder only), when posts are seen, at boot, at the soonest pending expiry, and every
   `HOME_RECONCILE_MS` (a standby host's only way to see the holder's posts). Its click opens Home and
   never dismisses it.
