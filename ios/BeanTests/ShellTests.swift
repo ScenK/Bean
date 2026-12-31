@@ -3,7 +3,7 @@ import XCTest
 @testable import BeanLink
 
 /// The core, by script: each call waits until the test answers it.
-private actor FakeWire: Wire {
+actor FakeWire: Wire {
     struct Opened { let chat: UUID, mount: UUID, since: RoomCursor? }
     enum Listing { case chats([UUID]), fails }
 
@@ -33,12 +33,30 @@ private actor FakeWire: Wire {
     }
 
     func release() {
-        holding = false
+        (holding, previewing) = (false, false)
         for one in held { one.resume() }
         held = []
     }
 
     func roomLoadOlder(_ cursor: RoomCursor, before rowId: String, limit: Int) async throws -> RoomPage { .snapshotRequired(cursor) }
+
+    private(set) var looks: [Attention] = []
+    /// Each path asked for, and what comes back; `previewing` = it waits for `release`.
+    private(set) var previewed: [String] = []
+    private var previews: [String: FilePreview] = [:]
+    private var previewing = false
+
+    func answer(_ previews: [String: FilePreview], waiting: Bool = false) { (self.previews, previewing) = (previews, waiting) }
+    func chatPreviewFile(_ path: String, mountId: UUID) async throws -> FilePreview {
+        previewed.append(path)
+        if previewing { await withCheckedContinuation { held.append($0) } }
+        guard let preview = previews[path] else { throw Attachment.CallFailed(message: "no such answer") }
+        return preview
+    }
+    func chatAttach(mountId: UUID) async throws {}
+    func chatAdopt(conversationId: String, mountId: UUID) async throws -> OpenedChat { try JSON.object(["id": .string(conversationId)]).decode(OpenedChat.self) }
+    func getPersona() async throws -> Persona { Persona(name: "Mocha", tags: []) }
+    func look(at attention: Attention?) async { if let attention { looks.append(attention) } }
 
     func chatThreadList() async throws -> [ChatListing] {
         guard case .chats(let chats) = listing else { throw LinkEnd(.lost("")) }

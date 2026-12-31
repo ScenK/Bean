@@ -65,6 +65,11 @@ export async function connectRival({ port, key }) {
       const { mountId, incarnation } = chats.get(chatId) ?? await open(chatId);
       return call("roomCard", { chatId, incarnation, mountId, clientMsgId: randomUUID(), cardId, do: "confirm", ...(edits ? { edits } : {}) });
     },
+    /** Sends a message to Bean. */
+    say: async (chatId, message) => {
+      const { mountId } = chats.get(chatId) ?? await open(chatId);
+      return call("roomSend", { chatId, mountId, clientMsgId: randomUUID(), message, source: "typed" });
+    },
     /** Changes a card's fields, or without `edits` dismisses it, before the other side acts. */
     edit: async (chatId, cardId, edits) => {
       const { incarnation, rev } = await open(chatId);

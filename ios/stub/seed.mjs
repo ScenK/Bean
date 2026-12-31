@@ -1,6 +1,6 @@
 // The stub core's data, the same on every start: ids and words are fixed, times count back from now (old chats are pruned).
 //   seed.mjs, with HOME = a fresh home
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, truncateSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -38,6 +38,8 @@ mkdirSync(routinesDir(dir), { recursive: true });
 mkdirSync(project);
 writeFileSync(join(project, "README.md"), "# Demo\n\nThe stub core's project.\n");
 writeFileSync(join(project, "picture.png"), picture);
+writeFileSync(join(project, "large.png"), picture);
+truncateSync(join(project, "large.png"), 9 * 1024 * 1024); // over what a preview may have
 
 // Nothing runs by itself: no check-ins, no memory passes, no bots, and below no sprout with a clock or a source that is on.
 write("config.json", { openaiApiKey: "sk-stub", model: "gpt-stub", proactivity: "off", autoMemory: false, webSearch: false, delegateCli: "claude", disabledClis: ["opencode", "codex", "agy"] });

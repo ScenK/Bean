@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 # Every UI test there is, and the ones the iPad runs too. One that is missing here, didn't run or was skipped fails the whole run.
 smoke=SmokeTests/testTheKeyOutlivesTheAppAndTheStubCoresAnswer
 macs=MacsTests/testTwoMacsAtOneAddress
-iphone_tests=("$smoke" "$macs" MacsTests/testAChangedHostKeyStopsEverything MacsTests/testWhyAMacCannotBeUsed)
+iphone_tests=("$smoke" "$macs" MacsTests/testAChangedHostKeyStopsEverything MacsTests/testWhyAMacCannotBeUsed
+  ChatTests/testHomeFromItsEndToItsStart ChatTests/testRowsOfANewerBean ChatTests/testHomeWithoutAConnection)
 ipad_tests=("$smoke" "$macs")
 iphone_most=20 ipad_most=8
 iphone_only=(-only-testing:BeanTests -only-testing:BeanUITests)

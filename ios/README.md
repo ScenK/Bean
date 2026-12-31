@@ -1,6 +1,6 @@
 # Bean for iPhone and iPad
 
-- `Bean/`: the app (`Bean.xcodeproj`). For now it pairs with Macs, connects to one and switches between them.
+- `Bean/`: the app (`Bean.xcodeproj`). For now it pairs with Macs, switches between them and shows the Home chat, to read only.
 - `BeanLink/`: the connection to a Mac's Bean, as a Swift package.
 - `BeanLinkProbe/`: the bare app that came before, until #2009.
 - `dev-core.sh`: a throwaway Bean to connect to. `ui-test.sh`: the app's tests, on simulators.

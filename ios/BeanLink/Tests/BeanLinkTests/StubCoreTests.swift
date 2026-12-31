@@ -224,8 +224,8 @@ final class StubCoreTests: XCTestCase {
         XCTAssertEqual(handshake.app, true)
         let newer = try await chat()
         let strange = try await newer.tail()
-        XCTAssertEqual(strange.items.suffix(2).map(\.kind), ["stub-hologram", "stub-hologram-card"])
-        XCTAssertFalse(strange.items.suffix(2).contains { $0.fallbackText == nil })
+        XCTAssertEqual(strange.items.suffix(3).map(\.kind), ["stub-hologram", "stub-hologram-card", "stub-hologram-card"])
+        XCTAssertFalse(strange.items.suffix(3).contains { $0.fallbackText == nil })
         XCTAssertEqual(strange.totalCount, strange.items.count)
 
         try await control("reset")

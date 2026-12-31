@@ -13,10 +13,10 @@ extension JSON {
         return .object(mine.merging(more.compactMapValues { $0 }) { _, new in new })
     }
 
-    subscript(_ key: String) -> JSON? { if case .object(let o) = self { o[key] } else { nil } }
-    var text: String? { if case .string(let s) = self { s } else { nil } }
-    var number: Double? { if case .number(let n) = self { n } else { nil } }
-    var list: [JSON]? { if case .array(let a) = self { a } else { nil } }
+    public subscript(_ key: String) -> JSON? { if case .object(let o) = self { o[key] } else { nil } }
+    public var text: String? { if case .string(let s) = self { s } else { nil } }
+    public var number: Double? { if case .number(let n) = self { n } else { nil } }
+    public var list: [JSON]? { if case .array(let a) = self { a } else { nil } }
 }
 
 /// How a chat that doesn't exist yet starts. Only its first request has one.

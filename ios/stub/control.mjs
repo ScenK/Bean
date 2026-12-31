@@ -91,6 +91,7 @@ const COMMANDS = {
   open: async ({ chatId }) => { await (await other()).open(text(chatId, "chatId")); },
   claim: async ({ chatId, cardId, edits }) => ({ reply: await (await other()).claim(text(chatId, "chatId"), text(cardId, "cardId"), edits) }),
   edit: async ({ chatId, cardId, edits }) => ({ reply: await (await other()).edit(text(chatId, "chatId"), text(cardId, "cardId"), edits) }),
+  say: async ({ chatId, message }) => ({ reply: await (await other()).say(text(chatId, "chatId"), text(message, "message")) }),
   /** A push to a simulator, which the simulator itself can't ask for. */
   push: async ({ device = "booted", bundle = "dev.scenk.bean.ios", payload }) => {
     if (!/^(booted|[0-9A-Fa-f-]{36})$/.test(device) || !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(bundle)) throw new Error("no such simulator or app");
@@ -102,7 +103,7 @@ const COMMANDS = {
 };
 
 // One at a time where sshd or the state changes; the other device's may race.
-const RACES = new Set(["open", "claim", "edit", "push"]);
+const RACES = new Set(["open", "claim", "edit", "say", "push"]);
 let turn = Promise.resolve();
 const handle = async (line) => {
   let ask;

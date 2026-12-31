@@ -16,6 +16,11 @@ nonisolated protocol Wire: Sendable {
     func openRoom(chatId: UUID, mountId: UUID, since: RoomCursor?, tailLimit: Int?) async throws -> (mountId: UUID, answer: RoomSubscribed)
     func roomLoadOlder(_ cursor: RoomCursor, before rowId: String, limit: Int) async throws -> RoomPage
     func chatThreadList() async throws -> [ChatListing]
+    func chatAttach(mountId: UUID) async throws
+    func chatAdopt(conversationId: String, mountId: UUID) async throws -> OpenedChat
+    func chatPreviewFile(_ path: String, mountId: UUID) async throws -> FilePreview
+    func getPersona() async throws -> Persona
+    func look(at attention: Attention?) async
 }
 
 extension Attachment: Wire {}
@@ -47,6 +52,10 @@ final class Shell {
         /// What was kept of it is being read.
         var loading = false
         var saving = false, unsaved = false
+        /// The last page above didn't come.
+        var olderFailed = false
+        /// Why the core didn't open it, on this connection.
+        var refusal: String?
     }
 
     /// What there is of a Mac in memory, also while another one is selected.
@@ -56,7 +65,12 @@ final class Shell {
         /// The last push taken, per mount: what the next connection says it has.
         var acks: [String: Int] = [:]
         var rooms: [UUID: Room] = [:]
+        /// What its Bean is called; nil = not heard yet.
+        var bean: String?
     }
+
+    /// What there is above the rows held.
+    enum Older { case start, more, loading, failed }
 
     let store: MacStore
     private(set) var state = State.idle
@@ -75,6 +89,7 @@ final class Shell {
     private var retry: Task<Void, Never>?
     /// The Mac being removed, which nothing connects to meanwhile.
     private var leaving: UUID?
+    private var gaze = Gaze()
     private let dial: @MainActor (Call) -> Dialed
     private let clear: @MainActor (Call) async throws -> Void
     private let pause: (Int) -> Duration
@@ -98,6 +113,7 @@ final class Shell {
 
     /// The app is in front.
     func resume() {
+        if state == .idle { gaze.input = .now } // somebody opened it
         // Again each time it comes to the front: before the first unlock the Keychain refuses.
         if key == nil { do { (key, keyProblem) = (try KeyStore().load(), nil) } catch { keyProblem = error.localizedDescription } }
         if store.problem != nil { store.load() }
@@ -131,7 +147,12 @@ final class Shell {
         attaching?.cancel()
         dialed?.close()
         dialed = nil
-        for mac in sessions.keys { for chat in sessions[mac]!.rooms.keys { sessions[mac]!.rooms[chat]!.replica.disconnected() } }
+        for mac in sessions.keys {
+            for chat in sessions[mac]!.rooms.keys {
+                sessions[mac]!.rooms[chat]!.replica.disconnected()
+                sessions[mac]!.rooms[chat]!.refusal = nil
+            }
+        }
     }
 
     private func call() {
@@ -164,6 +185,13 @@ final class Shell {
         state = .live
         switching = false
         failures = 0
+        tell()
+        if let wire = dialed?.wire {
+            Task {
+                guard let bean = try? await wire.getPersona().name, isCurrent(connection) else { return }
+                sessions[connection.macId, default: Session()].bean = bean
+            }
+        }
         let library = store.library(of: connection.macId)
         let known = Task { await library.known() } // before the core is asked: a chat that comes later isn't missing
         await withTaskGroup { group in
@@ -200,15 +228,77 @@ final class Shell {
     /// What there is to show of a chat of the selected Mac: from the disk first, then the core's.
     func view(of chat: UUID) -> RoomReplica.View? { store.selected.flatMap { sessions[$0.id]?.rooms[chat]?.replica.view } }
 
+    private func room(_ chat: UUID) -> Room? { store.selected.flatMap { sessions[$0.id]?.rooms[chat] } }
+
+    /// `view` is the core's word, not what was kept or is being caught up with.
+    func isCurrent(_ chat: UUID) -> Bool { state == .live && room(chat)?.replica.current != nil }
+    func gone(_ chat: UUID) -> RoomReplica.Gone? { room(chat)?.replica.gone }
+    func refusal(of chat: UUID) -> String? { room(chat)?.refusal }
+    func older(than chat: UUID) -> Older {
+        guard let room = room(chat), room.replica.view?.hasMoreBefore == true else { return .start }
+        return room.replica.isPaging ? .loading : room.olderFailed ? .failed : .more
+    }
+    var bean: String { store.selected.flatMap { sessions[$0.id]?.bean } ?? "Bean" }
+
     /// Follows a chat of the selected Mac, on this connection and those that come.
-    func open(_ chat: UUID) {
+    func open(_ chat: UUID, mount: UUID = UUID()) {
         guard let mac = store.selected?.id, sessions[mac]?.rooms[chat] == nil else { return }
-        sessions[mac, default: Session()].rooms[chat] = Room(replica: RoomReplica(chatId: chat))
+        sessions[mac, default: Session()].rooms[chat] = Room(replica: RoomReplica(chatId: chat), mount: mount)
         load(chat, of: mac)
+    }
+
+    /// Opens a Discord thread as a chat; nil = the core has none for it.
+    func openThread(_ conversation: String) async throws -> UUID? {
+        guard let wire = dialed?.wire, state == .live, let mac = store.selected?.id else { throw LinkEnd(.closed) }
+        let mine = Connection(macId: mac, generation: attempt), mount = UUID()
+        try await wire.chatAttach(mountId: mount)
+        let opened = try await wire.chatAdopt(conversationId: conversation, mountId: mount)
+        guard isCurrent(mine), let chat = opened.id.flatMap(UUID.init) else { return nil }
+        open(chat, mount: mount)
+        return chat
+    }
+
+    /// Asks again after a `refusal`.
+    func reopen(_ chat: UUID) {
+        guard let mac = store.selected?.id else { return }
+        sessions[mac]?.rooms[chat]?.refusal = nil
+        let asks = change(chat, of: mac) { $0.resubscribe() }
+        Task { await run(asks) }
+    }
+
+    /// A file named in a chat. Throws a `LinkEnd` when there is no connection to ask on, or it went meanwhile.
+    func preview(_ path: String, in chat: UUID) async throws -> FilePreview {
+        guard isCurrent(chat), let wire = dialed?.wire, let mac = store.selected?.id, let mount = room(chat)?.mount else { throw LinkEnd(.closed) }
+        let mine = Connection(macId: mac, generation: attempt)
+        let preview = try await wire.chatPreviewFile(path, mountId: mount)
+        guard isCurrent(mine) else { throw LinkEnd(.closed) }
+        return preview
+    }
+
+    // MARK: what the person looks at
+
+    /// `chat` = the one on the screen, nil = none; `inFront` = nothing of the system's is over the app.
+    func look(at chat: UUID?, inFront: Bool) {
+        guard (gaze.chat, gaze.inFront) != (chat, inFront) else { return }
+        (gaze.chat, gaze.inFront) = (chat, inFront)
+        tell()
+    }
+
+    /// The person touched the screen. The core counts on from what it was told, so not every touch is.
+    func touched() {
+        gaze.input = .now
+        if gaze.told.map({ $0.duration(to: .now) > .seconds(5) }) ?? true { tell() }
+    }
+
+    private func tell() {
+        guard state == .live, let wire = dialed?.wire else { return }
+        gaze.told = .now
+        Task { await wire.look(at: gaze.attention(at: .now)) }
     }
 
     func loadOlder(_ chat: UUID) {
         guard let mac = store.selected?.id else { return }
+        sessions[mac]?.rooms[chat]?.olderFailed = false
         let asks = change(chat, of: mac) { $0.loadOlder() }
         Task { await run(asks) }
     }
@@ -265,6 +355,7 @@ final class Shell {
                     guard isCurrent(ticket.connection), sessions[mac]?.rooms[chat] != nil else { return }
                     if opened.mountId != mount { sessions[mac]!.acks[mount.uuidString.lowercased()] = nil }
                     sessions[mac]!.rooms[chat]!.mount = opened.mountId
+                    sessions[mac]!.rooms[chat]!.refusal = nil
                     next = change(chat, of: mac) { $0.subscribed(opened.answer, for: ticket) }
                 case .loadOlder(_, let cursor, let before, let limit):
                     let page = try await wire.roomLoadOlder(cursor, before: before, limit: limit)
@@ -273,6 +364,7 @@ final class Shell {
                 }
             } catch {
                 guard isCurrent(ticket.connection) else { return }
+                if case .subscribe = ask { sessions[mac]?.rooms[chat]?.refusal = error.localizedDescription } else { sessions[mac]?.rooms[chat]?.olderFailed = true }
                 _ = change(chat, of: mac) {
                     if case .subscribe = ask { $0.subscribeFailed(error, for: ticket) } else { $0.pageFailed(for: ticket) }
                     return []

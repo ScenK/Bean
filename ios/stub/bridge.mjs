@@ -2,6 +2,7 @@
 //   bridge.mjs <state file> --key-id <uuid> --device <kind>
 // What the client asked for (SSH_ORIGINAL_COMMAND) stays in the environment: bean-core decides on it, as for a real pairing.
 import { spawn } from "node:child_process";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeFrame, frameReader } from "../../packages/host/dist/remote.js";
 import { readState } from "./state.mjs";
@@ -13,6 +14,21 @@ const { exit, shellLimit } = readState(stateFile);
 const UNKNOWN = [
   { id: "stub-unknown-row", kind: "stub-hologram", fallbackText: "A row from a newer Bean." },
   { id: "stub-unknown-card", kind: "stub-hologram-card", state: "pending", fallbackText: "A card from a newer Bean." },
+  { id: "stub-settled-card", kind: "stub-hologram-card", state: "done", fallbackText: "A settled card from a newer Bean." },
+];
+// Rows a saved chat doesn't keep whole, or that nothing in the stub makes.
+const demo = join(process.env.HOME ?? "", "demo");
+const at = new Date().toISOString();
+const RICH = [
+  { id: "stub-steps", kind: "reply", at, agent: "claude", text: "**Done.** ![A beacon](https://example.com/beacon.png) and [the notes](file:///demo/my%20notes.md)",
+    tail: ["bash: ls -la", "read_file: README.md"], stepCount: 5, footer: "— turn done (2.0s)", agentImages: [join(demo, "picture.png"), join(demo, "gone.png"), join(demo, "large.png")] },
+  { id: "stub-details", kind: "status", tone: "info", text: "Handed over 2 messages", details: ["The first detail"] },
+  { id: "stub-memory", kind: "memory", state: "kept", saved: [{ id: "m1", text: "Tea, not coffee" }], fallbackText: "Remembered: Tea, not coffee" },
+  { id: "stub-forgot", kind: "forgot", state: "kept", text: "The old address", fallbackText: "Forgot — The old address" },
+  { id: "stub-pulse", kind: "post", postId: "stub-pulse", sprout: "pulse", postKind: "pulse", at, text: "You have a free hour." },
+  { id: "stub-dm", kind: "dm", seq: 1, via: "discord", role: "user", name: "Ann", at, text: "Is it ready?" },
+  { id: "stub-task", kind: "task-link", threadId: "00000000-0000-4000-8000-000000000002", title: "A short task chat" },
+  { id: "stub-continued", kind: "continued", surface: "discord", conversationId: "200000000000000001", title: "Fix the demo" },
 ];
 
 if (exit !== null) {
@@ -47,9 +63,10 @@ function pipe() {
       ops.delete(frame.id);
       if (op === state.drop) return broken();
       // Below everything: the core places a new row after one of its own, so these never get in the way.
-      if (op === "roomSubscribe" && state.unknown && frame.value?.mode === "snapshot") {
-        frame.value.items.push(...UNKNOWN);
-        frame.value.totalCount += UNKNOWN.length;
+      if (op === "roomSubscribe" && frame.value?.mode === "snapshot") {
+        const more = [...(state.rich ? RICH : []), ...(state.unknown ? UNKNOWN : [])];
+        frame.value.items.push(...more);
+        frame.value.totalCount += more.length;
       }
     }
     await new Promise((resolve) => process.stdout.write(encodeFrame(frame), resolve));

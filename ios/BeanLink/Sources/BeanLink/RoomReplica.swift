@@ -354,7 +354,7 @@ extension RoomPush {
 
 extension WireRow {
     static let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-    static func date(_ text: String) -> Date? { (try? Date(text, strategy: iso)) ?? (try? Date(text, strategy: .iso8601)) }
+    public static func date(_ text: String) -> Date? { (try? Date(text, strategy: iso)) ?? (try? Date(text, strategy: .iso8601)) }
     /// When it was said, of the kinds the time dividers count (core's `newestAt`).
-    var time: Date? { ["user", "reply", "post"].contains(kind) ? fields["at"]?.text.flatMap(Self.date) : nil }
+    public var time: Date? { ["user", "reply", "post"].contains(kind) ? fields["at"]?.text.flatMap(Self.date) : nil }
 }

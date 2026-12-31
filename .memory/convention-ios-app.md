@@ -1,6 +1,6 @@
 # The iPhone and iPad app (`ios/Bean`)
 
-Pure SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). Setup and the move from the probe: `ios/README.md`.
+SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). Setup and the move from the probe: `ios/README.md`.
 
 - **Settings live in `ios/Config.xcconfig`:** Swift 6.0, MainActor by default, iOS 27.0, iPhone and iPad, `dev.scenk.bean.ios` (the push topic). The two test
   targets are `nonisolated` by default, as XCTest's own overrides are; mark a test class `@MainActor` when it needs it.
@@ -40,6 +40,19 @@ Pure SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.m
 - Rows are the last 80 with their cursor in one file; `View.tail` works out `newestAtBefore` for what it cuts. An `Unsent` has only words: with pictures it can't be made.
 - A simulator doesn't report a file's protection: the tests check what `Disk` is asked for. Every file gets `.completeFileProtection` and is kept out of backups before its rename.
 
+## A chat's rows (`ios/Bean/Chat`, #2002)
+
+- **The rows are a `UITableView` of SwiftUI cells** (`Rows` in `Transcript.swift`), not a `LazyVStack`: with rows many screens tall that one now and then opened on an
+  empty page, at an end it had only guessed. The table holds the first row on the screen in place while rows come in above or below, and follows the end until a person scrolls away.
+  Cells are reused, so a row's `@State` is lost: what a person opened is in `Folds`, by row id.
+- **`Line` and `Look` are pure** and say what a row is and how it is drawn, by the rules of the desktop's `ChatPanel.tsx` and `RoomNotices.tsx`: change both sides together. A kind `Look` doesn't know shows its
+  `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`. Until #2005 to #2007 no card has a button.
+- **`tailLimit` is 80 and `newestAtBefore` only ever comes from the core.** Older pages are asked for one at a time, near the top; one that failed waits for a tap.
+- **An agent's pictures (`Pictures`) are asked for one at a time**, only while on the screen, and only a thumbnail is kept. Each is known by Mac, chat, incarnation, row and path, and dropped when one of them
+  changed. The paths come from the core, but are checked again (`AgentImages`): absolute, no more than 4, percent-encoded by segment. In Low Data Mode they wait for a tap.
+- **Markdown never loads anything:** an image is its words and a link. A `file:` link is a path on the Mac, to copy.
+- **What a person looks at is told by `Gaze`** from their last real touch, never by a timer that says "active": the core takes a look for stale after 30 s and a person for away after 120 s.
+
 ## Tests (`ios/ui-test.sh`, CI's `ios-ui`)
 
 - It starts two stub cores and the newest iOS 27 iPhone and iPad simulators, builds once, and runs `BeanTests` and all UI tests on the iPhone, the iPad's list on the iPad. Both run even when the first fails.
@@ -48,4 +61,6 @@ Pure SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.m
 - **Ad-hoc signing (`CODE_SIGN_IDENTITY=-`, no team), never `CODE_SIGNING_ALLOWED=NO`:** an unsigned app has no Keychain. `-parallel-testing-enabled NO`: clones would share the stub cores.
 - **What a test gets:** the first core's `BEAN_DEV_…`, the second's `BEAN_DEV2_…`; the first one's device keys get into both. `BEAN_TEST_FORGET_MACS` starts with no Macs, as they outlive a test. `NSUserName()` is empty in a simulator: `BEAN_DEV_USER`. `DevCore.swift` (with `StubControl`) is `BeanLinkTests`' own file, compiled into `BeanUITests` too.
 - **In an async test throw, don't stop by `continueAfterFailure = false`:** that leaves the test and all after it hanging. A failed `tap()` can too, hence `press` in `MacsTests` and the 10-minute allowance in `ui-test.sh`.
+- **A UI test knows it is connected by the `mac-pill`'s label** ("<name>, connected"). Put VoiceOver's extra words in a hint: a label longer than what is shown is "Text clipped" to the audit.
+  The audit of the chat with every kind of row leaves out `.dynamicType`: rows leave the screen while it makes the text grow. That test runs again at the largest size instead.
 - **`BEAN_FORCE_UI_TEST_FAILURE=1`** makes the smoke test fail; CI checks each time that the script then fails as well. No `|| true` in it.

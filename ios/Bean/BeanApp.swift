@@ -20,6 +20,7 @@ struct RootView: View {
             if let mac = shell.store.selected { MacView(shell: shell, mac: mac) } else { MacsScreen(shell: shell) }
         }
         .tint(.accentInk)
+        .gesture(TouchWatch { shell.touched() })
         // Inactive is still on the screen, under a system question for one.
         .onChange(of: phase, initial: true) {
             if phase == .background { shell.close() } else { shell.resume() }
@@ -27,12 +28,18 @@ struct RootView: View {
     }
 }
 
-/// The selected Mac. Its chats come with #2002.
+/// The selected Mac: Home, or a chat opened from it. The list of chats comes with #2003.
 private struct MacView: View {
     let shell: Shell
     let mac: Mac
     @State private var managing = false
+    @State private var chat = homeChat
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.scenePhase) private var phase
+
+    /// Whatever the chat shown must be opened, or the core told of it, again for.
+    private struct Shown: Equatable { let mac: Mac, chat: UUID, state: Shell.State }
+    private struct Seen: Equatable { let chat: UUID?, inFront: Bool }
 
     var body: some View {
         content
@@ -47,9 +54,26 @@ private struct MacView: View {
             }
             .animation(.easeInOut(duration: 0.25), value: shell.switching)
             // Not in a toolbar, whose text stays small.
-            .safeAreaInset(edge: .top) { MacPill(shell: shell, mac: mac) { managing = true } }
+            .safeAreaInset(edge: .top) {
+                HStack {
+                    if chat != homeChat {
+                        Button { chat = homeChat } label: { Label("Home", systemImage: "chevron.left").frame(minHeight: 44).contentShape(.rect) }
+                            .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityIdentifier("home")
+                    }
+                    MacPill(shell: shell, mac: mac) { managing = true }
+                }
+                .frame(maxWidth: .infinity)
+                .background { if showsChat { Color.ground.ignoresSafeArea() } } // the rows go by under it
+            }
             .sheet(isPresented: $managing) { MacsScreen(shell: shell) { managing = false }.presentationSizing(.page) }
-            .onChange(of: mac.id) { managing = false }
+            .onChange(of: mac.id) {
+                managing = false
+                chat = homeChat
+            }
+            .onChange(of: Shown(mac: mac, chat: chat, state: shell.state), initial: true) { shell.open(chat) }
+            .onChange(of: Seen(chat: managing || shell.switching || shell.view(of: chat) == nil ? nil : chat, inFront: phase == .active), initial: true) { _, seen in
+                shell.look(at: seen.chat, inFront: seen.inFront)
+            }
             .onChange(of: shell.switching) {
                 if shell.switching { AccessibilityNotification.Announcement("Switching to \(mac.name)").post() }
             }
@@ -58,14 +82,21 @@ private struct MacView: View {
     @ViewBuilder private var content: some View {
         if let problem = shell.keyProblem {
             Page { Text(problem).foregroundStyle(Color.problem) }
+        } else if showsChat {
+            ChatScreen(shell: shell, mac: mac, chat: chat) { chat = $0 }.id([mac.id, chat])
+        } else if case .ended(let end) = shell.state {
+            Trouble(end: end, mac: mac, shell: shell)
         } else {
-            switch shell.state {
-            case .live:
-                Label("Connected to \(mac.name)", systemImage: "checkmark.circle.fill").foregroundStyle(Color.ink).padding()
-                    .accessibilityElement().accessibilityLabel("Connected to \(mac.name)").accessibilityAddTraits(.isStaticText).accessibilityIdentifier("connected")
-            case .ended(let end): Trouble(end: end, mac: mac, shell: shell)
-            case .idle, .connecting: Waiting(text: "Connecting to \(mac.name)…")
-            }
+            Waiting(text: "Connecting to \(mac.name)…")
+        }
+    }
+
+    /// Without a connection there is still what was kept, unless the person has to do something first.
+    private var showsChat: Bool {
+        switch shell.state {
+        case .live: shell.keyProblem == nil
+        case .ended(let end) where !end.mayRetry: false
+        default: shell.keyProblem == nil && shell.view(of: chat) != nil
         }
     }
 }
