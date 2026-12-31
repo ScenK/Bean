@@ -239,4 +239,6 @@ test("release-live / release-ack (#1589): ids only — no text crosses, extra fi
   const turn = { type: "desk-turn", requestId: "r1", conversationId: "th1", text: "go" };
   expect(parseDeskTurn({ ...turn, generation: "g1" })).toEqual({ ...turn, generation: "g1" });
   expect(parseDeskTurn({ ...turn, generation: 7 })).toBeUndefined();
+  expect(parseDeskTurn({ ...turn, device: "ipad" })).toEqual({ ...turn, device: "ipad" });
+  for (const device of ["toString", "tv", 7]) expect(parseDeskTurn({ ...turn, device })).toEqual(turn); // only a label: the words still go
 });

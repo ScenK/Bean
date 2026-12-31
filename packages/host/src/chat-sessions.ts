@@ -1,7 +1,7 @@
 import {
   createGrant, GRANT_IDLE_MS, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
   isGrantExpired, matchGrant, refreshGrant, reserveFollowUp, revokeGrant,
-  type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
+  type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationCards, type DeviceKind, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type LinkedNote, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { homedir } from "node:os";
 import { buildChatMounts, type buildChatHandler, type buildChatThreadHandlers, type SproutWork } from "./chat.js";
@@ -17,7 +17,7 @@ import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanTasks } from "./plan-tasks.js";
 import type { buildMemoryHandlers } from "./memory.js";
 import type { LiveRef, RoomAdapters } from "./room-adapters.js";
-import { HOST_CLIENT, NO_CHAT, scopedChat, type ClientId, type HostPush } from "./shell-ops.js";
+import { HOST_CLIENT, NO_CHAT, scopedChat, type ClientId, type HostPush, type TurnOrigin } from "./shell-ops.js";
 
 export interface ChatSessionsDeps {
   /** Whether a client is the chat window — the only client whose chats (mounts) may attach. */
@@ -50,6 +50,8 @@ export interface ChatSessionsDeps {
   /** Why a new chat turn, delegate or live session can't start now (a core update, #837), or undefined. */
   refuseStart?: () => string | undefined;
   /** #1589: an adopted thread's session the Discord bot holds — desk steering and the hand-over before a resume. */
+  /** What a chat window (mount) runs on, when its shell said. */
+  deviceOf?: (mountId: string) => DeviceKind | undefined;
   botHeld?: Pick<ReturnType<typeof createBotHeld>, "handOver" | "steer">;
   /** A chat's linked note as saved now; undefined = gone or archived (#1921). */
   linkedNote?: (slug: string) => Promise<LinkedNote | undefined>;
@@ -326,7 +328,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     return deps.synced;
   };
   /** `ctl` = the turn's Stop, `noteSlug` = the chat's linked note (#1921). */
-  const beanTurn = async (client: ClientId, k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null): Promise<ConverseResult> => {
+  const beanTurn = async (client: ClientId, k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null, origin?: TurnOrigin): Promise<ConverseResult> => {
     const c = chatOf(k);
     beanTurns.set(k, ctl); // before any await
     const end = deps.onChatTurn?.(k);
@@ -349,7 +351,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     try {
       const linkedNote = noteSlug ? await deps.linkedNote?.(noteSlug) : undefined;
       const result = await deps.chat(linkedNote ? { ...req, linkedNote } : req, client, k, ctl.signal, offered
-        ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote);
+        ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote, origin);
       if (result.proposedDelegate?.continue) {
         // The chat may have gone off the record on another shell meanwhile: its grant is not this window's any more.
         if (offered && !result.stopped && !ctl.signal.aborted && chatOf(k) === c) await continueDelegate(k, c, result, offered.grant, follow);
@@ -460,13 +462,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       for (const id of mounts.ofClient(client)) release(client, id);
     },
     /** A turn `roomSend` admitted (#1921), or a run's outcome (#1922); `k` = a `roomScope` when no window has the chat. */
-    runTurn: async (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null): Promise<ConverseResult> => {
+    runTurn: async (k: string, req: ChatRequest, ctl: AbortController, noteSlug: string | null, origin?: TurnOrigin): Promise<ConverseResult> => {
       const viewerless = scopedChat(k) !== undefined;
       const client = viewerless ? HOST_CLIENT : mounts.holder(k);
       if (client === undefined) throw new Error("unknown chat session");
-      if (!viewerless) return beanTurn(client, k, req, ctl, noteSlug);
+      if (!viewerless) return beanTurn(client, k, req, ctl, noteSlug, origin);
       deps.memory.open(k); // an unknown chat counts as off the record; one of those always has its window
-      try { return await beanTurn(client, k, req, ctl, noteSlug); } finally { deps.memory.release(k); }
+      try { return await beanTurn(client, k, req, ctl, noteSlug, origin); } finally { deps.memory.release(k); }
     },
     /** A chat (mount) of `client` in chat `chatId`. */
     mountIn: (client: ClientId, chatId: string): string | undefined => {
@@ -607,7 +609,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = liveOwner(client, mountId);
       if (!o || !deps.botHeld) return { error: NOT_LIVE };
       steer(o.mountId);
-      return deps.botHeld.steer(o.chatId, text, generation);
+      return deps.botHeld.steer(o.chatId, text, generation, deps.deviceOf?.(o.mountId));
     },
     /** Continue in Discord from a plain chat (#1579): links this chat to a thread; it stays here and writable.
      * Never Home; the incognito latch is read here, not sent. */
@@ -641,8 +643,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       return synced().get(surface, conversationId);
     },
     syncedSend: (client: ClientId, mountId: unknown, surface: unknown, conversationId: unknown, text: unknown) => {
-      key(client, mountId);
-      return synced().send(surface, conversationId, text);
+      return synced().send(surface, conversationId, text, deps.deviceOf?.(key(client, mountId)));
     },
     syncedResume: (client: ClientId, mountId: unknown, surface: unknown, conversationId: unknown) => {
       key(client, mountId);

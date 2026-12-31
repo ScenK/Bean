@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activePlan, ASK_LIMIT, claimSchedulerLease, HOME_THREAD_ID, ownsSchedulerLease, RETRY_GONE, saveDesktopChat, type ChatItem, type ConverseResult, type LiveCli, type LiveSessionCallbacks, type LiveSessionRequest } from "@bean/core";
+import { activePlan, ASK_LIMIT, claimSchedulerLease, HOME_THREAD_ID, ownsSchedulerLease, RETRY_GONE, saveDesktopChat, type ChatItem, type ConverseResult, type DeviceKind, type LiveCli, type LiveSessionCallbacks, type LiveSessionRequest } from "@bean/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatRoomStore, ROOM_GONE } from "../src/chat-rooms.js";
 import { roomAgentSendGuard, type RoomAgentSend, type RoomAgentSendReply, type RoomCard } from "../src/contract.js";
@@ -10,6 +10,7 @@ import { createLiveTasks } from "../src/live-tasks.js";
 import { createRoomAdapters } from "../src/room-adapters.js";
 import { buildProjectGate, buildRoomAgentSendHandler } from "../src/room-agent-send.js";
 import { buildRoomCardHandler } from "../src/room-cards.js";
+import type { TurnOrigin } from "../src/shell-ops.js";
 
 // A message to a chat's agents (#1945), on real rooms and a real session registry; only the CLIs are fake.
 const C = "a0000000-0000-4000-8000-00000000000a";
@@ -31,6 +32,8 @@ let allowed: (path: string) => Promise<boolean>;
 let missing: string | undefined; // a configured project whose folder is gone
 let latch: string | undefined;
 let beanLatch: string | undefined;
+let device: DeviceKind | undefined;
+let beanOrigin: TurnOrigin | undefined;
 
 beforeEach(() => {
   const dir = mkdtempSync(join(tmpdir(), "bean-room-agent-send-"));
@@ -38,6 +41,7 @@ beforeEach(() => {
   ownsSchedulerLease(dbFile, "me"); // makes the tables
   claimSchedulerLease(dbFile, "me", "me", Date.now(), 90_000);
   [started, sent, cbs, turns, takes, latch, beanLatch, missing] = [[], [], [], [], true, undefined, undefined, undefined];
+  device = "mac";
   allowed = async (p) => ["/p", "/q", "/scratch"].includes(p);
   const view = (path: string) => (!path || path === "/scratch" ? { path: "", name: "Scratch" } : { path, name: path.slice(1) });
   let n = 0;
@@ -51,7 +55,7 @@ beforeEach(() => {
       return { pid: undefined, send: (t) => { if (takes) sent.push(t); return takes; }, interrupt: () => true, stop: () => cb.onExit() };
     },
   });
-  rooms = new ChatRoomStore({ dbFile, leaseHolder: () => "me", liveOf: (id) => live.liveOf(id), projectOf: live.projectOf, projectView: view, deviceOf: () => "mac" });
+  rooms = new ChatRoomStore({ dbFile, leaseHolder: () => "me", liveOf: (id) => live.liveOf(id), projectOf: live.projectOf, projectView: view, deviceOf: () => device });
   const gate = buildProjectGate({
     sessionsIn: live.pinnedIn, planIn: (id) => activePlan(rooms.peek(id)?.state.items ?? [])?.plan.projectPath,
     openRefusal: live.openRefusal, projectAllowed: (p) => allowed(p), projectView: view, isFolder: (p) => p !== missing,
@@ -66,7 +70,7 @@ beforeEach(() => {
   adapters = createRoomAdapters({
     rooms, livesIn: live.openIn, beanName: () => "Bean", isIncognito: () => false, setIncognito: () => {},
     threads: { bind: vi.fn(), offRecord: () => false, logOf: () => undefined, holdersOf: () => [], logged: vi.fn() } as never,
-    runner: { run: (_k, req) => { beanAsked = req; return new Promise((done) => turns.push(done)); }, refuse: () => beanLatch, cancelTask: () => {} },
+    runner: { run: (_k, req, _c, _n, origin) => { beanAsked = req; beanOrigin = origin; return new Promise((done) => turns.push(done)); }, refuse: () => beanLatch, cancelTask: () => {} },
     cards: {
       offerRefusal: async (chatId, { cli, projectPath }) => gate.taken(chatId, projectPath)?.refused ?? (await gate.unusable(projectPath) ?? gate.refusal(chatId, cli, projectPath))?.refused,
       offer: async (_c, k, chatId, { cli, projectPath }, ask) => sessions.liveStart(1, k, { chatId, row: { text: ask, skill: true }, agent: cli, projectPath, ask }),
@@ -106,6 +110,14 @@ it("takes only the shapes it knows, whole", () => {
   for (const ok of [send, { ...send, bean: true, picks: { claude: { model: "opus", fresh: true } }, noteSlug: null, create: {} }, { ...key, incarnation: C, retry: { rowId: "r", agent: "bean" } }]) expect(roomAgentSendGuard(ok), JSON.stringify(ok)).toBe(true);
   for (const bad of [{ ...send, to: [] }, { ...send, to: ["claude", "claude"] }, { ...send, to: ["bean"] }, { ...send, picks: { bean: {} } }, { ...send, picks: { claude: { fresh: false } } }, { ...send, staged: [{ id: "/a.png", label: 1 }] },
     { ...key, retry: { rowId: "r", agent: "claude" } }, { ...send, incarnation: C, retry: { rowId: "r", agent: "claude" } }, { ...send, history: [] }]) expect(roomAgentSendGuard(bad), JSON.stringify(bad)).toBe(false);
+});
+
+it("Bean's leg keeps the device it was sent from, though its shell goes while the message is checked", async () => {
+  device = "ipad";
+  const sending = ask({ bean: true });
+  device = undefined;
+  expect(legs(await sending)).toEqual(["bean:sent", "claude:starting"]);
+  expect(beanOrigin).toMatchObject({ device: "ipad" });
 });
 
 it("opens an agent, then sends to its session; the room has each message once", async () => {

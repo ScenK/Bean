@@ -7,13 +7,13 @@ import {
 } from "@bean/core";
 import { THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "@bean/core/chat-transcript";
 import {
-  argsOk, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
-  type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomDocument, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ThreadDeleteReply,
+  argsOk, SHELL_FEATURES, roomCursorGuard, roomIdGuard, roomKeyGuard, roomLimitGuard, roomSubscribeGuard, uuidGuard,
+  type RoomActivity, type RoomCursor, type RoomDeleted, type RoomDelta, type RoomDocument, type RoomKey, type RoomListChange, type RoomMeta, type RoomPage, type RoomPush, type RoomSubscribe, type RoomSubscribed, type ShellFeature, type ThreadDeleteReply,
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
 import { clientItems, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
-import { LOCAL_SHELL, scopedChat, UNKNOWN_SHELL, type ClientId } from "./shell-ops.js";
+import { LOCAL_SHELL, scopedChat, UNKNOWN_SHELL, type ClientId, type TurnOrigin } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
 // Clients read a room through `buildRoomHandlers` (#1885) and never change one: `apply` is host-internal.
@@ -53,6 +53,8 @@ export interface ChatRoomDeps {
   shellOf?: (mountId: string) => string;
   /** What a shell runs on, when it said. */
   deviceOf?: (shell: string) => DeviceKind | undefined;
+  /** What a shell's window can show now. Absent = all are local, which show everything. */
+  featuresOf?: (shell: string) => ReadonlySet<ShellFeature>;
   /** Home's name in the sidebar. */
   homeName?: () => string;
   /** A saved chat's room was just opened: it catches up with its Discord thread (#1887). */
@@ -579,6 +581,11 @@ export class ChatRoomStore {
   /** What `mountId`'s shell runs on, when it said. */
   deviceOf(mountId: string): DeviceKind | undefined {
     return this.deps.deviceOf?.(this.shellOf(mountId));
+  }
+
+  /** What `mountId`'s shell is now, for a message to keep from its admission on. */
+  originOf(mountId: string): TurnOrigin {
+    return { device: this.deviceOf(mountId), features: new Set(this.deps.featuresOf?.(this.shellOf(mountId)) ?? SHELL_FEATURES) };
   }
 
   /** What to call a chat window's device. */

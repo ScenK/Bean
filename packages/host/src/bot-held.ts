@@ -1,4 +1,4 @@
-import type { DeskAckResult, DeskRefusal, ReleaseAckResult, ReleaseRefusal } from "@bean/core";
+import type { DeviceKind, DeskAckResult, DeskRefusal, ReleaseAckResult, ReleaseRefusal } from "@bean/core";
 
 // An adopted thread whose session the Discord bot still runs (#1589): the desk steers it through the bot's
 // desk-turn (pinned to the binding's generation), and moves it here once it's idle (release-live).
@@ -18,7 +18,7 @@ export interface BotHeldDeps {
   /** The session's newest `delegate_runs` row is a desktop one (the bot's hand-over landed). */
   isDesktopRun: (cliId: string) => boolean;
   /** desk-turn with the binding's generation. */
-  deskTurn: (conversationId: string, text: string, generation: string) => Promise<DeskAckResult>;
+  deskTurn: (conversationId: string, text: string, generation: string, device?: DeviceKind) => Promise<DeskAckResult>;
 }
 
 /** Why a hand-over didn't happen, worded for the desk. */
@@ -43,7 +43,7 @@ const STEER_REFUSED: Partial<Record<DeskRefusal, string>> = {
 export function createBotHeld(deps: BotHeldDeps): {
   handOver: (chatId: string, cliId: string) => Promise<ReleaseRefusal | "unreachable" | undefined> | undefined;
   handOverThread: (t: BoundThread, cliId: string) => Promise<ReleaseRefusal | "unreachable" | undefined>;
-  steer: (chatId: string, text: unknown, generation?: string) => Promise<{ ok: true } | { error: string }>;
+  steer: (chatId: string, text: unknown, generation?: string, device?: DeviceKind) => Promise<{ ok: true } | { error: string }>;
 } {
   // One hand-over per thread at a time: concurrent asks (the desk's Continue live and a forwarded /continue)
   // share it, and then race only for the resume, which takes one session id once.
@@ -76,14 +76,14 @@ export function createBotHeld(deps: BotHeldDeps): {
     },
     handOverThread,
     /** A desk message (or `stop`) to the session the bot holds in this chat's thread. `generation` = the link it was typed under. */
-    async steer(chatId, text, generation) {
+    async steer(chatId, text, generation, device) {
       if (typeof text !== "string" || !text.trim()) return { error: "Nothing to send." };
       const t = deps.boundOf(chatId);
       if (generation !== undefined && t?.generation !== generation) return { error: STEER_REFUSED["stale-generation"]! };
       if (!t || !deps.botHolds(t.conversationId)) return { error: STEER_REFUSED["no-session"]! };
       let r: DeskAckResult;
       try {
-        r = await deps.deskTurn(t.conversationId, text, t.generation);
+        r = await deps.deskTurn(t.conversationId, text, t.generation, device);
       } catch {
         return { error: "The Discord bot didn't confirm that — check the thread before sending it again." };
       }

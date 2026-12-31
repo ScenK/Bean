@@ -55,7 +55,7 @@ test("builds the event without any fetch; a partial message is fetched only when
   expect(await discordReaction(react("👍", cached), user(), ctx())!.target()).toEqual({ text: "we ship Friday", authorName: "Bean", authorIsBot: true });
   expect(cached.fetch).not.toHaveBeenCalled();
   // A mirror (#1308) reads as Bean's reply, not its generated header quote.
-  const mirror = full({ content: "> 🖥 **You, at the desk**\n> hi\n\nHello back", author: { id: "bean", bot: true, displayName: "Bean" }, member: null });
+  const mirror = full({ content: "> 🖥 **You, in Bean**\n> hi\n\nHello back", author: { id: "bean", bot: true, displayName: "Bean" }, member: null });
   expect((await discordReaction(react("🌱", mirror), user(), ctx())!.target())?.text).toBe("Hello back");
 });
 

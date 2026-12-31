@@ -26,7 +26,7 @@ import {
   type NoteDraft, type SproutRunOnceResult, type WatchCheckResult,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
-import { createAttachments } from "./attachments.js";
+import { createAttachments, shellAt } from "./attachments.js";
 import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, canRunSproutOnce, routeSynced, type HomeMirror, type SproutWork } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
 import { createBotHeld } from "./bot-held.js";
@@ -62,7 +62,7 @@ import { createChatWork } from "./chat-work.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import { createPrivateRuns } from "./private-runs.js";
-import { LOCAL_SHELL, NO_CHAT, type ClientId, type HostPush } from "./shell-ops.js";
+import { LOCAL_SHELL, NO_CHAT, type ClientId, type HostPush, type TurnOrigin } from "./shell-ops.js";
 import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type JobOwner, type TaskJob } from "./task-status.js";
 import { buildRoomImageHandler } from "./room-images.js";
 import { buildProjectGate, buildRoomAgentSendHandler } from "./room-agent-send.js";
@@ -71,7 +71,7 @@ import { buildRoomPlanHandler } from "./room-plan.js";
 import { buildRoomRelayHandler } from "./room-relay.js";
 import { createRoomIngest, type RoomIngest } from "./room-ingest.js";
 import { createRoomAdapters, type RoomAdapters, type RoomRef } from "./room-adapters.js";
-import type { RoomSubscribed } from "./contract.js";
+import type { RoomSubscribed, ShellFeature } from "./contract.js";
 import { buildRoomTurnHandlers } from "./room-turns.js";
 import { buildRoomHandlers, ChatRoomStore, coreName, type ChatRoomDeps } from "./chat-rooms.js";
 import { createHomeBubble } from "./home-bubble.js";
@@ -311,7 +311,7 @@ export async function createHost(deps: HostDeps) {
       return sent ?? true;
     },
     roomDeleted: (mountId, e) => { if (attachments.room(mountId, { type: "roomDeleted", ...e }) === undefined) roomShell?.roomDeleted(mountId, e); },
-    shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, unmade: (id) => roomAdapters?.images.unmade(id),
+    shellOf: attachments.shellOf, deviceOf: attachments.deviceOf, featuresOf: attachments.featuresOf, unmade: (id) => roomAdapters?.images.unmade(id),
     closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); roomAdapters?.images.closed(id); chatClosed?.(id, gone); },
     unfrozen: (id) => roomAdapters?.turns.wake(id), grantOf: (id) => grantOf?.(id),
     liveOf: (id, generation) => roomLives?.liveOf?.(id, generation) ?? [], projectOf: (id) => roomLives?.projectOf?.(id),
@@ -836,6 +836,10 @@ export async function createHost(deps: HostDeps) {
     if (!mainCutover(db)) return undefined;
     return (mainStore ??= new ConversationStore(db));
   };
+  const shows = (clientId: ClientId, feature: ShellFeature, origin?: TurnOrigin): boolean => {
+    const at = shellAt(attachments, origin);
+    return !at.isClient(clientId) || at.hasFeature(clientId, feature);
+  };
   const chat = buildChatHandler({
     ...paths,
     // `threads` is built just below; a turn only runs after both exist.
@@ -881,21 +885,21 @@ export async function createHost(deps: HostDeps) {
     // propose_plan (#1454, the PlanCard #1456): task chats only, never Home.
     planAvailable: (mountId) => threads.pinnedOf(mountId) !== HOME_THREAD_ID,
     // update_note (#1541): local windows, and remote shells that keep the chat's note link.
-    noteLink: (clientId) => !attachments.isClient(clientId) || attachments.hasFeature(clientId, "noteLink"),
+    noteLink: (clientId, origin) => shows(clientId, "noteLink", origin),
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
     // A sprout run at a set time (#1762).
-    sproutOnce: (clientId, mountId) => (canRunSproutOnce(attachments, clientId, threads.pinnedOf(mountId)) ? () => loadRoutineStates(routineStateFile(dir)) : undefined),
+    sproutOnce: (clientId, mountId, origin) => (canRunSproutOnce(shellAt(attachments, origin), clientId, threads.pinnedOf(mountId)) ? () => loadRoutineStates(routineStateFile(dir)) : undefined),
     homeDms: () => reachableHomeDms(dir),
     todoAhead: (r) => pendingTodoCount(db, r),
     backgroundWork: { stateFile: routineStateFile(dir), running: liveSprouts, threadsOf: (k) => threadsOfChat?.(k) ?? [] },
     cardOwner: (k) => sessions.chatOf(k),
     proposeSend: sends.propose,
     // Local chats, and remote shells that show these cards.
-    coordination: (clientId) => (!attachments.isClient(clientId) || attachments.hasFeature(clientId, "coordinationCards") ? coordination : undefined),
+    coordination: (clientId, origin) => (shows(clientId, "coordinationCards", origin) ? coordination : undefined),
     // Local chats, and remote shells that render the card (#1539): an older v9 shell gets no propose_routine.
-    routineDrafts: (clientId) => (canSaveDrafts(attachments, clientId) ? routineDrafts : undefined),
+    routineDrafts: (clientId, origin) => (canSaveDrafts(shellAt(attachments, origin), clientId) ? routineDrafts : undefined),
     imageGen: {
       generate: (a) => makeOpenAIImageGen(runtime.getApiKey())(a),
       // ponytail: imageModel read at boot; move into runtime-config if a Settings field ever exists
@@ -992,7 +996,7 @@ export async function createHost(deps: HostDeps) {
     sessionOf: (id) => new ConversationCatalog(db, "discord").get(id)?.liveSessionId,
     release: (id, generation) => bots.releaseLive(id, generation),
     isDesktopRun: (cliId) => "run" in findDelegateRun(db, cliId, undefined, "desktop"),
-    deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
+    deskTurn: (id, text, generation, device) => bots.deskTurn("discord", id, text, generation, device),
   });
   const isFolder = (path: string): boolean => { try { return statSync(path).isDirectory(); } catch { return false; } };
   const planOf = (chatId: string): string | undefined => { const items = chatRooms.peek(chatId)?.state.items; return items && activePlan(items)?.plan.projectPath; };
@@ -1013,7 +1017,7 @@ export async function createHost(deps: HostDeps) {
   const roomCalls = roomAdapters = createRoomAdapters({
     rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     setIncognito: (k, on) => sessions.setPrivate(k, on), forget: forgetChat, relink: () => roomIngest?.relink(), redeliver: () => void routines.deliverDispatches(),
-    runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
+    runner: { run: (...a) => sessions.runTurn(...a), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
     relaySend: (chatId, sessionId, text, delta) => liveTasks.send({ chatId, clientId: -1, mountId: "" }, sessionId, text, delta),
     // Tracked, so a core update waits for one that started.
     cards: {
@@ -1052,7 +1056,7 @@ export async function createHost(deps: HostDeps) {
   deps.onQuit(() => homeBubble?.stop());
   const sessions = createChatSessions({
     rooms: roomCalls,
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld, deviceOf: (k) => chatRooms.deviceOf(k),
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskLink: buildDeskLinkHandlers({
@@ -1076,7 +1080,7 @@ export async function createHost(deps: HostDeps) {
       listConversations: listChatopsConversations,
       conversationTurns: chatopsConversationTurns,
       liveIds: (surface) => bots.liveIds(surface),
-      deskTurn: (surface, id, text) => bots.deskTurn(surface, id, text),
+      deskTurn: (surface, id, text, device) => bots.deskTurn(surface, id, text, undefined, device),
       deskResume: (surface, id) => bots.deskResume(surface, id),
       boundDesktop: (id, ownerId) => {
         const b = bindingFor(db, "discord", id);

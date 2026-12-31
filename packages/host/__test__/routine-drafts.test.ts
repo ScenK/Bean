@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { definitionSnapshot, inheritRoutineFields, sproutChanges, withDefaultUntil, type ProposedRoutine, type Routine } from "@bean/core";
-import { createAttachments } from "../src/attachments.js";
+import { createAttachments, shellAt } from "../src/attachments.js";
+import type { ShellFeature } from "../src/contract.js";
+import { HOST_CLIENT } from "../src/shell-ops.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "../src/routine-drafts.js";
 
 const check = { kind: "chat" as const, id: "check", instruction: "Is it out?",
@@ -262,6 +264,11 @@ test("propose_routine reaches local windows and only the remote shells that anno
   const fresh = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {}, { features: new Set(["routineDrafts"] as const) });
   if (!fresh.ok) throw new Error(fresh.message);
   expect(canSaveDrafts(a, fresh.clientId)).toBe(true);
+  // A message's own shell decides, whoever has the chat by the time its turn runs (#1974).
+  const sentFrom = (features: ShellFeature[]) => shellAt(a, { device: "ios", features: new Set(features) });
+  for (const client of [HOST_CLIENT, 1, fresh.clientId]) expect(canSaveDrafts(sentFrom([]), client)).toBe(false);
+  expect(canSaveDrafts(sentFrom(["routineDrafts"]), old.clientId)).toBe(true);
+  expect(canSaveDrafts(shellAt(a, undefined), 1)).toBe(true);
 });
 
 test("a new schedule keeps what the sprout asks for; the card shows a changed one, and sendTo stays (#1781)", async () => {

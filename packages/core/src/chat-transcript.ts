@@ -140,6 +140,7 @@ export function withoutPending(it: UserItem, cli: LiveCli): UserItem {
 
 /** What a chat window runs on. */
 export type DeviceKind = "mac" | "windows" | "ios" | "ipad";
+export const DEVICES: Record<DeviceKind, string> = { mac: "Mac", windows: "Windows", ios: "iPhone", ipad: "iPad" };
 /** On a card other devices see too: where it was last acted on. Absent = not known. */
 type Acted = { actedBy?: DeviceKind };
 

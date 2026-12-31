@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import type { DeviceKind, RoomDeleted, RoomPush, ShellFeature } from "./contract.js";
-import { LOCAL_SHELL, UNKNOWN_SHELL, type ClientId, type HostPush, type MountPushKind } from "./shell-ops.js";
+import { SHELL_FEATURES, type DeviceKind, type RoomDeleted, type RoomPush, type ShellFeature } from "./contract.js";
+import { LOCAL_SHELL, UNKNOWN_SHELL, type ClientId, type HostPush, type MountPushKind, type TurnOrigin } from "./shell-ops.js";
 
 // The attachment lifecycle of remote shells (#808). Up to MAX_REMOTE_SHELLS are attached at once (#1972), beside this
 // computer's own windows, and none displaces another. A reconnect from the same install replaces its old connection
@@ -99,6 +99,10 @@ interface Replay { seq: number; events: { push: Push; bytes: number }[] }
 const isOutputLine = (payload: unknown): boolean => (payload as { type?: unknown } | null)?.type === "output";
 
 const SHELL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What a turn's window can show: as it was when its message was admitted, else (a run's outcome, which nobody sent) as its client is now. */
+export const shellAt = (attachments: Pick<Attachments, "isClient" | "hasFeature">, origin: TurnOrigin | undefined): Pick<Attachments, "isClient" | "hasFeature"> =>
+  (origin ? { isClient: () => true, hasFeature: (_c, f) => origin.features.has(f) } : attachments);
 
 export function createAttachments(deps: AttachmentsDeps) {
   const shells = new Map<string, Shell>(); // per-install shell id → its client; the disconnected ones in the order they left
@@ -256,6 +260,8 @@ export function createAttachments(deps: AttachmentsDeps) {
     },
     /** What an install runs on; undefined = it didn't say. Only the Mac app has windows of its own. */
     deviceOf: (install: string): DeviceKind | undefined => (install === LOCAL_SHELL ? "mac" : shells.get(install)?.device),
+    /** What an install's window can show now: everything on this computer, what a connected remote shell announced. */
+    featuresOf: (install: string): ReadonlySet<ShellFeature> => (install === LOCAL_SHELL ? new Set(SHELL_FEATURES) : shells.get(install)?.conn?.features ?? new Set()),
     /** Its chat went off the record on another shell: what waits for a replay to `mountId` goes. The count runs on. */
     dropReplay: (mountId: string): void => {
       const b = buffers.get(mountId);

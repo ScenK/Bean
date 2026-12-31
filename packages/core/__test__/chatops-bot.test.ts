@@ -5162,7 +5162,7 @@ describe("desk turns (#528)", () => {
     d.catalog.upsert({ conversationId: "d1", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
     const { acks, effects } = await d.run({ conversationId: "d1", text: "  hi from the desk ", fromId: "intruder" });
     expect(acks).toEqual([{ ok: true }]);
-    expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> hi from the desk", "hello there"]);
+    expect(effects.posted).toEqual(["> 🖥 **Scen · in Bean**\n> hi from the desk", "hello there"]);
     expect(d.subjects).toEqual([["u1", "bean:owner"]]);
     expect(d.conversations.history("d1")).toEqual([
       { role: "user", content: speakerLine("Scen", "hi from the desk") },
@@ -5201,9 +5201,9 @@ describe("desk turns (#528)", () => {
 
   test("a running live session receives the text as a steer", async () => {
     const d = await withLive(true);
-    const { acks, effects } = await d.run({ conversationId: "t1", text: "also check logout" });
+    const { acks, effects } = await d.run({ conversationId: "t1", text: "also check logout", device: "ios" });
     expect(acks).toEqual([{ ok: true }]);
-    expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> also check logout"]);
+    expect(effects.posted).toEqual(["> 📱 **Scen · from iPhone**\n> also check logout"]);
     expect(d.sent.at(-1)).toBe("also check logout");
     expect(d.conversations.history("t1").at(-1)).toEqual({ role: "user", content: speakerLine("Scen", "also check logout") });
     expect(d.chats()).toBe(0);
@@ -5216,7 +5216,7 @@ describe("desk turns (#528)", () => {
     expect(acks).toEqual([{ ok: true }]);
     expect(d.sent).toHaveLength(steered);
     expect(d.liveSessions.has("t1")).toBe(false);
-    expect(effects.posted[0]).toBe("> 🖥 **Scen · from the desk**\n> stop");
+    expect(effects.posted[0]).toBe("> 🖥 **Scen · in Bean**\n> stop");
     expect(d.conversations.history("t1").at(-1)).toEqual({ role: "user", content: speakerLine("Scen", "stop") });
   });
 
@@ -5226,7 +5226,7 @@ describe("desk turns (#528)", () => {
     const { acks, effects } = await d.run({ conversationId: "t1", text: "stop" });
     expect(acks).toEqual([{ ok: true }]);
     expect(d.chats()).toBe(0);
-    expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> stop", "No live session running here."]);
+    expect(effects.posted).toEqual(["> 🖥 **Scen · in Bean**\n> stop", "No live session running here."]);
   });
 
   test("desk `new` while live still steers (only `stop` is a desk command)", async () => {

@@ -8,7 +8,7 @@ describe("quote replies", () => {
   it("mirrorQuote: the owner-DM ↩️ block names the author, escapes and caps at 300 (#1306)", () => {
     expect(mirrorQuote({ id: "r", from: "bean", text: "a *b*\nc" })).toBe("> ↩️ **Replying to Bean**\n> a \\*b\\*\n> c");
     expect(mirrorQuote({ id: "u", from: "user", text: "hi" })).toBe("> ↩️ **Replying to you**\n> hi");
-    expect(mirrorQuote({ id: "r", from: "claude", text: "y".repeat(400) })).toBe(`> ↩️ **Replying to Claude Code**\n> ${"y".repeat(300)}…(full text on your Mac)`);
+    expect(mirrorQuote({ id: "r", from: "claude", text: "y".repeat(400) })).toBe(`> ↩️ **Replying to Claude Code**\n> ${"y".repeat(300)}…(full text in Bean)`);
   });
 
   it("quotes user turns and finished replies only, capped", () => {

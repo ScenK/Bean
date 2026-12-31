@@ -62,7 +62,8 @@ import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
 import { bindingFor, getBinding, insertBinding, type Binding } from "../conversation-bindings.js";
 import { openDb } from "../db.js";
 import { MAX_DESK_TEXT, liveImagesDirFor, type BoundLive, type BoundLiveEvent, type BoundAnswer, type HostBoundClient, type DeskAckResult, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type DeskRefusal, type ReleaseAckResult } from "./desk.js";
-import { deskExcerpt, quoteBlock } from "./quote-block.js";
+import type { DeviceKind } from "../chat-transcript.js";
+import { deskExcerpt, deskHeader, quoteBlock } from "./quote-block.js";
 import { boundMainLog, formatSummaryBlock, maybeCompact } from "./compact.js";
 import { MAX_INSTRUCTION_CHARS, type PendingProposal, type ProposalStore } from "./proposals.js";
 import type { NoteProposalStore } from "./note-proposals.js";
@@ -548,7 +549,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * turn's work); the promise settles when the turn is done. `effects` resolves the platform's
    * proactive effects for the conversation, and is only called once the request is eligible. */
   onDeskTurn: (
-    req: { conversationId: string; text: string; generation?: string },
+    req: { conversationId: string; text: string; generation?: string; device?: DeviceKind },
     effects: () => Promise<{ fx: BotEffects; scopeId?: string }>,
     ack: (r: DeskAckResult) => void,
   ) => Promise<void>;
@@ -3111,7 +3112,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         try {
           target = await effects();
           if (stale()) return ack({ refused: "stale-generation" });
-          await target.fx.post(quoteBlock({ emoji: "🖥", label: `${fromName} · from the desk` }, text));
+          await target.fx.post(quoteBlock(deskHeader(req.device, fromName), text));
         } catch (err) {
           console.warn("bean: desk echo failed:", err instanceof Error ? err.name : "error");
           return ack({ refused: "post-failed" });
