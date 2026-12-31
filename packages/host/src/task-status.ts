@@ -6,6 +6,7 @@ import type { LiveCli, RoutineHostStatus } from "@bean/core";
 import type { ChatopsBot } from "./chatops-servers.js";
 import type { DelegateEvent } from "./delegate-tasks.js";
 import type { LiveEvent } from "./live-tasks.js";
+import type { LOCAL_SHELL } from "./shell-ops.js";
 
 export interface TaskJob {
   id: string;
@@ -31,6 +32,10 @@ export interface TaskJob {
   mountId?: string;
   /** That chat's thread id, once it has one: a click opens it even when the mount died with its window (#1887). */
   chatId?: string;
+  /** The shell whose window it was started in (LOCAL_SHELL = this computer), when known; an off-the-record chat's owner. */
+  ownerShellId?: string;
+  /** It is an off-the-record chat's: shown to `ownerShellId` alone, and named nowhere else (`visibleJobs`, `busyWork`, `jobLogger`). */
+  private?: true;
   /** The Discord/Teams conversation a bot's live session runs in — its click opens that synced chat. */
   synced?: { surface: ChatopsBot; conversationId: string };
   /** A sprout run's own name, from the host's start event (`name` may be a todo's text) — what its
@@ -44,6 +49,14 @@ export interface TaskJob {
 // 10s proved enough to notice the result). Failures don't linger-and-clear: they stay until the
 // user clicks them away, since a failure that happened while you were away is the one to see.
 export const FINISHED_LINGER_MS = 10_000;
+
+const HERE: typeof LOCAL_SHELL = "local"; // no value import (above)
+
+/** Whose a job is: set as it starts, and again when its chat goes off the record. */
+export type JobOwner = Pick<TaskJob, "ownerShellId" | "private">;
+
+/** The jobs `shell` may show: another shell's off-the-record chat has none there. */
+export const visibleJobs = (jobs: readonly TaskJob[], shell: string): TaskJob[] => jobs.filter((j) => !j.private || j.ownerShellId === shell);
 
 export function createTaskStatus(
   send: (jobs: TaskJob[]) => void,
@@ -64,8 +77,27 @@ export function createTaskStatus(
   };
   const push = (): void => { tag(); send([...jobs.values()]); };
 
+  /** No bubble here shows it, so nobody could dismiss it: its failure clears like any end. */
+  const hidden = (j: JobOwner): boolean => j.private === true && j.ownerShellId !== HERE;
+
   return {
+    /** Every job, off-the-record chats' of any shell too: for keep-awake and busy checks, never to be shown as it is. */
     list: (): TaskJob[] => [...jobs.values()],
+    /** What `shell`'s bubbles show. */
+    visibleFor: (shell: string): TaskJob[] => visibleJobs([...jobs.values()], shell),
+    /** A chat went off the record for `owner`'s shell: its running jobs are that shell's alone from here, and what is over goes. */
+    goPrivate(owner: string, of: (j: TaskJob) => boolean): void {
+      let changed = false;
+      for (const [id, j] of [...jobs]) {
+        if (!of(j)) continue;
+        changed = true;
+        if (j.state === "running") { jobs.set(id, { ...j, ownerShellId: owner, private: true }); continue; }
+        timers.clear(lingers.get(id));
+        lingers.delete(id);
+        jobs.delete(id);
+      }
+      if (changed) push();
+    },
     /** A chat got its thread (its first save): its bubbles learn it. */
     tagChats(): void { if (tag()) send([...jobs.values()]); },
     /** Create (needs every field) or patch an existing job. A patch for an unknown id is dropped. */
@@ -86,11 +118,12 @@ export function createTaskStatus(
       push();
       const prev = lingers.get(id);
       if (prev !== undefined) { timers.clear(prev); lingers.delete(id); }
-      if (!sticky) lingers.set(id, timers.set(() => { lingers.delete(id); jobs.delete(id); push(); }, FINISHED_LINGER_MS));
+      if (!sticky || hidden(cur)) lingers.set(id, timers.set(() => { lingers.delete(id); jobs.delete(id); push(); }, FINISHED_LINGER_MS));
     },
     /** A standalone failure. Reusing an id that's already showing an error bumps its count
      * instead of stacking another bubble — a crash loop stays one bubble. */
-    error(id: string, e: { kind: TaskJob["kind"]; name: string; line: string; detail?: string; mountId?: string }): void {
+    error(id: string, e: { kind: TaskJob["kind"]; name: string; line: string; detail?: string; mountId?: string } & JobOwner): void {
+      if (hidden(e)) return;
       const cur = jobs.get(id);
       const count = cur?.state === "failed" ? (cur.count ?? 1) + 1 : 1;
       const t = lingers.get(id);
@@ -153,11 +186,11 @@ export const LIVE_AGENT_NAMES: Record<LiveCli, string> = { claude: "Claude Code"
 const pathTail = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? "";
 
 /** A chat delegate's events onto its bubble. */
-export function applyDelegateJob(status: TaskStatus, event: DelegateEvent): void {
+export function applyDelegateJob(status: TaskStatus, event: DelegateEvent, owner: JobOwner = {}): void {
   if (event.type === "started") {
     status.upsert(event.taskId, {
       kind: "delegate", name: (event.projectPath && pathTail(event.projectPath)) || "delegate",
-      line: "Starting…", detail: event.instruction, startedAt: Date.now(), state: "running",
+      line: "Starting…", detail: event.instruction, startedAt: Date.now(), state: "running", ...owner,
       ...(event.mountId ? { mountId: event.mountId } : {}),
     });
   } else if (event.type === "output") {
@@ -176,13 +209,13 @@ export function applyBoundLiveJob(status: TaskStatus, sessionId: string, agent: 
 
 /** A desktop live session's events onto its bubble. Between turns it stays running but `waiting`. `chatId` = what the bubble of one no
  * window holds opens. */
-export function applyLiveJob(status: TaskStatus, event: LiveEvent, chatId?: string): void {
+export function applyLiveJob(status: TaskStatus, event: LiveEvent, chatId?: string, owner: JobOwner = {}): void {
   const id = `live:${event.sessionId}`;
   if (event.type === "started") {
     const waiting = event.waiting === true; // a lazy resume: nothing runs until the user sends
     status.upsert(id, {
       kind: "live", agent: event.agent, name: `${LIVE_AGENT_NAMES[event.agent]} · ${pathTail(event.projectPath) || "scratch"}`,
-      line: waiting ? "Waiting for you" : "Starting…", detail: event.projectPath, startedAt: Date.now(), state: "running",
+      line: waiting ? "Waiting for you" : "Starting…", detail: event.projectPath, startedAt: Date.now(), state: "running", ...owner,
       ...(event.mountId ? { mountId: event.mountId } : { mountId: undefined, ...(chatId !== undefined ? { chatId } : {}) }), waiting,
     });
   } else if (event.type === "turn-start") status.upsert(id, { line: "Working…", waiting: false });

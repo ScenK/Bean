@@ -8,16 +8,14 @@ off-the-record erase below):
 a thread follow-up resumes the same id, so repeated `session_id`s mean one continuous session.
 No retention job. A failed write is logged without values and never alters the run.
 
-Incognito (#506): a desktop run started from an off-the-record (🕶) chat still gets its row —
-skipping it would break resume and the card's Continue live — but with `instruction` = `""`.
-The host (`chat-sessions.ts`) reads the chat's live chip (`memory.isIncognito`) at delegate start
-and sets `offRecord`; the renderer's request is never trusted for it. Agent mode asks the same chip
-inside `live-tasks.ts`, so plan steps are covered. Switched on **later** (#1840): `instruction` is set
-to `""` on the chat's existing rows, never the row deleted. Rows have no chat id, so the sessions come
-from three places: the saved transcript (receipts, session stamps, reply cursors) and the work legs' `sessionId` (a
-delegate or plan step cut off by a quit leaves no receipt), both read in `deleteDesktopChat(…, forget)`'s
-transaction, plus each registry's `forgetMount` for what isn't saved yet or has no id yet. Not
-covered: the CLI's own transcript.
+Off the record (#1971): a run or live session of an off-the-record chat gets **no row**. Its receipt is kept in the core's memory by
+chat (`host/private-runs.ts`), so Continue live works in that chat until it closes, and only for its own sessions: a private chat
+can't continue one the table has, nor any other chat a private one's. The core decides it by chat, never the renderer's request.
+Switched on **later**: the rows of the chat's sessions move from the table to that memory (`takeDelegateRuns`); a row another saved
+chat or another chat's work also names stays, with `instruction` = `""`. Rows have no chat id, so the sessions come from the saved transcript (receipts, session stamps,
+reply cursors) and the work legs' `sessionId` (a delegate or plan step cut off by a quit leaves no receipt), both read in
+`deleteDesktopChat(…, forget)`'s transaction, plus each registry's `forgetChat` for what isn't saved yet or has no id yet. Not
+covered: the CLI's own transcript, and `bean.db`'s free pages.
 
 Receipts (terminal states only — copying mid-run would put two writers on one transcript):
 - **Desktop** delegate card: `claude · 3f2a…` chip + Copy → `cd '<path>' && claude --resume <id>`.

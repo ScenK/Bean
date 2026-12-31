@@ -125,7 +125,7 @@ test("delete is idempotent", () => {
   expect(getDesktopChat(file, A)).toBeUndefined();
 });
 
-test("off the record erases the chat's instructions from the run log; a plain delete doesn't (#1840)", () => {
+test("off the record takes the chat's runs out of the run log; a plain delete doesn't (#1840)", () => {
   const file = tmpDb();
   const items = [
     1, null, { kind: "reply", text: "hi" }, { kind: "reply", agent: "claude", cursor: { session: "answered" } },
@@ -136,17 +136,17 @@ test("off the record erases the chat's instructions from the run log; a plain de
   for (const s of ["card", "ended", "sent", "fan", "answered", "cut", "other"]) {
     recordDelegateSession(file, { surface: "desktop", cli: "claude", sessionId: s, projectPath: "/p", instruction: "secret" });
   }
-  const kept = () => openDb(file).prepare("SELECT session_id AS id FROM delegate_runs WHERE instruction <> '' ORDER BY id").all().map((r) => r.id);
+  const kept = () => openDb(file).prepare("SELECT session_id AS id FROM delegate_runs ORDER BY id").all().map((r) => r.id);
   const save = (): void => {
     saveDesktopChat(file, { id: A, title: "a", itemsJson: JSON.stringify(items) });
     // Cut off by a quit: its card has no receipt, only the work's leg knows the session.
     setChatLegSession(file, openChatLeg(file, { threadId: A, agent: "claude", runId: "t1" })!.legId, "cut");
   };
   save();
-  deleteDesktopChat(file, A);
+  expect(deleteDesktopChat(file, A)).toEqual([]);
   expect(kept()).toHaveLength(7);
   save();
-  deleteDesktopChat(file, A, true);
+  expect(deleteDesktopChat(file, A, true).map((r) => r.sessionId)).toEqual(["card", "ended", "sent", "fan", "answered", "cut"]);
   expect(kept()).toEqual(["other"]);
   saveDesktopChat(file, { id: B, title: "b", itemsJson: "not json" });
   deleteDesktopChat(file, B, true);

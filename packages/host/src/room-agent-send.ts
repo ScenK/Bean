@@ -30,7 +30,7 @@ export interface RoomAgentSendDeps {
   /** The agent's session in the chat that isn't ending. */
   sessionOf: (chatId: string, agent: LiveCli) => { sessionId: string; busy: boolean } | undefined;
   /** The folder a recorded run worked in; undefined = no such record. */
-  projectOf: (cliSession: string) => string | undefined;
+  projectOf: (cliSession: string, chatId: string) => string | undefined;
   /** The skills `/` runs. */
   skills: () => Promise<Skill[]>;
   /** A note that isn't archived. */
@@ -126,7 +126,7 @@ export function buildRoomAgentSendHandler(deps: RoomAgentSendDeps) {
     const no = gate.refusal(chatId, agent, project);
     if (no) return { to: "nobody", ...no };
     if (!found) return { to: "new" };
-    const path = found.project ?? deps.projectOf(found.sessionId);
+    const path = found.project ?? deps.projectOf(found.sessionId, chatId);
     if (path === undefined) return { to: "new", why: `${name}'s earlier session here isn't tied to a project — starting a fresh one. Continue live on its row reopens it.` };
     const ran = gate.view(path);
     if (ran.path === gate.view(project).path) return { to: "receipt", receipt: found.sessionId };

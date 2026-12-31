@@ -3,6 +3,12 @@ export type ClientId = number;
 /** The core itself, running a turn in a chat no window has open (#1922). No window's id: those start at 1, remote shells' are negative. */
 export const HOST_CLIENT: ClientId = 0;
 
+/** The shell id of this computer's own chat windows. */
+export const LOCAL_SHELL = "local";
+
+/** Marks what a mount in no chat holds. Chat ids are UUIDs, so none starts with it. */
+export const NO_CHAT = "mount:";
+
 const SCOPE = "room:";
 /** What such a turn has in place of a chat window's mount. Mount ids are UUIDs, so a client can't name one. */
 export const roomScope = (chatId: string): string => `${SCOPE}${chatId}`;

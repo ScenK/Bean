@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, vi } from "vitest";
 import { closeDb, openDb } from "../src/db.js";
-import { eraseDelegateInstructions, findDelegateRun, isValidSessionId, recordDelegateSession, resumeCommand, type DelegateRunRow } from "../src/delegate-runs.js";
+import { saveDesktopChat } from "../src/desktop-chats.js";
+import { findDelegateRun, isValidSessionId, takeChatRuns, recordDelegateSession, resumeCommand, type DelegateRunRow } from "../src/delegate-runs.js";
 
 const row: DelegateRunRow = { surface: "desktop", cli: "claude", sessionId: "3f2a-uuid", projectPath: "/p", instruction: "fix it" };
 
@@ -43,23 +44,28 @@ test("a DB failure is swallowed and logged without the row's values", () => {
   warn.mockRestore();
 });
 
-test("erasing clears the instruction on every row of the given sessions only; they still resolve (#1840)", () => {
+const MINE = "b0000000-0000-4000-8000-000000000001";
+const OTHER = "b0000000-0000-4000-8000-000000000002";
+
+test("taking a chat's runs removes its own desktop rows; one another chat names, or a bot's copy, only loses what was asked (#1971)", () => {
   const file = join(mkdtempSync(join(tmpdir(), "bean-dr-")), "bean.db");
   recordDelegateSession(file, { ...row, sessionId: "a", model: "opus" });
   recordDelegateSession(file, { ...row, sessionId: "a", surface: "discord" });
   recordDelegateSession(file, { ...row, sessionId: "b" });
-  recordDelegateSession(file, { ...row, sessionId: "c" });
-  eraseDelegateInstructions(file, []);
-  eraseDelegateInstructions(file, ["a", "c"]);
-  const rows = openDb(file).prepare("SELECT session_id AS id, instruction FROM delegate_runs ORDER BY id, rowid").all().map((r) => `${r.id}:${r.instruction}`);
-  expect(rows.sort()).toEqual(["a:", "a:", "b:fix it", "c:"]);
-  expect(findDelegateRun(file, "c", () => true, "desktop")).toEqual({ run: { ...row, sessionId: "c", instruction: "" } });
+  recordDelegateSession(file, { ...row, sessionId: "shared" });
+  saveDesktopChat(file, { id: MINE, title: "m", itemsJson: JSON.stringify([{ kind: "delegate", receipt: { sessionId: "a" } }]) });
+  saveDesktopChat(file, { id: OTHER, title: "o", itemsJson: JSON.stringify([{ kind: "delegate", receipt: { sessionId: "shared" } }]) });
+  expect(takeChatRuns(file, MINE, [])).toEqual([]);
+  expect(takeChatRuns(file, MINE, ["a", "shared"])).toEqual([{ ...row, sessionId: "a", model: "opus", instruction: "" }]);
+  const rows = openDb(file).prepare("SELECT session_id AS id, surface, instruction FROM delegate_runs").all().map((r) => `${r.id}:${r.surface}:${r.instruction}`);
+  expect(rows.sort()).toEqual(["a:discord:", "b:desktop:fix it", "shared:desktop:"]);
+  expect(findDelegateRun(file, "shared", () => true, "desktop")).toEqual({ run: { ...row, sessionId: "shared", instruction: "" } });
   closeDb(file);
 });
 
-test("a failed erase is logged without the rows' values", () => {
+test("a failed take is logged without the rows' values", () => {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  eraseDelegateInstructions(mkdtempSync(join(tmpdir(), "bean-dr-")), ["3f2a-uuid"]);
+  expect(takeChatRuns(mkdtempSync(join(tmpdir(), "bean-dr-")), MINE, ["3f2a-uuid"])).toEqual([]);
   expect(error).toHaveBeenCalledOnce();
   expect(JSON.stringify(error.mock.calls)).not.toContain("3f2a");
   error.mockRestore();

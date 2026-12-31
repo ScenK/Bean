@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -6,6 +6,7 @@ import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createDelegateTasks, resolveDelegateSelection, resolvedPathSpawnFn, type DelegateEvent } from "../src/delegate-tasks.js";
+import { createPrivateRuns } from "../src/private-runs.js";
 import { COMPLETION_UNCONFIRMED, DelegateUnconfirmedError, HOST_DELEGATE_FINAL_MAX, resumeRefusal, runDelegate, type CliModels, type CliName, type DelegateCallbacks, type DelegateHandle, type DelegateRequest } from "@bean/core";
 
 const CLI_MODELS: CliModels[] = [
@@ -24,7 +25,9 @@ function harness(opts: { cli?: CliName; dir?: string } = {}) {
   const captured: DelegateCallbacks[] = [];
   const reqs: DelegateRequest[] = [];
   let nextId = 0;
+  const privateRuns = createPrivateRuns();
   const tasks = createDelegateTasks({
+    privateRuns,
     projectAllowed: async () => true,
     resolveCli: () => ({ cli: opts.cli ?? "claude" }),
     send: (e) => { sent.push(e); },
@@ -36,7 +39,7 @@ function harness(opts: { cli?: CliName; dir?: string } = {}) {
       return { cancel: (onCancelled) => { cancels.push(req.prompt); cancelCallbacks.push(onCancelled); } } satisfies DelegateHandle;
     },
   });
-  return { tasks, sent, cancels, cancelCallbacks, captured, reqs, cbs: () => captured.at(-1)!, req: () => reqs.at(-1)! };
+  return { tasks, privateRuns, sent, cancels, cancelCallbacks, captured, reqs, cbs: () => captured.at(-1)!, req: () => reqs.at(-1)! };
 }
 
 describe("resolveDelegateSelection", () => {
@@ -480,17 +483,39 @@ describe("delegate session receipts", () => {
     expect(rows.map((r) => ({ ...r }))).toEqual([{ surface: "desktop", instruction: "fix it", model: "opus" }]);
   });
 
-  it("an off-the-record run records its session with no instruction text (#506)", async () => {
-    const dir = tmp();
-    const h = harness({ dir });
-    await h.tasks.start({ projectPath: "/p", prompt: "composed secret", instruction: "secret plan", offRecord: true });
-    h.cbs().onSessionStart?.(1, "sess-3");
-    h.cbs().onDone("ok");
-    expect(h.sent.at(-1)).toMatchObject({ type: "done", receipt: { sessionId: "sess-3" } });
+  /** The run log's rows, by session: what was asked. */
+  const logged = (dir: string): Record<string, unknown> => {
+    if (!existsSync(join(dir, "bean.db"))) return {};
     const db = new DatabaseSync(join(dir, "bean.db"));
     const rows = db.prepare("SELECT session_id, instruction FROM delegate_runs").all();
     db.close();
-    expect(rows.map((r) => ({ ...r }))).toEqual([{ session_id: "sess-3", instruction: "" }]);
+    return Object.fromEntries(rows.map((r) => [r.session_id as string, r.instruction]));
+  };
+  const records = (dir: string): string[] => (existsSync(join(dir, "runs")) ? readdirSync(join(dir, "runs")) : []);
+
+  it("an off-the-record run leaves nothing on disk; its session is kept in memory for its own chat (#1971)", async () => {
+    const dir = tmp();
+    const h = harness({ dir });
+    await h.tasks.start({ projectPath: "/p", prompt: "composed secret", instruction: "secret plan", offRecord: true, mountId: "m1", chatId: "c" });
+    expect(records(dir)).toEqual([]);
+    h.cbs().onSessionStart?.(1, "sess-3");
+    h.cbs().onDone("ok");
+    expect(h.sent.at(-1)).toMatchObject({ type: "done", receipt: { sessionId: "sess-3" } });
+    expect(logged(dir)).toEqual({});
+    expect(h.privateRuns.find("c", "sess-3")).toEqual({ surface: "desktop", cli: "claude", sessionId: "sess-3", projectPath: "/p", instruction: "" });
+    expect(h.privateRuns.find("d", "sess-3")).toBeUndefined();
+  });
+
+  it("a quit cancels an off-the-record run without a notice for the next launch (#1971)", async () => {
+    const dir = tmp();
+    const h = harness({ dir });
+    await h.tasks.start({ projectPath: "/p", prompt: "secret", instruction: "secret plan", offRecord: true, chatId: "c" });
+    await h.tasks.start({ projectPath: "/p", prompt: "open", instruction: "open plan", chatId: "d" });
+    h.tasks.interruptAll();
+    expect(h.cancels).toEqual(["secret", "open"]);
+    const notices = readdirSync(join(dir, "outbox")).map((f) => readFileSync(join(dir, "outbox", f), "utf8"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("open plan");
   });
 
   it("a chat that goes off the record silences its runs whose window has left (#1926)", async () => {
@@ -501,15 +526,13 @@ describe("delegate session receipts", () => {
     await h.tasks.start({ projectPath: "/p", prompt: "p", instruction: "another plan", mountId: "m1", chatId: "d" });
     h.tasks.cancelMount("m1");
     h.tasks.forgetChat("c");
+    expect(records(dir)).toEqual(["task-2.json"]);
     mine.onSessionStart?.(1, "mine");
     h.cbs().onSessionStart?.(1, "other");
-    const db = new DatabaseSync(join(dir, "bean.db"));
-    const rows = db.prepare("SELECT session_id, instruction FROM delegate_runs").all();
-    db.close();
-    expect(Object.fromEntries(rows.map((r) => [r.session_id, r.instruction]))).toEqual({ mine: "", other: "another plan" });
+    expect(logged(dir)).toEqual({ other: "another plan" });
   });
 
-  it("off the record switched on later: no instruction stays, before or after the session id (#1840)", async () => {
+  it("off the record switched on later: no row stays, from before or after the session id (#1840)", async () => {
     const dir = tmp();
     const h = harness({ dir });
     const start = (mountId: string) => h.tasks.start({ projectPath: "/p", prompt: "p", instruction: "secret plan", mountId });
@@ -523,16 +546,12 @@ describe("delegate session receipts", () => {
     await start("m2");
     h.cbs().onSessionStart?.(1, "other-chat");
     const checking = start("m1"); // still in its async checks
-    h.tasks.forgetMount("m1");
+    h.tasks.forgetChat("mount:m1");
     await checking;
     waiting.onSessionStart?.(1, "waiting");
     h.cbs().onSessionStart?.(1, "checking");
-    const db = new DatabaseSync(join(dir, "bean.db"));
-    const rows = db.prepare("SELECT session_id, instruction FROM delegate_runs").all();
-    db.close();
-    expect(Object.fromEntries(rows.map((r) => [r.session_id, r.instruction]))).toEqual({
-      finished: "", running: "", waiting: "", checking: "", "other-chat": "secret plan",
-    });
+    expect(logged(dir)).toEqual({ "other-chat": "secret plan" });
+    for (const id of ["finished", "running", "waiting", "checking"]) expect(h.privateRuns.find("mount:m1", id)).toBeDefined();
   });
 
   it("a cancelled run carries the receipt; a run with no valid session id has none", async () => {

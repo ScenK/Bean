@@ -61,6 +61,12 @@ describe("bean-core helpers", () => {
     expect(log).toHaveBeenCalledTimes(2);
   });
 
+  it("says of an off-the-record chat's job only that it ended (#1971)", () => {
+    const log = vi.fn();
+    jobLogger(log)([{ id: "t", kind: "delegate", name: "walrus", line: "walrus", detail: "walrus", startedAt: 0, state: "failed", private: true, ownerShellId: "s" }]);
+    expect(log.mock.calls).toEqual([["bean-core: a private chat failed"]]);
+  });
+
   it("logs bot changes once each, with the Teams endpoint", () => {
     const log = vi.fn();
     const onEvent = botLogger(log);

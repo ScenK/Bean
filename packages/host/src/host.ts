@@ -14,7 +14,7 @@ import {
   applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
   deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, sproutWorkProject, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
-  isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, getDesktopChat,
+  isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, resumableRun, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, insertHomePost, countPendingHomePosts, unseenHomePosts, markHomeSeen, MAIN_CONVERSATION_ID, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, deliverOwnerNotice, dispatchNotice, runOnceSkipText, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
@@ -61,8 +61,9 @@ import { buildWorkHandlers } from "./works.js";
 import { createChatWork } from "./chat-work.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
-import type { ClientId, HostPush } from "./shell-ops.js";
-import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { createPrivateRuns } from "./private-runs.js";
+import { LOCAL_SHELL, NO_CHAT, type ClientId, type HostPush } from "./shell-ops.js";
+import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type JobOwner, type TaskJob } from "./task-status.js";
 import { buildRoomImageHandler } from "./room-images.js";
 import { buildProjectGate, buildRoomAgentSendHandler } from "./room-agent-send.js";
 import { buildRoomLiveHandler } from "./room-live.js";
@@ -84,10 +85,11 @@ export interface HostDeps {
   builtinDir: string;
   /** Mount-tagged pushes; the shell adapter routes them to the client holding the chat. */
   push: HostPush;
-  /** Every change of the status list (the avatar's bubbles, the shell's keep-awake). */
+  /** Every change of the status list, whole: the shell's keep-awake counts all of it, its bubbles only what `visibleJobs` leaves. */
   onJobs: (jobs: TaskJob[]) => void;
-  /** Every move of a chat's plan, whether a window shows the chat or not (the shell's notices and keep-awake). */
-  onPlan?: (chatId: string, event: PlanUpdate) => void;
+  /** Every move of a chat's plan, whether a window shows the chat or not (the shell's notices and keep-awake). `hidden` = the
+   * chat is another shell's off-the-record one: nothing here may tell of it. */
+  onPlan?: (chatId: string, event: PlanUpdate, hidden: boolean) => void;
   /** Desktop notifications (reminders, sprout digests and alarms); dropped while unavailable. */
   notification: Transport;
   /** Whether a client is the chat window — the only client that may drive chats and agent sessions. */
@@ -208,7 +210,7 @@ export async function createHost(deps: HostDeps) {
   // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
   const attachments = createAttachments({
-    holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c),
+    holder: (id) => sessions.holder(id), clientOf: (id) => sessions.clientOf(id), ofClient: (c) => sessions.ofClient(c),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
     working: (c) => liveTasks.hasWorkingClient(c, sessions.ofClient(c).map(sessions.chatOf)) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
@@ -219,6 +221,23 @@ export async function createHost(deps: HostDeps) {
   const push: HostPush = (mountId, kind, payload) => {
     roomAdapters?.observe(mountId, kind, payload); // the room first: a client that hears of it can already read it
     pushOut(mountId, kind, payload);
+  };
+  // Off-the-record chats (#1971): what they run is kept in `privateRuns` and told to their own shell only.
+  const privateRuns = createPrivateRuns();
+  /** `chat` = what `sessions.chatOf` answers. */
+  const isPrivate = (chat: string): boolean => {
+    if (!chat.startsWith(NO_CHAT)) return chatRooms.privateOwner(chat) !== undefined;
+    const mountId = chat.slice(NO_CHAT.length);
+    return memory.isIncognito(mountId) || threads.offRecord(mountId);
+  };
+  const jobOwner = (chat: string, mountId: string | undefined, offRecord = isPrivate(chat)): JobOwner => {
+    const shell = chatRooms.privateOwner(chat) ?? (mountId ? attachments.shellOf(mountId) : "");
+    return { ...(shell ? { ownerShellId: shell } : {}), ...(offRecord ? { private: true as const } : {}) };
+  };
+  /** `mountId` is on another shell than the one its off-the-record chat went to. */
+  const shutOut = (chatId: string | undefined, mountId: string): boolean => {
+    const owner = chatId === undefined ? undefined : chatRooms.privateOwner(chatId);
+    return owner !== undefined && attachments.shellOf(mountId) !== owner;
   };
   const isChatClient = (c: ClientId): boolean => deps.isChatClient(c) || attachments.isClient(c);
 
@@ -293,7 +312,7 @@ export async function createHost(deps: HostDeps) {
     closed: (id, gone) => { if (gone) roomAdapters?.turns.forget(id); roomAdapters?.images.closed(id); chatClosed?.(id, gone); },
     unfrozen: (id) => roomAdapters?.turns.wake(id), grantOf: (id) => grantOf?.(id),
     liveOf: (id, generation) => roomLives?.liveOf?.(id, generation) ?? [], projectOf: (id) => roomLives?.projectOf?.(id),
-    projectView: (path) => roomLives?.projectView?.(path) ?? { path, name: path }, botHeldOf: (id) => roomLives?.botHeldOf?.(id),
+    projectView: (path) => roomLives?.projectView?.(path) ?? { path, name: path }, botHeldOf: (id) => roomLives?.botHeldOf?.(id), forgot: privateRuns.add,
     listChanged: (e) => {
       roomShell?.listChanged(e);
       attachments.event("threads", e);
@@ -359,6 +378,7 @@ export async function createHost(deps: HostDeps) {
     dbFile: db,
     threadOf: (k) => threads.pinnedOf(k),
     projectName: async (path) => projectForFolder(path, await loadProjects(projectsFile(dir)))?.name,
+    isPrivate,
   });
   const delegateTasks = createDelegateTasks({
     resolvedPath,
@@ -373,15 +393,18 @@ export async function createHost(deps: HostDeps) {
       return { cli: picked.cli, ...(wire.model ? { model: wire.model } : {}), ...(wire.effort ? { effort: wire.effort } : {}) };
     },
     skillBrowser: async (name) => (await loadSkills()).find((s) => s.name === name)?.browser === true,
-    send: (event) => {
-      applyDelegateJob(taskStatus, event);
+    privateRuns,
+    send: (event, { chatId, offRecord }) => {
+      applyDelegateJob(taskStatus, event, jobOwner(chatId ?? `${NO_CHAT}${event.mountId ?? ""}`, event.mountId, offRecord));
       // Before the push: the window reads the work on hearing it.
       if (event.type === "started") {
         if (event.chatId && event.cli) chatWork.begin({ runId: event.taskId, agent: event.cli, projectPath: event.projectPath, at: { threadId: event.chatId } });
       } else if (event.type === "done") chatWork.end(event.taskId, { status: "ok", summary: event.result });
       else if (event.type === "failed") chatWork.end(event.taskId, { status: "failed", summary: event.message });
       else if (event.type === "cancelled") chatWork.end(event.taskId, { status: "stopped" });
-      if (event.mountId) push(event.mountId, "delegate", event);
+      if (!event.mountId) return;
+      if (shutOut(chatId, event.mountId)) roomAdapters?.observe(event.mountId, "delegate", event);
+      else push(event.mountId, "delegate", event);
     },
     onSession: chatWork.session,
     newId: () => randomUUID(),
@@ -412,34 +435,38 @@ export async function createHost(deps: HostDeps) {
     const d = findDelegateRun(db, sessionId, undefined, "desktop");
     return "run" in d ? d : findDelegateRun(db, sessionId);
   };
+  /** The same for an off-the-record chat: only what it ran itself. */
+  const privateRun = (chatId: string, sessionId: string): ReturnType<typeof findDelegateRun> =>
+    resumableRun(privateRuns.find(chatId, sessionId), undefined, "desktop");
   const liveTasks = createLiveTasks({
     resolvedPath,
     dir,
     enabledClis,
     cliModels: () => cliModels,
     scratchPath: scratchDir(dir),
-    findResumable: (sessionId) => findDelegateRun(db, sessionId, undefined, "desktop"),
+    findResumable: (sessionId, chatId) => (isPrivate(chatId) ? privateRun(chatId, sessionId) : findDelegateRun(db, sessionId, undefined, "desktop")),
     findRun,
+    privateRuns,
     modelOffered: (cli, model) => cliOffersModel(cliModels, cli, model),
     projectAllowed,
     newId: () => randomUUID(),
-    offRecord: (k) => k !== "" && memory.isIncognito(k), // started with no window: a saved chat's plan
+    offRecord: isPrivate,
     onTurnBegin: chatWork.begin,
     onTurnEnd: chatWork.end,
     onTurnSession: chatWork.session,
     onChange: (chatId) => { roomAdapters?.syncLives(chatId); chatRooms.livesChanged(chatId); },
     titleOf: (chatId) => {
-      const room = chatRooms.peek(chatId);
-      return room?.ephemeral ? undefined : chatId === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : room?.title ?? getDesktopChat(db, chatId)?.title;
+      if (isPrivate(chatId)) return undefined;
+      return chatId === HOME_THREAD_ID ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)) : chatRooms.peek(chatId)?.title ?? getDesktopChat(db, chatId)?.title;
     },
     send: (event, chatId) => {
-      applyLiveJob(taskStatus, event, chatId);
+      applyLiveJob(taskStatus, event, chatId, jobOwner(chatId, event.mountId));
       // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.
       if (event.type === "started") boundBubble(event.sessionId, event.agent, liveTasks.bindingOfSession(event.sessionId));
       // The room and the plans first, held by a window or not; a detached session (#1582) has none to push to.
       roomAdapters?.observeLive(chatId, event);
       plans?.observe(chatId, event);
-      if (event.mountId) pushOut(event.mountId, "live", event);
+      if (event.mountId && !shutOut(chatId, event.mountId)) pushOut(event.mountId, "live", event);
     },
     // The adopted thread's bot-recorded session (#1588), once the bot no longer runs it.
     boundRun: (chatId) => {
@@ -881,7 +908,10 @@ export async function createHost(deps: HostDeps) {
   });
   // Desktop chat history: per-chat thread pins and incognito latches.
   const threads = buildChatThreadHandlers({
-    dbFile: db, getDesktopChat, searchDesktopChats,
+    dbFile: db,
+    // An off-the-record chat's saved row that couldn't be deleted (the chat says so, and tries again) is in no list or search, and opens nothing.
+    getDesktopChat: (file, id) => (isPrivate(id) ? undefined : getDesktopChat(file, id)),
+    searchDesktopChats: (file, query) => searchDesktopChats(file, query).filter((h) => !isPrivate(h.id)),
     // Each tells the other viewers' sidebars (#1885).
     starDesktopChat: (file, id, starred) => { const at = starDesktopChat(file, id, starred); if (at !== undefined) chatRooms.listed(id); return at; },
     renameDesktopChat: (file, id, title) => { const name = renameDesktopChat(file, id, title); if (name !== undefined) chatRooms.renamed(id, name); return name; },
@@ -891,7 +921,7 @@ export async function createHost(deps: HostDeps) {
     deleteDesktopChat: (file, id, forget) => { deleteDesktopChat(file, id, forget); liveTasks.sweepBound(); chatRooms.deleted(id); },
     blocksDelete: chatRooms.blocksDelete.bind(chatRooms),
     shares: (k) => { const c = sessions.holder(k); return c !== undefined && attachments.isClient(c); },
-    listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms.activeIds()); liveTasks.sweepBound(); return list.map((t) => ({ ...t, activity: chatRooms.activityOf(t.id) })); }, // a shell that attaches shows what runs (#1926)
+    listDesktopChats: (file) => { const list = listDesktopChats(file, new Date(), chatRooms.activeIds()); liveTasks.sweepBound(); return list.filter((t) => !isPrivate(t.id)).map((t) => ({ ...t, activity: chatRooms.activityOf(t.id) })); }, // a shell that attaches shows what runs (#1926)
     mainLog,
     mirror: homeMirror,
     discordOwner: () => chatopsOwnerSync(dir, "discord"),
@@ -941,8 +971,10 @@ export async function createHost(deps: HostDeps) {
     // To the shells only — never `deps.notification` / owner DMs. The room first, as `push` does.
     push: (chatId, event) => {
       roomCalls.observePlan(chatId, event);
-      for (const mountId of new Set([...roomCalls.mountsOf(chatId), ...threads.holdersOf(chatId)])) pushOut(mountId, "plan", { ...event, mountId } satisfies PlanStateEvent);
-      deps.onPlan?.(chatId, event);
+      for (const mountId of new Set([...roomCalls.mountsOf(chatId), ...threads.holdersOf(chatId)])) {
+        if (!shutOut(chatId, mountId)) pushOut(mountId, "plan", { ...event, mountId } satisfies PlanStateEvent);
+      }
+      deps.onPlan?.(chatId, event, (chatRooms.privateOwner(chatId) ?? LOCAL_SHELL) !== LOCAL_SHELL);
     },
     newId: () => randomUUID(),
   });
@@ -962,10 +994,22 @@ export async function createHost(deps: HostDeps) {
   const isFolder = (path: string): boolean => { try { return statSync(path).isDirectory(); } catch { return false; } };
   const planOf = (chatId: string): string | undefined => { const items = chatRooms.peek(chatId)?.state.items; return items && activePlan(items)?.plan.projectPath; };
   const gate = buildProjectGate({ sessionsIn: liveTasks.pinnedIn, planIn: planOf, openRefusal: liveTasks.openRefusal, projectAllowed, projectView, isFolder });
+  /** A chat just went off the record: what the host holds or shows of it goes, or is its own shell's alone. `sessions.setPrivate`
+   * did the same for its delegates and agent sessions. */
+  const forgetChat = (chatId: string): void => {
+    episodes?.forget(chatId);
+    chatWork.forget(chatId);
+    sessions.dropAllowed(chatId);
+    const owner = chatRooms.privateOwner(chatId)!;
+    const mounts = new Set([...roomCalls.mountsOf(chatId), ...threads.holdersOf(chatId)]);
+    const lives = new Set(liveTasks.openIn(chatId).map((s) => `live:${s.sessionId}`)); // a linked one's bubble names no chat
+    taskStatus.goPrivate(owner, (j) => j.chatId === chatId || (j.mountId !== undefined && mounts.has(j.mountId)) || lives.has(j.id));
+    for (const m of mounts) if (shutOut(chatId, m)) attachments.dropReplay(m);
+  };
   // Before anything can start in a chat (#1886).
   const roomCalls = roomAdapters = createRoomAdapters({
     rooms: chatRooms, threads, livesIn: liveTasks.openIn, isIncognito: (k) => memory.isIncognito(k), beanName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: (id) => { episodes?.forget(id); delegateTasks.forgetChat(id); sessions.dropAllowed(id); }, relink: () => roomIngest?.relink(), redeliver: () => void routines.deliverDispatches(),
+    setIncognito: (k, on) => sessions.setPrivate(k, on), forget: forgetChat, relink: () => roomIngest?.relink(), redeliver: () => void routines.deliverDispatches(),
     runner: { run: (k, req, ctl, noteSlug) => sessions.runTurn(k, req, ctl, noteSlug), refuse: () => refuseStart(), cancelTask: (id) => delegateTasks.cancel(id) },
     relaySend: (chatId, sessionId, text, delta) => liveTasks.send({ chatId, clientId: -1, mountId: "" }, sessionId, text, delta),
     // Tracked, so a core update waits for one that started.
@@ -1037,7 +1081,7 @@ export async function createHost(deps: HostDeps) {
       },
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
-    onReload: (k) => deps.onChatRelease?.(k),
+    onReload: (k) => deps.onChatRelease?.(k), onDrop: privateRuns.drop,
     onRelease: (k, chatId) => { chatWork.release(k, chatId); chatRooms.releaseMount(k); deps.onChatRelease?.(k); },
     refuseStart,
     linkedNote: async (slug) => {
@@ -1077,14 +1121,15 @@ export async function createHost(deps: HostDeps) {
     sproutWork,
     onChatTurn: (mountId) => {
       const id = `chat:${randomUUID()}`;
+      const chatId = sessions.chatOf(mountId);
       chatTurnIds.set(mountId, id);
-      taskStatus.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId });
+      taskStatus.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId, ...jobOwner(chatId, mountId) });
       return (error) => {
         if (chatTurnIds.get(mountId) === id) chatTurnIds.delete(mountId);
         // The reply is already in the chat window — a done bubble would only echo it.
         taskStatus.dismiss(id);
         // Per chat, so its click opens the chat that failed; repeats there still count up one bubble.
-        if (error) taskStatus.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: error, detail: error, mountId });
+        if (error) taskStatus.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: error, detail: error, mountId, ...jobOwner(chatId, mountId) });
       };
     },
   });
@@ -1137,7 +1182,7 @@ export async function createHost(deps: HostDeps) {
       return roomCalls.sproutOnce(tapShell(client), ref, run);
     },
   });
-  const ranIn = (id: string): string | undefined => { const d = findRun(id); return "run" in d ? d.run.projectPath : undefined; };
+  const ranIn = (id: string, chatId: string): string | undefined => { const d = isPrivate(chatId) ? privateRun(chatId, id) : findRun(id); return "run" in d ? d.run.projectPath : undefined; };
   const agentSend = buildRoomAgentSendHandler({
     rooms: chatRooms, adapters: roomCalls, sessions, gate, refuseStart: () => refuseStart(), pickRefusal: liveTasks.pickRefusal,
     sessionOf: (chatId, agent) => liveTasks.sessionOf({ chatId, clientId: -1, mountId: "" }, agent), projectOf: ranIn,
@@ -1479,7 +1524,7 @@ export async function createHost(deps: HostDeps) {
         const working = plans?.working() ?? [];
         const waiting = plans?.waiting() ?? [];
         return [
-          ...busyWork(taskStatus.list(), liveRuns(dir).filter((r) => !isSproutStepRun(r.id)), sprouts),
+          ...busyWork(taskStatus.list(), liveRuns(dir).filter((r) => !isSproutStepRun(r.id)), sprouts, (shell) => chatRooms.device(shell)),
           ...(starts.length > 0 ? [{ kind: "request", name: `${starts.length} start request(s) in progress`, ids: starts }] : []),
           ...(working.length > 0 ? [{ kind: "plan", name: `${working.length} chat plan(s) running`, ids: working }] : []),
           ...(waiting.length > 0 ? [{ kind: "plan", name: `${waiting.length} chat plan(s) waiting for approval`, ids: waiting }] : []),

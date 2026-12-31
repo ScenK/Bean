@@ -17,7 +17,7 @@ import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanTasks } from "./plan-tasks.js";
 import type { buildMemoryHandlers } from "./memory.js";
 import type { LiveRef, RoomAdapters } from "./room-adapters.js";
-import { HOST_CLIENT, scopedChat, type ClientId, type HostPush } from "./shell-ops.js";
+import { HOST_CLIENT, NO_CHAT, scopedChat, type ClientId, type HostPush } from "./shell-ops.js";
 
 export interface ChatSessionsDeps {
   /** Whether a client is the chat window — the only client whose chats (mounts) may attach. */
@@ -30,7 +30,8 @@ export interface ChatSessionsDeps {
     cancelMount: (mountId: string) => void;
     cancelChat: (chatId: string) => void;
     busy: (sessionId: string) => boolean;
-    forgetMount?: (mountId: string) => void;
+    forgetChat?: (chatId: string) => void;
+    dropChat?: (chatId: string) => void;
   };
   liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "releaseMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound" | "forgetChat" | "stopChat" | "dropChat" | "projectOf">>;
   /** Config/secret file paths that `previewFile` must never read. */
@@ -42,6 +43,8 @@ export interface ChatSessionsDeps {
   onChatTurn?: (mountId: string) => (error?: string) => void;
   /** Shell-owned per-chat state (the desktop's terminals) to drop with the chat. `chatId` = nothing holds that chat any more. */
   onRelease?: (mountId: string, chatId?: string) => void;
+  /** Nothing holds the chat (`chatOf`) any more. */
+  onDrop?: (chatId: string) => void;
   /** Its page reloaded, and the chat stays (#1890): what lived in the page goes (the desktop's terminals). */
   onReload?: (mountId: string) => void;
   /** Why a new chat turn, delegate or live session can't start now (a core update, #837), or undefined. */
@@ -105,9 +108,6 @@ const DESKTOP_ACTOR = "owner";
 const CAN_CONTINUE = new Set(["typed", "skill"]);
 /** A follow-up naming another task than the session's is a new task: a normal card, not a refusal. */
 const OTHER_TASK = new Set<GrantMismatch>(["project", "cli", "model", "skill", "browser"]);
-
-/** Marks what a mount in no chat holds. Chat ids are UUIDs, so none starts with it. */
-const NO_CHAT = "mount:";
 
 type Settled = Parameters<NonNullable<DelegateStartOpts["onEnd"]>>[0];
 /** A run on the grant's session that settled in a chat (#1132): what Bean's turn on it may follow up. */
@@ -210,9 +210,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     dropAllowed(c);
     epochs.delete(c);
     deps.liveTasks.dropChat?.(c);
+    deps.delegateTasks.dropChat?.(c);
+    deps.onDrop?.(c);
     deps.plans?.release(c); // one that is still on holds the room, so only an ended one goes here, or the chat itself is over
     for (const [thread, by] of sproutThreads) if (by === c) sproutThreads.delete(thread);
   };
+  /** Off the record now, or once: its 🕶 may be off again. */
+  const offRecord = (k: string): boolean => deps.memory.isIncognito(k) || deps.threads.offRecord(k);
   /** `chatId` only for a real chat: a mount in none has no work to go on. */
   const where = (k: string, c: string): { mountId: string; chatId?: string } => ({ mountId: k, ...(c.startsWith(NO_CHAT) ? {} : { chatId: c }) });
   /** A `continue` proposal: started at once when it matches the grant offered with the turn (and no
@@ -254,7 +258,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     const started = deps.delegateTasks.start({
       projectPath: g.projectPath, prompt: plain.composedPrompt, instruction: plain.instruction, cli: g.cli,
       ...(g.model ? { model: g.model } : {}), ...(g.skillName ? { skillName: g.skillName } : {}),
-      offRecord: deps.memory.isIncognito(k), ...where(k, c),
+      offRecord: offRecord(k), ...where(k, c),
     }, { resume: g.sessionId, continued: proposal, browserAllowed: g.browser, onEnd: (e) => touch(c, g.sessionId, e, startEpoch, !follow) });
     const taskId = await (deps.track ? deps.track(started) : started);
     delete result.proposedDelegate;
@@ -366,7 +370,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     const startEpoch = epoch(c);
     // A confirmed card grants its task once the run reports its CLI session (replacing any older grant).
     let session: string | undefined;
-    const started = deps.delegateTasks.start({ ...req, offRecord: deps.memory.isIncognito(k), ...where(k, c) }, {
+    const started = deps.delegateTasks.start({ ...req, offRecord: offRecord(k), ...where(k, c) }, {
       onSession: (s) => {
         if (!inUse(c)) return; // the chat is gone
         session = s.sessionId;
@@ -381,13 +385,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     });
     return deps.track ? deps.track(started) : started;
   };
-  /** A chat's own 🕶. On: a plan here stops at its next step and its note isn't written (#1455), its agents' run log
-   * entries lose what was asked (#1840), and its chat is never saved again. */
+  /** A chat's own 🕶. On: a plan here stops at its next step and its note isn't written (#1455), what its agents' runs left on
+   * disk goes (#1840), and its chat is never saved again. */
   const setPrivate = (k: string, on: boolean): void => {
     deps.memory.setIncognito(k, on);
     if (!on || !deps.threads.latch(k)) return;
     steer(k);
-    deps.delegateTasks.forgetMount?.(k);
+    deps.delegateTasks.forgetChat?.(chatOf(k));
     deps.liveTasks.forgetChat?.(chatOf(k));
   };
   const runSprout = async (k: string, chatId: string, name: string, keepBrief: boolean, force: boolean): Promise<SproutRunAnswer> => {
@@ -616,7 +620,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
       if (deps.threads.pinnedOf(k) === HOME_THREAD_ID) return { failed: HOME_CONTINUE_REFUSED };
       // A room that was off the record once has no saved row to link.
-      const r = await deps.deskLink.link(k, deps.memory.isIncognito(k) || deps.threads.offRecord(k), req);
+      const r = await deps.deskLink.link(k, offRecord(k), req);
       if ("linked" in r) deps.plans?.linked(chatOf(k));
       if (!("failed" in r)) deps.rooms.linked(k, r, (req as { title?: string }).title);
       return r;

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID } from "./chat-transcript.js";
 import { openDb } from "./db.js";
-import { eraseInstructions } from "./delegate-runs.js";
+import { takeDelegateRuns, type DelegateRunRow } from "./delegate-runs.js";
 import type { Memory } from "./memory/memory.js";
 import { insertMemories } from "./memory/store.js";
 import { chatWorkSessions, detachChatWork, forgetChatWork } from "./work-store.js";
@@ -337,20 +337,22 @@ export function getDesktopChat(file: string, id: string): DesktopChat | undefine
 }
 
 /** Idempotent: deleting a missing (or non-UUID) id is a no-op. Its conversation binding goes too.
- * Its work stays, closed (#1792), unless the chat went off the record (`forget`): then its agents' run
- * log entries lose their instructions too (#1840). */
-export function deleteDesktopChat(file: string, id: string, forget = false): void {
-  if (!UUID.test(id)) return;
+ * Its work stays, closed (#1792), unless the chat went off the record (`forget`): then its agents' runs
+ * leave the run log too, and are returned (takeDelegateRuns). */
+export function deleteDesktopChat(file: string, id: string, forget = false): DelegateRunRow[] {
+  if (!UUID.test(id)) return [];
   const db = openDb(file);
+  let taken: DelegateRunRow[] = [];
   inTransaction(db, () => {
     db.prepare("DELETE FROM conversation_bindings WHERE desktop_id = ?").run(id);
     if (forget) {
       const saved = db.prepare("SELECT items_json AS itemsJson FROM desktop_chats WHERE id = ?").get(id) as { itemsJson: string } | undefined;
-      eraseInstructions(db, [...savedSessions(saved?.itemsJson ?? "[]"), ...chatWorkSessions(db, id)]);
+      taken = takeDelegateRuns(db, id, [...savedSessions(saved?.itemsJson ?? "[]"), ...chatWorkSessions(db, id)]);
       forgetChatWork(db, id);
     } else detachChatWork(db, id);
     db.prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
   });
+  return taken;
 }
 
 /** The CLI sessions a saved transcript names: a card's or status row's receipt, a user message's session

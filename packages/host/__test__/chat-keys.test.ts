@@ -39,7 +39,7 @@ const shells = new Map<string, string>(); // a mount on another computer
 const sends = { release: vi.fn() };
 const drafts = { release: vi.fn() };
 const delegateTasks = { start: vi.fn(), cancelMount: vi.fn(), cancelChat: vi.fn(), busy: () => false };
-const liveTasks = { stopChat: vi.fn(), stop: vi.fn(), releaseMount: vi.fn(), holds: () => false, forgetMount: vi.fn() };
+const liveTasks = { stopChat: vi.fn(), stop: vi.fn(), releaseMount: vi.fn(), holds: () => false, forgetChat: vi.fn() };
 const plans = { release: vi.fn(), steer: vi.fn() };
 
 /** Off, a test runs a run's outcome turn itself. */

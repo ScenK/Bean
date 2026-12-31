@@ -45,7 +45,7 @@ export interface RoomLiveDeps extends FenceDeps {
   /** `agent` has a session in the chat that isn't ending. */
   isOpen: (chatId: string, agent: LiveCli) => boolean;
   /** The folder a recorded run worked in; undefined = no such record. */
-  projectOf: (cliSession: string) => string | undefined;
+  projectOf: (cliSession: string, chatId: string) => string | undefined;
   projectAllowed: (path: string) => Promise<boolean>;
   /** `path` "" = Bean's scratch workspace. */
   projectView: (path: string) => { path: string; name: string };
@@ -78,7 +78,7 @@ export function buildRoomLiveHandler(deps: RoomLiveDeps) {
     if (adapters.rejectedReceipts(room).has(sessionId)) return { refused: "That session couldn't be reopened.", code: "gone" };
     busy.add(agent);
     try {
-      const project = deps.projectOf(sessionId);
+      const project = deps.projectOf(sessionId, room.chatId);
       const no = project === undefined ? undefined : await projectRefusal(room, agent, project);
       if (no) return no;
       const r = await sessions.liveResume(client, k, sessionId);

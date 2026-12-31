@@ -15,6 +15,8 @@ export interface ChatWorkDeps {
   /** The saved chat a mount writes, once it does. */
   threadOf: (mountId: string) => string | undefined;
   projectName: (path: string) => Promise<string | undefined>;
+  /** Whether a chat is off the record: nothing is written about it, even while its saved row couldn't be deleted (#1971). */
+  isPrivate?: (threadId: string) => boolean;
   now?: () => Date;
 }
 
@@ -22,33 +24,36 @@ export interface ChatWorkDeps {
  * and goes with its window. */
 export function createChatWork(deps: ChatWorkDeps) {
   const now = deps.now ?? (() => new Date());
-  const turns = new Map<string, ChatTurnStart & { startedAt: Date; legId?: string; sessionId?: string; end?: ChatTurnEnd & { at: Date } }>();
+  const turns = new Map<string, ChatTurnStart & { startedAt: Date; threadId?: string; legId?: string; sessionId?: string; end?: ChatTurnEnd & { at: Date } }>();
   /** Plans still on, by plan id → their entry. */
-  const plans = new Map<string, string>();
+  const plans = new Map<string, { id: string; threadId: string }>();
+  const isPrivate = (threadId: string | undefined): boolean => threadId !== undefined && deps.isPrivate?.(threadId) === true;
   // The record must never break the agent's own event flow.
   const guarded = (fn: () => void): void => {
     try { fn(); } catch (err) { console.error("bean: recording a chat agent's turn failed:", err instanceof Error ? err.message : String(err)); }
   };
 
-  const setProject = (workId: string, path: string): void => {
+  const setProject = (threadId: string, workId: string, path: string): void => {
     void deps.projectName(path)
-      .then((name) => { if (name !== undefined) setChatWorkProject(deps.dbFile, workId, name); })
+      .then((name) => { if (name !== undefined && !isPrivate(threadId)) setChatWorkProject(deps.dbFile, workId, name); })
       .catch((err: unknown) => console.error("bean: finding a chat work's project failed:", err));
   };
 
   const write = (runId: string): void => guarded(() => {
     const t = turns.get(runId);
     if (!t) return;
+    const threadId = t.threadId ?? ("threadId" in t.at ? t.at.threadId : deps.threadOf(t.at.mountId));
+    if (isPrivate(threadId)) { turns.delete(runId); return; }
     if (!t.legId) {
-      const threadId = "threadId" in t.at ? t.at.threadId : deps.threadOf(t.at.mountId);
       if (threadId === HOME_THREAD_ID) { turns.delete(runId); return; }
       const leg = threadId === undefined ? undefined : openChatLeg(deps.dbFile, { threadId, agent: t.agent, runId }, () => t.startedAt);
       if (!leg) {
         if (t.end) turns.delete(runId);
         return;
       }
+      t.threadId = threadId;
       t.legId = leg.legId;
-      setProject(leg.workId, t.projectPath);
+      setProject(threadId!, leg.workId, t.projectPath);
       if (t.sessionId) setChatLegSession(deps.dbFile, t.legId, t.sessionId);
     }
     const { end } = t;
@@ -68,7 +73,7 @@ export function createChatWork(deps: ChatWorkDeps) {
       const t = turns.get(runId);
       if (!t) return;
       t.sessionId = sessionId;
-      if (t.legId) setChatLegSession(deps.dbFile, t.legId, sessionId);
+      if (t.legId && !isPrivate(t.threadId)) setChatLegSession(deps.dbFile, t.legId, sessionId);
     }),
     /** A turn that never began here (nothing ran) is none. */
     end(runId: string, { status, summary }: ChatTurnEnd): void {
@@ -81,16 +86,22 @@ export function createChatWork(deps: ChatWorkDeps) {
     /** Where a plan of the saved chat `threadId` is now (#1793). It gets an entry only as it begins: one whose chat
      * went off the record meanwhile must not come back. */
     plan: (threadId: string, progress: PlanProgress, projectPath: string): void => guarded(() => {
+      if (isPrivate(threadId)) return;
       const over = isPlanStateOver(progress.state);
-      const id = plans.get(progress.planId);
+      const id = plans.get(progress.planId)?.id;
       if (over) plans.delete(progress.planId);
       if (id !== undefined) { saveChatPlan(deps.dbFile, id, progress, now); return; }
       if (over || threadId === HOME_THREAD_ID) return;
       const entry = openChatPlan(deps.dbFile, threadId, progress, now);
       if (!entry) return;
-      plans.set(progress.planId, entry.id);
-      setProject(entry.workId, projectPath);
+      plans.set(progress.planId, { id: entry.id, threadId });
+      setProject(threadId, entry.workId, projectPath);
     }),
+    /** The chat went off the record: its turns and plans still on are none of its work any more (`isPrivate` keeps new ones out). */
+    forget(chatId: string): void {
+      for (const [runId, t] of [...turns]) if ((t.threadId ?? ("threadId" in t.at ? t.at.threadId : deps.threadOf(t.at.mountId))) === chatId) turns.delete(runId);
+      for (const [planId, p] of [...plans]) if (p.threadId === chatId) plans.delete(planId);
+    },
     /** A window left, and `chatId` when nothing holds that chat any more: turns that never got on record go too. */
     release(mountId: string, chatId?: string): void {
       for (const [runId, t] of [...turns]) if (!t.legId && ("mountId" in t.at ? t.at.mountId === mountId : t.at.threadId === chatId)) turns.delete(runId);
