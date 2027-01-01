@@ -44,9 +44,22 @@ nonisolated protocol Wire: Sendable {
     func roomAgentSend(retry: RoomLegRetry) async throws -> RoomAgentSendReply
     func roomStageImage(_ request: RoomStageImage) async throws -> RoomStageImageReply
     func roomLive(_ what: RoomLiveDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone
+    func roomPlan(_ what: RoomPlanDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone
+    func planProgress(of chat: UUID) async throws -> PlanProgress?
     func listProjects() async throws -> [ProjectInfo]
     func availableClis() async throws -> [String]
     func availableModels() async throws -> [ModelInfo]
+    func routinesList() async throws -> [Sprout]
+    func routinesState() async throws -> [String: SproutState]
+    func routinesRunNow(_ name: String, force: Bool) async throws -> SproutAdmission
+    func routineStop(_ name: String, run id: String?) async throws
+    func routinesAttempts(runId: String) async throws -> [StepAttempt]
+    func saveNote(_ draft: NoteDraft) async throws -> String
+    func archiveNote(slug: String) async throws
+    func starNote(slug: String, _ starred: Bool) async throws
+    func noteImage(id: String) async throws -> String?
+    func saveNoteImage(_ bytes: Data) async throws -> String
+    func pushRegister(token: Data, mac: UUID) async throws
 }
 
 extension Attachment: Wire {}
@@ -158,8 +171,20 @@ final class Shell {
     private var gaze = Gaze()
     /// What is said in each chat, by Mac. Not in `sessions`, or every letter would draw the whole chat again.
     @ObservationIgnored private var talks: [UUID: [UUID: Talk]] = [:]
+    /// The Sprouts and Notes of each Mac.
+    @ObservationIgnored private var desks: [UUID: Desk] = [:]
     /// Who this device is to the core on this connection (`OutboxReconciler`).
     private var client = 0
+    /// The core on this connection is Bean's Mac app.
+    private var isApp = false
+    /// Where Apple finds this app; nil = not said yet, or the person wants no notifications.
+    @ObservationIgnored private var token: Data?
+    /// The Macs that send this device none, and why. In memory: each says so again when it is connected.
+    private(set) var pushTroubles: [UUID: PushTrouble] = [:]
+    @ObservationIgnored var onAttached: () -> Void = {}
+    /// The token each Mac answered to, and the ones not selected that are being told.
+    @ObservationIgnored private var told: [UUID: Data] = [:]
+    @ObservationIgnored private var telling: [UUID: Task<Void, Never>] = [:]
     private let dial: @MainActor (Call) -> Dialed
     private let clear: @MainActor (Call) async throws -> Void
     private let pause: (Int) -> Duration
@@ -206,6 +231,7 @@ final class Shell {
 
     /// Hangs up; the core keeps this device's chats for a while, and its notifications.
     func close() {
+        for mac in telling.keys { stopTelling(mac) } // what isn't done goes on with the next connection
         hangUp()
         failures = 0
         state = .idle
@@ -258,9 +284,9 @@ final class Shell {
                     guard isCurrent(mine) else { return }
                     sessions[mac.id, default: Session()].cleared = true
                 }
-                _ = try await dialed.wire.attach()
+                let handshake = try await dialed.wire.attach()
                 let client = await dialed.wire.clientId
-                if isCurrent(mine) { self.client = client ?? 0 }
+                if isCurrent(mine) { (self.client, isApp) = (client ?? 0, handshake.app == true) }
             } catch { return ended(LinkEnd(error), mine) }
             await attached(mine)
         }
@@ -282,6 +308,8 @@ final class Shell {
         askPending()
         askSynced()
         askAgents()
+        registerPush()
+        onAttached()
         if let wire = dialed?.wire {
             Task {
                 guard let bean = try? await wire.getPersona().name, isCurrent(connection) else { return }
@@ -296,6 +324,57 @@ final class Shell {
         }
         await askList(connection) // the rooms first: one that the core just opened is there, listed or not
     }
+
+    /// The system says it with each connection, and when it changed.
+    func got(token: Data) {
+        guard token != self.token else { return }
+        self.token = token
+        registerPush()
+    }
+
+    /// With the selected Mac once it is connected, and each other one that hasn't heard of this token.
+    private func registerPush() {
+        guard state != .idle, let token else { return }
+        if state == .live, let wire = dialed?.wire, let mac = connected {
+            let mine = Connection(macId: mac, generation: attempt), isApp = isApp
+            Task { await register(token, with: wire, mac, isApp: isApp) { self.isCurrent(mine) } }
+        }
+        for other in store.macs where other.id != store.selected?.id && other.id != leaving && told[other.id] != token {
+            stopTelling(other.id) // of the one before
+            telling[other.id] = Task { await tell(other, token) }
+        }
+    }
+
+    private func register(_ token: Data, with wire: any Wire, _ mac: UUID, isApp: Bool, while counts: () -> Bool) async {
+        var trouble: PushTrouble?
+        do { try await wire.pushRegister(token: token, mac: mac) }
+        catch let no as Attachment.CallFailed { trouble = PushTrouble(no.message, isApp: isApp) }
+        catch is Attachment.Unsupported {} // it has no notifications
+        catch { return } // the next connection asks again
+        if counts(), token == self.token { (pushTroubles[mac], told[mac]) = (trouble, token) }
+    }
+
+    /// On a short connection of its own to a Mac that isn't selected. It opens nothing, and hangs up without a `detach`: the chats it has from here stay.
+    private func tell(_ mac: Mac, _ token: Data) async {
+        defer { if !Task.isCancelled { telling[mac.id] = nil } }
+        guard let key else { return }
+        let call = Call(mac: mac, key: key, shellId: store.shellId, acks: sessions[mac.id]?.acks ?? [:], onFrame: { _ in }, onEnd: { _ in })
+        do {
+            if sessions[mac.id]?.cleared != true {
+                try await clear(call)
+                try Task.checkCancellation()
+                sessions[mac.id, default: Session()].cleared = true
+            }
+            let dialed = dial(call)
+            defer { dialed.close() }
+            let handshake = try await dialed.wire.attach()
+            try Task.checkCancellation()
+            await register(token, with: dialed.wire, mac.id, isApp: handshake.app == true) { !Task.isCancelled }
+        } catch {} // away: with the next connection
+    }
+
+    /// Before anything else connects to that Mac: a key has one connection at a time.
+    private func stopTelling(_ mac: UUID) { telling.removeValue(forKey: mac)?.cancel() }
 
     /// Gets the whole list of chats, and forgets those that aren't there any more.
     private func askList(_ connection: Connection) async {
@@ -550,7 +629,7 @@ final class Shell {
         return try await ask { try await question($0, mount) }
     }
 
-    private func ask<Answer: Sendable>(_ question: (any Wire) async throws -> Answer) async throws -> Answer {
+    func ask<Answer: Sendable>(_ question: (any Wire) async throws -> Answer) async throws -> Answer {
         guard state == .live, let wire = dialed?.wire, let mac = store.selected?.id else { throw LinkEnd(.closed) }
         let mine = Connection(macId: mac, generation: attempt)
         let answer = try await question(wire)
@@ -560,10 +639,10 @@ final class Shell {
 
     // MARK: what the person looks at
 
-    /// `chat` = the one on the screen, nil = none; `inFront` = nothing of the system's is over the app.
-    func look(at chat: UUID?, inFront: Bool) {
-        guard (gaze.chat, gaze.inFront) != (chat, inFront) else { return }
-        (gaze.chat, gaze.inFront) = (chat, inFront)
+    /// `chat` = the one on the screen, nil = none; `report` = the run whose report is; `inFront` = nothing of the system's is over the app.
+    func look(at chat: UUID?, report: UUID? = nil, inFront: Bool) {
+        guard (gaze.chat, gaze.report, gaze.inFront) != (chat, report, inFront) else { return }
+        (gaze.chat, gaze.report, gaze.inFront) = (chat, report, inFront)
         tell()
         markRead()
         markHomeSeen()
@@ -692,6 +771,8 @@ final class Shell {
         }
         defer {
             if replica.current != nil { markRead() }
+            // Its answer was lost, and it did start.
+            if let card = talks[mac]?[chat]?.card, replica.current?.rows.contains(where: { $0.id == card.id }) == true { talks[mac]![chat]!.card = nil }
             if let talk = talks[mac]?[chat], !talk.sent.isEmpty, replica.current != nil {
                 for send in talk.reconcile(with: replica, client: client) { deliver(send, for: talk, of: mac) }
             }
@@ -719,6 +800,13 @@ final class Shell {
             }
             sessions[mac]?.rooms[chat]?.saving = false
         }
+    }
+
+    func desk(of mac: UUID) -> Desk {
+        if let desk = desks[mac] { return desk }
+        let desk = Desk(mac: mac, shell: self, library: store.library(of: mac))
+        desks[mac] = desk
+        return desk
     }
 
     // MARK: what the person says
@@ -836,7 +924,7 @@ final class Shell {
         let send = RoomSend(
             chatId: chat, mountId: room(chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: run.map { Say.prompt($0.skill, $0.rest) } ?? (route.ask.isEmpty ? Say.image : route.ask),
             source: run == nil ? .typed : .skill, display: run.map { Say.display($0.skill, $0.rest) }, quote: talk.quote, images: talk.photos.map(\.image),
-            documentId: document(in: chat)?.id, create: cursor == nil ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+            documentId: document(in: chat)?.id, create: cursor == nil ? talk.create : nil)
         talk.take()
         talk.going(send, client: client, at: cursor)
         deliver(send, for: talk, of: mac)
@@ -891,7 +979,7 @@ final class Shell {
         let path: String? = if let project { project } else if case .ready(let path) = Agents.gate(meta, projects: projects) { path } else { nil }
         let send = RoomSend(
             chatId: talk.chat, mountId: room(talk.chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: talk.text.trimmingCharacters(in: .whitespacesAndNewlines), quote: talk.quote,
-            images: talk.photos.map(\.image), create: cursor == nil ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+            images: talk.photos.map(\.image), create: cursor == nil ? talk.create : nil)
         talk.take()
         talk.going(send, client: client, at: cursor, toAgents: true)
         Task {
@@ -993,14 +1081,19 @@ final class Shell {
 
     /// Starts the card that only this device has (`Talk.card`), which puts it in the chat, or makes the chat with it. Its id makes sure it runs once.
     func start(_ card: WireRow, edits: CardEdit?, in chat: UUID) async throws {
-        guard let mac = store.selected?.id, let name = card.fields["proposal"]?["skillName"]?.text, let asked = card.fields["proposal"]?["instruction"]?.text else { return }
+        guard let mac = store.selected?.id else { return }
+        let local: RoomCard.Local
+        if let plan = card.text("fromCardId") { local = .restOfPlan(cardId: plan) }
+        else if let name = card.fields["proposal"]?["skillName"]?.text, let asked = card.fields["proposal"]?["instruction"]?.text {
+            local = .skill(name: name, rest: asked.hasPrefix("\(name) — ") ? String(asked.dropFirst(name.count + 3)) : "")
+        } else { return }
         let talk = talk(in: chat), isNew = room(chat) == nil, incarnation = room(chat)?.replica.current?.cursor.incarnation
         guard isNew || incarnation != nil else { throw LinkEnd(.closed) }
         if isNew, talk.document == nil { talk.mount = UUID() }
-        let mount = room(chat)?.mount ?? talk.mount, rest = asked.hasPrefix("\(name) — ") ? String(asked.dropFirst(name.count + 3)) : ""
+        let mount = room(chat)?.mount ?? talk.mount
         let request = RoomCard(
-            chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card.id, tap: .confirm, incarnation: incarnation, edits: edits, local: .skill(name: name, rest: rest),
-            create: isNew ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+            chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card.id, tap: .confirm, incarnation: incarnation, edits: edits, local: local,
+            create: isNew ? talk.create : nil)
         let answer = try await ask { wire in
             if isNew { try await wire.chatAttach(mountId: mount) }
             return try await wire.roomCard(request)
@@ -1010,6 +1103,14 @@ final class Shell {
         if isNew { enter(talk, on: mount, of: mac) }
         talk.card = nil
     }
+
+    /// A press on the chat's plan. It is never sent again by itself.
+    func plan(_ what: RoomPlanDo, in chat: UUID) async throws {
+        guard let incarnation = room(chat)?.replica.current?.cursor.incarnation else { throw LinkEnd(.closed) }
+        let answer = try await ask(from: chat) { wire, mount in try await wire.roomPlan(what, chatId: chat, incarnation: incarnation, mountId: mount, clientMsgId: UUID()) }
+        if case .refused(let why, _, let by) = answer { throw Refused(why: why, by: by) }
+    }
+    func progress(of chat: UUID) async throws -> PlanProgress? { try await ask { try await $0.planProgress(of: chat) } }
 
     func stop(_ what: RoomStop, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomStop(chatId: chat, what) }) }
     func queued(_ id: String, _ what: RoomQueueDo, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomQueue(chatId: chat, id: id, what) }) }
@@ -1084,6 +1185,8 @@ final class Shell {
         let begun = (talks[mac] ?? [:]).filter { $0.value.startsPrivate && ($0.value.start != nil || !$0.value.isEmpty || $0.value.document != nil || $0.value.card != nil) }
         return Set(begun.keys).union((sessions[mac]?.rooms ?? [:]).keys).filter { $0 != chat && isPrivate($0) && !hasEnded($0) }.min { $0.uuidString < $1.uuidString }
     }
+    /// The one the selected Mac has from here, if it isn't over.
+    var sentPrivateChat: UUID? { session?.rooms.keys.filter { isPrivate($0) && !hasEnded($0) }.min { $0.uuidString < $1.uuidString } }
     /// The core said that it is gone. What was said stays until it is closed.
     func hasEnded(_ chat: UUID) -> Bool { room(chat)?.ended != nil }
     /// How long the core keeps the chats of this device yet; nil = it is there.
@@ -1113,13 +1216,15 @@ final class Shell {
     func edit(_ mac: Mac) throws {
         let was = store.selected
         try store.edit(mac)
+        stopTelling(mac.id)
+        told[mac.id] = nil
         if store.selected?.target != was?.target { connect() }
     }
 
     func pairAgain(_ id: UUID, fingerprint: String) throws {
         close()
         defer { connect() }
-        (sessions[id], talks[id]) = (nil, nil)
+        (sessions[id], talks[id], desks[id], pushTroubles[id], told[id]) = (nil, nil, nil, nil, nil)
         try store.pairAgain(id, fingerprint: fingerprint)
     }
 
@@ -1140,6 +1245,8 @@ final class Shell {
     /// `remove` or `keep` comes next either way.
     func leave(_ mac: Mac) async throws {
         leaving = mac.id
+        stopTelling(mac.id)
+        told[mac.id] = nil
         if mac.id == store.selected?.id { close() }
         guard let key else { throw LinkEnd(.lost(keyProblem ?? "")) }
         let link = SSHLink(target: mac.target, key: key, patience: .seconds(10))
@@ -1162,7 +1269,7 @@ final class Shell {
 
     func remove(_ mac: Mac) throws {
         defer { leaving = nil }
-        (sessions[mac.id], talks[mac.id]) = (nil, nil)
+        (sessions[mac.id], talks[mac.id], desks[mac.id], pushTroubles[mac.id], told[mac.id]) = (nil, nil, nil, nil, nil)
         if mac.id == store.selected?.id { try moving { try store.remove(mac.id) } } else { try store.remove(mac.id) }
     }
 

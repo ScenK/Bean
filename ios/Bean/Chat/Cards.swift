@@ -419,22 +419,32 @@ final class CardActs {
     private var typed: [String: CardEdit] = [:]
     private(set) var going: Set<String> = []
     private(set) var problems: [String: String] = [:]
+    /// What another device did first.
+    private(set) var news: [String: String] = [:]
     private(set) var copied: Set<String> = []
     private var withoutPictures: Set<String> = []
     /// How often another device was first.
     private(set) var losses = 0
+    /// The last time, in words.
+    private(set) var loss = ""
     /// Answered from here, or already counted.
     private var told: Set<String> = []
     /// The chat's note, once it is here.
     var linked: Note?
     /// The one that is open to be changed.
     var editing: Editing?
+    /// How far the chat's last plan got, by the chat's work.
+    private(set) var progress: PlanProgress?
+    /// The finished plan that is to be a sprout, and what the sprout is to be called.
+    var naming: Editing?
+    var sproutName = ""
 
     init(shell: Shell, chat: UUID) { (self.shell, self.chat) = (shell, chat) }
 
     func card(_ row: WireRow) -> Card? { Card(row, typed: row.id == local?.id ? shell.talk(in: chat).cardEdit : typed[row.id], skills: shell.skills.map(\.name), linked: linked, choices: row.kind == "delegate" || row.kind == "offer" ? choices : Card.Choices()) }
     /// As the chat has it now.
-    func card(_ id: String) -> Card? { (shell.view(of: chat)?.rows.first { $0.id == id } ?? (local?.id == id ? local : nil)).flatMap(card) }
+    func card(_ id: String) -> Card? { row(id).flatMap(card) }
+    private func row(_ id: String) -> WireRow? { shell.view(of: chat)?.rows.first { $0.id == id } ?? (local?.id == id ? local : nil) }
     /// A card that only this device has yet.
     var local: WireRow? { shell.talk(in: chat).card }
     private var choices: Card.Choices {
@@ -446,13 +456,17 @@ final class CardActs {
 
     /// Why nothing can be pressed now, or why it can't be confirmed (`problem`).
     var blocked: String? {
-        let mac = shell.store.selected?.name ?? "your Mac", meta = shell.view(of: chat)?.meta
+        let meta = shell.view(of: chat)?.meta
+        return unreachable ?? (meta?["readOnly"] == .bool(true) || meta?["unreadable"] == .bool(true) ? "This chat is read-only for now." : nil)
+    }
+    private var unreachable: String? {
+        let mac = shell.store.selected?.name ?? "your Mac"
         // A new chat the core doesn't know yet has nothing to wait for.
         if !shell.isCurrent(chat), shell.state != .live || shell.view(of: chat) != nil || local == nil {
             if case .ended = shell.state { return "Not connected to \(mac). This may have been answered there." }
             return "Connecting to \(mac)…"
         }
-        return meta?["readOnly"] == .bool(true) || meta?["unreadable"] == .bool(true) ? "This chat is read-only for now." : nil
+        return nil
     }
     func problem(_ card: Card) -> String? { card.problem(isPrivate: shell.isPrivate(chat), isBusy: shell.view(of: chat)?.meta["turn"] != nil, bean: shell.bean) }
 
@@ -506,26 +520,108 @@ final class CardActs {
     }
 
     /// Another device was first.
-    func lose(_ id: String) { if told.insert(id).inserted { losses += 1 } }
+    func lose(_ id: String, to by: String? = nil) {
+        guard told.insert(id).inserted else { return }
+        losses += 1
+        loss = (by ?? row(id)?.text("actedBy")).map { "Already answered on \(Card.device($0))." } ?? "This card can't be answered any more."
+    }
 
     /// The cards that wait for an answer; nil = the core hasn't said yet, and what was answered before this chat was opened is no news.
     var waiting: Set<String>? {
         guard shell.isCurrent(chat), let rows = shell.view(of: chat)?.rows else { return nil }
-        return Set(rows.filter { card($0)?.isPending == true }.map(\.id))
+        return Set(rows.filter { card($0)?.isPending ?? ($0.kind == "plan" && $0.text("state") == "pending") }.map(\.id))
     }
     /// One that the person only looks at was answered elsewhere.
     func settle(_ old: Set<String>?, _ new: Set<String>?) {
         guard let old, let new else { return }
         told.subtract(new.subtracting(old)) // it waits again
-        for id in old.subtracting(new) where card(id)?.row.text("actedBy") != nil { lose(id) }
+        for id in old.subtracting(new) where row(id)?.text("actedBy") != nil { lose(id) }
     }
 
     /// The name to look up among the skills there are.
     func skill(of card: Card) -> String? { card.isPending && blocked == nil ? card.row.fields["skill"]?["name"]?.text ?? card.row.fields["proposal"]?["skillName"]?.text : nil }
     func askSkills() { shell.askSkills() }
 
-    private func act(on card: Card, answers: Bool = false, _ what: @escaping () async throws -> Void) {
-        let id = card.id, mine = typed[id]
+    // MARK: plans
+
+    var bean: String { shell.bean }
+    func project(_ path: String) -> String { shell.projects?.first { $0.path == path }?.name ?? path }
+    func plan(_ row: WireRow) -> Plan? { Plan(row, progress) }
+    func plan(_ id: String) -> Plan? { row(id).flatMap(plan) }
+    /// Why no plan can start in this chat.
+    var refusal: String? { Plan.refusal(isHome: chat == homeChat, isPrivate: shell.isPrivate(chat)) }
+    /// Stop and Pause go through also where nothing can be written.
+    func blocked(_ ask: RoomPlanDo) -> String? { switch ask { case .stop, .stopCard, .pause: unreachable; default: blocked } }
+
+    func start(_ plan: Plan) {
+        guard blocked == nil, refusal == nil else { return }
+        act(on: plan.id, was: plan.state, answers: true) { [shell, chat, weak self] in
+            let talk = shell.talk(in: chat)
+            guard plan.id == talk.card?.id else { return try await shell.answer(plan.id, .confirm, in: chat) }
+            do { try await shell.start(plan.row, edits: nil, in: chat) } catch let no where !(no is LinkEnd) {
+                // What it was to go on from has moved on: the card is no use any more.
+                if talk.card?.id == plan.id { talk.card = nil }
+                talk.problem = no.localizedDescription
+                await self?.readProgress()
+            }
+        }
+    }
+    func cancel(_ plan: Plan) {
+        if plan.id == local?.id { return shell.talk(in: chat).card = nil }
+        act(on: plan.id, was: plan.state, answers: true) { [shell, chat] in try await shell.intend(.planCancel(cardId: plan.id), in: chat) }
+    }
+
+    /// `key` = the card, or the bar: where it says what went wrong.
+    func plan(_ ask: RoomPlanDo, for key: String) {
+        guard blocked(ask) == nil, going.insert(key).inserted else { return }
+        forget(key)
+        Task {
+            defer { going.remove(key) }
+            do { try await shell.plan(ask, in: chat) } catch is LinkEnd {
+                // Nobody knows: the chat says where the plan is, once there is a connection.
+            } catch {
+                if let by = (error as? Shell.Refused)?.by { news[key] = Plan.did(ask, on: by) } else { problems[key] = error.localizedDescription }
+                // What is shown was behind. The core may hold the plan no more: then its card can go on as a new one.
+                switch ask {
+                case .pause(let id, _, _, _), .approve(let id, _, _), .go(_, let id, _), .reassign(let id, _, _, _): try? await shell.plan(.status(planId: id), in: chat)
+                default: break
+                }
+                await readProgress()
+            }
+        }
+    }
+    func forget(_ key: String) { (problems[key], news[key]) = (nil, nil) }
+
+    func again(_ plan: Plan) -> Plan.Again? { plan.again(in: (shell.view(of: chat)?.rows ?? []) + (local.map { [$0] } ?? []), progress) }
+    /// Puts what is left of a plan over the composer, as a card that only this device has.
+    func add(_ again: Plan.Again, from plan: Plan) {
+        forget(plan.id)
+        let talk = shell.talk(in: chat)
+        guard talk.card == nil else { return problems[plan.id] = "Start or dismiss the card above the message field first." }
+        (talk.problem, talk.card) = (nil, Plan.card(again, from: plan.id, id: UUID().wire))
+    }
+
+    func name(_ plan: Plan) { (sproutName, naming) = (plan.finale ?? "", Editing(id: plan.id)) }
+    func graduate(_ id: String) {
+        let name = sproutName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let plan = plan(id)?.planId else { return }
+        self.plan(.graduate(planId: plan, name: name), for: id)
+    }
+
+    /// Changes whenever there may be other progress to read; nil = there is none.
+    var progressKey: [JSON]? {
+        guard shell.isCurrent(chat), refusal == nil, let view = shell.view(of: chat), let last = view.rows.last(where: { $0.kind == "plan" }) else { return nil }
+        return [view.meta["plan"] ?? .null, .string(last.id), last.fields["state"] ?? .null, last.fields["run"]?["state"] ?? .null]
+    }
+    func readProgress() async {
+        guard progressKey != nil else { return progress = nil }
+        // Without an answer the card only offers nothing.
+        if let got = try? await shell.progress(of: chat), !Task.isCancelled { progress = got }
+    }
+
+    private func act(on card: Card, answers: Bool = false, _ what: @escaping () async throws -> Void) { act(on: card.id, was: card.state, keeps: card.kind == .offer, answers: answers, what) }
+    private func act(on id: String, was: String, keeps: Bool = false, answers: Bool = false, _ what: @escaping () async throws -> Void) {
+        let mine = typed[id]
         guard going.insert(id).inserted else { return }
         problems[id] = nil
         if answers { told.insert(id) }
@@ -534,15 +630,15 @@ final class CardActs {
             do {
                 try await what()
                 // The core's card has no place for an offer's effort: what was picked stays here until Start takes it along.
-                if typed[id] == mine, answers || card.kind != .offer { typed[id] = nil }
+                if typed[id] == mine, answers || !keeps { typed[id] = nil }
             } catch is LinkEnd where local?.id == id {
                 problems[id] = "The connection was lost. Press it again: it never runs twice."
             } catch is LinkEnd {
                 // Nobody knows: the card says that there is no connection, and then what became of it.
             } catch {
-                let by = (error as? Shell.Refused)?.by, isBehind = self.card(id)?.state == card.state
+                let by = (error as? Shell.Refused)?.by, isBehind = row(id)?.text("state") == was
                 if answers { told.remove(id) }
-                if by != nil || !isBehind { lose(id) }
+                if by != nil || !isBehind { lose(id, to: by) }
                 if isBehind { problems[id] = by.map { "Already answered on \(Card.device($0))." } ?? error.localizedDescription }
             }
         }
@@ -656,13 +752,7 @@ struct CardView: View {
         let buttons = Group {
             ForEach(Array(card.actions.enumerated()), id: \.element.title) { at, action in
                 let isOn = blocked == nil && problem == nil && !isGoing
-                if at == 0 {
-                    Button { acts.press(action.press, card) } label: {
-                        Text(verbatim: action.title).bold().foregroundStyle(isOn ? Color.onAccent : .dim).padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
-                            .background(isOn ? Color.accentInk : .quiet, in: .rect(cornerRadius: 22)).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain).disabled(!isOn)
-                } else { LinkButton(title: action.title) { acts.press(action.press, card) }.disabled(!isOn) }
+                if at == 0 { MainButton(title: action.title, isOn: isOn) { acts.press(action.press, card) } } else { LinkButton(title: action.title) { acts.press(action.press, card) }.disabled(!isOn) }
             }
             if card.canEdit { LinkButton(title: "Edit") { acts.edit(card) }.disabled(isGoing) }
             if let no = card.refusal { LinkButton(title: no) { acts.dismiss(card) }.disabled(blocked != nil || isGoing) }
@@ -676,6 +766,21 @@ struct CardView: View {
     }
 
     static func color(_ tone: Look.Tone) -> Color { switch tone { case .info: .dim; case .done: .good; case .error: .problem } }
+}
+
+/// What a card is for.
+struct MainButton: View {
+    let title: String
+    let isOn: Bool
+    let act: () -> Void
+
+    var body: some View {
+        Button(action: act) {
+            Text(verbatim: title).bold().foregroundStyle(isOn ? Color.onAccent : .dim).padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44)
+                .background(isOn ? Color.accentInk : .quiet, in: .rect(cornerRadius: 22)).contentShape(.rect)
+        }
+        .buttonStyle(.plain).disabled(!isOn)
+    }
 }
 
 /// Who answered a card, and the way to what was typed here meanwhile.

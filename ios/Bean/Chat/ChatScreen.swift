@@ -8,8 +8,10 @@ struct ChatScreen: View {
     let chat: UUID
     /// The core doesn't know it yet.
     let isBlank: Bool
+    let aim: Navigator.Aim?
     let show: (UUID) -> Void
     let read: (DiscordThread) -> Void
+    let openNote: (String) -> Void
     @State private var pictures: Pictures
     @State private var folds = Folds()
     @State private var acts: RowActs
@@ -17,13 +19,15 @@ struct ChatScreen: View {
     /// The person closed a chat that had ended.
     let close: () -> Void
 
-    init(shell: Shell, mac: Mac, chat: UUID, isBlank: Bool, close: @escaping () -> Void, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void) {
+    init(shell: Shell, mac: Mac, chat: UUID, isBlank: Bool, aim: Navigator.Aim?, close: @escaping () -> Void, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void, openNote: @escaping (String) -> Void) {
         self.shell = shell
         self.mac = mac
         self.chat = chat
         self.isBlank = isBlank
+        self.aim = aim
         self.show = show
         self.read = read
+        self.openNote = openNote
         self.close = close
         _acts = State(initialValue: RowActs(shell: shell, chat: chat))
         _cards = State(initialValue: CardActs(shell: shell, chat: chat))
@@ -48,7 +52,7 @@ struct ChatScreen: View {
             if let view = shell.view(of: chat) {
                 RoomNotices(meta: view.meta, isLive: shell.isCurrent(chat)) { acts.intend(.retrySave, for: "save") }
                 if let problem = acts.problems["save"] { Banner(text: problem) }
-                TranscriptView(shell: shell, chat: chat, view: view, context: RowContext(
+                TranscriptView(shell: shell, chat: chat, view: view, aim: aim, context: RowContext(
                     names: Names(bean: shell.bean, mac: mac.name, device: DeviceKind.here.name), mac: mac.id, chat: chat, incarnation: view.cursor.incarnation,
                     isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: read,
                     acts: shell.hasEnded(chat) ? nil : acts, cards: shell.hasEnded(chat) ? nil : cards, isPrivate: view.meta["incognito"] != .bool(false), retry: RowActs.retry(view.rows)?.row.id))
@@ -65,21 +69,39 @@ struct ChatScreen: View {
                 ProgressView().accessibilityLabel("Opening the chat").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
             if !shell.hasEnded(chat), let slug = shell.view(of: chat)?.meta["noteSlug"]?.text {
-                NoteChip(shell: shell, chat: chat, slug: slug, cards: cards) { acts.intend(.setNote(slug: nil), for: "note") }
+                NoteChip(shell: shell, chat: chat, slug: slug, cards: cards, open: openNote) { acts.intend(.setNote(slug: nil), for: "note") }
                 if let problem = acts.problems["note"] { Banner(text: problem) }
-            }
+            } else if isBlank, shell.view(of: chat) == nil { NoteToBe(talk: shell.talk(in: chat)) }
             if !shell.hasEnded(chat) {
-                if let card = cards.local.flatMap(cards.card) {
-                    ScrollView { CardView(card: card, acts: cards, folds: folds).padding(.horizontal, 12).frame(maxWidth: 784) }.frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
+                if let local = cards.local {
+                    ScrollView {
+                        Group {
+                            if let card = cards.card(local) { CardView(card: card, acts: cards, folds: folds) } else if let plan = Plan(local) { PlanCard(plan: plan, acts: cards) }
+                        }
+                        .padding(.horizontal, 12).frame(maxWidth: 784)
+                    }
+                    .frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
                 }
+                PlanBar(shell: shell, chat: chat, acts: cards)
                 AgentsBar(shell: shell, chat: chat, acts: acts)
             }
             if !shell.hasEnded(chat) { Composer(shell: shell, mac: mac, chat: chat, talk: shell.talk(in: chat)) }
         }
         .modifier(Links(mac: mac.name))
         .sheet(item: $cards.editing) { one in CardSheet(acts: cards, id: one.id) { cards.editing = nil } }
+        .alert("Save as Sprout", isPresented: Binding { cards.naming != nil } set: { if !$0 { cards.naming = nil } }, presenting: cards.naming) { one in
+            TextField("Sprout name", text: $cards.sproutName)
+            Button("Save sprout") { cards.graduate(one.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { one in Text(verbatim: cards.plan(one.id)?.disclosure ?? "") }
+        .task(id: cards.progressKey) { await cards.readProgress() }
         .onChange(of: cards.waiting) { cards.settle($0, $1) }
         .sensoryFeedback(.impact(weight: .light), trigger: cards.losses)
+        .onChange(of: cards.losses) { Spoken.say(cards.loss) }
+        .onChange(of: Spoken.Replies(shell.view(of: chat)?.rows ?? [], isCurrent: shell.isCurrent(chat))) { old, now in
+            guard let id = now.new(since: old), let row = shell.view(of: chat)?.rows.first(where: { $0.id == id }) else { return }
+            Spoken.say("\(Names(bean: shell.bean).of(row.text("agent"))) has replied.")
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let refusal = shell.refusal(of: chat), !shell.isCurrent(chat) {
                 VStack(spacing: 0) {

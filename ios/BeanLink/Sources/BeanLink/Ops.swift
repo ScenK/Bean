@@ -110,6 +110,18 @@ public struct ProjectInfo: Decodable, Equatable, Sendable {
     public var skills: [String]?
 }
 
+/// What a chat's work has of its last plan, also when the chat itself lost it in a restart.
+public struct PlanProgress: Decodable, Equatable, Sendable {
+    /// `who` = its agent, or `command`.
+    public struct Step: Decodable, Equatable, Sendable { public var id: String, who: String }
+    public var planId: String
+    public var steps: [Step], statuses: [String], rounds: [Int]
+    /// The step it is at, or was at last, from 0.
+    public var current: Int
+    public var state: String
+    public var expired: Bool?
+}
+
 public struct ModelInfo: Decodable, Equatable, Sendable {
     public struct Efforts: Decodable, Equatable, Sendable {
         public var efforts: [String]
@@ -123,11 +135,13 @@ public struct ModelInfo: Decodable, Equatable, Sendable {
 
 public struct Persona: Decodable, Equatable, Sendable { public var name: String, tags: [String] }
 
-public struct Sprout: Decodable, Equatable, Sendable {
+public struct Sprout: Codable, Equatable, Sendable {
     public var name: String
     public var description: String?
     public var enabled: Bool
     public var cron: String?
+    /// Another sprout starts it.
+    public var triggered: Bool?
     public var todoDriven: Bool?
     public var schedulePending: Bool?
     public var projects: [String]?
@@ -136,7 +150,7 @@ public struct Sprout: Decodable, Equatable, Sendable {
     public var watch: JSON?
 }
 
-public struct SproutRun: Decodable, Equatable, Sendable {
+public struct SproutRun: Codable, Equatable, Sendable {
     public var id: String?
     public var startedAt: String, finishedAt: String
     /// `ok`, `failed` or `needs-attention`.
@@ -146,11 +160,13 @@ public struct SproutRun: Decodable, Equatable, Sendable {
     public var stopped: Bool?
 }
 
-public struct SproutState: Decodable, Equatable, Sendable {
-    public struct Queue: Decodable, Equatable, Sendable { public var pending: Int, running: Int }
-    public struct Ended: Decodable, Equatable, Sendable { public var archived: Bool, text: String }
-    public struct Once: Decodable, Equatable, Sendable { public var at: String }
-    public struct Unreadable: Decodable, Equatable, Sendable { public var file: String, error: String }
+public struct SproutState: Codable, Equatable, Sendable {
+    public struct Queue: Codable, Equatable, Sendable { public var pending: Int, running: Int }
+    public struct Ended: Codable, Equatable, Sendable { public var archived: Bool, text: String }
+    public struct Once: Codable, Equatable, Sendable { public var at: String }
+    /// Where it stands now, in the core's words.
+    public struct Standing: Codable, Equatable, Sendable { public var kind: String, text: String }
+    public struct Unreadable: Codable, Equatable, Sendable { public var file: String, error: String }
     public var running: Bool
     public var runningCount: Int
     /// Newest first.
@@ -164,6 +180,7 @@ public struct SproutState: Decodable, Equatable, Sendable {
     public var pausedUntil: String?
     public var runOnce: Once?
     public var sinkProblems: [String]?
+    public var standing: Standing?
     /// Not a sprout but a file that doesn't load: its key starts with "/".
     public var unreadable: Unreadable?
 }
@@ -186,7 +203,7 @@ public struct StepAttempt: Decodable, Equatable, Sendable {
     public var truncated: Bool?
 }
 
-public struct Note: Decodable, Equatable, Sendable {
+public struct Note: Codable, Equatable, Sendable {
     public var slug: String, title: String, body: String
     public var project: String?
     public var updated: String
@@ -204,18 +221,21 @@ public struct NoteDraft: Equatable, Sendable {
     /// The note it changes; nil = a new one. `expectedVersion` = the one it was written on: the core refuses the save when the note moved on.
     public var slug: String?
     public var expectedVersion: Int?
+    /// `manual` or `chat`: who wrote it first.
+    public var source: String
 
-    public init(title: String, body: String, project: String? = nil, slug: String? = nil, expectedVersion: Int? = nil) {
+    public init(title: String, body: String, project: String? = nil, slug: String? = nil, expectedVersion: Int? = nil, source: String = "manual") {
         self.title = title
         self.body = body
         self.project = project
         self.slug = slug
         self.expectedVersion = expectedVersion
+        self.source = source
     }
 
     var json: JSON {
         .fields([
-            "title": .string(title), "body": .string(body), "project": project.map(JSON.string), "source": .string("manual"), "slug": slug.map(JSON.string),
+            "title": .string(title), "body": .string(body), "project": project.map(JSON.string), "source": .string(source), "slug": slug.map(JSON.string),
             "expectedVersion": expectedVersion.map(JSON.int),
         ])
     }
@@ -338,6 +358,11 @@ extension Attachment {
     public func availableModels() async throws -> [ModelInfo] { try await run("availableModels").answer() }
     public func getPersona() async throws -> Persona { try await run("getPersona").answer() }
     public func translate(_ text: String) async throws -> String { try await run("translate", [.string(text)]).answer() }
+    /// How far the chat's last plan got; nil = it never had one, or the chat has no work.
+    public func planProgress(of chat: UUID) async throws -> PlanProgress? {
+        let work: JSON = try await run("workGet", [.id(chat)]).answer()
+        return try work["entries"]?.list?.last { $0["kind"]?.text == "plan" }?["payload"]?.decode(PlanProgress.self)
+    }
 }
 
 // Sprouts and notes.
