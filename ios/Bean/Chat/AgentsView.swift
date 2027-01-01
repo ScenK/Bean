@@ -184,6 +184,7 @@ struct AgentsBar: View {
     let chat: UUID
     let acts: RowActs
     @State private var isOpen = false
+    @Environment(\.dynamicTypeSize) private var size
     /// What went wrong with any of them is said here.
     static let id = "agents"
 
@@ -205,7 +206,7 @@ struct AgentsBar: View {
                 }
             }
             if let held = BotHeld(meta) {
-                HStack(spacing: 12) {
+                (size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))) {
                     Text(verbatim: held.words(names)).foregroundStyle(Color.ink).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     if held.hasEnded {
                         if let row = shell.view(of: chat)?.rows.last(where: { $0.fields["receipt"]?["agent"]?.text == held.agent }), acts.continues(row) != nil {

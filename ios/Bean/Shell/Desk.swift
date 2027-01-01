@@ -161,14 +161,20 @@ final class Desk {
 
     // MARK: sprouts
 
-    func askSprouts() async {
+    /// False = the core didn't answer.
+    @discardableResult
+    func askSprouts() async -> Bool {
         do {
             let got = try await ask { wire in Sprouts(list: try await wire.routinesList(), states: try await wire.routinesState()) }
             sproutsProblem = nil
-            guard got != sprouts else { return }
+            guard got != sprouts else { return true }
             sprouts = got
             try? await library.save(got)
-        } catch { if !(error is LinkEnd), !(error is CancellationError) { sproutsProblem = error.localizedDescription } }
+            return true
+        } catch {
+            if !(error is LinkEnd), !(error is CancellationError) { sproutsProblem = error.localizedDescription }
+            return false
+        }
     }
 
     /// Returns once the core let it in.

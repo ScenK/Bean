@@ -2,7 +2,7 @@
 //   bridge.mjs <state file> --key-id <uuid> --device <kind>
 // What the client asked for (SSH_ORIGINAL_COMMAND) stays in the environment: bean-core decides on it, as for a real pairing.
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeFrame, frameReader } from "../../packages/host/dist/remote.js";
@@ -11,6 +11,12 @@ import { readState } from "./state.mjs";
 const [stateFile, ...identity] = process.argv.slice(2);
 const core = [fileURLToPath(new URL("../../packages/host/dist/bean-core.js", import.meta.url)), "attach", ...identity];
 const { exit, shellLimit } = readState(stateFile);
+
+// How far each connection got and when, by the device's port as in sshd's log: `ios/ui-test.sh` prints it after a failure (#2018).
+const log = (what) => appendFileSync(join(dirname(stateFile), "bridge.log"), `${new Date().toISOString()} port ${process.env.SSH_CONNECTION?.split(" ")[1]} ${what}\n`);
+const once = (what) => { let said = false; return () => { if (!said) { said = true; log(what); } }; };
+log("bridge started");
+process.on("exit", (code) => log(`bridge exits ${code}`));
 
 const UNKNOWN = [
   { id: "stub-unknown-row", kind: "stub-hologram", fallbackText: "A row from a newer Bean." },
@@ -54,7 +60,8 @@ function pipe() {
     // For the control server's `isFree`: nobody else can name a chat off the record.
     if (frame.op === "roomSend" && frame.args[0]?.create?.incognito) writeFileSync(join(dirname(stateFile), "private-chat"), frame.args[0].chatId);
   }, () => {});
-  process.stdin.on("data", (chunk) => { child.stdin.write(chunk); asked(chunk); });
+  const heard = once("device's first bytes"), answers = once("core's first bytes");
+  process.stdin.on("data", (chunk) => { heard(); child.stdin.write(chunk); asked(chunk); });
   process.stdin.on("end", () => child.stdin.end());
 
   // One after the other, so a delayed frame is never overtaken.
@@ -77,6 +84,6 @@ function pipe() {
     }
     await new Promise((resolve) => process.stdout.write(encodeFrame(frame), resolve));
   };
-  child.stdout.on("data", answered);
+  child.stdout.on("data", (chunk) => { answers(); answered(chunk); });
   child.on("close", (code) => sent.then(() => process.exit(code ?? 1)));
 }

@@ -30,26 +30,70 @@ final class Navigator {
     var managing = false
     /// One more = the cursor goes to the search field.
     private(set) var searches = 0
-    /// Why the chat that was open isn't.
-    var notice: String?
+    /// Why the chat that was open isn't, or what else there is to say over the page.
+    var notice: String? { didSet { back = nil } }
+    /// The Mac the person came from, offered with the notice.
+    private(set) var back: Back?
+    struct Back: Equatable { let mac: Mac, chat: UUID }
+    /// The row a tapped notification is about. Another `step` each time, so that the same row is gone to again.
+    private(set) var aim: Aim?
+    struct Aim: Equatable { let chat: UUID, item: String, step: Int }
+    /// One more each time another page is opened.
+    private(set) var steps = 0
+    /// One more with each notification that was tapped.
+    private(set) var arrivals = 0
+    /// The Mac all this is about, once it isn't the first any more.
+    private var mac: UUID?
     /// The chat to open once its Mac is the selected one.
     private var next: UUID?
 
-    func open(_ chat: UUID) {
+    /// `item` = the row to go to.
+    func open(_ chat: UUID, at item: String? = nil) {
+        step()
+        aim = item.map { Aim(chat: chat, item: $0, step: steps) }
         if chat != self.chat { self.chat = chat }
         notice = nil
         (tab, side) = (.chats, .detail)
     }
 
-    func show(_ tab: Tab) { (self.tab, side, columns) = (tab, .sidebar, .all) }
+    private func step() { (steps, aim) = (steps + 1, nil) }
+
+    func say(_ words: String, back: Back? = nil) {
+        notice = words
+        self.back = back
+    }
+
+    /// Nothing may be over what it opens.
+    func arrived() {
+        arrivals += 1
+        managing = false
+    }
+
+    func goBack(in shell: Shell) {
+        guard let back, shell.store.macs.contains(where: { $0.id == back.mac.id }) else { return notice = nil }
+        do {
+            try shell.select(back.mac.id)
+            next = back.chat
+            moved(to: back.mac.id)
+        } catch { notice = error.localizedDescription }
+    }
+
+    func show(_ tab: Tab) {
+        step()
+        (self.tab, side, columns) = (tab, .sidebar, .all)
+    }
 
     func openSprout(_ name: String) {
+        step()
         if name != sprout { (sprout, report) = (name, nil) }
         (tab, side) = (.sprouts, .detail)
     }
     func read(_ report: String?) { self.report = report }
 
-    func openNote(_ slug: String) { (note, tab, side) = (slug, .notes, .detail) }
+    func openNote(_ slug: String) {
+        step()
+        (note, tab, side) = (slug, .notes, .detail)
+    }
     /// Back to the list, if that one is still open.
     func closeNote(_ slug: String) {
         guard note == slug else { return }
@@ -132,8 +176,10 @@ final class Navigator {
         } else { open(`private`.id) }
     }
 
-    /// Another Mac is selected.
-    func moved() {
+    /// Another Mac is selected. Said twice when a notification did it: by that, and by the page.
+    func moved(to mac: UUID) {
+        guard mac != self.mac else { return }
+        self.mac = mac
         managing = false
         (new, newPrivate, sprout, report, note) = (nil, nil, nil, nil, nil)
         let tab = tab

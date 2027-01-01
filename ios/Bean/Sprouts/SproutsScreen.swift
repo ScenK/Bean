@@ -10,6 +10,7 @@ struct SproutsScreen: View {
     let isAlone: Bool
     @State private var query = ""
     @FocusState private var isSearching: Bool
+    @Environment(\.dynamicTypeSize) private var size
 
     private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -64,9 +65,10 @@ struct SproutsScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: one.name)
                     Text(verbatim: sprouts.status(one)).font(.footnote).foregroundStyle(Color.dim)
+                    if size.isAccessibilitySize, let time { Text(verbatim: time).font(.footnote).foregroundStyle(Color.dim) }
                 }
                 Spacer(minLength: 4)
-                if let time { Text(verbatim: time).font(.footnote).foregroundStyle(Color.dim) }
+                if !size.isAccessibilitySize, let time { Text(verbatim: time).font(.footnote).foregroundStyle(Color.dim) }
             }
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
             .accessibilityElement(children: .ignore)

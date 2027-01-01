@@ -54,6 +54,11 @@ nonisolated struct Sprouts: Codable, Equatable, Sendable {
     /// Newest first. Not those that had nothing to say: a run that ended quiet, unless it went wrong after that.
     func reports(of name: String) -> [Report] { (states[name]?.history ?? []).filter { $0.quiet == nil || $0.status != "ok" }.map(Report.init) }
 
+    /// The run with this id, if it is still kept and has something to tell.
+    func report(of run: UUID) -> (sprout: String, report: Report)? {
+        list.lazy.compactMap { one in reports(of: one.name).first { $0.active == run }.map { (one.name, $0) } }.first
+    }
+
     /// The one that is picked, or the newest.
     func shown(of name: String, picked: String?) -> Report? {
         let all = reports(of: name)

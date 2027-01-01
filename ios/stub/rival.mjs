@@ -90,6 +90,8 @@ export async function connectRival({ port, key }) {
       await call("chatRelease", mountId);
       return reply.refused === undefined;
     },
+    /** Registers a phone's push token as its own, which the core then refuses to every other key. */
+    takeToken: (token) => call("pushRegister", { token, mac: randomUUID() }),
     /** Deletes a chat, whoever has it open. */
     remove: (chatId) => call("chatThreadDelete", chatId, { force: true }),
     /** Sends a message to Bean. */

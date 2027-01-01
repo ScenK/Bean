@@ -7,7 +7,7 @@ actor FakeWire {
     struct Opened { let chat: UUID, mount: UUID, since: RoomCursor? }
     enum Listing { case chats([UUID]), fails }
 
-    private let handshake = Handshake(contract: 11, core: "test", platform: "darwin", capabilities: [])
+    private let handshake: Handshake
     private var meta: JSON
     private var cards: [WireRow] = []
     private let listing: Listing
@@ -17,7 +17,8 @@ actor FakeWire {
     private var held: [CheckedContinuation<Void, Never>] = []
     private var holding: Bool
 
-    init(meta: JSON = Sample.saved, listing: Listing = .fails, missing: Set<UUID> = [], holding: Bool = false) {
+    init(meta: JSON = Sample.saved, listing: Listing = .fails, missing: Set<UUID> = [], holding: Bool = false, app: Bool? = nil) {
+        handshake = Handshake(contract: 11, core: "test", platform: "darwin", capabilities: [], app: app)
         self.meta = meta
         self.listing = listing
         self.missing = missing
@@ -30,7 +31,7 @@ actor FakeWire {
         opened.append(Opened(chat: chatId, mount: mountId, since: since))
         if holding { await withCheckedContinuation { held.append($0) } }
         if missing.contains(chatId) { throw Attachment.CallFailed(message: "That chat isn't here any more.") }
-        return (mountId, .snapshot(Sample.snapshot(chatId, rev: 1, meta: meta, cards: cards)))
+        return (mountId, .snapshot(Sample.snapshot(chatId, rev: 1, meta: meta, cards: cards, more: !older.isEmpty)))
     }
 
     func release() {
@@ -39,7 +40,23 @@ actor FakeWire {
         held = []
     }
 
-    func roomLoadOlder(_ cursor: RoomCursor, before rowId: String, limit: Int) async throws -> RoomPage { .snapshotRequired(cursor) }
+    func roomLoadOlder(_ cursor: RoomCursor, before rowId: String, limit: Int) async throws -> RoomPage {
+        asked.append("older")
+        guard !older.isEmpty else { return .snapshotRequired(cursor) }
+        let page = older.removeFirst()
+        return .page(cursor, items: page, hasMoreBefore: !older.isEmpty, newestAtBefore: nil)
+    }
+    /// The pages above what a room opens with.
+    private var older: [[WireRow]] = []
+    func has(older: [[WireRow]]) { self.older = older }
+    /// What was registered for notifications; `pushRefusal` = the core's words.
+    private(set) var registered: [String] = []
+    private var pushRefusal: String?
+    func refusesPush(_ why: String?) { pushRefusal = why }
+    func pushRegister(token: Data, mac: UUID) async throws {
+        registered.append("\(String(decoding: token, as: UTF8.self)) \(mac)")
+        if let pushRefusal { throw Attachment.CallFailed(message: pushRefusal) }
+    }
 
     private(set) var looks: [Attention] = []
     /// Each path asked for, and what comes back; `previewing` = it waits for `release`.
@@ -235,7 +252,7 @@ actor FakeWire {
 // Not in its first line: compiled beside some other files, Swift 6 then takes `nonisolated` from the protocol onto the actor, and refuses it.
 extension FakeWire: Wire {}
 
-private final class Count: @unchecked Sendable {
+final class Count: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var n: Int { lock.withLock { count } }
@@ -945,7 +962,7 @@ final class ShellTests: XCTestCase {
         let navigator = Navigator()
         try navigator.open(shell.privateChats()[0], in: shell)
         XCTAssertEqual(store.selected?.id, mac.id)
-        navigator.moved()
+        navigator.moved(to: mac.id)
         XCTAssertEqual(navigator.chat, chat)
     }
 
