@@ -1861,6 +1861,24 @@ describe("ChatWindow agent mode", () => {
       expect(composer().value).toBe("");
     });
 
+    it("an image every one of several agents refuses comes back to Bean, and the resend gives it to each (#2021)", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      bean.liveStart!.mockImplementation(async () => ({ error: "Too many sessions." }));
+      await mount();
+      await drop(png());
+      await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+      await send("@claude @codex look");
+      await vi.waitFor(() => expect(composer().value).toBe("@claude @codex look"));
+      await flush();
+      expect(composer().placeholder).toContain("Message Bean");
+      expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+      bean.liveStart!.mockClear().mockImplementation(async (req: { agent: string }) => ({ sessionId: `s-${req.agent}`, handedOver: 0 }));
+      await send(composer().value);
+      await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalledTimes(2));
+      for (const [req] of bean.liveStart!.mock.calls) expect(req.ask).toMatch(/^look \[Image #\d+\][\s\S]*\n\[Image #\d+\]: \//);
+      expect(composer().placeholder).toContain("Message Claude Code");
+    });
+
     it("a remote shell (#1540): a dropped file's own path means nothing to the core, so the image is staged", async () => {
       await mount();
       await send("@claude");
@@ -3825,6 +3843,40 @@ describe("ChatWindow agent mode", () => {
       await send("go @claude @codex");
       await click("End all");
       expect(composer().value).toBe("go @claude @codex");
+    });
+
+    it("several that all refuse change who you talk to only if their send did, and you're still there (#2021)", async () => {
+      let refuse: Array<() => void> = [];
+      bean.liveStart!.mockImplementation(() => new Promise((r) => { refuse.push(() => r({ error: "Too many sessions." })); }));
+      const refused = async (): Promise<void> => { await act(async () => { refuse.forEach((no) => no()); refuse = []; }); await flush(); };
+      await mount();
+      await send("go @claude @codex");
+      expect(composer().placeholder).toContain("Message Claude Code");
+      await refused();
+      expect(composer().placeholder).toContain("Message Bean");
+      expect(composer().value).toBe("go @claude @codex");
+      await send(composer().value);
+      await send("@agy"); // someone else meanwhile
+      await refused();
+      expect(composer().placeholder).toContain(`Message ${AGENT_NAMES.agy}`);
+      await send("@claude"); // an agent already, before the send
+      await send("go @claude @codex");
+      await refused();
+      expect(composer().placeholder).toContain("Message Claude Code");
+    });
+
+    it("End skips an agent another window is ending, not one that was only interrupted (#2021)", async () => {
+      bean.liveInterrupt = vi.fn(async () => true);
+      await mount();
+      await send("go @claude @codex @agy");
+      const { chatId, incarnation } = chats.room().cursor;
+      const elsewhere = (ask: Record<string, unknown>): Promise<unknown> => window.bean.roomLive({ chatId, incarnation, mountId: "other", clientMsgId: crypto.randomUUID(), ...ask } as never);
+      await window.bean.roomSubscribe(chatId, { mountId: "other" } as never);
+      await act(async () => { await elsewhere({ do: "end", sessionIds: ["s-codex"] }); await elsewhere({ do: "interrupt", sessionId: "s-agy", turns: 0 }); });
+      await flush();
+      expect(chats.room().meta.live).toMatchObject([{ agent: "claude" }, { agent: "codex", state: "stopping", ending: true }, { agent: "agy", state: "stopping" }]);
+      await act(async () => { (root.querySelector('[aria-label="End Claude Code"]') as HTMLButtonElement).click(); });
+      expect(composer().placeholder).toContain(`Message ${AGENT_NAMES.agy}`);
     });
 
     it("a lost send answer marks delivery unknown: no Retry, no refill, siblings kept", async () => {

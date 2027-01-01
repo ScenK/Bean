@@ -1415,9 +1415,11 @@ describe("sessions belong to the chat (#1943)", () => {
     h.live.send(A, "s1", "more");
     expect(h.live.interrupt(A, "s1", 1)).toBe(true);
     expect(h.live.liveOf("chat-1")).toMatchObject([{ state: "stopping" }]);
+    expect(h.live.liveOf("chat-1")[0]).not.toHaveProperty("ending"); // only its turn
     h.cbs[0]!.onConsumed?.(1);
     h.cbs[0]!.onTurnComplete({ result: "", interrupted: true });
     h.live.stop(A, "s1");
+    expect(h.live.liveOf("chat-1")).toMatchObject([{ state: "stopping", ending: true }]);
     h.cbs[0]!.onExit();
     expect(seen.filter((x, i) => x !== seen[i - 1])).toEqual(["starting", "busy", "open", "busy", "stopping", "open", "stopping", ""].map((x) => `chat-1:${x}`));
   });

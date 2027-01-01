@@ -406,7 +406,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
     agent's own session is open.
 - **Several agents in one chat (#1452)**: `@agent`/the pill only changes the addressee — siblings stay
   open; an idle timeout or crash never changes it (no "back to Bean"). The addressee's own End moves to another open
-  agent, else Bean. The pill is the addressed
+  agent, else Bean; one being ended from any window (`RoomMeta.live` `ending`, not an interrupt's `stopping`) is skipped. A multi-`@`
+  send that took over from Bean and that every agent refused goes back to Bean, before the draft refills (#2021). The pill is the addressed
   agent's. **Roster (#1453)**: one open session = the compact `.bean-agent-banner` (shown even while
   Bean is addressed); two or more = `.bean-agent-roster` chips (state, Stop while busy, `×` End, plus
   End all). Stop / Esc Esc target (`stopWho`): the addressee's running turn, else the sole working

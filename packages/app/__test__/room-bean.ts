@@ -136,7 +136,7 @@ export function roomBean(bean: Record<string, any>, listeners: Record<string, Fn
   const stop = (s: string, ...rest: unknown[]): void => {
     fake("liveStop", s, ...rest);
     const l = lives.get(s);
-    if (l) { l.ending = true; l.view.state = "stopping"; rooms.livesChanged(l.chatId); }
+    if (l) { l.ending = true; l.view.state = "stopping"; l.view.ending = true; rooms.livesChanged(l.chatId); }
     checking.get(s)?.cancel();
   };
   /** The sessions' own calls inside the core: no window has them (#1952). */

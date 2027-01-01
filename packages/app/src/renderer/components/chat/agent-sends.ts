@@ -2,7 +2,7 @@ import { useRef } from "preact/hooks";
 import type { ImageAttachment, LiveCli } from "@bean/core";
 import type { AgentLaunchPick, RoomAgentSend, RoomAgentSendReply, RoomSend, StagedRef } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
-import { userLiveFor, type ChatItem, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
+import { userLiveFor, type AgentId, type ChatItem, type ChatQuote, type PinnedPdf } from "../../shared/chat-types.js";
 import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import type { useBeanSends } from "./bean-sends.js";
 import type { RoomLink, RoomView } from "./room-view.js";
@@ -10,8 +10,8 @@ import type { RoomLink, RoomView } from "./room-view.js";
 // A message to live agents (#1945), and to Bean too (#1946): the core composes it, checks it, opens or reopens the agents, and says in
 // the chat who didn't get it. This side only gives the draft back when nobody got it. See .memory/project-chat-rooms.md.
 
-/** What a message goes back to the composer as. `pdf` = the document it took along as a path. */
-export interface Draft { text: string; quote?: ChatQuote; images?: ImageAttachment[]; pdf?: PinnedPdf }
+/** What a message goes back to the composer as. `pdf` = the document it took along as a path; `unswitch` = undoes the addressee switch it made. */
+export interface Draft { text: string; quote?: ChatQuote; images?: ImageAttachment[]; pdf?: PinnedPdf; unswitch?: () => void }
 
 /** `typed` = what goes back to the composer; `display` = a generated prompt's label; `staged` = the images its words name. */
 export interface AgentSend extends Omit<Draft, "text"> {
@@ -19,6 +19,13 @@ export interface AgentSend extends Omit<Draft, "text"> {
   /** Bean gets it too, with the draft's pictures. `text` = the agents' words, where they differ; `withDoc` = with the document attached. */
   bean?: { withDoc: boolean; text: string };
 }
+
+/** A send to several takes you from Bean to `agent`, once the composer let go of its images: a switch stages what it holds. Returns what
+ * undoes it, unless you talk to someone else by then. */
+export const takeOver = (agent: LiveCli, mode: () => AgentId, switchMode: (to: AgentId) => void): (() => void) => {
+  const timer = setTimeout(() => switchMode(agent));
+  return () => { clearTimeout(timer); if (mode() === agent) switchMode("bean"); };
+};
 
 export function useAgentSends(on: {
   room: RoomLink; mountId: string;
@@ -95,7 +102,7 @@ export function useAgentSends(on: {
       const id = crypto.randomUUID(); // the message's row
       if (m.bean && m.images?.length) room.picture(id, m.images.map((i) => `data:${i.mimeType};base64,${i.data}`));
       kept.current.set(id, {
-        draft: { text: m.typed, ...(m.quote ? { quote: m.quote } : {}), ...(m.images ? { images: m.images } : {}), ...(m.pdf ? { pdf: m.pdf } : {}) },
+        draft: { text: m.typed, ...(m.quote ? { quote: m.quote } : {}), ...(m.images ? { images: m.images } : {}), ...(m.pdf ? { pdf: m.pdf } : {}), ...(m.unswitch ? { unswitch: m.unswitch } : {}) },
         ...(m.to.length === 1 && !m.bean ? { agent: m.to[0]! } : {}),
       });
       const picks = new Map(m.to.map((agent) => [agent, on.pick(agent)])); // as they are on Enter
