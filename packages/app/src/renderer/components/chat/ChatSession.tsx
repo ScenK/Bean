@@ -38,7 +38,7 @@ import { useChatProject } from "./chat-project.js";
 import { useAgentPicks } from "./agent-picks.js";
 import { useChatWork } from "./chat-work.js";
 import { useDiscordLink } from "./discord-link.js";
-import { useAgentSends, type AgentSend } from "./agent-sends.js";
+import { takeOver, useAgentSends, type AgentSend } from "./agent-sends.js";
 import { addresseeOf, keepAddressee } from "./room-list.js";
 import { useBeanSends, type BeanSend } from "./bean-sends.js";
 import { DEVICES } from "./card-draft.js";
@@ -686,9 +686,9 @@ export function ChatSession({
     if (unsentPdf() !== pending) return held("The attached document changed while the images were attached — nothing was sent. Send again to include what's attached now.");
     const text = pending?.path ? `${pending.path} ${own}` : own;
     if (!withBean) takePendingPdf(); // the PDF leaves Bean (its path, said once)
-    if (routeOf(typed, modeRef.current).switches) setTimeout(() => switchMode(agents[0]!)); // once the composer let go of its images: a switch stages what it holds
+    const unswitch = routeOf(typed, modeRef.current).switches ? takeOver(agents[0]!, () => modeRef.current, switchMode) : undefined;
     agentSends.send({
-      to: agents, text, typed, staged: stagedRefs(own, images.labels, shared), ...(quote ? { quote } : {}),
+      to: agents, text, typed, staged: stagedRefs(own, images.labels, shared), ...(quote ? { quote } : {}), ...(unswitch ? { unswitch } : {}),
       ...(skill ? { skill: { name: skill.name, rest: withBean ? skill.rest : text }, display: `▶ ${skill.name}${skill.rest ? ` — ${skill.rest}` : ""}` } : {}),
       ...(pictures?.length ? { images: pictures } : {}), ...(withBean ? { bean: { withDoc: pending !== undefined, text: skill ? skill.rest : ask } } : pending ? { pdf: pending } : {}),
     });
@@ -716,9 +716,9 @@ export function ChatSession({
       return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(freshRef.current.has(agent) ? { fresh: true } : {}) };
     },
     project: project.launch, isOpen: (agent) => livesNow()[agent] !== undefined,
-    handBack: ({ text, quote, images, pdf: doc }) => {
+    handBack: ({ text, quote, images, pdf: doc, unswitch }) => {
       if (goneRef.current) return;
-      refillComposer(text, quote, images);
+      unswitch?.(); refillComposer(text, quote, images); // in this order: an agent you talk to would get the images alone
       if (doc && !pdfRef.current) bean.attach(doc); // unless another took its place meanwhile
     },
     started: (agent, projectPath, { model, effort }) => void picks.remember(agent, projectPath, model, effort),
@@ -1252,7 +1252,7 @@ export function ChatSession({
   // End from the banner or a roster chip: the addressee's End hands the chat to another open agent, else back to Bean.
   const endAgent = (agent: LiveCli): void => {
     endAll(openLives().filter((l) => l.agent === agent));
-    if (modeRef.current === agent) switchMode(openLives().find((o) => o.agent !== agent && !endingRef.current.has(o.sessionId))?.agent ?? "bean");
+    if (modeRef.current === agent) switchMode(openLives().find((o) => o.agent !== agent && !o.ending && !endingRef.current.has(o.sessionId))?.agent ?? "bean");
   };
   const endEvery = (): void => {
     if (isLiveAgent(modeRef.current) && livesNow()[modeRef.current] !== undefined) setMode("bean");

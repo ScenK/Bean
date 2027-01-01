@@ -289,6 +289,8 @@ export interface RoomMeta {
     model?: string; effort?: string; steersDiscord?: true;
     /** The window it ends with, unless the chat is linked by then; absent = none (or a core from before #1947). */
     mountId?: string;
+    /** `stopping` is the session's End, not just its turn's; absent too on an older core. */
+    ending?: true;
   }[];
   /** The Discord bot runs the linked thread's session; `ended` = it did, and nothing was opened here since. */
   botHeld?: { agent: LiveCli; ended?: true };
@@ -505,7 +507,7 @@ export const roomMetaGuard: Guard = shape({
   plan: opt(shape({ cardId: str, planId: opt(str), state: str, generation: nat, expiresAt: opt(num), stepId: opt(str), stepIndex: opt(nat), totalSteps: nat })),
   live: opt(arr(shape({
     agent: (v) => isLiveCli(v), sessionId: str, project: opt(str), projectName: opt(str), state: oneOf("starting", "open", "busy", "stopping"), turns: nat,
-    model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)), mountId: opt(str),
+    model: opt(str), effort: opt(str), steersDiscord: opt(oneOf(true)), mountId: opt(str), ending: opt(oneOf(true)),
   }))),
   botHeld: opt(shape({ agent: (v) => isLiveCli(v), ended: opt(oneOf(true)) })),
   relay: opt(shape({ enabled: oneOf(true), passed: nat, max: nat, paused: opt(oneOf(true)) })),
