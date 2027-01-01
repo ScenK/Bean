@@ -46,7 +46,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   empty page, at an end it had only guessed. The table holds the first row on the screen in place while rows come in above or below, and follows the end until a person scrolls away.
   Cells are reused, so a row's `@State` is lost: what a person opened is in `Folds`, by row id.
 - **`Line` and `Look` are pure** and say what a row is and how it is drawn, by the rules of the desktop's `ChatPanel.tsx` and `RoomNotices.tsx`: change both sides together. A kind `Look` doesn't know shows its
-  `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`. `delegate`, `offer` and `plan` have no buttons until #2006 and #2007.
+  `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`. `plan` has no buttons until #2007.
 - **`tailLimit` is 80 and `newestAtBefore` only ever comes from the core.** Older pages are asked for one at a time, near the top; one that failed waits for a tap.
 - **An agent's pictures (`Pictures`) are asked for one at a time**, only while on the screen, and only a thumbnail is kept. Each is known by Mac, chat, incarnation, row and path, and dropped when one of them
   changed. The paths come from the core, but are checked again (`AgentImages`): absolute, no more than 4, percent-encoded by segment. In Low Data Mode they wait for a tap, and all wait until
@@ -63,7 +63,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   one off the record may have run and ended with the core.
 - **Photos become JPEGs of at most 2048 px** (`Photos`) before the core's 10 MiB each is checked, and a message is measured whole, as the JSON of its frame (`RoomSend.fits`), against the wire's 16 MiB: four pictures within their own limit can be over it, and
   a frame that is too large fails like a lost connection.
-- **A `/skill` message is made here**, as on the desktop: the skill's body without its front matter, then `## Task`. Skills for a coding agent aren't offered and `@agent` at the start can't be sent until #2006.
+- **A `/skill` message is made here**, as on the desktop: the skill's body without its front matter, then `## Task`. One for a coding agent becomes a delegate card on this device (`Talk.card`), which the core first hears of at Start (`roomCard` with `local`).
 - **A translation is only in `RowActs`**, which goes with the page: never in `Library`.
 - **The app that starts detaches on a connection of its own first** (`Attachment.detachLeftovers`, once per Mac and run) and opens no mount until the core confirmed it by hanging up; when that fails the connection has failed and it is tried again.
   So no chat off the record outlives the app. A push for a mount nobody knows here isn't taken or acknowledged to the next connection. "Ended" is said only when the core says the chat is gone; its rows stay in `Room.ended` until it is closed.
@@ -77,7 +77,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 
 ## Cards (`Cards.swift`, `CardSheet`, `LinkedNote`, #2005)
 
-- **`Card` is pure**: words, buttons and the request of each of the 8 kinds, by the desktop's cards (`NoteCard.tsx` and those beside it): change both sides together. `CardActs` holds what was typed, in memory, by card.
+- **`Card` is pure**: words, buttons and the request of each kind, by the desktop's cards (`NoteCard.tsx` and those beside it): change both sides together. `CardActs` holds what was typed, in memory, by card.
 - **A confirm sends the words on the screen** (`edits`), so what is saved is what the person read. The sheet's words go onto the card (`cardEdit`) when it closes; when that fails they stay here and go with the confirm.
 - **A press never goes through the outbox.** The core's card is the record and can be used once. After a lost connection nothing is said or sent again: the card comes back as the core has it, waiting or answered.
 - **Who answered comes from `actedBy` only** ("another device" without it); the core sets it on a dismissal too. A refusal with `actedBy`, or on a card that is settled meanwhile, is a lost race: a light haptic, no error.
@@ -88,6 +88,15 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **A note card in a linked chat changes that note without naming it** (no `originalTitle` or `baseVersion`): `NoteChip` gets the note and `CardActs.linked` puts its name on the card. Don't let one say only "Update note".
 - **What `Shell.features` lists the app must draw**: the core keeps a feature's cards from a shell that doesn't name it.
 - **At the normal text size `.dynamicType` and `.textClipped` are audited on their own**: both change the size while contrast is measured, and rows that moved fail it.
+
+## Agents (`Agents.swift`, `AgentsView.swift`, #2006)
+
+- **`Agents`, `Mentions`, `ImageLabels` and `BotHeld` are pure**, and `Mentions` is a port of the desktop's `mentions.ts` with its test cases: change both sides together.
+- **Nothing for an agent is ever sent again by itself**, and it isn't in the outbox file. A leg that was refused is asked for again by a tap (`retry: {rowId, agent}`, a new `clientMsgId`), never the whole message.
+- **Images for agents are staged when the message goes out**, one after another, with a lowercase `chatId` (the core makes a folder of it), and get their `[Image #N]` then. A late answer counts only while `Shell.isWaiting` says the
+  same message, `Talk` and connection still wait for it. Never in a chat off the record: the core writes them to its disk.
+- **The project is asked for at the first message** and goes with it as `projectPath`; there is no request that sets it. Once an agent is open the core's choice holds.
+- **Who a chat talks to (`Talk.to`) is in memory only**, and the strip says so.
 
 ## The list of chats (`ChatListScreen`, `ChatList`, `Navigator`, #2003)
 

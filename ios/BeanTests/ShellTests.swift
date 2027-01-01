@@ -34,7 +34,7 @@ actor FakeWire: Wire {
     }
 
     func release() {
-        (holding, previewing, listingHeld) = (false, false, false)
+        (holding, previewing, listingHeld, staging) = (false, false, false, false)
         for one in held { one.resume() }
         held = []
     }
@@ -85,8 +85,9 @@ actor FakeWire: Wire {
         return try JSON.object(["chatId": .string(cursor.chatId), "incarnation": .string("i"), "rev": .int(cursor.rev), "accepted": .bool(refuses == nil), "reason": refuses.map(JSON.string) ?? .null]).decode(RoomIntentReply.self)
     }
     private var skillName = "Draft reply"
-    func hasSkill(_ name: String) { skillName = name }
-    func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: skillName, description: "", enabled: true, target: "chat", body: "---\ntarget: chat\n---\n# Draft\n")] }
+    private var skillTarget: String? = "chat"
+    func hasSkill(_ name: String, target: String? = "chat") { (skillName, skillTarget) = (name, target) }
+    func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: skillName, description: "", enabled: true, target: skillTarget, body: "---\ntarget: chat\n---\n# Draft\n")] }
     /// What a room has below its messages, from its next opening on.
     func shows(_ cards: [WireRow], meta: JSON = Sample.saved) { (self.cards, self.meta) = (cards, meta) }
     private(set) var tapped: [RoomCard] = []
@@ -101,6 +102,31 @@ actor FakeWire: Wire {
         return []
     }
     func translate(_ text: String) async throws -> String { "In English: \(text)" }
+    private(set) var toAgents: [RoomAgentSend] = [], legs: [RoomLegRetry] = [], images: [RoomStageImage] = [], lived: [RoomLiveDo] = []
+    private var agentReplies: [Result<RoomAgentSendReply, Error>] = [], imageReplies: [RoomStageImageReply] = [], staging = false
+    func answers(agents: [Result<RoomAgentSendReply, Error>] = [], images: [RoomStageImageReply] = [], holdingImages: Bool = false) { (agentReplies, imageReplies, staging) = (agents, images, holdingImages) }
+    func roomAgentSend(_ request: RoomAgentSend) async throws -> RoomAgentSendReply {
+        toAgents.append(request)
+        return try agentReplies.isEmpty ? .sent(RoomCursor(chatId: request.chatId.wire, incarnation: "i", rev: 1), legs: []) : agentReplies.removeFirst().get()
+    }
+    func roomAgentSend(retry: RoomLegRetry) async throws -> RoomAgentSendReply {
+        legs.append(retry)
+        return try agentReplies.isEmpty ? .sent(RoomCursor(chatId: retry.chatId.wire, incarnation: "i", rev: 1), legs: []) : agentReplies.removeFirst().get()
+    }
+    func roomStageImage(_ request: RoomStageImage) async throws -> RoomStageImageReply {
+        images.append(request)
+        if staging { await withCheckedContinuation { held.append($0) } }
+        if !imageReplies.isEmpty { return imageReplies.removeFirst() }
+        if case .stage(_, let least, _) = request.what { return .staged(id: "image \(images.count)", label: least ?? 1) }
+        return .dropped
+    }
+    func roomLive(_ what: RoomLiveDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone {
+        lived.append(what)
+        return refuses.map { .refused($0) } ?? .done
+    }
+    func listProjects() async throws -> [ProjectInfo] { [ProjectInfo(name: "demo", path: "/demo")] }
+    func availableClis() async throws -> [String] { ["claude", "codex"] }
+    func availableModels() async throws -> [ModelInfo] { [] }
     func look(at attention: Attention?) async { if let attention { looks.append(attention) } }
 
     /// What was asked of the list and of mounts, in order.
@@ -528,8 +554,6 @@ final class ShellTests: XCTestCase {
         shell.askSkills()
         try await until("skills") { !shell.skills.isEmpty }
         let talk = shell.talk(in: chat)
-        talk.text = "@claude hi"
-        XCTAssertEqual(shell.blocked(chat), "Message agents from your Mac for now.")
         talk.text = "/draft-reply thanks"
         shell.send(in: chat)
         try await until("opened") { shell.view(of: chat) != nil }
@@ -697,7 +721,7 @@ final class ShellTests: XCTestCase {
         let wire = FakeWire(), shell = shell(wire)
         try await opened(shell)
         try await until("current") { shell.blocked(chat) == nil }
-        try await shell.stop("t1", in: chat)
+        try await shell.stop(.turn("t1"), in: chat)
         try await shell.queued("u1", .cancel, in: chat)
         try await shell.queued("u1", .resend, in: chat)
         try await shell.intend(.memoryUndo(rowId: "m1"), in: chat)

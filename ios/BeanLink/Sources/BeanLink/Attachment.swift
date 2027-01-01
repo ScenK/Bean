@@ -227,5 +227,5 @@ extension JSON? {
 
 extension UUID {
     /// As the core writes its own.
-    var wire: String { uuidString.lowercased() }
+    public var wire: String { uuidString.lowercased() }
 }

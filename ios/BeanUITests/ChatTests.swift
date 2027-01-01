@@ -304,7 +304,7 @@ final class ChatTests: XCTestCase {
         let skill = app.buttons["skill-draft-reply"]
         try expect(skill.waitForExistence(timeout: 10))
         try expect(skill.label.contains("Runs on One"))
-        try expect(!app.buttons["skill-review-pr"].exists)
+        try expect(app.buttons["skill-review-pr"].label.contains("Background agent on One"))
         try audit(.all.subtracting(.dynamicType))
         skill.tap()
         try write("thank \(mark)")
@@ -403,6 +403,23 @@ final class ChatTests: XCTestCase {
         try press("Run", on: "sprout", says: "Finished")
         try await bring("routine", button: "Save")
         try press("Save", on: "routine", says: "Saved")
+        try await bring("delegate", button: "Delegate")
+        try press("Delegate", on: "delegate", says: "Finished")
+        try write("@claude Hello")
+        try expect(app.staticTexts["agent-caption"].waitForExistence(timeout: 10))
+        try send()
+        // Home keeps its project, so the second device isn't asked.
+        let project = app.buttons["project-demo"], agents = app.buttons["agents"]
+        try expect(wait { project.exists || agents.exists })
+        if project.exists { project.tap() }
+        try expect(agents.waitForExistence(timeout: 30))
+        try expect(wait { agents.label.contains("Open") })
+        agents.tap()
+        try expect(app.buttons["end-claude"].waitForExistence(timeout: 10))
+        app.buttons["end-claude"].tap()
+        try expect(app.buttons["end-claude"].waitForNonExistence(timeout: 20))
+        try closeSheet("Agents")
+        app.buttons["agent-bean"].tap()
 
         app.buttons["attach"].tap()
         try expect(app.buttons["Note"].waitForExistence(timeout: 5))

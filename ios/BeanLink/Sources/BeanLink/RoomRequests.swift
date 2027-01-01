@@ -370,6 +370,9 @@ public struct RoomAgentSend: Equatable, Sendable {
             "bindingGeneration": bindingGeneration.map(JSON.string), "create": create?.json,
         ])
     }
+
+    /// As `RoomSend.fits`.
+    public var fits: Bool { (try? FrameCodec.encode(.call(id: .max, op: "roomAgentSend", args: [json]))) != nil }
 }
 
 /// One leg that didn't get there, once more. The core still has what was asked, for as long as the room is open. A request of its own:

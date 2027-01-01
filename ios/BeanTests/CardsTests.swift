@@ -44,7 +44,7 @@ final class CardsTests: XCTestCase {
                 XCTAssertNotNil(card.status)
             }
             // Only these have words to change; a destination is picked on the card.
-            XCTAssertEqual(Card(row(kind.rawValue, "{}"))!.canEdit, kind == .note || kind == .skill)
+            XCTAssertEqual(Card(row(kind.rawValue, "{}"))!.canEdit, kind == .note || kind == .skill || kind == .delegate)
         }
     }
 

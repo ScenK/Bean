@@ -140,7 +140,10 @@ final class RowActs {
     func edits(_ row: WireRow) -> Bool { row.fields["retry"]?["edit"] == .bool(true) }
     func again(_ row: WireRow) {
         guard let hit = Self.retry(shell.view(of: chat)?.rows ?? []), hit.row.id == row.id else { return }
-        if edits(row) { shell.talk(in: chat).refill(hit.turn.text("text") ?? "") } else { shell.tryAgain(row, turn: hit.turn, in: chat) }
+        if edits(row) {
+            shell.talk(in: chat).to = "bean"
+            shell.talk(in: chat).refill(Mentions.forBean(hit.turn.text("text") ?? ""))
+        } else { shell.tryAgain(row, turn: hit.turn, in: chat) }
     }
 
     /// `row` = where it says what went wrong.
@@ -148,6 +151,25 @@ final class RowActs {
         problems[row] = nil
         Task { do { try await shell.intend(intent, in: chat) } catch { problems[row] = shell.words(error) } }
     }
+
+    // What the chat's agents take, from a row or from above the composer.
+    private(set) var going: Set<String> = []
+    private func act(_ id: String, _ what: @escaping () async throws -> Void) {
+        guard going.insert(id).inserted else { return }
+        problems[id] = nil
+        Task {
+            defer { going.remove(id) }
+            do { try await what() } catch { problems[id] = shell.words(error) }
+        }
+    }
+    func live(_ what: RoomLiveDo, for id: String) { act(id) { [shell, chat] in try await shell.live(what, in: chat) } }
+    func retryLeg(_ row: WireRow) { act(row.id) { [shell, chat] in try await shell.retryLeg(row, in: chat) } }
+    func retryWarning(_ row: WireRow, _ names: Names) -> String {
+        guard let leg = row.fields["deliveryRetry"], let to = leg["rowId"]?.text, let agent = leg["agent"]?.text else { return "" }
+        return Agents.retryWarning(shell.view(of: chat)?.rows ?? [], row: to, agent: agent, names)
+    }
+    /// The agent that goes on in this chat with a tap on `row`.
+    func continues(_ row: WireRow) -> String? { row.fields["receipt"] == nil ? nil : Agents.continues(row, clis: shell.clis ?? [], live: Live.all(shell.view(of: chat)?.meta)) }
 
     func translate(_ row: WireRow, _ words: String) {
         (problems[row.id], translations[row.id]) = (nil, .working)

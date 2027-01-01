@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A card that waits for a yes or a no, or what became of it. Pure: the words and rules of the desktop's cards (NoteCard.tsx and those beside it).
 nonisolated struct Card: Equatable, Identifiable {
-    enum Kind: String, CaseIterable { case proposal, note, skill, send, todo, sprout, routine, coordination }
+    enum Kind: String, CaseIterable { case proposal, note, skill, send, todo, sprout, routine, coordination, delegate, offer }
     enum Press: Equatable { case confirm, asNew, queue, force }
     struct Action: Equatable { let title: String, press: Press }
 
@@ -13,6 +13,16 @@ nonisolated struct Card: Equatable, Identifiable {
         case lines(String, [String])
         /// `+ …` and `- …`.
         case changed([String])
+        /// Shown with a tap.
+        case fold(String, String)
+    }
+    /// What an agent can be started with, as far as it is known here.
+    struct Choices: Equatable {
+        var projects: [ProjectInfo]?, clis: [String]?, models: [ModelInfo] = []
+        /// The skills that use the person's browser.
+        var browsing: Set<String> = []
+        /// The card whose agent goes on without asking, and the one whose run can be asked for again.
+        var granted: String?, runAgain: String?
     }
 
     let row: WireRow, kind: Kind, state: String
@@ -24,19 +34,21 @@ nonisolated struct Card: Equatable, Identifiable {
     let updates: Bool
     /// The chat's own note, when this changes it: the card doesn't say which one that is.
     private let linked: Note?
+    let choices: Choices
 
     var id: String { row.id }
 
     /// nil = not one of these.
-    init?(_ row: WireRow, typed: CardEdit? = nil, skills: [String] = [], linked: Note? = nil) {
+    init?(_ row: WireRow, typed: CardEdit? = nil, skills: [String] = [], linked: Note? = nil, choices: Choices = Choices()) {
         guard let kind = Kind(rawValue: row.kind), let state = row.text("state") else { return nil }
         // A run for a terminal is from an older Bean: nothing here can start it.
         if kind == .proposal, row.fields["run"]?["target"]?.text != "chat" { return nil }
-        (self.row, self.kind, self.state) = (row, kind, state)
+        (self.row, self.kind, self.state, self.choices) = (row, kind, state, choices)
         self.linked = linked?.slug == row.fields["note"]?["slug"]?.text ? linked : nil
         let shown = Self.edit(row, kind), isOpen = state == "pending"
-        edit = isOpen ? typed ?? shown : shown
-        lost = isOpen || typed == shown ? nil : typed.flatMap(Self.words)
+        edit = isOpen ? kind == .offer ? Self.offer(row, typed, choices) : typed ?? shown : shown
+        // Of a run only the words can be lost: what else was picked isn't worth a copy.
+        lost = isOpen || typed == shown || (kind == .delegate && typed.flatMap(Self.words) == shown.flatMap(Self.words)) ? nil : typed.flatMap(Self.words)
         if case .skill(let name, _)? = edit {
             let name = Self.trimmed(name)
             // A Mac's disk takes `Plan` and `plan` for one file.
@@ -50,13 +62,31 @@ nonisolated struct Card: Equatable, Identifiable {
         case .note: .note(title: row.fields["note"]?["title"]?.text ?? "", body: row.fields["note"]?["body"]?.text ?? "")
         case .skill: .skill(name: row.fields["skill"]?["name"]?.text ?? "", body: row.fields["skill"]?["body"]?.text ?? "")
         case .send: row.fields["card"]?["pick"]?.text.map { .send(pick: $0) }
+        case .delegate:
+            .delegate(prompt: row.fields["proposal"]?["composedPrompt"]?.text ?? "", projectPath: row.fields["proposal"]?["projectPath"]?.text ?? "", cli: row.fields["proposal"]?["cli"]?.text,
+                      model: row.fields["proposal"]?["model"]?.text, effort: row.text("effort"))
         default: nil
         }
+    }
+
+    /// What an offer starts: what was picked, else what Bean named as far as it is there, else the first agent that is. nil = none is turned on, or nobody knows yet.
+    private static func offer(_ row: WireRow, _ typed: CardEdit?, _ choices: Choices) -> CardEdit? {
+        if case .offer? = typed { return typed }
+        let offer = row.fields["offer"], clis = choices.clis ?? [], named = offer?["cli"]?.text, path = offer?["projectPath"]?.text ?? ""
+        guard let cli = [named, "claude"].compactMap({ $0 }).first(where: clis.contains) ?? clis.first else { return nil }
+        return .offer(cli: cli, projectPath: choices.projects?.contains { $0.path == path } == true ? path : "", model: cli == named ? offer?["model"]?.text : nil)
+    }
+
+    /// core's `runAgainCardId`: the last run of the chat, when it ended without success and Bean isn't busy with it. One that may be done is never run again.
+    static func runAgain(_ rows: [WireRow], isBusy: Bool) -> String? {
+        guard !isBusy, let last = rows.last(where: { $0.kind == "delegate" }), !last.isOn("completionUnconfirmed"), ["failed", "cancelled", "interrupted", "expired"].contains(last.text("state")) else { return nil }
+        return last.id
     }
 
     private static func words(_ edit: CardEdit) -> String? {
         switch edit {
         case .note(let title, let body), .skill(let title, let body): "\(title)\n\n\(body)"
+        case .delegate(let prompt, _, _, _, _): prompt
         default: nil
         }
     }
@@ -66,7 +96,7 @@ nonisolated struct Card: Equatable, Identifiable {
     /// There is something to press yet: a queued task can still run past a hold.
     var isOpen: Bool { isPending || (kind == .todo && state == "queued" && canForce) }
 
-    private var data: JSON? { row.fields[["proposal": "run", "sprout": "plan", "send": "card", "routine": "card", "coordination": "card"][row.kind] ?? row.kind] }
+    private var data: JSON? { row.fields[["proposal": "run", "sprout": "plan", "send": "card", "routine": "card", "coordination": "card", "delegate": "proposal"][row.kind] ?? row.kind] }
     private func has(_ field: String) -> String? { data?[field]?.text }
     private func lines(_ field: String) -> [String] { (data?[field]?.list ?? []).compactMap(\.text) }
     private var canForce: Bool { data?["held"]?["canForce"] == .bool(true) && data?["once"] == nil }
@@ -85,6 +115,9 @@ nonisolated struct Card: Equatable, Identifiable {
         case .sprout: "Sprout \"\(has("routine") ?? "")\""
         case .routine: "Sprout \"\(has("name") ?? "")\""
         case .coordination: has("title") ?? ""
+        case .delegate:
+            row.isOn("continued") ? data?["followUp"]?.number.map { "↻ following up (\(Int($0))/2)" } ?? "↻ continuing" : has("skillName") ?? (isPending ? "Delegate" : "Background agent")
+        case .offer: "Hand over this chat?"
         }
     }
 
@@ -98,10 +131,39 @@ nonisolated struct Card: Equatable, Identifiable {
         case .sprout: data?["paused"] == .bool(true) ? "On demand · runs once" : nil
         case .routine: "draft"
         case .coordination: has("kind") == "signal" ? "signal" : "sprout group"
+        case .delegate: isPending ? "background agent" : "\(has("cli").map { Names().of($0) } ?? "Agent") · \(project(has("projectPath")))"
+        case .offer: nil
         }
     }
 
+    /// What a press starts: where, who, and with what.
+    var launch: (path: String, cli: String?, model: String?, effort: String?) {
+        switch edit {
+        case .delegate(_, let path, let cli, let model, let effort): (path, cli, model, effort)
+        case .offer(let cli, let path, let model, let effort): (path, cli, model, effort)
+        default: ("", nil, nil, nil)
+        }
+    }
+    /// What a project is called here.
+    func project(_ path: String?) -> String {
+        guard let path, !path.isEmpty else { return "scratch" }
+        return choices.projects?.first { $0.path == path }?.name ?? path.split(separator: "/").last.map(String.init) ?? path
+    }
+    /// It may have been done all the same, so nothing here calls it failed.
+    private var isUnsure: Bool { kind == .delegate && row.isOn("completionUnconfirmed") && (state == "failed" || state == "interrupted") }
+
     var status: (text: String, tone: Look.Tone)? {
+        if isUnsure { return ("Unconfirmed", .info) }
+        switch (kind, state) {
+        case (.delegate, "running"): return ("Working", .info)
+        case (.delegate, "done"): return ("Finished", .done)
+        case (.delegate, "failed"): return ("Failed", .error)
+        case (.delegate, "dismissed"): return ("Dismissed", .info)
+        case (.offer, "starting"): return ("Starting…", .info)
+        case (.offer, "started"): return ("Started", .done)
+        case (.offer, "dismissed"): return ("Not now", .info)
+        default: break
+        }
         switch state {
         case "pending": return nil
         case "expired": return ("Expired", .info)
@@ -228,10 +290,45 @@ nonisolated struct Card: Equatable, Identifiable {
             if let notice = row.text("notice") { all.append(.quiet(notice)) }
             all.append(.text(has("change") ?? ""))
             all += lines("lines").map(Part.quiet)
+        case .delegate: return run.filter { $0 != .text("") }
+        case .offer:
+            if case .offer(let cli, let path, _, _)? = edit { all.append(.text("This looks like a job for \(Names().of(cli)) in \(project(path)).")) }
+            else if isPending { all.append(.text("This looks like a job for a coding agent\(choices.clis?.isEmpty == true ? ", but none is turned on in Settings" : "").")) }
+            all.append(.quiet(has("instruction") ?? ""))
+            if isPending, let error = row.text("error") { all.append(.problem("Didn't start: \(error.replacing(/[.\s]+$/, with: "")).")) }
         }
         if !isPending, let result = row.text("result"), result.lowercased() != status?.text.lowercased() { all.append(.quiet(result)) }
         return all.filter { $0 != .text("") && $0 != .quiet("") }
     }
+
+    /// A background agent's run, from the top.
+    private var run: [Part] {
+        var all: [Part] = []
+        let asked = has("instruction") ?? "", prompt = has("composedPrompt") ?? "", skill = has("skillName") ?? ""
+        if row.isOn("continued") { all.append(.text(asked)) }
+        else if isPending {
+            // "skill — rest": the title names the skill.
+            if asked != prompt, asked != skill { all.append(.text(!skill.isEmpty && asked.hasPrefix("\(skill) — ") ? String(asked.dropFirst(skill.count + 3)) : asked)) }
+            if case .delegate(let words, _, _, _, _)? = edit { all.append(asked == prompt || words != prompt ? .text(words) : .fold("Prompt", words)) }
+            if choices.browsing.contains(skill) { all.append(.quiet("🌐 uses your browser (and computer on codex)")) }
+        }
+        let tail = (row.fields["tail"]?.list ?? []).compactMap(\.text)
+        if state == "running", !tail.isEmpty { all.append(.fold("Output (\(tail.count))", tail.joined(separator: "\n"))) }
+        if state == "done", let result = row.text("result"), !result.isEmpty { all.append(.fold("Result", result)) }
+        if state == "failed" || state == "cancelled", let final = row.text("final"), !final.isEmpty { all.append(.fold("Reply", final)) }
+        if state == "failed", let error = row.text("error") { all.append(isUnsure ? .text(error) : .problem(error)) }
+        else if isUnsure { all.append(.text("Unconfirmed: Bean restarted as this was starting. It may have run, so check the project first.")) }
+        if !isPending, choices.granted == id { all.append(.quiet("Follow-ups continue this session without asking, until 30 minutes pass without one.")) }
+        return all
+    }
+    /// Whose picture it has.
+    var agent: String? { (launch.cli ?? (kind == .offer ? has("cli") : nil)).flatMap { Agents.all.contains($0) ? $0 : nil } }
+    /// The run that can be stopped.
+    var task: String? { kind == .delegate && state == "running" ? row.text("taskId") : nil }
+    /// It can be asked for once more, on a card of its own.
+    var again: String? { choices.runAgain == id && kind == .delegate ? state == "expired" ? "Start again" : "Run again" : nil }
+    /// What opens the run's session by hand, on the Mac.
+    var resume: String? { kind == .delegate && !isPending ? row.fields["receipt"]?["command"]?.text : nil }
 
     private func changed(_ from: JSON?) -> [Part] {
         func all(_ field: String, _ sign: String) -> [String] { (from?[field]?.list ?? []).compactMap(\.text).map { "\(sign) \($0)" } }
@@ -259,10 +356,12 @@ nonisolated struct Card: Equatable, Identifiable {
             return [confirm(isCheck ? "Check now" : "Run")]
         case .routine: return has("problem") == nil ? [confirm("Save")] : []
         case .coordination: return [confirm(verbs.verb)]
+        case .delegate: return [confirm("Delegate")]
+        case .offer: return [confirm("Start")]
         }
     }
-    var refusal: String? { isPending ? [.note, .skill, .todo].contains(kind) ? "Dismiss" : "Cancel" : nil }
-    var canEdit: Bool { isPending && (kind == .note || kind == .skill) }
+    var refusal: String? { isPending ? kind == .offer ? "Not now" : [.note, .skill, .todo, .delegate].contains(kind) ? "Dismiss" : "Cancel" : nil }
+    var canEdit: Bool { isPending && (kind == .note || kind == .skill || kind == .delegate) }
     /// Pictures of the chat that go into the note.
     var pictures: Int { kind == .note && isPending ? Int(row.fields["imageCount"]?.number ?? 0) : 0 }
 
@@ -272,6 +371,8 @@ nonisolated struct Card: Equatable, Identifiable {
         case .proposal where isBusy: "\(bean) is still answering."
         case .todo where isPrivate: "This chat is off the record, so it can't queue tasks. Ask in a new chat."
         case .send where chosen == nil: "Pick a conversation first."
+        case .delegate where choices.clis?.isEmpty == true: "No agent is turned on in Settings."
+        case .offer where edit == nil: choices.clis == nil ? "Getting the agents…" : "Turn an agent on in Settings first."
         case .skill: if case .skill(let name, _)? = edit { Self.nameProblem(name) } else { nil }
         default: nil
         }
@@ -331,14 +432,23 @@ final class CardActs {
 
     init(shell: Shell, chat: UUID) { (self.shell, self.chat) = (shell, chat) }
 
-    func card(_ row: WireRow) -> Card? { Card(row, typed: typed[row.id], skills: shell.skills.map(\.name), linked: linked) }
+    func card(_ row: WireRow) -> Card? { Card(row, typed: typed[row.id], skills: shell.skills.map(\.name), linked: linked, choices: row.kind == "delegate" || row.kind == "offer" ? choices : Card.Choices()) }
     /// As the chat has it now.
-    func card(_ id: String) -> Card? { shell.view(of: chat)?.rows.first { $0.id == id }.flatMap(card) }
+    func card(_ id: String) -> Card? { (shell.view(of: chat)?.rows.first { $0.id == id } ?? (local?.id == id ? local : nil)).flatMap(card) }
+    /// A card that only this device has yet.
+    var local: WireRow? { shell.talk(in: chat).card }
+    private var choices: Card.Choices {
+        let view = shell.view(of: chat), meta = view?.meta
+        return Card.Choices(
+            projects: shell.projects, clis: shell.clis, models: shell.models, browsing: Set(shell.skills.filter { Card.usesBrowser($0.body ?? "") }.map(\.name)),
+            granted: meta?["grantCardId"]?.text, runAgain: Card.runAgain(view?.rows ?? [], isBusy: meta?["turn"] != nil || meta?["queue"]?.list?.isEmpty == false))
+    }
 
     /// Why nothing can be pressed now, or why it can't be confirmed (`problem`).
     var blocked: String? {
         let mac = shell.store.selected?.name ?? "your Mac", meta = shell.view(of: chat)?.meta
-        if !shell.isCurrent(chat) {
+        // A new chat the core doesn't know yet has nothing to wait for.
+        if !shell.isCurrent(chat), shell.state != .live || shell.view(of: chat) != nil || local == nil {
             if case .ended = shell.state { return "Not connected to \(mac). This may have been answered there." }
             return "Connecting to \(mac)…"
         }
@@ -358,19 +468,34 @@ final class CardActs {
                 try await shell.loadSkills()
                 if Card(card.row, typed: card.edit, skills: shell.skills.map(\.name))?.updates == true { throw Shell.Refused(why: "There is a skill of this name already. Saving replaces it.") }
             }
-            if card.kind == .proposal { try await shell.run(card.row, in: chat) }
+            if card.id == shell.talk(in: chat).card?.id { try await shell.start(card.row, edits: ask.edits, in: chat) }
+            else if card.kind == .proposal { try await shell.run(card.row, in: chat) }
             else { try await shell.answer(card.id, ask.tap, edits: ask.edits, asNew: ask.asNew, includeImages: ask.includeImages, in: chat) }
         }
     }
 
-    func dismiss(_ card: Card) { act(on: card, answers: true) { [shell, chat] in try await shell.intend(.cardDismiss(cardId: card.id), in: chat) } }
+    func dismiss(_ card: Card) {
+        if card.id == local?.id { return shell.talk(in: chat).card = nil } // nobody else knows it
+        act(on: card, answers: true) { [shell, chat] in try await shell.intend(.cardDismiss(cardId: card.id), in: chat) }
+    }
+    func stop(_ card: Card) { if let task = card.task { act(on: card) { [shell, chat] in try await shell.stop(.task(task), in: chat) } } }
+    /// A new card that waits, as the old one was.
+    func again(_ card: Card) { act(on: card) { [shell, chat] in try await shell.intend(.delegateRetry(cardId: card.id, newCardId: UUID().wire), in: chat) } }
+    func copyResume(_ card: Card) {
+        UIPasteboard.general.string = card.resume
+        copied.insert(card.id)
+    }
+    func pick(_ edit: CardEdit, on card: Card) {
+        type(edit, into: card.id)
+        keep(card.id)
+    }
 
     func edit(_ card: Card) { editing = Editing(id: card.id) }
     func type(_ edit: CardEdit, into id: String) { typed[id] = edit }
 
     /// What was typed goes onto the card, for every device. When it can't, it stays here, and goes with the confirm.
     func keep(_ id: String) {
-        guard let card = card(id), card.isPending, let edit = typed[id] else { return }
+        guard let card = card(id), card.isPending, id != local?.id, let edit = typed[id] else { return }
         if edit == Card.edit(card.row, card.kind) { return typed[id] = nil }
         act(on: card) { [shell, chat] in try await shell.intend(.cardEdit(cardId: id, edit), in: chat) }
     }
@@ -396,7 +521,7 @@ final class CardActs {
     }
 
     /// The name to look up among the skills there are.
-    func skill(of card: Card) -> String? { card.kind == .skill && card.isPending && blocked == nil ? card.row.fields["skill"]?["name"]?.text : nil }
+    func skill(of card: Card) -> String? { card.isPending && blocked == nil ? card.row.fields["skill"]?["name"]?.text ?? card.row.fields["proposal"]?["skillName"]?.text : nil }
     func askSkills() { shell.askSkills() }
 
     private func act(on card: Card, answers: Bool = false, _ what: @escaping () async throws -> Void) {
@@ -408,7 +533,10 @@ final class CardActs {
             defer { going.remove(id) }
             do {
                 try await what()
-                if typed[id] == mine { typed[id] = nil }
+                // The core's card has no place for an offer's effort: what was picked stays here until Start takes it along.
+                if typed[id] == mine, answers || card.kind != .offer { typed[id] = nil }
+            } catch is LinkEnd where local?.id == id {
+                problems[id] = "The connection was lost. Press it again: it never runs twice."
             } catch is LinkEnd {
                 // Nobody knows: the card says that there is no connection, and then what became of it.
             } catch {
@@ -425,6 +553,9 @@ struct CardView: View {
     let card: Card
     /// nil = it is only to read.
     let acts: CardActs?
+    var folds: Folds?
+    /// What a run's session can do yet.
+    var rows: RowActs?
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -433,7 +564,9 @@ struct CardView: View {
             CardAnswer(card: card, acts: acts)
             if card.kind == .send, card.isPending, let acts { destination(acts) }
             ForEach(Array(card.parts.enumerated()), id: \.offset) { part($0.element) }
+            if card.kind == .delegate || card.kind == .offer, card.isPending, let acts { LaunchPicks(card: card, acts: acts) }
             if let acts, card.isOpen { foot(acts) }
+            if card.kind == .delegate, !card.isPending, let acts { after(acts) }
         }
         .foregroundStyle(Color.ink)
         .fixedSize(horizontal: false, vertical: true)
@@ -448,7 +581,10 @@ struct CardView: View {
 
     private var head: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: card.title).font(.headline).accessibilityAddTraits(.isHeader)
+            HStack(spacing: 6) {
+                if let agent = card.agent { AgentIcon(agent: agent) }
+                Text(verbatim: card.title).font(.headline).accessibilityAddTraits(.isHeader)
+            }
             if let note = card.note { Text(verbatim: note).font(.footnote).foregroundStyle(Color.dim) }
             if let status = card.status { Text(verbatim: status.text).font(.footnote.bold()).foregroundStyle(Self.color(status.tone)).accessibilityIdentifier("card-status") }
         }
@@ -469,7 +605,21 @@ struct CardView: View {
                 ForEach(Array(lines.enumerated()), id: \.offset) { Text(verbatim: $0.element).foregroundStyle($0.element.hasPrefix("+") ? Color.good : .problem) }
             }
             .font(.footnote.monospaced())
+        case .fold(let title, let text):
+            if let folds {
+                Fold(title: title, key: title == "Prompt" ? "prompt:\(card.id)" : card.id, folds: folds) { Text(verbatim: text).font(.footnote).textSelection(.enabled) }.font(.footnote.bold()).foregroundStyle(Color.accentInk)
+            } else { Text(verbatim: text).font(.footnote) }
         }
+    }
+
+    /// What can be done with a run that began, or is over.
+    @ViewBuilder private func after(_ acts: CardActs) -> some View {
+        let isOff = acts.blocked != nil || acts.going.contains(card.id)
+        if let problem = acts.problems[card.id] ?? rows?.problems[card.id] { Text(verbatim: problem).font(.footnote).foregroundStyle(Color.problem).accessibilityIdentifier("card-problem") }
+        if card.task != nil { LinkButton(title: card.row.isOn("continued") ? "Stop" : "Cancel") { acts.stop(card) }.disabled(isOff) }
+        if let again = card.again { LinkButton(title: again) { acts.again(card) }.disabled(isOff).accessibilityIdentifier("run-again") }
+        if let rows, rows.continues(card.row) != nil { LinkButton(title: "Continue live") { rows.live(.resume(rowId: card.id), for: card.id) }.disabled(isOff || rows.going.contains(card.id)) }
+        if card.resume != nil { LinkButton(title: acts.copied.contains(card.id) ? "Copied" : "Copy resume command") { acts.copyResume(card) } }
     }
 
     private func destination(_ acts: CardActs) -> some View {

@@ -40,6 +40,13 @@ nonisolated protocol Wire: Sendable {
     func roomCard(_ request: RoomCard) async throws -> RoomCardReply
     func listNotes(includeArchived: Bool) async throws -> [Note]
     func translate(_ text: String) async throws -> String
+    func roomAgentSend(_ request: RoomAgentSend) async throws -> RoomAgentSendReply
+    func roomAgentSend(retry: RoomLegRetry) async throws -> RoomAgentSendReply
+    func roomStageImage(_ request: RoomStageImage) async throws -> RoomStageImageReply
+    func roomLive(_ what: RoomLiveDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone
+    func listProjects() async throws -> [ProjectInfo]
+    func availableClis() async throws -> [String]
+    func availableModels() async throws -> [ModelInfo]
 }
 
 extension Attachment: Wire {}
@@ -107,6 +114,9 @@ final class Shell {
         var homePost: String?, homeTold: String?
         var synced: [SyncedChat] = []
         var skills: [SkillInfo] = []
+        /// What an agent can be started with; nil = not heard yet.
+        var projects: [ProjectInfo]?, clis: [String]?
+        var models: [ModelInfo] = []
         /// Mounts that were let go without a connection to say so on.
         var owed: [UUID] = []
         /// When its last connection ended; nil = there is one.
@@ -271,6 +281,7 @@ final class Shell {
         for mount in owed { release(mount, of: connection.macId) }
         askPending()
         askSynced()
+        askAgents()
         if let wire = dialed?.wire {
             Task {
                 guard let bean = try? await wire.getPersona().name, isCurrent(connection) else { return }
@@ -675,7 +686,10 @@ final class Shell {
         let was = replica.view, asks = how(&replica)
         sessions[mac]!.rooms[chat]!.replica = replica
         if let title = replica.view?.meta["title"]?.text { sessions[mac]!.rooms[chat]!.title = title }
-        if let view = replica.view { talks[mac]?[chat]?.isSaved = !view.isPrivate }
+        if let view = replica.view {
+            talks[mac]?[chat]?.isSaved = !view.isPrivate
+            if view.isPrivate { talks[mac]?[chat]?.letGoOfImages() } // the core has dropped them
+        }
         defer {
             if replica.current != nil { markRead() }
             if let talk = talks[mac]?[chat], !talk.sent.isEmpty, replica.current != nil {
@@ -740,7 +754,7 @@ final class Shell {
                 talk.isChanged = false
                 guard talk.isSaved, talk.isRead, let pass = library.pass(for: talk.chat) else { continue }
                 try? await library.save(draft: talk.text, pass)
-                try? await library.save(outbox: talk.sent.compactMap { Unsent($0.send, client: $0.client, sentAt: $0.sentAt) }, pass)
+                try? await library.save(outbox: talk.sent.filter { !$0.isForAgents }.compactMap { Unsent($0.send, client: $0.client, sentAt: $0.sentAt) }, pass)
             }
             talk.isKeeping = false
         }
@@ -751,6 +765,22 @@ final class Shell {
     func loadSkills() async throws {
         let skills = try await ask { try await $0.listSkills() }
         if let mac = store.selected?.id { sessions[mac]?.skills = skills }
+    }
+
+    // What an agent can be started with, on the selected Mac.
+    var projects: [ProjectInfo]? { session?.projects }
+    var clis: [String]? { session?.clis }
+    var models: [ModelInfo] { session?.models ?? [] }
+    func askAgents() {
+        Task {
+            if let clis = try? await ask({ try await $0.availableClis() }), let mac = store.selected?.id { sessions[mac]?.clis = clis }
+            if let models = try? await ask({ try await $0.availableModels() }), let mac = store.selected?.id { sessions[mac]?.models = models }
+            try? await loadProjects()
+        }
+    }
+    func loadProjects() async throws {
+        let projects = try await ask { try await $0.listProjects() }
+        if let mac = store.selected?.id { sessions[mac]?.projects = projects }
     }
 
     /// The document Bean reads in this chat. Once the core has the chat, only the core says so: it may have been taken off.
@@ -770,19 +800,37 @@ final class Shell {
         if talk.start != nil { return "The first message is still on its way." }
         if meta?["readOnly"] == .bool(true) || meta?["unreadable"] == .bool(true) { return "This chat is read-only for now." }
         if talk.adding > 0 { return "Getting the photos ready…" }
-        if Say.isForAgent(talk.text) { return "Message agents from your Mac for now." }
-        if meta?["turn"] != nil, Say.skill(talk.text, skills) != nil { return "\(bean) is still answering." }
-        return nil
+        let route = Agents.route(talk.text, to: talk.to), names = Names(bean: bean)
+        if route.ask.isEmpty, route.isNamed, talk.photos.isEmpty { return "Add a message to send to \(Agents.names(route.to, names))." }
+        if route.agents.isEmpty { return meta?["turn"] != nil && Say.skill(route.ask, skills)?.skill.isBeans == true ? "\(bean) is still answering." : nil }
+        if let clis, case let off = route.agents.filter({ !clis.contains($0) }), !off.isEmpty { return "\(Agents.names(off, names)) \(off.count == 1 ? "isn't" : "aren't") installed or turned off in Settings." }
+        if document(in: chat) != nil { return "\(Agents.names(route.agents, names)) can't open this document. Message \(bean) on its own, or take it off." }
+        if !talk.photos.isEmpty, isPrivate(chat) { return ImageLabels.refused }
+        return BotHeld(meta)?.refusal(route, hasMore: !talk.photos.isEmpty || talk.quote != nil, names)
+    }
+
+    /// An agent would start in a folder nobody has picked: `send` needs it.
+    func needsProject(_ chat: UUID) -> Bool {
+        let talk = talk(in: chat), route = Agents.route(talk.text, to: talk.to), meta = view(of: chat)?.meta
+        return !route.agents.isEmpty && BotHeld(meta)?.takes(route) != true && Agents.gate(meta, projects: projects) == .pick
     }
 
     /// Sends what is in the composer. It comes back there when the core surely doesn't have it.
-    func send(in chat: UUID) {
+    /// `project` = where an agent that isn't open starts, when `needsProject`.
+    func send(in chat: UUID, project: String? = nil) {
         let talk = talk(in: chat)
-        guard blocked(chat) == nil, !talk.isEmpty, let mac = store.selected?.id else { return }
-        let words = talk.text.trimmingCharacters(in: .whitespacesAndNewlines), run = Say.skill(words, skills), cursor = room(chat)?.replica.current?.cursor
+        guard blocked(chat) == nil, !talk.isEmpty, project != nil || !needsProject(chat), let mac = store.selected?.id else { return }
+        let route = Agents.route(talk.text, to: talk.to), run = Say.skill(route.ask, skills), cursor = room(chat)?.replica.current?.cursor
+        if route.isNamed, route.to.count == 1 { talk.to = route.to[0] }
+        if let held = BotHeld(view(of: chat)?.meta), held.takes(route) { return steer(held, route.ask, in: talk) }
+        if route.agents.isEmpty, let run, !run.skill.isBeans {
+            (talk.text, talk.problem, talk.card) = ("", nil, Say.card(run.skill, run.rest, id: UUID().wire))
+            return
+        }
         if cursor == nil, talk.document == nil { talk.mount = UUID() } // one the core let go of is never taken again
+        if !route.agents.isEmpty { return sendToAgents(route, run.map { ($0.skill.name, $0.rest) }, project: project, talk, at: cursor, of: mac) }
         let send = RoomSend(
-            chatId: chat, mountId: room(chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: run.map { Say.prompt($0.skill, $0.rest) } ?? (words.isEmpty ? Say.image : words),
+            chatId: chat, mountId: room(chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: run.map { Say.prompt($0.skill, $0.rest) } ?? (route.ask.isEmpty ? Say.image : route.ask),
             source: run == nil ? .typed : .skill, display: run.map { Say.display($0.skill, $0.rest) }, quote: talk.quote, images: talk.photos.map(\.image),
             documentId: document(in: chat)?.id, create: cursor == nil ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
         talk.take()
@@ -823,14 +871,136 @@ final class Shell {
     }
 
     /// Opens a chat that its first message made, or may have made.
-    private func follow(_ talk: Talk, of mac: UUID) {
-        guard let start = talk.start, sessions[mac] != nil, sessions[mac]!.rooms[talk.chat] == nil else { return }
+    private func follow(_ talk: Talk, of mac: UUID) { if let start = talk.start { enter(talk, on: start.send.mountId, of: mac) } }
+
+    private func enter(_ talk: Talk, on mount: UUID, of mac: UUID) {
+        guard sessions[mac] != nil, sessions[mac]!.rooms[talk.chat] == nil else { return }
         talk.isRead = true // there is nothing of it on the disk
-        sessions[mac]!.rooms[talk.chat] = Room(replica: RoomReplica(chatId: talk.chat), mount: start.send.mountId)
+        sessions[mac]!.rooms[talk.chat] = Room(replica: RoomReplica(chatId: talk.chat), mount: mount)
         load(talk.chat, of: mac)
     }
 
-    func stop(_ turn: String, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomStop(chatId: chat, .turn(turn)) }) }
+    // MARK: agents
+
+    private func sendToAgents(_ route: Agents.Route, _ skill: (name: String, rest: String)?, project: String?, _ talk: Talk, at cursor: RoomCursor?, of mac: UUID) {
+        let meta = view(of: talk.chat)?.meta, picks = talk.picks, mine = Connection(macId: mac, generation: attempt)
+        let path: String? = if let project { project } else if case .ready(let path) = Agents.gate(meta, projects: projects) { path } else { nil }
+        let send = RoomSend(
+            chatId: talk.chat, mountId: room(talk.chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: talk.text.trimmingCharacters(in: .whitespacesAndNewlines), quote: talk.quote,
+            images: talk.photos.map(\.image), create: cursor == nil ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+        talk.take()
+        talk.going(send, client: client, at: cursor, toAgents: true)
+        Task {
+            let request: RoomAgentSend
+            do {
+                // An open session goes on with what it was started with.
+                let open = Live.all(meta).map(\.agent)
+                let labels = try await stage(send, for: talk, at: cursor, mine)
+                request = Agents.request(send, route, skill: skill, labels: labels, held: talk.held(in: cursor?.incarnation), project: path, pick: picks.filter { !open.contains($0.key) }, incarnation: cursor?.incarnation)
+                guard await Photos.fits(request) else { throw Refused(why: Photos.tooLarge) }
+                guard isWaiting(send, for: talk, mine) else { throw LinkEnd(.closed) }
+            } catch { return notSent(send, error, for: talk, of: mac) }
+            guard let wire = dialed?.wire else { return }
+            do {
+                let answer = try await wire.roomAgentSend(request)
+                guard isCurrent(mine), talks[mac]?[talk.chat] === talk else { return }
+                if case .refused(let why, _, _) = answer, send.create != nil { return notSent(send, Refused(why: why), for: talk, of: mac) }
+                follow(talk, of: mac)
+                talk.answered(send.clientMsgId, answer)
+            } catch {
+                guard isCurrent(mine), talks[mac]?[talk.chat] === talk else { return }
+                if send.create != nil, error is Attachment.CallFailed { return notSent(send, error, for: talk, of: mac) }
+                talk.failed(send.clientMsgId, error)
+                follow(talk, of: mac)
+            }
+        }
+    }
+
+    /// What was asked for it still counts: the same connection, and the person hasn't taken it back.
+    private func isWaiting(_ send: RoomSend, for talk: Talk, _ mine: Connection) -> Bool { isCurrent(mine) && talks[mine.macId]?[talk.chat] === talk && talk.sent.contains { $0.id == send.clientMsgId } }
+
+    /// Hands the core a message's photos for the agents, one after the other, and returns their numbers. An answer that comes too late is no one's.
+    private func stage(_ send: RoomSend, for talk: Talk, at cursor: RoomCursor?, _ mine: Connection) async throws -> [Int] {
+        guard isWaiting(send, for: talk, mine), let wire = dialed?.wire else { throw LinkEnd(.closed) }
+        if send.create != nil { try await wire.chatAttach(mountId: send.mountId) }
+        var labels: [Int] = []
+        func check() throws {
+            guard isWaiting(send, for: talk, mine) else { throw LinkEnd(.closed) }
+            if isPrivate(talk.chat) { throw Refused(why: ImageLabels.refused) }
+        }
+        for image in send.images {
+            try check()
+            let least = ImageLabels.next(view(of: talk.chat)?.rows ?? [], draft: "\(send.message)\n\(talk.text)", held: talk.held(in: cursor?.incarnation).keys)
+            let answer = try await wire.roomStageImage(RoomStageImage(chatId: talk.chat, mountId: send.mountId, clientMsgId: UUID(), incarnation: cursor?.incarnation, .stage(image, minLabel: least, create: send.create)))
+            try check()
+            switch answer {
+            case .staged(let id, let label):
+                talk.hold(id, as: label, in: cursor?.incarnation)
+                labels.append(label)
+            case .refused(let why): throw Refused(why: why)
+            case .dropped: throw Refused(why: "The photos couldn't be attached.")
+            }
+        }
+        return labels
+    }
+
+    /// It surely never went to anybody. A new chat's mount goes too, or the photos on it would keep the chat's id from the next one.
+    private func notSent(_ send: RoomSend, _ error: Error, for talk: Talk, of mac: UUID) {
+        guard talks[mac]?[talk.chat] === talk else { return }
+        if send.create != nil {
+            if sessions[mac]?.rooms[talk.chat]?.replica.view == nil { sessions[mac]?.rooms[talk.chat] = nil }
+            release(send.mountId, of: mac)
+        }
+        talk.giveBack(send.clientMsgId, because: "Not sent: \(error is LinkEnd ? "the connection was lost." : error.localizedDescription)")
+    }
+
+    /// To the agent that the Discord bot runs.
+    private func steer(_ held: BotHeld, _ words: String, in talk: Talk) {
+        guard let generation = held.generation else { return }
+        talk.take()
+        Task {
+            do { try await live(.botSteer(text: words, generation: generation), in: talk.chat) } catch {
+                talk.refill(words)
+                talk.problem = error is LinkEnd ? "The connection was lost. This may have arrived, so check Discord before you send it again." : "Not sent: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func live(_ what: RoomLiveDo, in chat: UUID) async throws {
+        guard let incarnation = room(chat)?.replica.current?.cursor.incarnation else { throw LinkEnd(.closed) }
+        try done(await ask(from: chat) { wire, mount in try await wire.roomLive(what, chatId: chat, incarnation: incarnation, mountId: mount, clientMsgId: UUID()) })
+    }
+
+    /// Once more to the one that `row` says didn't get it, and to nobody else.
+    func retryLeg(_ row: WireRow, in chat: UUID) async throws {
+        guard let leg = row.fields["deliveryRetry"], let to = leg["rowId"]?.text, let agent = leg["agent"]?.text, let incarnation = room(chat)?.replica.current?.cursor.incarnation else { throw LinkEnd(.closed) }
+        let answer = try await ask(from: chat) { wire, mount in
+            try await wire.roomAgentSend(retry: RoomLegRetry(chatId: chat, mountId: mount, clientMsgId: UUID(), incarnation: incarnation, rowId: to, agent: agent))
+        }
+        if case .refused(let why, _, let by) = answer { throw Refused(why: why, by: by) }
+    }
+
+    /// Starts the card that only this device has (`Talk.card`), which puts it in the chat, or makes the chat with it. Its id makes sure it runs once.
+    func start(_ card: WireRow, edits: CardEdit?, in chat: UUID) async throws {
+        guard let mac = store.selected?.id, let name = card.fields["proposal"]?["skillName"]?.text, let asked = card.fields["proposal"]?["instruction"]?.text else { return }
+        let talk = talk(in: chat), isNew = room(chat) == nil, incarnation = room(chat)?.replica.current?.cursor.incarnation
+        guard isNew || incarnation != nil else { throw LinkEnd(.closed) }
+        if isNew, talk.document == nil { talk.mount = UUID() }
+        let mount = room(chat)?.mount ?? talk.mount, rest = asked.hasPrefix("\(name) — ") ? String(asked.dropFirst(name.count + 3)) : ""
+        let request = RoomCard(
+            chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card.id, tap: .confirm, incarnation: incarnation, edits: edits, local: .skill(name: name, rest: rest),
+            create: isNew ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+        let answer = try await ask { wire in
+            if isNew { try await wire.chatAttach(mountId: mount) }
+            return try await wire.roomCard(request)
+        }
+        if case .refused(let why, let by) = answer { throw Refused(why: why, by: by) }
+        guard talks[mac]?[chat] === talk else { return }
+        if isNew { enter(talk, on: mount, of: mac) }
+        talk.card = nil
+    }
+
+    func stop(_ what: RoomStop, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomStop(chatId: chat, what) }) }
     func queued(_ id: String, _ what: RoomQueueDo, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomQueue(chatId: chat, id: id, what) }) }
     private func done(_ answer: RoomDone) throws { if case .refused(let why, _, _) = answer { throw Refused(why: why) } }
 
@@ -888,14 +1058,18 @@ final class Shell {
     /// A new chat of which nothing is ever kept.
     func startPrivate(_ chat: UUID) {
         keepNothing(of: chat)
-        talk(in: chat).startsPrivate = true
+        let talk = talk(in: chat), mount = talk.mount
+        talk.startsPrivate = true
+        guard !talk.staged.isEmpty, room(chat) == nil else { return }
+        talk.letGoOfImages()
+        Task { _ = try? await ask { try await $0.roomStageImage(RoomStageImage(chatId: chat, mountId: mount, clientMsgId: UUID(), incarnation: nil, .invalidate(stickyPrivate: true))) } }
     }
 
     func isPrivate(_ chat: UUID) -> Bool { view(of: chat)?.isPrivate ?? store.selected.map { talks[$0.id]?[chat]?.startsPrivate == true } ?? false }
     /// The one chat off the record the selected Mac may have from here: it is open, or something for it is written.
     func privateChat(besides chat: UUID? = nil) -> UUID? {
         guard let mac = store.selected?.id else { return nil }
-        let begun = (talks[mac] ?? [:]).filter { $0.value.startsPrivate && ($0.value.start != nil || !$0.value.isEmpty || $0.value.document != nil) }
+        let begun = (talks[mac] ?? [:]).filter { $0.value.startsPrivate && ($0.value.start != nil || !$0.value.isEmpty || $0.value.document != nil || $0.value.card != nil) }
         return Set(begun.keys).union((sessions[mac]?.rooms ?? [:]).keys).filter { $0 != chat && isPrivate($0) && !hasEnded($0) }.min { $0.uuidString < $1.uuidString }
     }
     /// The core said that it is gone. What was said stays until it is closed.

@@ -50,7 +50,7 @@ final class TranscriptTests: XCTestCase {
         func look(_ kind: String, _ state: String?) -> Look { Look(row("x", kind, ["fallbackText": .string("said"), "state": state.map(JSON.string) ?? .null].filter { $0.value != .null }), names) }
         for card in Card.Kind.allCases where card != .proposal { XCTAssertEqual(look(card.rawValue, "pending"), .card, card.rawValue) }
         XCTAssertEqual(Look(row("x", "proposal", ["state": .string("pending"), "run": .object(["target": .string("chat")])]), names), .card)
-        for card in ["proposal", "delegate", "offer", "plan", "card-of-2030"] { // a proposal without the chat as its target is an older Bean's
+        for card in ["proposal", "plan", "card-of-2030"] { // a proposal without the chat as its target is an older Bean's
             XCTAssertEqual(look(card, "pending"), .inert("said", hint: "Answer it on Studio."), card)
             for settled in ["done", "dismissed", "expired", "running"] { XCTAssertEqual(look(card, settled), .inert("said", hint: nil), card) }
         }

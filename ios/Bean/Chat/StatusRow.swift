@@ -64,6 +64,11 @@ struct StatusRow: View {
             if let acts = context.acts {
                 if let undo = RowActs.undo(row) { action("Undo") { acts.undo(row) }.disabled(!context.isLive || !undo) }
                 if context.retry == row.id { action(acts.edits(row) ? "Edit & resend" : "Try again") { acts.again(row) }.disabled(!context.isLive) }
+                if row.fields["deliveryRetry"] != nil {
+                    if case let warning = acts.retryWarning(row, context.names), !warning.isEmpty { words(String(warning.dropFirst(3)), .info) }
+                    action("Retry") { acts.retryLeg(row) }.disabled(!context.isLive || acts.going.contains(row.id)).accessibilityIdentifier("retry-leg")
+                }
+                if acts.continues(row) != nil { action("Continue live") { acts.live(.resume(rowId: row.id), for: row.id) }.disabled(!context.isLive || acts.going.contains(row.id)) }
                 if let problem = acts.problems[row.id] { words(problem, .error) }
             }
         }

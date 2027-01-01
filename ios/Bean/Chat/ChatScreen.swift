@@ -68,6 +68,12 @@ struct ChatScreen: View {
                 NoteChip(shell: shell, chat: chat, slug: slug, cards: cards) { acts.intend(.setNote(slug: nil), for: "note") }
                 if let problem = acts.problems["note"] { Banner(text: problem) }
             }
+            if !shell.hasEnded(chat) {
+                if let card = cards.local.flatMap(cards.card) {
+                    ScrollView { CardView(card: card, acts: cards, folds: folds).padding(.horizontal, 12).frame(maxWidth: 784) }.frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
+                }
+                AgentsBar(shell: shell, chat: chat, acts: acts)
+            }
             if !shell.hasEnded(chat) { Composer(shell: shell, mac: mac, chat: chat, talk: shell.talk(in: chat)) }
         }
         .modifier(Links(mac: mac.name))
