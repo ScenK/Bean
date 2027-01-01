@@ -25,7 +25,15 @@ actor FakeWire {
         self.holding = holding
     }
 
-    func attach() async throws -> Handshake { handshake }
+    /// `attach` was called, and waits for `release` when `holdingAttach`.
+    private(set) var isAttaching = false
+    private var holdingAttach = false
+    func holdAttach() { holdingAttach = true }
+    func attach() async throws -> Handshake {
+        isAttaching = true
+        if holdingAttach { await withCheckedContinuation { held.append($0) } }
+        return handshake
+    }
 
     func openRoom(chatId: UUID, mountId: UUID, since: RoomCursor?, tailLimit: Int?) async throws -> (mountId: UUID, answer: RoomSubscribed) {
         opened.append(Opened(chat: chatId, mount: mountId, since: since))
@@ -35,7 +43,7 @@ actor FakeWire {
     }
 
     func release() {
-        (holding, previewing, listingHeld, staging) = (false, false, false, false)
+        (holding, previewing, listingHeld, staging, holdingAttach) = (false, false, false, false, false)
         for one in held { one.resume() }
         held = []
     }
@@ -866,6 +874,27 @@ final class ShellTests: XCTestCase {
         // What is known stays when there is no answer.
         shell.close()
         XCTAssertEqual(shell.list.rows?.map(\.id), [other])
+    }
+
+    /// The core hangs up on a request that comes before the handshake.
+    func testTheListIsNotAskedForBeforeTheConnectionIsLive() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        await wire.has(rows: [row(chat)])
+        await wire.holdAttach()
+        shell.resume()
+        try await until("attaching") { await wire.isAttaching }
+        shell.refreshList()
+        try await Task.sleep(for: .milliseconds(200))
+        let early = await wire.asked
+        XCTAssertEqual(early, [])
+        XCTAssertEqual(shell.state, .connecting)
+        XCTAssertFalse(shell.listFailed)
+        await wire.release()
+        try await until("listed") { shell.list.rows?.map(\.id) == [chat] }
+        XCTAssertEqual(shell.state, .live)
+        await wire.has(rows: [row(other)])
+        shell.refreshList()
+        try await until("asked again") { shell.list.rows?.map(\.id) == [other] }
     }
 
     func testAChatIsNewUntilItWasOnTheScreen() async throws {
