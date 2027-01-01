@@ -38,6 +38,12 @@ extension Frame {
         default: nil
         }
     }
+
+    /// What this says of the list of chats; one that can't be read is a reason to ask for it again.
+    public var listChange: ChatListChange? {
+        guard case .event("threads", let change) = self else { return nil }
+        return (try? change?.decode(ChatListChange.self)) ?? .refresh
+    }
 }
 
 public struct Bridge: Codable, Equatable, Sendable {

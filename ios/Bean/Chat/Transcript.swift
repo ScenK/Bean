@@ -18,6 +18,24 @@ nonisolated enum Line: Equatable, Identifiable {
         }
     }
 
+    /// The post that ends it.
+    var post: String? {
+        switch self {
+        case .time: nil
+        case .row(let row, _): row.text("postId")
+        case .batch(_, _, let lines): lines.last?.post
+        }
+    }
+
+    /// Whether the row is drawn in it.
+    func holds(_ row: String) -> Bool {
+        switch self {
+        case .time: false
+        case .row(let mine, _): mine.id == row
+        case .batch(_, _, let lines): lines.contains { $0.holds(row) }
+        }
+    }
+
     static let gap: TimeInterval = 3 * 60 * 60
 
     static func all(_ rows: [WireRow], newestAtBefore: String?) -> [Line] {
@@ -49,6 +67,10 @@ nonisolated enum Line: Equatable, Identifiable {
 }
 
 nonisolated extension WireRow {
+    /// What a notification calls `item`: in Home first a post by its own id, which isn't its row's; else a row.
+    static func named(_ item: String, in rows: [WireRow], isHome: Bool) -> WireRow? {
+        (isHome ? rows.first { $0.text("postId") == item } : nil) ?? rows.first { $0.id == item }
+    }
     func text(_ field: String) -> String? { fields[field]?.text }
     func isOn(_ field: String) -> Bool { fields[field] == .bool(true) }
     var batch: String? { kind == "post" ? text("batch") : nil }
@@ -82,6 +104,7 @@ nonisolated enum Look: Equatable {
     /// A line with one thing to press.
     case taskLink(String, chat: UUID?)
     case continued(String, conversation: String?)
+    case card
     /// A kind this app can't draw: what it says and maybe what to do, nothing to press.
     case inert(String, hint: String?)
 
@@ -110,6 +133,10 @@ nonisolated enum Look: Equatable {
         case "task-link": self = .taskLink("Moved to a task chat · \(row.text("title") ?? "")", chat: row.text("threadId").flatMap(UUID.init))
         case "continued": self = .continued("Continued in Discord · \(row.text("title") ?? "")", conversation: row.text("conversationId"))
         default:
+            if Card(row) != nil || Plan(row) != nil {
+                self = .card
+                return
+            }
             // Whatever has a state is a card.
             let hint = state == nil ? "Update Bean on this \(names.device)" : state == "pending" ? "Answer it on \(names.mac)." : nil
             self = .inert(row.fallbackText ?? "", hint: hint)
@@ -135,6 +162,8 @@ final class Reading {
     /// The last line as they left the end; nil = the end is followed.
     fileprivate(set) var lastSeen: String?
     fileprivate(set) var isNearTop = false
+    /// The newest post in Home that was read: its end is on the screen, which is at rest.
+    fileprivate(set) var post: String?
     @ObservationIgnored fileprivate var toEnd: () -> Void = {}
 }
 
@@ -143,6 +172,7 @@ struct TranscriptView: View {
     let shell: Shell
     let chat: UUID
     let view: RoomReplica.View
+    let aim: Navigator.Aim?
     let context: RowContext
     @State private var reading = Reading()
 
@@ -151,10 +181,14 @@ struct TranscriptView: View {
 
     var body: some View {
         let lines = Line.all(view.rows, newestAtBefore: view.newestAtBefore)
-        Rows(lines: lines, context: context, reading: reading) { [shell, chat] in OlderRow(shell: shell, chat: chat, mac: context.names.mac) }
+        Rows(lines: lines, target: target(in: lines), context: context, reading: reading) { [shell, chat] in OlderRow(shell: shell, chat: chat, mac: context.names.mac) }
             .ignoresSafeArea(edges: .bottom)
             .onChange(of: Need(first: view.rows.first?.id, isNearTop: reading.isNearTop, isLive: context.isLive), initial: true) { _, need in
                 if need.isNearTop, need.isLive, shell.older(than: chat) == .more { shell.loadOlder(chat) }
+            }
+            // nil = none is on the screen, or these are only the rows that were kept.
+            .onChange(of: chat == homeChat && context.isLive ? reading.post : nil, initial: true) { _, post in
+                shell.homeShows(post: post, of: context.mac)
             }
             .overlay(alignment: .bottom) {
                 if let seen = reading.lastSeen, seen != lines.last?.id {
@@ -165,6 +199,11 @@ struct TranscriptView: View {
                     .buttonStyle(.plain).padding(.bottom, 12).accessibilityIdentifier("new-messages")
                 }
             }
+    }
+
+    private func target(in lines: [Line]) -> RowTarget? {
+        guard let aim, aim.chat == chat, let row = WireRow.named(aim.item, in: view.rows, isHome: chat == homeChat), let line = lines.first(where: { $0.holds(row.id) }) else { return nil }
+        return RowTarget(line: line.id, step: aim.step)
     }
 }
 
@@ -192,9 +231,13 @@ private struct OlderRow: View {
     }
 }
 
+/// The line to go to, once for each `step`.
+struct RowTarget: Equatable { let line: String, step: Int }
+
 /// A table of SwiftUI rows. Not a `LazyVStack`: with rows many screens tall that one opened at an end it had only guessed, on an empty page.
 struct Rows<Top: View>: UIViewRepresentable {
     let lines: [Line]
+    var target: RowTarget?
     let context: RowContext
     let reading: Reading
     @ViewBuilder let top: () -> Top
@@ -208,7 +251,10 @@ struct Rows<Top: View>: UIViewRepresentable {
         return table
     }
 
-    func updateUIView(_ table: RowTable, context: Context) { context.coordinator.show(self, openURL, in: table) }
+    func updateUIView(_ table: RowTable, context: Context) { 
+        context.coordinator.show(self, openURL, in: table)
+        context.coordinator.go(to: target, in: table)
+    }
     func makeCoordinator() -> Coordinator { Coordinator(reading: reading) }
 
     final class Coordinator: NSObject, UITableViewDelegate {
@@ -219,6 +265,7 @@ struct Rows<Top: View>: UIViewRepresentable {
         private var byId: [String: Line] = [:]
         /// As they were last drawn.
         private var heights: [String: CGFloat] = [:]
+        private var target: RowTarget?
 
         init(reading: Reading) { self.reading = reading }
 
@@ -273,6 +320,12 @@ struct Rows<Top: View>: UIViewRepresentable {
             } at: { [source] in source?.indexPath(for: $0) }
         }
 
+        func go(to target: RowTarget?, in table: RowTable) {
+            guard let target, target != self.target else { return }
+            self.target = target
+            table.target = { [weak self] in self?.source.indexPath(for: target.line) }
+        }
+
         /// The first row on the screen that stays, and how far down it is.
         private func anchor(in table: RowTable, among kept: [String: Line]) -> (String, CGFloat)? {
             for at in table.indexPathsForVisibleRows ?? [] {
@@ -284,10 +337,16 @@ struct Rows<Top: View>: UIViewRepresentable {
         private func moved(_ table: RowTable) {
             let last = rows?.lines.last?.id
             // Not now: it may be in the middle of an update of SwiftUI's.
-            Task { [reading] in
+            Task { [weak self, reading] in
                 if table.followsEnd { if reading.lastSeen != nil { reading.lastSeen = nil } } else if reading.lastSeen == nil { reading.lastSeen = last }
                 if reading.isNearTop != table.isNearTop { reading.isNearTop = table.isNearTop }
+                // Not those that only go by.
+                if let self, !table.isDragging, !table.isDecelerating, case let post = newestPost(in: table), reading.post != post { reading.post = post }
             }
+        }
+
+        private func newestPost(in table: RowTable) -> String? {
+            table.rowsWithTheirEndInSight.reversed().lazy.compactMap { [source, byId] in source?.itemIdentifier(for: $0).flatMap { byId[$0]?.post } }.first
         }
 
         func scrollViewDidScroll(_ view: UIScrollView) { (view as? RowTable)?.didScroll() }
@@ -323,7 +382,17 @@ final class RowTable: UITableView {
         }
     }
     var moved: () -> Void = {}
+    /// The row to go to, as soon as there is a layout.
+    var target: (() -> IndexPath?)? { didSet { if target != nil { setNeedsLayout() } } }
     var isNearTop: Bool { contentOffset.y + adjustedContentInset.top < 600 }
+    /// Under what covers the top, and over what covers the bottom.
+    var rowsWithTheirEndInSight: [IndexPath] {
+        let top = contentOffset.y + adjustedContentInset.top, bottom = contentOffset.y + bounds.height - adjustedContentInset.bottom
+        return (indexPathsForVisibleRows ?? []).filter {
+            let end = rectForRow(at: $0).maxY
+            return end > top + 30 && end < bottom + 20 // no range of the two: a table that isn't laid out yet has its bottom over its top
+        }
+    }
     private var laidOut = CGRect.zero
     private var isHolding = false
 
@@ -332,6 +401,7 @@ final class RowTable: UITableView {
         separatorStyle = .none
         backgroundColor = .clear
         allowsSelection = false
+        keyboardDismissMode = .interactive
         accessibilityIdentifier = "transcript"
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not from a nib") }
@@ -343,10 +413,29 @@ final class RowTable: UITableView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if !isHolding, bounds.height > 0, let target {
+            self.target = nil
+            if let at = target() { return go(to: at) }
+        }
         guard !isHolding, extent != laidOut else { return }
         laidOut = extent
         if followsEnd { goToEnd() }
         moved()
+    }
+
+    /// Its start to the top, as far as the rows below it allow. Again until the rows around it have their own heights.
+    private func go(to at: IndexPath) {
+        followsEnd = false
+        isHolding = true
+        for _ in 0..<8 {
+            let was = contentOffset.y
+            scrollToRow(at: at, at: .top, animated: false)
+            super.layoutSubviews()
+            if abs(contentOffset.y - was) < 1 { break }
+        }
+        isHolding = false
+        laidOut = extent
+        settled()
     }
 
     /// Again until the rows down there have their own heights.

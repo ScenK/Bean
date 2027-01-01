@@ -11,9 +11,16 @@ struct RowContext {
     let folds: Folds
     let openChat: (UUID) -> Void
     let openThread: (DiscordThread) -> Void
+    /// What can be done with a row; nil = it is only to read.
+    var acts: RowActs?
+    var cards: CardActs?
+    /// Off the record now: then nothing of it may be planted.
+    var isPrivate = false
+    /// The row that offers Bean's turn again.
+    var retry: String?
 
     /// Draws every row the same.
-    func isSame(_ other: RowContext) -> Bool { (names, mac, chat, incarnation, isLive) == (other.names, other.mac, other.chat, other.incarnation, other.isLive) }
+    func isSame(_ other: RowContext) -> Bool { (names, mac, chat, incarnation, isLive) == (other.names, other.mac, other.chat, other.incarnation, other.isLive) && (isPrivate, retry) == (other.isPrivate, other.retry) }
 }
 
 struct LineView: View {
@@ -47,11 +54,18 @@ private struct RowView: View {
     var body: some View {
         let look = Look(row, context.names)
         switch look {
-        case .user: mine
-        case .reply: reply
+        case .user: mine.modifier(BubbleMenu(row: row, context: context))
+        case .reply: reply.modifier(BubbleMenu(row: row, context: context))
         case .working: Bubble(speaker: speaker(row.text("agent"))) { Text(verbatim: "\(row.text("text") ?? "")…") }
-        case .post: post
-        case .dm: dm
+        case .post: post.modifier(BubbleMenu(row: row, context: context))
+        case .dm: dm.modifier(BubbleMenu(row: row, context: context))
+        case .card:
+            if let card = context.cards?.card(row) ?? Card(row) {
+                VStack(alignment: .leading, spacing: 8) {
+                    CardView(card: card, acts: context.cards, folds: context.folds, rows: context.acts)
+                    pictures
+                }
+            } else if let plan = context.cards?.plan(row) ?? Plan(row) { PlanCard(plan: plan, acts: context.cards) }
         default: StatusRow(look: look, row: row, context: context)
         }
     }
@@ -86,11 +100,16 @@ private struct RowView: View {
                 .font(.footnote).foregroundStyle(Color.dim)
             }
             if let footer = row.text("footer") { Text(verbatim: footer).font(.caption).foregroundStyle(Color.dim) }
-            ForEach(AgentImages.paths(of: row), id: \.self) { path in
-                PictureTile(key: Pictures.Key(mac: context.mac, chat: context.chat, incarnation: context.incarnation, row: row.id, path: path),
-                            pictures: context.pictures, mac: context.names.mac, isLive: context.isLive)
-            }
+            pictures
             Clock(row: row)
+        }
+    }
+
+    /// What an agent made.
+    private var pictures: some View {
+        ForEach(AgentImages.paths(of: row), id: \.self) { path in
+            PictureTile(key: Pictures.Key(mac: context.mac, chat: context.chat, incarnation: context.incarnation, row: row.id, path: path),
+                        pictures: context.pictures, mac: context.names.mac, isLive: context.isLive)
         }
     }
 
@@ -155,7 +174,7 @@ private struct Bubble<Content: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             if let speaker {
                 HStack(spacing: 6) {
-                    if ["claude", "codex", "opencode", "agy"].contains(speaker.agent) { Image("agent-\(speaker.agent)").resizable().scaledToFit().frame(width: 18, height: 18).accessibilityHidden(true) }
+                    if Agents.all.contains(speaker.agent) { AgentIcon(agent: speaker.agent) }
                     Text(verbatim: speaker.name).font(.footnote.bold()).foregroundStyle(Color.dim)
                 }
                 .padding(.leading, 4)

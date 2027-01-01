@@ -170,6 +170,26 @@ final class SSHLinkTests: XCTestCase {
         XCTAssertEqual(silent, LinkEnd(.noAnswer))
     }
 
+    /// What the log says of a connection that hangs: where it stopped.
+    func testItKnowsHowFarItGot() async throws {
+        let way: [SSHLink.Step] = [.tcp, .hostKey, .keyOffered, .signedIn, .channel, .sent]
+        func steps(_ link: SSHLink) async throws -> [SSHLink.Step] {
+            try await link.send(.detach)
+            do { _ = try await link.next() } catch {}
+            return await link.stepsSoFar()
+        }
+        let silent = try await steps(link(try await server(), patience: .seconds(1)))
+        XCTAssertEqual(silent, way)
+        let answering = try await steps(link(try await server(got: { command, _ in command.exit(0) })))
+        XCTAssertEqual(answering, way + [.outputEnd])
+        let server = try await server()
+        let stranger = SSHLink(target: server.target(fingerprint: nil), key: key)
+        stranger.open()
+        _ = await drain(stranger)
+        let unpinned = await stranger.stepsSoFar()
+        XCTAssertEqual(unpinned, [.tcp])
+    }
+
     func testCancellingTheReaderHangsUp() async throws {
         let server = try await server()
         let link = link(server)

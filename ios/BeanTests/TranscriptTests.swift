@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Bean
 @testable import BeanLink
@@ -47,7 +48,9 @@ final class TranscriptTests: XCTestCase {
 
     func testCardsAndNewKindsAreInert() {
         func look(_ kind: String, _ state: String?) -> Look { Look(row("x", kind, ["fallbackText": .string("said"), "state": state.map(JSON.string) ?? .null].filter { $0.value != .null }), names) }
-        for card in ["proposal", "delegate", "offer", "note", "skill", "send", "todo", "sprout", "routine", "coordination", "plan", "card-of-2030"] {
+        for card in Card.Kind.allCases where card != .proposal { XCTAssertEqual(look(card.rawValue, "pending"), .card, card.rawValue) }
+        XCTAssertEqual(Look(row("x", "proposal", ["state": .string("pending"), "run": .object(["target": .string("chat")])]), names), .card)
+        for card in ["proposal", "card-of-2030"] { // a proposal without the chat as its target is an older Bean's
             XCTAssertEqual(look(card, "pending"), .inert("said", hint: "Answer it on Studio."), card)
             for settled in ["done", "dismissed", "expired", "running"] { XCTAssertEqual(look(card, settled), .inert("said", hint: nil), card) }
         }
@@ -78,5 +81,40 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(texts(["unreadable": .bool(true), "readOnly": .bool(true)]), ["This chat couldn't be read"])
         XCTAssertEqual(texts(["readOnly": .bool(true), "saveError": .string("disk full")]),
                        ["Another Bean may still be running this chat's data, so it's read-only for now.", "Couldn't save this chat: disk full"])
+    }
+
+    /// A post counts as read where its end is on the screen, not because the end of Home is.
+    @MainActor func testAPostAboveTheScreenIsNotRead() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reading = Reading(), shell = Shell(store: MacStore(root: root))
+        let context = RowContext(names: names, mac: UUID(), chat: homeChat, incarnation: "i", isLive: true, pictures: Pictures(shell: shell), folds: Folds(), openChat: { _ in }, openThread: { _ in })
+        func post(_ id: String, batch: String? = nil) -> WireRow {
+            row(id, "post", ["postId": .string(id), "text": .string("words"), "sprout": .string("s"), "at": at(0)].merging(batch.map { ["batch": .string($0)] } ?? [:]) { a, _ in a })
+        }
+        func rows(_ all: [WireRow]) -> Rows<Text> { Rows(lines: Line.all(all, newestAtBefore: nil), context: context, reading: reading) { Text("top") } }
+        let long = row("r", "reply", ["text": .string(Array(repeating: "A long reply.", count: 150).joined(separator: "\n\n")), "at": at(1)])
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene), host = UIHostingController(rootView: rows([post("p1"), long]))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func table(_ view: UIView) -> RowTable? { view as? RowTable ?? view.subviews.lazy.compactMap(table).first }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(500)) }
+        try await settle()
+        let it = try XCTUnwrap(table(host.view))
+        XCTAssertGreaterThan(it.contentOffset.y, 500, "it opens at its end")
+        XCTAssertNil(reading.post)
+        it.contentOffset.y = -it.adjustedContentInset.top
+        try await settle()
+        XCTAssertEqual(reading.post, "p1")
+
+        it.followsEnd = true
+        host.rootView = rows([post("p1"), long, post("p2", batch: "b"), post("p3", batch: "b")])
+        try await settle()
+        XCTAssertEqual(reading.post, "p3")
+        it.frame.size.height = 1 // on its way to its size
+        XCTAssertTrue(it.rowsWithTheirEndInSight.isEmpty)
     }
 }

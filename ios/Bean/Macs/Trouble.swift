@@ -116,11 +116,10 @@ struct PublicKey: View {
     @State private var copied = false
 
     var body: some View {
-        Button(copied ? "Copied" : "Copy Key") {
+        LinkButton(title: copied ? "Copied" : "Copy Key") {
             UIPasteboard.general.string = key.publicKey
             copied = true
         }
-        .frame(minHeight: 44)
         Text(verbatim: key.publicKey.map(String.init).joined(separator: "\u{200B}")).accessibilityLabel(key.publicKey).font(.footnote.monospaced()).foregroundStyle(Color.ink).accessibilityIdentifier("public-key")
     }
 }
