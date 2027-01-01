@@ -60,13 +60,21 @@ final class Navigator {
     /// A chat about a note: the one that is open, or a new one, which is linked with its first message.
     func ask(about note: Note, in shell: Shell, here: Bool) async throws {
         guard here else {
-            newChat()
-            shell.talk(in: chat).note = (note.slug, note.title)
+            try startChat(in: shell).note = (note.slug, note.title)
             return
         }
         let chat = chat
         if shell.view(of: chat)?.meta["noteSlug"]?.text != note.slug { try await shell.intend(.setNote(slug: note.slug), in: chat) }
         open(chat)
+    }
+
+    /// A new chat about something. Never the one that was begun about something else.
+    func startChat(in shell: Shell) throws -> Talk {
+        if let begun = new.map(shell.talk(in:)), !begun.isEmpty || begun.document != nil || begun.note != nil || begun.start != nil {
+            throw Shell.Refused(why: "Your new chat already has something in it. Send it or clear it first.")
+        }
+        newChat()
+        return shell.talk(in: chat)
     }
 
     func newChat() {

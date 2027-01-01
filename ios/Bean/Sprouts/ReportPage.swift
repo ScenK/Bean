@@ -115,8 +115,10 @@ struct ReportPage: View {
     }
 
     private func discuss(_ report: Sprouts.Report) {
-        navigator.newChat()
-        let talk = shell.talk(in: navigator.chat), file = (data: Data(report.run.digest.utf8), filename: report.file(of: name))
-        Task { do { try await shell.pin(file, for: talk) } catch { talk.problem = shell.words(error) } }
+        problem = nil
+        do {
+            let talk = try navigator.startChat(in: shell), file = (data: Data(report.run.digest.utf8), filename: report.file(of: name))
+            Task { do { try await shell.pin(file, for: talk) } catch { talk.problem = shell.words(error) } }
+        } catch { problem = shell.words(error) }
     }
 }

@@ -158,6 +158,16 @@ final class DeskTests: XCTestCase {
         XCTAssertNil(last?.expectedVersion)
     }
 
+    func testTheLatestIsTakenWithItsProject() async throws {
+        let edit = NoteEdit(Sample.note("trip"))
+        edit.body = "Mine"
+        var moved = Sample.note("trip", "Theirs", version: 2)
+        (moved.project, moved.source) = ("/elsewhere", "manual")
+        edit.take(moved)
+        XCTAssertEqual(edit.draft, NoteDraft(title: "Trip", body: "Theirs", project: "/elsewhere", slug: "trip", expectedVersion: 2, source: "manual"))
+        XCTAssertFalse(edit.isChanged)
+    }
+
     func testASaveWhoseAnswerWasLostIsNoConflict() async throws {
         let (_, desk, wire, _) = try await start([Sample.note("trip")])
         let edit = NoteEdit(try XCTUnwrap(desk.note("trip")))
@@ -221,6 +231,11 @@ final class DeskTests: XCTestCase {
         try await navigator.ask(about: note, in: shell, here: false)
         let chat = navigator.chat, talk = shell.talk(in: chat)
         XCTAssertEqual(navigator.blank, chat)
+        // What was begun about it isn't taken for something else.
+        navigator.openNote("trip")
+        XCTAssertThrowsError(try navigator.startChat(in: shell))
+        XCTAssertEqual(navigator.tab, .notes)
+        XCTAssertEqual(talk.note?.slug, "trip")
         talk.text = "What is missing?"
         shell.send(in: chat)
         try await until { await wire.sent.count == 1 }

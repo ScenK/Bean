@@ -29,7 +29,7 @@ final class NoteEdit: Identifiable {
     private(set) var slug: String?
     /// The one it is based on.
     private(set) var version: Int?
-    private let project: String?
+    private var project: String?
     private var source: String
     private var was: (title: String, body: String)
     var title: String
@@ -60,6 +60,6 @@ final class NoteEdit: Identifiable {
     /// What is written is given up for the note as it is now.
     func take(_ note: Note) {
         was = (note.title, note.body)
-        (title, body, version, conflict, problem) = (note.title, note.body, note.version, nil, nil)
+        (title, body, version, project, source, conflict, problem) = (note.title, note.body, note.version, note.project, note.source, nil, nil)
     }
 }

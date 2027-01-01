@@ -50,17 +50,19 @@ struct NotePage: View {
         }
         Text(verbatim: [note.project, WireRow.date(note.updated).map { "Changed \($0.formatted(date: .abbreviated, time: .shortened))" }, "Version \(note.version)"].compactMap { $0 }.joined(separator: " · "))
             .font(.footnote).foregroundStyle(Color.dim)
-        if isArchived { Text("Archived. You can restore it on your Mac.").font(.footnote) }
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 20) { buttons(note) }
-            VStack(alignment: .leading, spacing: 0) { buttons(note) }
+        if isArchived { Text("Archived. You can restore it on your Mac.").font(.footnote) } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 20) { buttons(note) }
+                VStack(alignment: .leading, spacing: 0) { buttons(note) }
+            }
         }
         if let problem { Text(verbatim: problem).font(.footnote).foregroundStyle(Color.problem).accessibilityIdentifier("note-problem") }
         NoteBlocks(desk: desk, note: note, isLive: isLive, tick: isLive && !isBusy && !isArchived ? { line in act { try await desk.tick(line, of: note) } } : nil)
     }
 
+    /// Not of an archived note: the core gives a chat none of it.
     @ViewBuilder private func buttons(_ note: Note) -> some View {
-        if note.archivedAt == nil { LinkButton(title: "Edit") { desk.editing = NoteEdit(note) }.disabled(!isLive || isBusy).accessibilityIdentifier("edit-note") }
+        LinkButton(title: "Edit") { desk.editing = NoteEdit(note) }.disabled(!isLive || isBusy).accessibilityIdentifier("edit-note")
         Menu {
             Button("In a New Chat", systemImage: "square.and.pencil") { ask(note, here: false) }.accessibilityIdentifier("ask-new")
             if navigator.blank == nil, !shell.hasEnded(navigator.chat) {
@@ -69,7 +71,7 @@ struct NotePage: View {
             }
         } label: { Text("Ask \(shell.bean)").bold().frame(minWidth: 44, minHeight: 44).contentShape(.rect) }
             .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityIdentifier("ask-bean")
-        if note.archivedAt == nil { LinkButton(title: "Archive") { isArchiving = true }.disabled(!isLive || isBusy).accessibilityIdentifier("archive-note") }
+        LinkButton(title: "Archive") { isArchiving = true }.disabled(!isLive || isBusy).accessibilityIdentifier("archive-note")
     }
 
     private func ask(_ note: Note, here: Bool) { act { try await navigator.ask(about: note, in: shell, here: here) } }
