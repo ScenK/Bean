@@ -112,6 +112,15 @@ nonisolated struct Markdown: Equatable, Sendable {
     var isPlain: Bool { blocks.allSatisfy { ($0.kind == .paragraph || $0.kind == .code) && $0.text.runs.allSatisfy { $0.link == nil } } }
     var words: String { blocks.map { String($0.text.characters) }.joined(separator: "\n") }
 
+    /// Its first words, for a list. Cut only after the parse, so that no mark is left without its end.
+    var preview: String {
+        let lines = blocks.flatMap { block in
+            guard case .table(let rows) = block.kind else { return [String(block.text.characters)] }
+            return rows.map { $0.map { String($0.characters) }.filter { !$0.isEmpty }.joined(separator: " · ") }
+        }
+        return String(lines.filter { !$0.isEmpty }.joined(separator: "\n").prefix(200))
+    }
+
     // MARK: links
 
     enum Tap: Equatable { case web(URL), onMac(path: String), nothing }
