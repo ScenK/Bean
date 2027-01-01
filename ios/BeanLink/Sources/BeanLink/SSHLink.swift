@@ -49,7 +49,7 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
     /// The bridge gone but the connection still open: a server that never says how the command ended.
     private static let linger = TimeAmount.seconds(5)
     private static let group = NIOTSEventLoopGroup(loopCount: 1)
-    /// One line a connection, with how far it got and when: `ios/ui-test.sh` prints them after a failure (#2018). No host, user or words in it.
+    /// One line a connection, with how far it got and when: `ios/ui-test.sh` prints them after a failure or a `noAnswer`, which it finds by the line's start (#2018). No host, user or words in it.
     private static let log = Logger(subsystem: "dev.scenk.bean.link", category: "connections")
 
     enum Step: String { case tcp, hostKey, keyOffered, signedIn, channel, sent, answer, outputEnd }

@@ -12,7 +12,7 @@ const [stateFile, ...identity] = process.argv.slice(2);
 const core = [fileURLToPath(new URL("../../packages/host/dist/bean-core.js", import.meta.url)), "attach", ...identity];
 const { exit, shellLimit } = readState(stateFile);
 
-// How far each connection got and when, by the device's port as in sshd's log: `ios/ui-test.sh` prints it after a failure (#2018).
+// How far each connection got and when, by the device's port as in sshd's log: `ios/ui-test.sh` prints it after a failure or a `noAnswer` (#2018).
 const log = (what) => appendFileSync(join(dirname(stateFile), "bridge.log"), `${new Date().toISOString()} port ${process.env.SSH_CONNECTION?.split(" ")[1]} ${what}\n`);
 const once = (what) => { let said = false; return () => { if (!said) { said = true; log(what); } }; };
 log("bridge started");
