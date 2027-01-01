@@ -15,11 +15,11 @@ final class SmokeTests: XCTestCase {
 
         let core = try DevCore.fromEnvironment(stub: true)
         let app = XCUIApplication()
-        let before = try publicKey(launching: app)
+        app.launchEnvironment["BEAN_TEST_FORGET_MACS"] = "1"
+        let before = try publicKey(launching: app, on: core.device == .ipad ? "iPad" : "iPhone")
         XCTAssertTrue(before.hasPrefix("ecdsa-sha2-nistp256 "), before)
-        XCTAssertEqual(app.staticTexts["device-kind"].label, core.device == .ipad ? "iPad" : "iPhone")
         app.terminate()
-        XCTAssertEqual(try publicKey(launching: app), before)
+        XCTAssertEqual(try publicKey(launching: app, on: core.device == .ipad ? "iPad" : "iPhone"), before)
 
         let second = StubControl(port: try XCTUnwrap(environment["BEAN_DEV2_CONTROL_PORT"].flatMap(NWEndpoint.Port.init)),
                                  token: try XCTUnwrap(environment["BEAN_DEV2_CONTROL_TOKEN"]))
@@ -29,8 +29,12 @@ final class SmokeTests: XCTestCase {
         }
     }
 
-    private func publicKey(launching app: XCUIApplication) throws -> String {
+    private func publicKey(launching app: XCUIApplication, on device: String) throws -> String {
         app.launch()
+        let kind = app.staticTexts["device-kind"]
+        XCTAssertTrue(kind.waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertEqual(kind.label, device)
+        app.buttons["add-mac"].tap()
         let key = app.staticTexts["public-key"]
         XCTAssertTrue(key.waitForExistence(timeout: 30), app.debugDescription)
         return key.label

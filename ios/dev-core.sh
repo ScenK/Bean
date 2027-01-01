@@ -3,7 +3,7 @@
 # ios/.dev (gitignored). Touches neither ~/.bean nor ~/.ssh. Needs `pnpm build` first.
 #   ios/dev-core.sh                        this Mac and its simulators (127.0.0.1:2222)
 #   ios/dev-core.sh --listen <address>     a phone, e.g. this Mac's Tailscale address
-#   ios/dev-core.sh --add "<public key>"   let a device in (the app shows its key)
+#   ios/dev-core.sh --add "<public key>"   let a device in (the app shows its key); an iPad with --device ipad
 #   ios/dev-core.sh --stub                 the same data every time, a stub model and a fake claude, and a control server for faults
 #   ios/dev-core.sh --stub --port 2223     a second one beside it
 # Options: --port <ssh port>, --dir <folder> (short: a socket's path has little room). A stub's are ios/.dev/1 for port 2222 and
@@ -11,11 +11,12 @@
 # With it running, as either kind of device: (set -a; . ios/.dev/ios.env; swift test --package-path ios/BeanLink)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-port=2222 listen=127.0.0.1 dir="" stub="" key=""
+port=2222 listen=127.0.0.1 dir="" stub="" key="" device=ios
 while [ $# -gt 0 ]; do
   case "$1" in
     --stub) stub=1; shift; continue ;;
     --add) key="${2:?public key}" ;;
+    --device) device="${2:?ios or ipad}" ;;
     --listen) listen="${2:?address}" ;;
     --port) port="${2:?ssh port}" ;;
     --dir) dir="${2:?folder}" ;;
@@ -25,6 +26,7 @@ while [ $# -gt 0 ]; do
 done
 fail() { echo "$1" >&2; exit 1; }
 [[ "$port" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 63535 ] || fail "--port takes 1024 to 63535"
+case "$device" in ios | ipad) ;; *) fail "--device is ios or ipad" ;; esac
 if [ -n "$stub" ]; then
   [ "$listen" = 127.0.0.1 ] || fail "a stub core only listens on 127.0.0.1"
   [ -z "$key" ] || fail "--add goes without --stub"
@@ -53,7 +55,7 @@ add() { # <public key> <device> [past the faults]
 }
 if [ -n "$key" ]; then
   [ -d "$dev" ] || fail "start it once first: there is no $dev"
-  add "$key" ios
+  add "$key" "$device"
   echo "Added."
   exit 0
 fi
@@ -80,7 +82,8 @@ rm -f "$dev/ios.env" "$dev/ipad.env"
 for name in ios ipad race; do
   pem="$dev/$name-key.pem"
   [ ! -f "$pem" ] || continue
-  (umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$pem")
+  # LibreSSL writes 1 key in 256 a byte short, and CryptoKit can't read that. Only those end in base64 padding.
+  while (umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$pem"); grep -q = "$pem"; do :; done
   pub="$(ssh-keygen -y -f "$pem" | cut -d' ' -f1,2)"
   case "$name" in race) add "$pub" ios straight ;; *) add "$pub" "$name" ;; esac
 done
@@ -155,6 +158,7 @@ for device in ios ipad; do
   {
     echo "BEAN_DEV_PORT=$port"
     echo "BEAN_DEV_DEVICE=$device"
+    echo "BEAN_DEV_USER='$(id -un)'" # a simulator doesn't know
     echo "BEAN_DEV_KEY='$dev/$device-key.pem'"
     [ -z "$stub" ] || printf 'BEAN_DEV_CONTROL_PORT=%s\nBEAN_DEV_CONTROL_TOKEN=%s\n' "$control" "$token"
   } > "$dev/$device.env.tmp")

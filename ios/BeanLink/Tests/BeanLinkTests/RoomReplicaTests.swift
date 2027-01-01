@@ -48,6 +48,51 @@ final class RoomReplicaTests: XCTestCase {
         return .some(since)
     }
 
+    func testAShorterTailCountsWhatItLetsGo() throws {
+        func time(_ n: Int) -> String { "2026-12-30T10:0\(n):00.000Z" }
+        func view(_ rows: [JSON], newest: String? = nil) throws -> RoomReplica.View {
+            var it = RoomReplica(chatId: chat)
+            _ = it.subscribed(Wire.snapshot(at(3), rows, more: newest != nil, newest: newest, total: 9), for: try XCTUnwrap(it.connected(first).first).ticket)
+            return try XCTUnwrap(it.view)
+        }
+        // The newest time isn't the last one's, and a status has none that counts.
+        let rows = [Wire.row("a", ["at": .string(time(2))]), Wire.row("b", ["at": .string(time(1))]), Wire.row("c", kind: "status", ["at": .string(time(5))]), Wire.row("d", ["at": .string(time(6))])]
+        let whole = try view(rows), tail = whole.tail(1)
+        XCTAssertEqual(whole.tail(4), whole)
+        XCTAssertEqual(tail.rows.map(\.id), ["d"])
+        XCTAssertEqual(tail.newestAtBefore, time(2))
+        XCTAssertTrue(tail.hasMoreBefore)
+        XCTAssertEqual(tail.totalCount, 9)
+        XCTAssertEqual(tail.cursor, whole.cursor)
+        XCTAssertEqual(try view(rows, newest: time(4)).tail(1).newestAtBefore, time(4))
+
+        // Kept and read again, it goes on from there.
+        var again = RoomReplica(chatId: chat, held: try JSONDecoder().decode(RoomReplica.View.self, from: JSONEncoder().encode(tail)))
+        XCTAssertEqual(again.view, tail)
+        XCTAssertNil(again.current)
+        XCTAssertEqual(since(again.connected(first)), at(3))
+    }
+
+    func testOffTheRecordUnlessItSaysOtherwise() throws {
+        func isPrivate(_ meta: [String: JSON]) throws -> Bool {
+            var it = RoomReplica(chatId: chat)
+            _ = it.subscribed(Wire.snapshot(at(1), [], meta: .object(meta)), for: try XCTUnwrap(it.connected(first).first).ticket)
+            return try XCTUnwrap(it.view).isPrivate
+        }
+        XCTAssertFalse(try isPrivate(["incognito": .bool(false), "notSaved": .bool(false)]))
+        XCTAssertTrue(try isPrivate(["incognito": .bool(true), "notSaved": .bool(false)]))
+        XCTAssertTrue(try isPrivate(["incognito": .bool(false), "notSaved": .bool(true)]))
+        XCTAssertTrue(try isPrivate([:]))
+    }
+
+    func testWhichFramesLoseAChat() {
+        func event(_ kind: String, _ change: String) -> Frame { .event(kind: kind, payload: .object(["kind": .string(change), "id": .string(chat.wire)])) }
+        XCTAssertEqual(event("threads", "delete").lostChat, chat)
+        XCTAssertNil(event("threads", "upsert").lostChat)
+        XCTAssertNil(event("synced", "delete").lostChat)
+        XCTAssertEqual(Frame.roomDeleted(RoomDeleted(chatId: chat.wire, incarnation: "i", reason: "private")).lostChat, chat)
+    }
+
     /// The core's room-replay.test.ts recorded what a real room sent and what a client had to ask.
     func testTheRecordedDecisions() throws {
         let seeds = try XCTUnwrap(JSONDecoder().decode(JSON.self, from: Data(contentsOf: FrameCodecTests.wire.appendingPathComponent("room-replay.json"))).list)

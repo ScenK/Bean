@@ -1,3 +1,5 @@
+import Foundation
+
 /// One message on the attach wire, contract v11 (packages/host/src/contract.ts, attachments.ts). Fields this build doesn't
 /// know are ignored.
 public enum Frame: Equatable, Sendable {
@@ -25,6 +27,23 @@ public enum Frame: Equatable, Sendable {
     /// A type this build doesn't know, or a known one it can't read. One of those doesn't end the connection: a room that
     /// misses a change sees the gap in its revs and subscribes again.
     case unknown(JSON)
+}
+
+extension Frame {
+    /// The chat this says is deleted, or off the record on another device or this one: nothing of it stays on disk.
+    public var lostChat: UUID? {
+        switch self {
+        case .roomDeleted(let deleted): UUID(uuidString: deleted.chatId)
+        case .event("threads", let change) where change?["kind"]?.text == "delete": change?["id"]?.text.flatMap(UUID.init)
+        default: nil
+        }
+    }
+
+    /// What this says of the list of chats; one that can't be read is a reason to ask for it again.
+    public var listChange: ChatListChange? {
+        guard case .event("threads", let change) = self else { return nil }
+        return (try? change?.decode(ChatListChange.self)) ?? .refresh
+    }
 }
 
 public struct Bridge: Codable, Equatable, Sendable {

@@ -103,7 +103,7 @@ export type TranscriptAction =
   | { type: "card"; step: "claim"; id: string; actedBy?: DeviceKind; edits?: CardEdit }
   | { type: "card"; step: "settle"; id: string; outcome: CardOutcome }
   | { type: "card"; step: "retry"; id: string; error?: string; changed?: { id: string; card: CoordinationCard; notice: string } }
-  | { type: "card"; step: "dismiss"; id: string }
+  | { type: "card"; step: "dismiss"; id: string; actedBy?: DeviceKind }
   /** What the user changed on a waiting card (a delegate's too). */
   | { type: "card"; step: "edit"; id: string; edits: CardEdit }
   // Delegate runs. `propose` adds a card (`lead` = the line above it when no Bean turn said one); `starting` = Start
@@ -120,7 +120,7 @@ export type TranscriptAction =
   | { type: "delegate"; step: "image"; taskId: string; image: { path: string; dataUrl: string } }
   /** Run again on card `id`: a new card `card` after `lead`. */
   | { type: "delegate"; step: "retry"; id: string; card: string; lead: ReplyItem }
-  | { type: "delegate"; step: "dismiss"; id: string }
+  | { type: "delegate"; step: "dismiss"; id: string; actedBy?: DeviceKind }
   /** Runs a restart cut off, told as replies so a later "retry" has their instruction. */
   | { type: "delegate"; step: "interrupted"; id: string; at: string; notices: ReadonlyArray<{ text: string; display: string }> }
   // Sprout cards. `claim` holds one to a single tap; then `admit` (its run started, as `jobId`), `settle` (over without a
@@ -133,7 +133,7 @@ export type TranscriptAction =
   | { type: "sprout"; step: "end"; end: SproutEnd }
   /** The restored items `ids`, against the host's record of their runs (none = it has no record of any). */
   | { type: "sprout"; step: "reconcileRestored"; ids: ReadonlySet<string>; outcomes?: readonly SproutOutcome[] }
-  | { type: "sprout"; step: "dismiss"; id: string }
+  | { type: "sprout"; step: "dismiss"; id: string; actedBy?: DeviceKind }
   // Live agent sessions. `session` = Bean's id for one; `key` = the shell's for it, known before that id is.
   /** A message to one or several agents, with who hasn't read it yet. */
   | { type: "live"; step: "appendUserTargets"; row: UserItem }
@@ -423,7 +423,7 @@ function cardStep(state: TranscriptState, action: Extract<TranscriptAction, { ty
     case "claim":
       return waiting ? put({ ...(action.edits ? editCard(it, action.edits) : {}), state: claimed(it), ...(it.kind === "offer" && it.error !== undefined ? { error: undefined } : {}), ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "dismiss":
-      return it.state === "pending" ? put({ state: it.kind === "proposal" ? "cancelled" : "dismissed" }) : same;
+      return it.state === "pending" ? put({ state: it.kind === "proposal" ? "cancelled" : "dismissed", ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     case "settle": {
       const { outcome } = action;
       if (it.kind !== outcome.kind || it.state !== claimed(it)) return same;
@@ -505,7 +505,7 @@ function delegateStep(state: TranscriptState, action: Extract<TranscriptAction, 
       return has(action.card) || runAgainCardId(items, false) !== action.id ? same : to(runAgainItems(items, action.id, action.card, action.lead));
     case "dismiss": {
       const it = card(action.id);
-      return it?.state === "pending" ? put(it, { state: "dismissed" }) : same;
+      return it?.state === "pending" ? put(it, { state: "dismissed", ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     }
     case "interrupted": {
       if (has(action.id) || !action.notices.length) return same;
@@ -558,7 +558,7 @@ function sproutStep(state: TranscriptState, action: Extract<TranscriptAction, { 
     case "hold":
       return claimed ? put({ state: "pending", actedBy: undefined, plan: { ...it.plan, held: action.held } }) : same;
     case "dismiss":
-      return it.state === "pending" ? put({ state: "dismissed" }) : same;
+      return it.state === "pending" ? put({ state: "dismissed", ...(action.actedBy ? { actedBy: action.actedBy } : {}) }) : same;
     default: {
       const unknown: never = action;
       throw new Error(`Unknown sprout step: ${JSON.stringify(unknown)}`);

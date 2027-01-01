@@ -15,7 +15,7 @@ public struct Connection: Hashable, Sendable {
 /// under its ticket. A ticket that isn't in `outstanding` any more is over: cancel its call; its answer would be ignored.
 /// The rules are those of the desktop's room-view.ts; packages/host/__test__/fixtures/wire/room-replay.json holds both to the same decisions.
 public struct RoomReplica: Sendable {
-    public struct View: Equatable, Sendable {
+    public struct View: Codable, Equatable, Sendable {
         public var cursor: RoomCursor
         /// Every row, or with `hasMoreBefore` only the newest ones, maybe under a notice (`isNotice`).
         public var rows: [WireRow]
@@ -29,6 +29,19 @@ public struct RoomReplica: Sendable {
         /// A notice over a page that cut a batch isn't a row of the room: it goes once the page before is in.
         public static func isNotice(_ row: WireRow) -> Bool { row.id.hasPrefix("trim:") }
         var first: String? { rows.first { !Self.isNotice($0) }?.id }
+
+        /// Off the record, now or once: nothing of it goes to disk. So is one that doesn't say.
+        public var isPrivate: Bool { meta["incognito"] != .bool(false) || meta["notSaved"] != .bool(false) }
+
+        /// Only its newest `limit` rows, as the core would hand them out: `newestAtBefore` counts those let go.
+        public func tail(_ limit: Int) -> View {
+            guard rows.count > limit else { return self }
+            var next = self
+            next.rows = Array(rows.suffix(limit))
+            next.hasMoreBefore = true
+            for row in rows.dropLast(limit) { next.passed(row) }
+            return next
+        }
     }
 
     public struct Ticket: Hashable, Sendable {
@@ -86,11 +99,12 @@ public struct RoomReplica: Sendable {
     /// The view was answered for on this connection, and nothing was missed since.
     private var confirmed = false
 
-    /// `tailLimit` = hold only about that many of the newest rows and page back for the rest; nil = the whole room.
-    public init(chatId: UUID, tailLimit: Int? = 80) { self.init(chatId: chatId, tailLimit: tailLimit, bounds: Bounds()) }
+    /// `held` = what this device kept of it. `tailLimit` = hold only about that many of the newest rows and page back for the rest; nil = the whole room.
+    public init(chatId: UUID, held: View? = nil, tailLimit: Int? = 80) { self.init(chatId: chatId, held: held, tailLimit: tailLimit, bounds: Bounds()) }
 
-    init(chatId: UUID, tailLimit: Int?, bounds: Bounds) {
+    init(chatId: UUID, held: View? = nil, tailLimit: Int?, bounds: Bounds) {
         self.chatId = chatId
+        view = held
         self.tailLimit = tailLimit
         self.bounds = bounds
     }
@@ -295,6 +309,11 @@ extension RoomReplica.View {
         return .took
     }
 
+    /// `row` is above the ones held.
+    fileprivate mutating func passed(_ row: WireRow) {
+        if let time = row.time, newestAtBefore.flatMap(WireRow.date).map({ time > $0 }) ?? true { newestAtBefore = time.formatted(WireRow.iso) }
+    }
+
     /// False = only the core can say what this does to the rows held.
     private mutating func apply(_ op: RoomChange) -> Bool {
         switch op {
@@ -309,7 +328,7 @@ extension RoomReplica.View {
             if let at = rows.firstIndex(where: { $0.id == row.id }) { rows[at] = row; break }
             guard hasMoreBefore else { return false }
             // A row above changed where it is (a card up there streams): its page brings it, and only its time shows here.
-            if let time = row.time, newestAtBefore.flatMap(WireRow.date).map({ time > $0 }) ?? true { newestAtBefore = time.formatted(WireRow.iso) }
+            passed(row)
         case .put(let row, let place):
             if let at = rows.firstIndex(where: { $0.id == row.id }) { rows.remove(at: at) } else { totalCount += 1 }
             if case .after(let id) = place {
@@ -335,7 +354,7 @@ extension RoomPush {
 
 extension WireRow {
     static let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-    static func date(_ text: String) -> Date? { (try? Date(text, strategy: iso)) ?? (try? Date(text, strategy: .iso8601)) }
+    public static func date(_ text: String) -> Date? { (try? Date(text, strategy: iso)) ?? (try? Date(text, strategy: .iso8601)) }
     /// When it was said, of the kinds the time dividers count (core's `newestAt`).
-    var time: Date? { ["user", "reply", "post"].contains(kind) ? fields["at"]?.text.flatMap(Self.date) : nil }
+    public var time: Date? { ["user", "reply", "post"].contains(kind) ? fields["at"]?.text.flatMap(Self.date) : nil }
 }

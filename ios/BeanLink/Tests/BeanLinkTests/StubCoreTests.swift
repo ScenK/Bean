@@ -19,6 +19,20 @@ final class StubCoreTests: XCTestCase {
 
     override func tearDown() async throws { try await control?("reset") }
 
+    /// The app tells the person what to do by these words of the core (`PushTrouble`).
+    func testATokenThatAnotherKeyHasIsRefused() async throws {
+        let token = Data(UUID().uuidString.replacing("-", with: "").utf8), it = attachment(link())
+        try await control("takeToken", ["push": .string(token.map { String(format: "%02x", $0) }.joined())])
+        _ = try await it.attach()
+        addTeardownBlock { await it.detach() }
+        do {
+            try await it.pushRegister(token: token, mac: UUID())
+            XCTFail("not refused")
+        } catch let no as Attachment.CallFailed { XCTAssertTrue(no.message.contains("Another device key"), no.message) }
+        try await it.pushRegister(token: Data(UUID().uuidString.replacing("-", with: "").utf8), mac: UUID())
+        try await it.pushUnregister()
+    }
+
     private struct Chat {
         let it: Attachment, id: UUID, mount: UUID
 
@@ -81,7 +95,17 @@ final class StubCoreTests: XCTestCase {
         let projects = try await chat.it.listProjects()
         XCTAssertEqual(projects.map(\.name), ["demo"])
         let synced = try await chat.it.syncedChatList()
-        XCTAssertEqual(synced.map(\.adoptable), [true])
+        XCTAssertEqual(synced.map(\.adoptable).sorted { $0 && !$1 }, [true, false])
+        // Reading one, live before or not, links it to no chat.
+        for one in synced {
+            let said = try await chat.it.syncedChatGet(surface: one.surface, conversationId: one.conversationId, mountId: chat.mount)
+            XCTAssertEqual(said.map(\.role).first, "user", "\(said)")
+            XCTAssertEqual(said.count, 2)
+        }
+        let after = try await chat.it.syncedChatList()
+        XCTAssertEqual(after, synced)
+        let chats = try await chat.it.chatThreadList().map(\.title)
+        XCTAssertEqual(chats, titles)
         let skills = try await chat.it.listSkills()
         XCTAssertEqual(skills.first { $0.name == "draft-reply" }?.target, "chat")
         XCTAssertNotEqual(skills.first { $0.name == "review-pr" }?.target, "chat")
@@ -203,7 +227,7 @@ final class StubCoreTests: XCTestCase {
         XCTAssertEqual(reply["reply"]?["accepted"], .bool(true))
         let row = try await chat.row("the card as they left it") { $0.id == edited }
         XCTAssertEqual(row.fields["note"]?["title"], .string("Theirs"))
-        try await control("edit", ["chatId": .id(chat.id), "cardId": .string(edited)])
+        try await control("edit", ["chatId": .id(chat.id)]) // the newest that waits
         _ = try await chat.row("the card they dismissed") { $0.id == edited && $0.fields["state"] == .string("dismissed") }
     }
 
@@ -224,8 +248,8 @@ final class StubCoreTests: XCTestCase {
         XCTAssertEqual(handshake.app, true)
         let newer = try await chat()
         let strange = try await newer.tail()
-        XCTAssertEqual(strange.items.suffix(2).map(\.kind), ["stub-hologram", "stub-hologram-card"])
-        XCTAssertFalse(strange.items.suffix(2).contains { $0.fallbackText == nil })
+        XCTAssertEqual(strange.items.suffix(3).map(\.kind), ["stub-hologram", "stub-hologram-card", "stub-hologram-card"])
+        XCTAssertFalse(strange.items.suffix(3).contains { $0.fallbackText == nil })
         XCTAssertEqual(strange.totalCount, strange.items.count)
 
         try await control("reset")
