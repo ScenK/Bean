@@ -48,15 +48,24 @@ export async function connectRival({ port, key }) {
   await ready;
 
   /** Follows `chatId`; its cursor as of now. */
-  const open = async (chatId) => {
-    let mountId = chats.get(chatId)?.mountId;
+  const open = async (chatId, mine) => {
+    let mountId = mine ?? chats.get(chatId)?.mountId;
     if (!mountId) await call("chatAttach", (mountId = randomUUID()));
     const { incarnation, rev } = await call("roomSubscribe", chatId, { mountId, tailLimit: 1 });
     const chat = { chatId, mountId, incarnation, rev };
     chats.set(chatId, chat);
     return chat;
   };
+  /** The newest card of `chatId` that waits for an answer, for a test that only sees the screen. */
+  const waiting = async (chatId) => {
+    const { mountId } = await open(chatId);
+    const { items } = await call("roomSubscribe", chatId, { mountId, tailLimit: 10 });
+    const card = items.findLast((it) => it.state === "pending");
+    if (!card) throw new Error("no card waits there");
+    return card.id;
+  };
   return {
+    waiting,
     get over() { return over; },
     close: end,
     open,
@@ -64,6 +73,31 @@ export async function connectRival({ port, key }) {
     claim: async (chatId, cardId, edits) => {
       const { mountId, incarnation } = chats.get(chatId) ?? await open(chatId);
       return call("roomCard", { chatId, incarnation, mountId, clientMsgId: randomUUID(), cardId, do: "confirm", ...(edits ? { edits } : {}) });
+    },
+    /** Starts a chat with a message to Bean, and keeps it open. */
+    make: async (chatId, message) => {
+      const mountId = randomUUID();
+      await call("chatAttach", mountId);
+      const reply = await call("roomSend", { chatId, mountId, clientMsgId: randomUUID(), message, source: "typed", create: {} });
+      await open(chatId, mountId);
+      return reply;
+    },
+    /** There is no room of this id, not even one only its own device may see: that one refuses others, and a room that is gone has nothing to take off. */
+    isFree: async (chatId) => {
+      const mountId = randomUUID();
+      await call("chatAttach", mountId);
+      const reply = await call("roomDocument", { chatId, mountId, pin: null });
+      await call("chatRelease", mountId);
+      return reply.refused === undefined;
+    },
+    /** Registers a phone's push token as its own, which the core then refuses to every other key. */
+    takeToken: (token) => call("pushRegister", { token, mac: randomUUID() }),
+    /** Deletes a chat, whoever has it open. */
+    remove: (chatId) => call("chatThreadDelete", chatId, { force: true }),
+    /** Sends a message to Bean. */
+    say: async (chatId, message) => {
+      const { mountId } = chats.get(chatId) ?? await open(chatId);
+      return call("roomSend", { chatId, mountId, clientMsgId: randomUUID(), message, source: "typed" });
     },
     /** Changes a card's fields, or without `edits` dismisses it, before the other side acts. */
     edit: async (chatId, cardId, edits) => {

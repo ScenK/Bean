@@ -6,10 +6,18 @@ on:
     branches: [main]
     paths: &paths
       - "ios/**"
+      - "packages/app/src/mobile/**"
+      - "**/held-chat*.ts"
       - "packages/host/__test__/fixtures/wire/**"
       - "packages/host/src/remote.ts"
       - "packages/host/src/contract.ts"
       - "packages/host/src/attachments.ts"
+      - "packages/host/src/room-*.ts"
+      - "packages/host/src/chat-rooms.ts"
+      - "packages/host/src/bean-core.ts"
+      - "packages/host/src/attach-stdio.ts"
+      - "packages/host/src/notices.ts"
+      - "packages/host/src/phones.ts"
       - ".github/workflows/ios.yml"
   pull_request:
     paths: *paths
@@ -27,9 +35,12 @@ jobs:
     runs-on: xcode-27 # `macos-latest` is macOS 26, which only gets Xcode 26 (no iOS 27 SDK)
     steps:
       - uses: actions/checkout@v4
+      - name: What the native app replaced stays gone
+        run: |
+          back="$(git ls-files -- packages/app/src/mobile ios/BeanLinkProbe ':(glob)**/WebShell.swift' ':(glob)**/held-chat*.ts')"
+          [ -z "$back" ] || { printf 'retired, but in the repo:\n%s\n' "$back" >&2; exit 1; }
       - run: xcodebuild -version
       - run: swift test --package-path ios/BeanLink
-      - run: xcodebuild build -project ios/BeanLinkProbe/BeanLinkProbe.xcodeproj -scheme BeanLinkProbe -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO
 
   # Tier B: BeanLink against a real bean-core and sshd, two at once, as an iPhone and as an iPad.
   dev-core:
@@ -45,3 +56,32 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: ios/stub/smoke.sh
+
+  # Tier B: the app itself, on an iPhone and an iPad simulator beside two stub cores.
+  # Not on pull requests: it takes 35 to 65 minutes here, about 30 of them to build and boot the simulators. Before a pull request
+  # `ios/ui-test.sh` runs on a Mac of our own, in about 14.
+  ios-ui:
+    if: github.event_name != 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @bean/host... build
+      - run: ios/ui-test.sh
+      - name: A failing UI test fails ui-test.sh
+        run: |
+          if BEAN_FORCE_UI_TEST_FAILURE=1 ios/ui-test.sh > forced.log 2>&1; then cat forced.log; echo "it passed" >&2; exit 1; fi
+          # On both devices, and for that reason only.
+          [ "$(grep -c 'error: .*failed on purpose' forced.log)" -ge 2 ] || { cat forced.log; exit 1; }
+      - name: Release build, without the test hooks
+        run: |
+          xcodebuild build -quiet -project ios/Bean.xcodeproj -scheme Bean -configuration Release -destination generic/platform=iOS -derivedDataPath ios/.build/xcode CODE_SIGNING_ALLOWED=NO
+          app=ios/.build/xcode/Build/Products/Release-iphoneos/Bean.app/Bean
+          [ -f "$app" ]
+          if grep -q BEAN_TEST_ "$app"; then echo "a test hook is in the Release build" >&2; exit 1; fi
