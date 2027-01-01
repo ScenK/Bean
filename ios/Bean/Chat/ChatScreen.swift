@@ -8,6 +8,7 @@ struct ChatScreen: View {
     let chat: UUID
     /// The core doesn't know it yet.
     let isBlank: Bool
+    let aim: Navigator.Aim?
     let show: (UUID) -> Void
     let read: (DiscordThread) -> Void
     let openNote: (String) -> Void
@@ -18,11 +19,12 @@ struct ChatScreen: View {
     /// The person closed a chat that had ended.
     let close: () -> Void
 
-    init(shell: Shell, mac: Mac, chat: UUID, isBlank: Bool, close: @escaping () -> Void, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void, openNote: @escaping (String) -> Void) {
+    init(shell: Shell, mac: Mac, chat: UUID, isBlank: Bool, aim: Navigator.Aim?, close: @escaping () -> Void, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void, openNote: @escaping (String) -> Void) {
         self.shell = shell
         self.mac = mac
         self.chat = chat
         self.isBlank = isBlank
+        self.aim = aim
         self.show = show
         self.read = read
         self.openNote = openNote
@@ -50,7 +52,7 @@ struct ChatScreen: View {
             if let view = shell.view(of: chat) {
                 RoomNotices(meta: view.meta, isLive: shell.isCurrent(chat)) { acts.intend(.retrySave, for: "save") }
                 if let problem = acts.problems["save"] { Banner(text: problem) }
-                TranscriptView(shell: shell, chat: chat, view: view, context: RowContext(
+                TranscriptView(shell: shell, chat: chat, view: view, aim: aim, context: RowContext(
                     names: Names(bean: shell.bean, mac: mac.name, device: DeviceKind.here.name), mac: mac.id, chat: chat, incarnation: view.cursor.incarnation,
                     isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: read,
                     acts: shell.hasEnded(chat) ? nil : acts, cards: shell.hasEnded(chat) ? nil : cards, isPrivate: view.meta["incognito"] != .bool(false), retry: RowActs.retry(view.rows)?.row.id))

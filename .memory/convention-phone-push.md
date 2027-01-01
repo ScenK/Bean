@@ -41,3 +41,24 @@
 - `open.itemId` is the Home post's id, or the row of the reply or card. `open.id` is the chat or the run record.
 - The Mac app holds what its start has to tell (missed, cut off) until `openRemote`: before it no phone counts as reachable.
 - `sinks.notify` on `bean-core` is the phones: `NOTIFY_SKIPPED` only with no phone reachable. The bots learn the kind from `BEAN_NOTIFY` (`desktop` / `phone`).
+
+## On the iPhone (#2009)
+
+- What a tap opens, and the app's side of registering: [convention-ios-app.md](convention-ios-app.md#notifications-pushswift-2009).
+- **A refused token** ("Another device key already registered…") is a phone that the core has from an earlier setup: under the key of the probe app (gone since #2009, same bundle id), or under the id of an earlier pairing. The app says on that Mac's row what to do. Mac app: Other devices off and on, which forgets
+  **every** `desktop` phone, each of which registers again as it connects. `bean-core`: take the old entry out of `phones.json` (stays 0600); it is read each time, so no restart.
+
+### To check on a real iPhone
+
+No simulator shows these. `DEVELOPMENT_TEAM` in `ios/Local.xcconfig`, `apns.json` with the topic `dev.scenk.bean.ios`, the packaged `Bean.app` with Other devices on, Remote Login on.
+
+- [ ] **First contact:** the fingerprint it asks about is the one `ssh-keygen -lf` prints on the Mac. The question about notifications comes after that, not before.
+- [ ] **Cellular:** Wi-Fi off, the Mac's Tailscale or VPN address: it connects.
+- [ ] **Home:** a message appears on both, the reply grows as it comes, and the copy in Discord or Teams says "on iPhone".
+- [ ] **Background:** away for more than 30 s and back: it reconnects, and no message is there twice.
+- [ ] **Handoff:** Wi-Fi on and off while connected: it reconnects by itself within half a minute.
+- [ ] **Switched off:** device access off on the Mac: it says so. On again: it comes back.
+- [ ] **Bean quit on the Mac:** it says so. Opened again: it comes back.
+- [ ] **Test push** from the Mac's Settings with the phone locked: it arrives, and a tap opens Home.
+- [ ] **Chat push:** ask something, lock the phone: the tap opens that chat at the reply.
+- [ ] **Private push:** ask something off the record and leave at once: it says only that a private chat has news, and a tap opens that chat. Killed first: the tap says that it has ended.

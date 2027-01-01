@@ -103,6 +103,8 @@ const COMMANDS = {
   make: async ({ chatId, message }) => ({ reply: await (await other()).make(text(chatId, "chatId"), text(message, "message")) }),
   remove: async ({ chatId }) => ({ reply: await (await other()).remove(text(chatId, "chatId")) }),
   say: async ({ chatId, message }) => ({ reply: await (await other()).say(text(chatId, "chatId"), text(message, "message")) }),
+  /** The phone's push token (hex) belongs to the other device's key, as after a pairing anew. */
+  takeToken: async ({ push }) => { await (await other()).takeToken(text(push, "push")); },
   /** Whether the core let go of the last chat a device started off the record. */
   isFree: async () => ({ free: await (await other()).isFree(readFileSync(join(dev, "private-chat"), "utf8")) }),
   /** A push to a simulator, which the simulator itself can't ask for. */
@@ -116,7 +118,7 @@ const COMMANDS = {
 };
 
 // One at a time where sshd or the state changes; the other device's may race.
-const RACES = new Set(["open", "claim", "edit", "make", "remove", "say", "isFree", "push"]);
+const RACES = new Set(["open", "claim", "edit", "make", "remove", "say", "takeToken", "isFree", "push"]);
 let turn = Promise.resolve();
 const handle = async (line) => {
   let ask;

@@ -3,28 +3,29 @@ import SwiftUI
 
 @main
 struct BeanApp: App {
-    @State private var shell = Shell(store: MacStore())
-    @State private var navigator = Navigator()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        WindowGroup { RootView(shell: shell, navigator: navigator) }
-            .commands { ChatCommands(shell: shell, navigator: navigator) }
+        WindowGroup { RootView(shell: delegate.shell, navigator: delegate.navigator, arrivals: delegate.arrivals) }
+            .commands { ChatCommands(shell: delegate.shell, navigator: delegate.navigator) }
     }
 }
 
 struct RootView: View {
     let shell: Shell
     let navigator: Navigator
+    let arrivals: Arrivals
     @Environment(\.scenePhase) private var phase
     @State private var cover = PrivacyCover()
 
     var body: some View {
         ZStack {
             Color.ground.ignoresSafeArea()
-            if let mac = shell.store.selected { MacView(shell: shell, mac: mac, navigator: navigator) } else { MacsScreen(shell: shell) }
+            if let mac = shell.store.selected { MacView(shell: shell, mac: mac, navigator: navigator) } else { MacsScreen(shell: shell).safeAreaInset(edge: .top) { NoticeBar(shell: shell, navigator: navigator) } }
         }
         .tint(.accentInk)
         .gesture(TouchWatch { shell.touched() })
+        .onChange(of: arrivals.watch) { arrivals.advance() }
         .onChange(of: phase != .active && shell.isPrivate(navigator.chat), initial: true) { _, isOn in cover.show(isOn) }
         // Inactive is still on the screen, under a system question for one.
         .onChange(of: phase, initial: true) {
@@ -71,8 +72,9 @@ private struct MacView: View {
             .modifier(DeskWatch(shell: shell, desk: desk, navigator: navigator))
             .onChange(of: mac.id) {
                 thread = nil
-                navigator.moved()
+                navigator.moved(to: mac.id)
             }
+            .onChange(of: navigator.arrivals) { thread = nil }
             .onChange(of: chat) { old, _ in
                 thread = nil
                 shell.leave(old)
@@ -171,13 +173,7 @@ private struct MacView: View {
             if navigator.tab == .chats, chat != homeChat, !size.isAccessibilitySize, let title = shell.title(of: chat), !title.isEmpty {
                 Text(verbatim: title).font(.headline).foregroundStyle(Color.ink).multilineTextAlignment(.center).padding(.horizontal, 16).accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-title")
             }
-            if let notice = navigator.notice {
-                HStack {
-                    Text(verbatim: notice).font(.footnote).foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("notice")
-                    Button { navigator.notice = nil } label: { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44).contentShape(.rect) }.buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("Dismiss")
-                }
-                .padding(.leading, 16).background(Color.cell, in: .rect(cornerRadius: 12)).padding(.horizontal, 12)
-            }
+            NoticeBar(shell: shell, navigator: navigator)
         }
         .frame(maxWidth: .infinity)
         .background { if showsChat || navigator.tab != .chats { Color.ground.ignoresSafeArea() } } // the rows go by under it
@@ -205,7 +201,7 @@ private struct MacView: View {
         } else if navigator.tab == .notes, !mustAct {
             if let slug = navigator.note { NotePage(shell: shell, mac: mac, navigator: navigator, desk: desk, slug: slug).id([mac.id.uuidString, slug]) } else { Nothing(tab: .notes) }
         } else if showsChat {
-            ChatScreen(shell: shell, mac: mac, chat: chat, isBlank: navigator.blank == chat, close: end) { navigator.open($0) } read: { thread = $0 } openNote: { navigator.openNote($0) }.id([mac.id, chat])
+            ChatScreen(shell: shell, mac: mac, chat: chat, isBlank: navigator.blank == chat, aim: navigator.aim, close: end) { navigator.open($0) } read: { thread = $0 } openNote: { navigator.openNote($0) }.id([mac.id, chat])
         } else if case .ended(let end) = shell.state {
             Trouble(end: end, mac: mac, shell: shell)
         } else {
@@ -236,6 +232,25 @@ private struct Nothing: View {
             Text(tab == .sprouts ? "Pick a sprout to see its reports." : "Pick a note to read it.").multilineTextAlignment(.center)
         }
         .foregroundStyle(Color.dim).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// What there is to say over the page, until it is dismissed or another one is opened.
+struct NoticeBar: View {
+    let shell: Shell
+    let navigator: Navigator
+
+    var body: some View {
+        if let notice = navigator.notice {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text(verbatim: notice).font(.footnote).foregroundStyle(Color.ink).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("notice")
+                    Button { navigator.notice = nil } label: { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44).contentShape(.rect) }.buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("Dismiss")
+                }
+                if let back = navigator.back { LinkButton(title: "Back to \(back.mac.name)") { navigator.goBack(in: shell) }.font(.footnote).accessibilityIdentifier("back-to-mac") }
+            }
+            .padding(.leading, 16).background(Color.cell, in: .rect(cornerRadius: 12)).padding(.horizontal, 12)
+        }
     }
 }
 

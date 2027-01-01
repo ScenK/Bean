@@ -59,6 +59,7 @@ nonisolated protocol Wire: Sendable {
     func starNote(slug: String, _ starred: Bool) async throws
     func noteImage(id: String) async throws -> String?
     func saveNoteImage(_ bytes: Data) async throws -> String
+    func pushRegister(token: Data, mac: UUID) async throws
 }
 
 extension Attachment: Wire {}
@@ -174,6 +175,13 @@ final class Shell {
     @ObservationIgnored private var desks: [UUID: Desk] = [:]
     /// Who this device is to the core on this connection (`OutboxReconciler`).
     private var client = 0
+    /// The core on this connection is Bean's Mac app.
+    private var isApp = false
+    /// Where Apple finds this app; nil = not said yet, or the person wants no notifications.
+    @ObservationIgnored private var token: Data?
+    /// The Macs that send this device none, and why. In memory: each says so again when it is connected.
+    private(set) var pushTroubles: [UUID: PushTrouble] = [:]
+    @ObservationIgnored var onAttached: () -> Void = {}
     private let dial: @MainActor (Call) -> Dialed
     private let clear: @MainActor (Call) async throws -> Void
     private let pause: (Int) -> Duration
@@ -272,9 +280,9 @@ final class Shell {
                     guard isCurrent(mine) else { return }
                     sessions[mac.id, default: Session()].cleared = true
                 }
-                _ = try await dialed.wire.attach()
+                let handshake = try await dialed.wire.attach()
                 let client = await dialed.wire.clientId
-                if isCurrent(mine) { self.client = client ?? 0 }
+                if isCurrent(mine) { (self.client, isApp) = (client ?? 0, handshake.app == true) }
             } catch { return ended(LinkEnd(error), mine) }
             await attached(mine)
         }
@@ -296,6 +304,8 @@ final class Shell {
         askPending()
         askSynced()
         askAgents()
+        registerPush()
+        onAttached()
         if let wire = dialed?.wire {
             Task {
                 guard let bean = try? await wire.getPersona().name, isCurrent(connection) else { return }
@@ -310,6 +320,30 @@ final class Shell {
         }
         await askList(connection) // the rooms first: one that the core just opened is there, listed or not
     }
+
+    /// The system says it with each connection, and when it changed.
+    func got(token: Data) {
+        guard token != self.token else { return }
+        self.token = token
+        registerPush()
+    }
+
+    /// With the Mac that is connected; each of the others hears of a new token when it is.
+    private func registerPush() {
+        guard state == .live, let token, let wire = dialed?.wire, let mac = connected else { return }
+        let mine = Connection(macId: mac, generation: attempt), isApp = isApp
+        Task {
+            var trouble: PushTrouble?
+            do { try await wire.pushRegister(token: token, mac: mac) }
+            catch let no as Attachment.CallFailed { trouble = PushTrouble(no.message, isApp: isApp) }
+            catch is Attachment.Unsupported {} // it has no notifications
+            catch { return } // the next connection asks again
+            if isCurrent(mine), token == self.token { pushTroubles[mac] = trouble }
+        }
+    }
+
+    /// What earlier runs of the app left on that Mac's core is gone.
+    func isCleared(_ mac: UUID) -> Bool { sessions[mac]?.cleared == true }
 
     /// Gets the whole list of chats, and forgets those that aren't there any more.
     private func askList(_ connection: Connection) async {
@@ -1120,6 +1154,8 @@ final class Shell {
         let begun = (talks[mac] ?? [:]).filter { $0.value.startsPrivate && ($0.value.start != nil || !$0.value.isEmpty || $0.value.document != nil || $0.value.card != nil) }
         return Set(begun.keys).union((sessions[mac]?.rooms ?? [:]).keys).filter { $0 != chat && isPrivate($0) && !hasEnded($0) }.min { $0.uuidString < $1.uuidString }
     }
+    /// The one the selected Mac has from here, if it isn't over.
+    var sentPrivateChat: UUID? { session?.rooms.keys.filter { isPrivate($0) && !hasEnded($0) }.min { $0.uuidString < $1.uuidString } }
     /// The core said that it is gone. What was said stays until it is closed.
     func hasEnded(_ chat: UUID) -> Bool { room(chat)?.ended != nil }
     /// How long the core keeps the chats of this device yet; nil = it is there.
@@ -1155,7 +1191,7 @@ final class Shell {
     func pairAgain(_ id: UUID, fingerprint: String) throws {
         close()
         defer { connect() }
-        (sessions[id], talks[id], desks[id]) = (nil, nil, nil)
+        (sessions[id], talks[id], desks[id], pushTroubles[id]) = (nil, nil, nil, nil)
         try store.pairAgain(id, fingerprint: fingerprint)
     }
 
@@ -1198,7 +1234,7 @@ final class Shell {
 
     func remove(_ mac: Mac) throws {
         defer { leaving = nil }
-        (sessions[mac.id], talks[mac.id], desks[mac.id]) = (nil, nil, nil)
+        (sessions[mac.id], talks[mac.id], desks[mac.id], pushTroubles[mac.id]) = (nil, nil, nil, nil)
         if mac.id == store.selected?.id { try moving { try store.remove(mac.id) } } else { try store.remove(mac.id) }
     }
 

@@ -1,6 +1,6 @@
 # The iPhone and iPad app (`ios/Bean`)
 
-SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). Setup and the move from the probe: `ios/README.md`.
+SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). Setup: `ios/README.md`.
 
 - **Settings live in `ios/Config.xcconfig`:** Swift 6.0, MainActor by default, iOS 27.0, iPhone and iPad, `dev.scenk.bean.ios` (the push topic). The two test
   targets are `nonisolated` by default, as XCTest's own overrides are; mark a test class `@MainActor` when it needs it.
@@ -124,6 +124,18 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   A lost answer to a *new* note is never sent again by itself.
 - **A tick changes one line by its number** and nothing else; lines are split at the byte 10, as Swift takes "\r\n" for one character.
 - **A note's pictures** go up on their own, and the text only names them (`bean-image:`). What fails waits in `NoteEdit.unsent`. Thumbnails are in `notes/<hash of the slug>/`, in the same 32 MiB as the chats', and go when the note is archived or gone. Archived notes are never on the shelf.
+
+## Notifications (`Push.swift`, #2009)
+
+- **The system's question comes after the first connection** (`Shell.onAttached`), never before there is a Mac. Each connection registers the token under that Mac's UUID and says so when it is refused; an unselected Mac
+  hears of a *new* token only when it is selected again. Switching never unregisters, `Shell.leave` does, before the person is told to take the key off the Mac.
+- **`PushTrouble` reads the core's words** ("Another device key", `phones.ts`), as there are no codes: change both sides together. It is in memory, by Mac, and comes back with each connection.
+- **`Tapped` is made where the notification comes in**, and only it goes on to the MainActor. The delegate uses the handler forms: after an `async` one the system's handler may run off the main thread.
+- **`Arrivals` takes a tap along as far as connection and rows allow** (`watch` → `advance`) and gives up once `Navigator.steps` says that the person opened something else. The page scrolls by itself to `Navigator.aim`.
+  Home's `itemId` is a post's `postId` first, a row's id second; elsewhere only a row's id.
+- **A tap on a private chat's notification:** the one in memory; none, with this Mac's leftovers not yet cleared in this run (`isCleared`) = the app was killed: "has ended" only once they are, else "ends within 30 minutes"; none and cleared = "unavailable".
+- **Test hook:** `BEAN_TEST_PUSH_TOKEN` is the token, and lets the system's question through; with `BEAN_TEST_DEVICE_KEY` alone it is never asked, or it would be in the way of every UI test.
+  An app that a tapped notification starts has none of the test's environment, so its key is not the stub's: that is the "can't be reopened" case.
 
 ## Tests (`ios/ui-test.sh`, CI's `ios-ui`)
 

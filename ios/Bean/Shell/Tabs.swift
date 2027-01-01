@@ -39,7 +39,10 @@ struct ListTop<Buttons: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if isAlone { MacPill(shell: shell, mac: mac) { navigator.managing = true }.frame(maxWidth: .infinity) }
+            if isAlone {
+                MacPill(shell: shell, mac: mac) { navigator.managing = true }.frame(maxWidth: .infinity)
+                NoticeBar(shell: shell, navigator: navigator) // the page's own is out of sight
+            }
             HStack {
                 Text(tab.title).font(.title2.bold()).foregroundStyle(Color.ink).frame(minHeight: 44).accessibilityAddTraits(.isHeader)
                 Spacer()
