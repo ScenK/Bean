@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+// A `claude` for the stub core: the stream-json of a live session (stdin) and of a delegate (`-p <prompt>`). The last `agent:<word>`
+// of a message picks what it does: `hang` works until it is interrupted, `fail` fails, `image` names a picture, else it echoes.
+const { randomUUID } = require("node:crypto");
+const { join } = require("node:path");
+const { createInterface } = require("node:readline");
+
+const args = process.argv.slice(2);
+const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+const session_id = after("--resume") ?? randomUUID();
+const live = after("--input-format") === "stream-json";
+const emit = (event) => process.stdout.write(`${JSON.stringify({ ...event, session_id })}\n`);
+const say = (text) => emit({ type: "assistant", message: { content: [{ type: "text", text }] } });
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let interrupt;
+const turn = async (text) => {
+  const word = [...text.matchAll(/agent:([a-z]+)/g)].at(-1)?.[1];
+  const interrupted = new Promise((resolve) => { interrupt = () => resolve(true); });
+  const started = Date.now();
+  const end = (more) => emit({ type: "result", duration_ms: Date.now() - started, total_cost_usd: 0, ...more });
+  emit({ type: "system", subtype: "init" });
+  say("Looking at it.");
+  emit({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "README.md" } }] } });
+  if (await Promise.race([interrupted, word === "hang" ? new Promise((resolve) => setTimeout(resolve, 10 * 60_000)) : pause(300)])) {
+    return end({ subtype: "error_during_execution", is_error: true });
+  }
+  if (word === "fail") {
+    end({ subtype: "error_during_execution", is_error: true, result: "The stub agent failed." });
+    if (!live) process.exitCode = 1;
+    return;
+  }
+  const picture = join(process.env.HOME, "demo", "picture.png");
+  const answer = word === "image" ? `Here is the picture: [picture.png](file://${encodeURI(picture)})` : "Stub agent: done.";
+  say(answer);
+  end({ subtype: "success", is_error: false, result: answer });
+};
+
+if (live) {
+  let queue = Promise.resolve();
+  createInterface({ input: process.stdin }).on("line", (line) => {
+    const event = JSON.parse(line);
+    if (event.type === "control_request") return interrupt?.();
+    if (event.type !== "user") return;
+    queue = queue.then(() => {
+      emit({ ...event, isReplay: true });
+      return turn(event.message.content.map((p) => p.text ?? "").join("\n"));
+    });
+  });
+} else void turn(after("-p") ?? "");

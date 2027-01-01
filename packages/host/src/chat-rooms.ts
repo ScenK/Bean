@@ -12,7 +12,7 @@ import {
 } from "./contract.js";
 import type { BoundView } from "./chat.js";
 import { MAX_FRAME_BYTES } from "./remote.js";
-import { clientItems, pageAnchor, pageBefore, ROOM_PAGE_BYTES, rowChanges, wireQueue, wireRow } from "./room-wire.js";
+import { clientItems, framedBytes, pageAnchor, pageBefore, ROOM_PAGE_BYTES, ROOM_TOO_BIG, rowBudget, rowChanges, wireQueue, wireRow } from "./room-wire.js";
 import { LOCAL_SHELL, scopedChat, UNKNOWN_SHELL, type ClientId, type TurnOrigin } from "./shell-ops.js";
 
 // Core-owned chat rooms (#1884): one live transcript per open chat, the only writer of its `desktop_chats` row.
@@ -416,17 +416,26 @@ export class ChatRoom {
   }
 
   /** What `mountId` lacks (when it says what it holds and that is still kept) or the whole room, and every change from
-   * then on. With `tailLimit`, only the newest rows. */
+   * then on. With `tailLimit`, only the newest rows, in an answer whose whole frame fits ROOM_PAGE_BYTES; throws when `meta` alone doesn't. */
   subscribe({ mountId, sinceIncarnation, sinceRev, tailLimit }: RoomSubscribe): RoomSubscribed {
     this.publish();
+    const answer = this.catchUp(sinceIncarnation, sinceRev, tailLimit);
     this.viewers.set(mountId, this.rev);
+    return answer;
+  }
+
+  private catchUp(sinceIncarnation: string | undefined, sinceRev: number | undefined, tailLimit: number | undefined): RoomSubscribed {
     const missed = sinceRev !== undefined && sinceIncarnation === this.incarnation ? this.since(sinceRev) : undefined;
-    if (missed && (tailLimit === undefined || missed.reduce((sum, r) => sum + r.bytes, 0) <= ROOM_PAGE_BYTES)) {
-      return { ...this.cursor, mode: "delta", deltas: missed.map((r) => r.delta) };
+    if (missed) {
+      const delta: RoomSubscribed = { ...this.cursor, mode: "delta", deltas: missed.map((r) => r.delta) };
+      if (tailLimit === undefined || framedBytes(delta) <= ROOM_PAGE_BYTES) return delta;
     }
     const items = clientItems(this.state.items);
-    const rows = tailLimit === undefined ? { items: items.map(wireRow), hasMoreBefore: false } : pageBefore(items, items.length, tailLimit);
-    return { ...this.cursor, mode: "snapshot", meta: this.meta, totalCount: items.length, ...rows };
+    const rest = { ...this.cursor, mode: "snapshot" as const, meta: this.meta, totalCount: items.length };
+    if (tailLimit === undefined) return { ...rest, items: items.map(wireRow), hasMoreBefore: false };
+    const budget = rowBudget(rest);
+    if (budget < 2) throw new Error(ROOM_TOO_BIG); // not even an empty list fits
+    return { ...rest, ...pageBefore(items, items.length, tailLimit, budget) };
   }
 
   /** The rows before `beforeItemId`; `snapshotRequired` when the client's view is too old to add them to. */
@@ -435,7 +444,8 @@ export class ChatRoom {
     const items = clientItems(this.state.items);
     const end = items.findIndex((it) => it.id === pageAnchor(beforeItemId));
     if (cursor.incarnation !== this.incarnation || !this.since(cursor.rev) || end < 0) return { mode: "snapshotRequired", cursor: this.cursor };
-    return { mode: "page", cursor: this.cursor, ...pageBefore(items, end, limit) };
+    const rest = { mode: "page" as const, cursor: this.cursor };
+    return { ...rest, ...pageBefore(items, end, limit, rowBudget(rest)) };
   }
 
   unsubscribe(mountId: string): boolean {

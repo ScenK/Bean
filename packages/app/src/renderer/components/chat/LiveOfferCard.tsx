@@ -28,7 +28,7 @@ export function LiveOfferCard({
   state: "pending" | "starting" | "started" | "dismissed" | "expired";
   /** Why the last Start didn't. */
   error?: string;
-  /** The computer that confirmed it. */
+  /** The device that answered it. */
   actedBy?: DeviceKind;
   /** Why the core can't start it. */
   blocked?: string;
@@ -50,7 +50,7 @@ export function LiveOfferCard({
         {done ? cardStatus(state === "started" ? "Started" : state === "starting" ? "Starting…" : state === "dismissed" ? "Not now" : "Expired", state === "started" ? "done" : "idle") : null}
       </div>
       <div class="bean-offer-ask">{offer.instruction}</div>
-      {actedBy && state !== "pending" ? <div class="bean-offer-ask" role="note">{`Confirmed on ${DEVICES[actedBy]}`}</div> : null}
+      {actedBy && state !== "pending" ? <div class="bean-offer-ask" role="note">{`${state === "dismissed" ? "Dismissed" : "Confirmed"} on ${DEVICES[actedBy]}`}</div> : null}
       {error && state === "pending" ? <div class="bean-status bean-status--error" role="alert">{`Didn't start: ${error.replace(/(?<![.\s])[.\s]+$/, "")}.`}</div> : null}
       {blocked && !done ? <div class="bean-offer-ask" role="note">{blocked}</div> : null}
       {done ? null : (

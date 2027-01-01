@@ -32,6 +32,10 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
   A put with a known place is exact, as `rowChanges` only moves rows up; so an id new to the tail is new to the room. What a tail can't place
   (an unknown anchor, null with rows above, a removal above, no row left) = subscribe afresh, keeping the paged-in depth up to 500. Never
   guess a place. A put in place of an unloaded row is ignored but for its time: a card streaming up there must not cause a snapshot per push.
+- **A tail's answers are at most 1 MiB as whole frames (#1996)**: `subscribe` with `tailLimit` (snapshot, or changes, which else become a snapshot) and
+  `loadOlder`. `framedBytes` / `rowBudget` count `meta`, the envelope, the longest call id and the 4-byte header: count a new answer field there too, by
+  passing it in `rest`. Metadata that can't fit throws `ROOM_TOO_BIG`, it is never cut; so what a client can put in `meta` needs a length cap in its guard
+  (`noteSlug`: 256). Full views and live pushes have no such limit.
 - **A page counts only at the view's own rev** and while its first row is still the one asked from; else it is asked for again. `trim:` notices are
   no rows: never page from one, and drop them once the page before is in.
 - **"Not in the view" isn't "not in the chat" for a tail**: ask `room.reach(id)` before calling a message lost. The running plan's card is
@@ -60,7 +64,8 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
   `roomAgentSend` takes it before its checks wait. "Send" on an unsent message keeps the first one; Try again is a new message. An outcome turn has none.
 - **The queue is memory only.** Only a turn that went well sends the next one; a failure, Stop or 🕶 switch marks the rest `unsent`; a closed update latch
   only holds them (`resume`, #1922).
-  Its messages ride whole in every `meta`, so `send` refuses what would take them over `ROOM_PAGE_BYTES` as JSON.
+  Its messages ride whole in every `meta`, so `send` refuses what would take them over `ROOM_QUEUE_BYTES` as JSON (1 MiB less 192 KiB, each counted as
+  `unsent`): two 400 KiB messages fit, and a tail keeps at least 128 KiB for rows (#1996).
   `busy` and `hasInFlightTurn` skip `unsent` ones (else Try again, delete and Home's log wait forever); `held` counts them. Quitting leaves one count row.
 - **Bean's leg of a shared row is never `unsent`**: it is stranded, with Bean kept as a recipient, so Try again finds it and can't take the agents' row away.
 - **`turn.id` is the `clientMsgId`, `turn.rowId` the user row**; they differ only when Try again runs on a shared row.
@@ -72,7 +77,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 and so does an offer's (#1945, #1946). That one also names, in its `edits`, the agent, project and model the card showed. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
-  `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
+  `actedBy`, which a dismissal sets too (#2005). Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
 - **A card is offered again only when surely nothing happened.** A file written in place (a skill, the outbox) or a sprout saved switched off settles
   `unknown`; a note is one transaction, so its failure is always a clean retry.
 - **A coordination card that changed gets a new row id**, so a late tap on the version another device still shows confirms nothing.

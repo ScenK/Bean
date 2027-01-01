@@ -5,6 +5,12 @@ public struct RoomCursor: Codable, Hashable, Sendable {
     public var chatId: String
     public var incarnation: String
     public var rev: Int
+
+    public init(chatId: String, incarnation: String, rev: Int) {
+        self.chatId = chatId
+        self.incarnation = incarnation
+        self.rev = rev
+    }
 }
 
 /// One transcript row. A client that doesn't know its `kind` shows `fallbackText`, inertly.
@@ -16,6 +22,12 @@ public struct WireRow: Codable, Equatable, Sendable {
     public var fields: [String: JSON]
 
     private enum Key: String, CodingKey { case id, kind, fallbackText }
+
+    /// One of no room.
+    public init(id: String, kind: String, _ more: [String: JSON]) {
+        (self.id, self.kind) = (id, kind)
+        fields = more.merging(["id": .string(id), "kind": .string(kind)]) { $1 }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -158,5 +170,26 @@ public struct RoomSnapshot: Decodable, Equatable, Sendable {
         items = try c.decode([WireRow].self, forKey: .items)
         hasMoreBefore = try c.decode(Bool.self, forKey: .hasMoreBefore)
         newestAtBefore = try c.decodeIfPresent(String.self, forKey: .newestAtBefore)
+    }
+}
+
+/// `roomLoadOlder`'s answer.
+public enum RoomPage: Decodable, Equatable, Sendable {
+    case page(RoomCursor, items: [WireRow], hasMoreBefore: Bool, newestAtBefore: String?)
+    /// What the client holds is too old to add rows to.
+    case snapshotRequired(RoomCursor)
+
+    private enum Key: String, CodingKey { case mode, cursor, items, hasMoreBefore, newestAtBefore }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        let cursor = try c.decode(RoomCursor.self, forKey: .cursor)
+        switch try c.decode(String.self, forKey: .mode) {
+        case "page":
+            self = .page(cursor, items: try c.decode([WireRow].self, forKey: .items), hasMoreBefore: try c.decode(Bool.self, forKey: .hasMoreBefore),
+                         newestAtBefore: try c.decodeIfPresent(String.self, forKey: .newestAtBefore))
+        case "snapshotRequired": self = .snapshotRequired(cursor)
+        case let mode: throw DecodingError.dataCorruptedError(forKey: .mode, in: c, debugDescription: "unknown mode \(mode)")
+        }
     }
 }

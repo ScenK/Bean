@@ -189,6 +189,12 @@ test("room requests: ids are UUIDs, a since comes whole, limits are bounded, not
   ];
   expect(bad.some(intent)).toBe(false);
   expect(contract.roomIntentGuard({ ...cursor, intent: good[0] })).toBe(false);
+  // A linked note's name rides in every `meta`: held short wherever a client names one.
+  const ids = { chatId: key.chatId, mountId: "m", clientMsgId: key.chatId, message: "x" };
+  const named = (noteSlug: string): boolean[] => [
+    intent({ type: "setNote", noteSlug }), contract.roomSendGuard({ ...ids, source: "typed", create: { noteSlug } }), contract.roomAgentSendGuard({ ...ids, to: ["claude"], noteSlug }),
+  ];
+  expect([named("n".repeat(256)), named("n".repeat(257))]).toEqual([[true, true, true], [false, false, false]]);
   expect(contract.homeMarkSeenGuard("post-1") && contract.homeSeenGuard({ pending: 0 }) && contract.roomDeletedGuard({ ...key, reason: "private" })).toBe(true);
   expect(contract.roomDeletedGuard({ ...key, reason: "gone" }) || contract.homeMarkSeenGuard(7)).toBe(false);
 });
