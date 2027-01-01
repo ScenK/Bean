@@ -13,6 +13,7 @@ if ! lockf -s -t 0 9; then
   echo "ui-test: another run is on this machine: waiting for $lock"
   lockf 9
 fi
+started=$(date +%s)
 # What a run killed with -9 left behind, by its parent (none) and its command line: it holds the ports, or drives a simulator.
 while pkill -P 1 -f '^bash \./dev-core\.sh --stub --port 222[23]$|xcodebuild -project Bean\.xcodeproj -scheme Bean -derivedDataPath \.build/xcode '; do sleep 1; done
 
@@ -50,16 +51,23 @@ out=.build/ui
 rm -rf "$out"
 mkdir -p "$out"
 cores=""
+# This run's only: a simulator that stayed booted has earlier ones' too.
+links() { xcrun simctl spawn "$1" log show --start "@$started" --style compact --predicate 'subsystem == "dev.scenk.bean.link"'; } # <udid>
 # How far each connection got, on both sides, so that one that hung says where (#2018). The bridges' times are UTC, the simulators' local.
-connections() {
-  for n in 1 2; do echo "== .dev/$n/bridge.log"; tail -n 300 ".dev/$n/bridge.log"; done
+connections() { # <lines of each log, for `tail -n`>
+  for n in 1 2; do echo "== .dev/$n/bridge.log"; tail -n "$1" ".dev/$n/bridge.log"; done
   for id in "$iphone" "$ipad"; do
     echo "== connections of simulator $id"
-    xcrun simctl spawn "$id" log show --last 1h --style compact --predicate 'subsystem == "dev.scenk.bean.link"' | tail -n 300
+    links "$id" | tail -n "$1"
   done
 }
 cleanup() {
-  [ "$1" = 0 ] || connections 2>&1 || true
+  if [ "$1" != 0 ]; then connections 300 2>&1 || true
+  # The app connects again by itself, so a run can pass with a connection that hung (#2033).
+  elif [ -n "$({ links "$iphone"; links "$ipad"; } | grep '\] noAnswer after ')" ]; then
+    echo "ui-test: passed, but a connection ended with noAnswer:"
+    connections +1 2>&1 || true
+  fi
   pkill -P $$ || true # the stub cores, and what a killed run was in the middle of
   wait
   # Only what this run started.

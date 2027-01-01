@@ -61,7 +61,7 @@ connection, never reused: that is what keeps a late frame of an old connection a
   It never lets a key in: keep it that way. A rotated host key stays rotated, so read the fingerprint from `status`.
 - **Faults are `bridge.mjs`'s**, the forced command around the real `bean-core attach`; `packages/host` has no test hook. It reads the state file for every frame, so a fault works on open connections too.
 - **A connection that hung ("didn't answer", #2018, cause not found):** `SSHLink` logs one line a connection, how far it got and when (subsystem `dev.scenk.bean.link`), and each stub bridge writes
-  `bridge.log` in the core's folder, by the port sshd names. `ios/ui-test.sh` prints both after a failure. `sent` without a bridge that started = sshd or the shell; `device's first bytes` without `core's` = `bean-core`; no `signedIn` = the handshake.
+  `bridge.log` in the core's folder, by the port sshd names. `ios/ui-test.sh` prints both after a failure, and after a passing run in which a connection ended with `noAnswer` (#2033). `sent` without a bridge that started = sshd or the shell; `device's first bytes` without `core's` = `bean-core`; no `signedIn` = the handshake.
   Tried without a hang, on a Mac: some 6000 connections to `FakeServer` and 1000 to a stub core, a fingerprint read before each, also in pieces through a proxy, with the core at background priority, and 8 devices at once. Not tried: a simulator on a slow machine, which is where it was seen.
 - **sshd has two processes a connection:** to break one, kill both, or the inner one keeps the socket open.
 
