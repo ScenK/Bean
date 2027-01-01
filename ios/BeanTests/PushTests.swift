@@ -56,6 +56,8 @@ final class ArrivalsTests: XCTestCase {
     private var store: MacStore!
     private var calls: [Shell.Call] = []
     private var clearing: Error?
+    /// The connections to Two that were closed.
+    private var hungUp = Count()
     private let one = Mac(name: "One", host: "127.0.0.1", user: "ann", fingerprint: "SHA256:one")
     private let two = Mac(name: "Two", host: "127.0.0.1", user: "ann", fingerprint: "SHA256:two")
     private let chat = UUID(), run = UUID()
@@ -66,7 +68,7 @@ final class ArrivalsTests: XCTestCase {
         store = MacStore(root: root)
         for mac in [one, two] { try store.add(mac) }
         try store.select(one.id)
-        (calls, clearing) = ([], nil)
+        (calls, clearing, hungUp) = ([], nil, Count())
     }
     override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
 
@@ -74,7 +76,7 @@ final class ArrivalsTests: XCTestCase {
     private func shell(_ first: FakeWire, _ second: FakeWire? = nil) -> Shell {
         Shell(store: store, dial: { [unowned self] call in
             calls.append(call)
-            return Shell.Dialed(wire: call.mac.id == one.id ? first : second ?? FakeWire()) {}
+            return Shell.Dialed(wire: call.mac.id == one.id ? first : second ?? FakeWire()) { [hungUp, isTwo = call.mac.id == two.id] in if isTwo { hungUp.up() } }
         }, clear: { [unowned self] call in if let clearing { throw clearing } else if call.mac.id == two.id, second == nil { throw LinkEnd(.unreachable("")) } }, pause: { _ in .seconds(60) })
     }
 
@@ -229,12 +231,28 @@ final class ArrivalsTests: XCTestCase {
         XCTAssertEqual(navigator.chat, homeChat)
     }
 
+    func testAPrivateChatOfAMacThisRunNeverReached() async throws {
+        let shell = shell(FakeWire()), it = Arrivals(shell: shell, navigator: navigator)
+        shell.resume()
+        try await until("live") { shell.state == .live }
+        // The app was running: nothing of it closed, so nothing says so.
+        it.tapped(try tap(two, ["kind": "chat"]))
+        XCTAssertEqual(navigator.notice, "This private chat is unavailable on this device.")
+        try await until("away") { it.advance(); return navigator.back != nil }
+        XCTAssertEqual(navigator.notice, "Not connected to Two.\nThis private chat is unavailable on this device.")
+        navigator.goBack(in: shell)
+        // The same Mac, for a tap that started the app.
+        it.tapped(try tap(two, ["kind": "chat"]), launched: true)
+        try await until("away") { it.advance(); return navigator.back != nil }
+        XCTAssertEqual(navigator.notice, "Not connected to Two.\nThat private chat can't be reopened because Bean closed on this \(DeviceKind.here.name). Two ends it within about 30 minutes.")
+    }
+
     func testAPrivateChatOfAnAppThatWasKilled() async throws {
         let device = DeviceKind.here.name
         clearing = LinkEnd(.unreachable(""))
         let shell = shell(FakeWire()), it = Arrivals(shell: shell, navigator: navigator)
         // The tap comes before the app is in front.
-        try it.tapped(tap(one, ["kind": "chat"]))
+        try it.tapped(tap(one, ["kind": "chat"]), launched: true)
         XCTAssertNil(navigator.notice, "nothing is said before it is sure")
         shell.resume()
         try await until("away") { it.advance(); return navigator.notice != nil }
@@ -258,16 +276,44 @@ final class ArrivalsTests: XCTestCase {
         shell.got(token: Data("t1".utf8))
         shell.got(token: Data("t1".utf8))
         try await until("refused") { shell.pushTroubles[one.id] == .setUpBefore(isApp: true) }
-        try shell.select(two.id)
+        // The one that isn't selected too, and nothing else of it changes.
         try await until("registered") { await second.registered == ["t1 \(two.id)"] }
-        XCTAssertEqual(shell.pushTroubles, [one.id: .setUpBefore(isApp: true)], "it stays while another Mac is selected")
         shell.got(token: Data("t2".utf8))
+        try await until("the new one") { await first.registered.last == "t2 \(one.id)" }
         try await until("the new one") { await second.registered.last == "t2 \(two.id)" }
+        XCTAssertEqual(store.selected?.id, one.id)
+        XCTAssertEqual(shell.state, .live)
+        let opened = await second.opened.count
+        XCTAssertEqual(opened, 0)
+        try await until("hung up") { hungUp.n == 2 }
+        // Another connection asks it nothing again.
+        shell.connect()
+        try await until("live") { shell.state == .live }
+        XCTAssertEqual(calls.count, 4)
+        try shell.select(two.id)
+        try await until("registered") { await second.registered.count == 3 }
+        XCTAssertEqual(shell.pushTroubles, [one.id: .setUpBefore(isApp: true)], "it stays while another Mac is selected")
         await first.refusesPush(nil)
         try shell.select(one.id)
         try await until("registered") { shell.pushTroubles.isEmpty }
         let all = await first.registered
-        XCTAssertEqual(all, ["t1 \(one.id)", "t2 \(one.id)"])
+        XCTAssertEqual(all, ["t1", "t2", "t2", "t2"].map { "\($0) \(one.id)" })
+    }
+
+    func testAMacThatWasAwayHearsOfTheTokenLater() async throws {
+        let second = FakeWire(app: true), shell = shell(FakeWire(), second)
+        await second.refusesPush("Another device key already registered this phone's notifications.")
+        shell.resume()
+        try await until("live") { shell.state == .live }
+        clearing = LinkEnd(.unreachable(""))
+        shell.got(token: Data("t1".utf8))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(shell.pushTroubles[two.id])
+        XCTAssertEqual(shell.state, .live)
+        clearing = nil
+        shell.connect()
+        try await until("refused") { shell.pushTroubles[two.id] == .setUpBefore(isApp: true) }
+        XCTAssertEqual(store.selected?.id, one.id)
     }
 }
 

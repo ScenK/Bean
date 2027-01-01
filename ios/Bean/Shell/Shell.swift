@@ -182,6 +182,9 @@ final class Shell {
     /// The Macs that send this device none, and why. In memory: each says so again when it is connected.
     private(set) var pushTroubles: [UUID: PushTrouble] = [:]
     @ObservationIgnored var onAttached: () -> Void = {}
+    /// The token each Mac answered to, and the ones not selected that are being told.
+    @ObservationIgnored private var told: [UUID: Data] = [:]
+    @ObservationIgnored private var telling: [UUID: Task<Void, Never>] = [:]
     private let dial: @MainActor (Call) -> Dialed
     private let clear: @MainActor (Call) async throws -> Void
     private let pause: (Int) -> Duration
@@ -228,6 +231,7 @@ final class Shell {
 
     /// Hangs up; the core keeps this device's chats for a while, and its notifications.
     func close() {
+        for mac in telling.keys { stopTelling(mac) } // what isn't done goes on with the next connection
         hangUp()
         failures = 0
         state = .idle
@@ -328,22 +332,47 @@ final class Shell {
         registerPush()
     }
 
-    /// With the Mac that is connected; each of the others hears of a new token when it is.
+    /// With the Mac that is connected, and each other one that hasn't heard of this token.
     private func registerPush() {
         guard state == .live, let token, let wire = dialed?.wire, let mac = connected else { return }
         let mine = Connection(macId: mac, generation: attempt), isApp = isApp
-        Task {
-            var trouble: PushTrouble?
-            do { try await wire.pushRegister(token: token, mac: mac) }
-            catch let no as Attachment.CallFailed { trouble = PushTrouble(no.message, isApp: isApp) }
-            catch is Attachment.Unsupported {} // it has no notifications
-            catch { return } // the next connection asks again
-            if isCurrent(mine), token == self.token { pushTroubles[mac] = trouble }
+        Task { await register(token, with: wire, mac, isApp: isApp) { self.isCurrent(mine) } }
+        for other in store.macs where other.id != mac && other.id != leaving && told[other.id] != token {
+            stopTelling(other.id) // of the one before
+            telling[other.id] = Task { await tell(other, token) }
         }
     }
 
-    /// What earlier runs of the app left on that Mac's core is gone.
-    func isCleared(_ mac: UUID) -> Bool { sessions[mac]?.cleared == true }
+    private func register(_ token: Data, with wire: any Wire, _ mac: UUID, isApp: Bool, while counts: () -> Bool) async {
+        var trouble: PushTrouble?
+        do { try await wire.pushRegister(token: token, mac: mac) }
+        catch let no as Attachment.CallFailed { trouble = PushTrouble(no.message, isApp: isApp) }
+        catch is Attachment.Unsupported {} // it has no notifications
+        catch { return } // the next connection asks again
+        if counts(), token == self.token { (pushTroubles[mac], told[mac]) = (trouble, token) }
+    }
+
+    /// On a short connection of its own to a Mac that isn't selected. It opens nothing, and hangs up without a `detach`: the chats it has from here stay.
+    private func tell(_ mac: Mac, _ token: Data) async {
+        defer { if !Task.isCancelled { telling[mac.id] = nil } }
+        guard let key else { return }
+        let call = Call(mac: mac, key: key, shellId: store.shellId, acks: sessions[mac.id]?.acks ?? [:], onFrame: { _ in }, onEnd: { _ in })
+        do {
+            if sessions[mac.id]?.cleared != true {
+                try await clear(call)
+                try Task.checkCancellation()
+                sessions[mac.id, default: Session()].cleared = true
+            }
+            let dialed = dial(call)
+            defer { dialed.close() }
+            let handshake = try await dialed.wire.attach()
+            try Task.checkCancellation()
+            await register(token, with: dialed.wire, mac.id, isApp: handshake.app == true) { !Task.isCancelled }
+        } catch {} // away: with the next connection
+    }
+
+    /// Before anything else connects to that Mac: a key has one connection at a time.
+    private func stopTelling(_ mac: UUID) { telling.removeValue(forKey: mac)?.cancel() }
 
     /// Gets the whole list of chats, and forgets those that aren't there any more.
     private func askList(_ connection: Connection) async {
@@ -1185,13 +1214,15 @@ final class Shell {
     func edit(_ mac: Mac) throws {
         let was = store.selected
         try store.edit(mac)
+        stopTelling(mac.id)
+        told[mac.id] = nil
         if store.selected?.target != was?.target { connect() }
     }
 
     func pairAgain(_ id: UUID, fingerprint: String) throws {
         close()
         defer { connect() }
-        (sessions[id], talks[id], desks[id], pushTroubles[id]) = (nil, nil, nil, nil)
+        (sessions[id], talks[id], desks[id], pushTroubles[id], told[id]) = (nil, nil, nil, nil, nil)
         try store.pairAgain(id, fingerprint: fingerprint)
     }
 
@@ -1212,6 +1243,8 @@ final class Shell {
     /// `remove` or `keep` comes next either way.
     func leave(_ mac: Mac) async throws {
         leaving = mac.id
+        stopTelling(mac.id)
+        told[mac.id] = nil
         if mac.id == store.selected?.id { close() }
         guard let key else { throw LinkEnd(.lost(keyProblem ?? "")) }
         let link = SSHLink(target: mac.target, key: key, patience: .seconds(10))
@@ -1234,7 +1267,7 @@ final class Shell {
 
     func remove(_ mac: Mac) throws {
         defer { leaving = nil }
-        (sessions[mac.id], talks[mac.id], desks[mac.id], pushTroubles[mac.id]) = (nil, nil, nil, nil)
+        (sessions[mac.id], talks[mac.id], desks[mac.id], pushTroubles[mac.id], told[mac.id]) = (nil, nil, nil, nil, nil)
         if mac.id == store.selected?.id { try moving { try store.remove(mac.id) } } else { try store.remove(mac.id) }
     }
 

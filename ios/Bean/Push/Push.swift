@@ -98,15 +98,14 @@ final class Arrivals {
         return Watch(mac: shell.store.selected?.id, state: shell.state, steps: navigator.steps, isCurrent: shell.isCurrent(chat), first: shell.view(of: chat)?.rows.first?.id, older: shell.older(than: chat))
     }
 
-    func tapped(_ tap: Tapped) {
+    /// `launched` = the app was not running, and the tap started it: whatever was off the record before is over.
+    func tapped(_ tap: Tapped, launched: Bool = false) {
         way = nil
         navigator.arrived()
         if shell.store.problem != nil { shell.store.load() }
         let device = DeviceKind.here.name, was = shell.store.selected
         guard let mac = shell.store.macs.first(where: { $0.id == tap.mac }) else { return navigator.say(shell.store.problem?.localizedDescription ?? PushWords.removed(device: device)) }
         let words = PushWords(mac: mac.name, device: device)
-        // Before the switch connects: else what an earlier run of the app left there is not gone yet.
-        let isCleared = shell.isCleared(mac.id)
         var way = Way(tap: tap, from: was.flatMap { $0.id == mac.id ? nil : Navigator.Back(mac: $0, chat: navigator.blank == nil ? navigator.chat : homeChat) })
         if was?.id != mac.id {
             do { try shell.select(mac.id) } catch { return navigator.say("Couldn't switch to \(mac.name): \(error.localizedDescription)") }
@@ -117,7 +116,7 @@ final class Arrivals {
         case .chat(let chat, let item): navigator.open(chat, at: item)
         case .report: navigator.show(.sprouts)
         case .privateChat:
-            if let chat = shell.sentPrivateChat { navigator.open(chat) } else if isCleared {
+            if let chat = shell.sentPrivateChat { navigator.open(chat) } else if !launched {
                 (way.here, way.away) = (PushWords.unavailable, PushWords.unavailable)
                 navigator.say(PushWords.unavailable)
             } else { (way.here, way.away) = (words.ended, words.lost) }
@@ -192,6 +191,9 @@ final class Arrivals {
 /// Owns the shell: a tapped notification can start the app before there is any window.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     let shell: Shell, navigator: Navigator, arrivals: Arrivals
+    /// The notification whose tap started the app.
+    private var launchedBy: String?
+    private var hadScene = false
 
     override init() {
         shell = Shell(store: MacStore())
@@ -204,6 +206,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         shell.onAttached = { [weak self] in self?.askToNotify() }
         return true
+    }
+
+    /// Only here the system says what the app was started for. A scene that comes later in the same run is no start.
+    func application(_: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if !hadScene { launchedBy = options.notificationResponse?.notification.request.identifier }
+        hadScene = true
+        return UISceneConfiguration(name: nil, sessionRole: session.role)
+    }
+
+    private func tapped(_ tap: Tapped, _ notification: String) {
+        arrivals.tapped(tap, launched: notification == launchedBy)
+        launchedBy = nil
     }
 
     /// With each connection: the system asks the person only once, and its answer may be another one since, made in Settings.
@@ -228,7 +242,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     nonisolated func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier, let tap = Tapped(response.notification.request.content.userInfo) {
-            Task { @MainActor in arrivals.tapped(tap) }
+            let notification = response.notification.request.identifier
+            Task { @MainActor in tapped(tap, notification) }
         }
         done()
     }

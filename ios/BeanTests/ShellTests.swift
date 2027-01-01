@@ -252,7 +252,7 @@ actor FakeWire {
 // Not in its first line: compiled beside some other files, Swift 6 then takes `nonisolated` from the protocol onto the actor, and refuses it.
 extension FakeWire: Wire {}
 
-private final class Count: @unchecked Sendable {
+final class Count: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var n: Int { lock.withLock { count } }
