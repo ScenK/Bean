@@ -188,12 +188,35 @@ final class Arrivals {
     }
 }
 
+/// What the app was started for. Only its first scene knows: one that comes later in the same run is no start.
+struct Start {
+    private(set) var hadScene = false
+    private var notification: String?
+
+    mutating func connected(for notification: String?) {
+        if !hadScene { self.notification = notification }
+        hadScene = true
+    }
+
+    /// True once.
+    mutating func wasTap(on notification: String) -> Bool {
+        defer { self.notification = nil }
+        return notification == self.notification
+    }
+}
+
+/// Made by SwiftUI. Not the app delegate's `configurationForConnecting`: the system skips that for a scene it restores, after it killed the app.
+final class SceneDelegate: NSObject, UIWindowSceneDelegate {
+    static var start = Start()
+
+    func scene(_: UIScene, willConnectTo _: UISceneSession, options: UIScene.ConnectionOptions) {
+        Self.start.connected(for: options.notificationResponse?.notification.request.identifier)
+    }
+}
+
 /// Owns the shell: a tapped notification can start the app before there is any window.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     let shell: Shell, navigator: Navigator, arrivals: Arrivals
-    /// The notification whose tap started the app.
-    private var launchedBy: String?
-    private var hadScene = false
 
     override init() {
         shell = Shell(store: MacStore())
@@ -208,17 +231,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    /// Only here the system says what the app was started for. A scene that comes later in the same run is no start.
-    func application(_: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
-        if !hadScene { launchedBy = options.notificationResponse?.notification.request.identifier }
-        hadScene = true
-        return UISceneConfiguration(name: nil, sessionRole: session.role)
+    func application(_: UIApplication, configurationForConnecting session: UISceneSession, options _: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
     }
 
-    private func tapped(_ tap: Tapped, _ notification: String) {
-        arrivals.tapped(tap, launched: notification == launchedBy)
-        launchedBy = nil
-    }
+    private func tapped(_ tap: Tapped, _ notification: String) { arrivals.tapped(tap, launched: SceneDelegate.start.wasTap(on: notification)) }
 
     /// With each connection: the system asks the person only once, and its answer may be another one since, made in Settings.
     private func askToNotify() {

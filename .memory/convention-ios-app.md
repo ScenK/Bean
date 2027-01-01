@@ -133,7 +133,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **`Tapped` is made where the notification comes in**, and only it goes on to the MainActor. The delegate uses the handler forms: after an `async` one the system's handler may run off the main thread.
 - **`Arrivals` takes a tap along as far as connection and rows allow** (`watch` → `advance`) and gives up once `Navigator.steps` says that the person opened something else. The page scrolls by itself to `Navigator.aim`.
   Home's `itemId` is a post's `postId` first, a row's id second; elsewhere only a row's id.
-- **A tap on a private chat's notification:** the one in memory; none, and the tap started the app (the first scene's `notificationResponse`) = "has ended" once that Mac's leftovers are cleared, else "ends within 30 minutes"; none in an app that was running = "unavailable".
+- **A tap on a private chat's notification:** the one in memory; none, and the tap started the app (the first scene's `notificationResponse`, in `SceneDelegate`: `configurationForConnecting` is skipped for a scene that the system restores after it killed the app) = "has ended" once that Mac's leftovers are cleared, else "ends within 30 minutes"; none in an app that was running = "unavailable".
 - **Test hook:** `BEAN_TEST_PUSH_TOKEN` is the token, and lets the system's question through; with `BEAN_TEST_DEVICE_KEY` alone it is never asked, or it would be in the way of every UI test.
   An app that a tapped notification starts has none of the test's environment, so its key is not the stub's: that is the "can't be reopened" case.
 

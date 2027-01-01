@@ -332,12 +332,14 @@ final class Shell {
         registerPush()
     }
 
-    /// With the Mac that is connected, and each other one that hasn't heard of this token.
+    /// With the selected Mac once it is connected, and each other one that hasn't heard of this token.
     private func registerPush() {
-        guard state == .live, let token, let wire = dialed?.wire, let mac = connected else { return }
-        let mine = Connection(macId: mac, generation: attempt), isApp = isApp
-        Task { await register(token, with: wire, mac, isApp: isApp) { self.isCurrent(mine) } }
-        for other in store.macs where other.id != mac && other.id != leaving && told[other.id] != token {
+        guard state != .idle, let token else { return }
+        if state == .live, let wire = dialed?.wire, let mac = connected {
+            let mine = Connection(macId: mac, generation: attempt), isApp = isApp
+            Task { await register(token, with: wire, mac, isApp: isApp) { self.isCurrent(mine) } }
+        }
+        for other in store.macs where other.id != store.selected?.id && other.id != leaving && told[other.id] != token {
             stopTelling(other.id) // of the one before
             telling[other.id] = Task { await tell(other, token) }
         }

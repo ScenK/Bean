@@ -300,6 +300,36 @@ final class ArrivalsTests: XCTestCase {
         XCTAssertEqual(all, ["t1", "t2", "t2", "t2"].map { "\($0) \(one.id)" })
     }
 
+    func testANewTokenReachesTheOthersWhileTheSelectedMacIsAway() async throws {
+        let first = FakeWire(), second = FakeWire(), shell = shell(first, second)
+        shell.got(token: Data("t0".utf8))
+        XCTAssertEqual(calls.count, 0, "nothing connects before the app is in front")
+        clearing = LinkEnd(.unreachable(""))
+        shell.resume()
+        try await until("away") { shell.state == .ended(LinkEnd(.unreachable(""))) }
+        clearing = nil
+        shell.got(token: Data("t1".utf8))
+        try await until("registered") { await second.registered == ["t1 \(two.id)"] }
+        let none = await first.registered
+        XCTAssertEqual(none, [])
+    }
+
+    func testOnlyTheFirstSceneSaysWhatStartedTheApp() {
+        XCTAssertTrue(SceneDelegate.start.hadScene, "SwiftUI tells the delegate of this app's own scene")
+        var start = Start()
+        start.connected(for: "a")
+        start.connected(for: "b")
+        XCTAssertFalse(start.wasTap(on: "b"))
+        start = Start()
+        start.connected(for: "a")
+        XCTAssertTrue(start.wasTap(on: "a"))
+        XCTAssertFalse(start.wasTap(on: "a"))
+        start = Start()
+        start.connected(for: nil)
+        start.connected(for: "a")
+        XCTAssertFalse(start.wasTap(on: "a"), "the app was running")
+    }
+
     func testAMacThatWasAwayHearsOfTheTokenLater() async throws {
         let second = FakeWire(app: true), shell = shell(FakeWire(), second)
         await second.refusesPush("Another device key already registered this phone's notifications.")
