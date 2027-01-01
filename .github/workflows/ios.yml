@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths: &paths
       - "ios/**"
+      - "packages/app/src/mobile/**"
+      - "**/held-chat*.ts"
       - "packages/host/__test__/fixtures/wire/**"
       - "packages/host/src/remote.ts"
       - "packages/host/src/contract.ts"
@@ -33,9 +35,12 @@ jobs:
     runs-on: xcode-27 # `macos-latest` is macOS 26, which only gets Xcode 26 (no iOS 27 SDK)
     steps:
       - uses: actions/checkout@v4
+      - name: What the native app replaced stays gone
+        run: |
+          back="$(git ls-files -- packages/app/src/mobile ios/BeanLinkProbe ':(glob)**/WebShell.swift' ':(glob)**/held-chat*.ts')"
+          [ -z "$back" ] || { printf 'retired, but in the repo:\n%s\n' "$back" >&2; exit 1; }
       - run: xcodebuild -version
       - run: swift test --package-path ios/BeanLink
-      - run: xcodebuild build -project ios/BeanLinkProbe/BeanLinkProbe.xcodeproj -scheme BeanLinkProbe -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO
 
   # Tier B: BeanLink against a real bean-core and sshd, two at once, as an iPhone and as an iPad.
   dev-core:
@@ -53,9 +58,12 @@ jobs:
       - run: ios/stub/smoke.sh
 
   # Tier B: the app itself, on an iPhone and an iPad simulator beside two stub cores.
+  # Not on pull requests: it takes 35 to 65 minutes here, about 30 of them to build and boot the simulators. Before a pull request
+  # `ios/ui-test.sh` runs on a Mac of our own, in about 14.
   ios-ui:
+    if: github.event_name != 'pull_request'
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

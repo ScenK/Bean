@@ -11,6 +11,8 @@ struct Mac: Codable, Hashable, Identifiable, Sendable {
     var user: String
     /// "SHA256:…", the host key it must present.
     var fingerprint: String
+    /// What was said in its chats before is nothing new here. nil = paired by a build that didn't note it, until `load`.
+    var added: Date? = .now
 
     var target: Target { Target(host: host, port: port, user: user, fingerprint: fingerprint) }
 }
@@ -53,6 +55,9 @@ final class MacStore {
         do {
             saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: file))
             problem = nil
+            if saved.macs.contains(where: { $0.added == nil }) {
+                try? change { saved in for at in saved.macs.indices where saved.macs[at].added == nil { saved.macs[at].added = .now } }
+            }
         } catch CocoaError.fileReadNoSuchFile {
             problem = nil
             do { try change { _ in } } catch { problem = Unreadable(why: error.localizedDescription) } // `shellId` is for good
@@ -70,9 +75,9 @@ final class MacStore {
     func edit(_ mac: Mac) throws {
         try change { saved in
             guard let at = saved.macs.firstIndex(where: { $0.id == mac.id }) else { return }
-            let pin = saved.macs[at].fingerprint
+            let was = saved.macs[at]
             saved.macs[at] = mac
-            saved.macs[at].fingerprint = pin
+            (saved.macs[at].fingerprint, saved.macs[at].added) = (was.fingerprint, was.added)
         }
     }
 

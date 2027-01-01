@@ -55,14 +55,16 @@ connection, never reused: that is what keeps a late frame of an old connection a
 - **Three keys a core:** `ios`, `ipad`, and `race`, one more iPhone that the control server uses to be first at a card. A key has one connection at a time: a second one with it ends the first.
 - **What Bean says is by keyword, never by order** (`model.mjs`): `stub:<word>` in the message, e.g. `stub:note`, `stub:plan` (task chats only), `stub:error`; else "Stub reply: …".
   The fake `claude` (`bin/claude`) takes `agent:hang`, `agent:fail`, `agent:image`. `propose_routine` is only offered to a shell that announces `routineDrafts` in `features`.
-- **Control server** (`control.mjs`, JSON lines, one per command, for `NWConnection`; `StubControl` in the tests is the client): faults (`set`: `exit` 77/78/79, `shellLimit`, `app`, `unknown`, `delayMs`,
-  `drop: <op>`), `cut`, `unreachable`, `rotateHostKey`, the other device's `open` / `claim` / `edit`, `push` (`simctl`, which a simulator can't run itself), `reset`. Faults stay until `reset`.
+- **Control server** (`control.mjs`, JSON lines, one per command, for `NWConnection`; `StubControl` in the tests is the client): faults (`set`: `exit` 77/78/79, `shellLimit`, `app`, `unknown`, `rich`, `delayMs`,
+  `drop: <op>`), `cut`, `unreachable`, `rotateHostKey`, the other device's `open` / `claim` / `edit` (without a `cardId`: the newest card that waits) / `say` / `make` (starts a chat and keeps it open) / `remove` (deletes one, whoever has it open), `takeToken` (registers a push token under the other device's key, so the core refuses it to the app's), `push` (`simctl`, which a simulator can't run itself), `reset`. Faults stay until `reset`.
+  `unknown` adds rows of kinds no app knows (one plain, a pending and a settled card), `rich` one of each known kind. `demo/large.png` is over the picture limit.
   It never lets a key in: keep it that way. A rotated host key stays rotated, so read the fingerprint from `status`.
 - **Faults are `bridge.mjs`'s**, the forced command around the real `bean-core attach`; `packages/host` has no test hook. It reads the state file for every frame, so a fault works on open connections too.
+- **A connection that hung ("didn't answer", #2018, cause not found):** `SSHLink` logs one line a connection, how far it got and when (subsystem `dev.scenk.bean.link`), and each stub bridge writes
+  `bridge.log` in the core's folder, by the port sshd names. `ios/ui-test.sh` prints both after a failure. `sent` without a bridge that started = sshd or the shell; `device's first bytes` without `core's` = `bean-core`; no `signedIn` = the handshake.
+  Tried without a hang, on a Mac: some 6000 connections to `FakeServer` and 1000 to a stub core, a fingerprint read before each, also in pieces through a proxy, with the core at background priority, and 8 devices at once. Not tried: a simulator on a slow machine, which is where it was seen.
 - **sshd has two processes a connection:** to break one, kill both, or the inner one keeps the socket open.
 
-## The probe and CI
+## CI
 
-- **`ios/BeanLinkProbe`** has the real app's bundle id (`dev.scenk.bean.ios`), because that is the push topic: installing one replaces the other.
-  Its README is the real-iPhone checklist. It goes with #2009; moving a phone from it to the app: `ios/README.md`.
-- **iOS CI runs on `xcode-27`, not `macos-latest`**: GitHub puts one Xcode major on each macOS image, and `macos-latest` is still macOS 26 with Xcode 26 (no iOS 27 SDK). `ios.yml` runs `swift test`, builds the probe unsigned, runs the two stub cores (`dev-core`), and the app's own tests (`ios-ui`, [convention-ios-app.md](convention-ios-app.md)).
+- **iOS CI runs on `xcode-27`, not `macos-latest`**: GitHub puts one Xcode major on each macOS image, and `macos-latest` is still macOS 26 with Xcode 26 (no iOS 27 SDK). `ios.yml` runs `swift test`, runs the two stub cores (`dev-core`), and the app's own tests (`ios-ui`, [convention-ios-app.md](convention-ios-app.md)).

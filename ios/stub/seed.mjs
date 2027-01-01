@@ -1,6 +1,6 @@
 // The stub core's data, the same on every start: ids and words are fixed, times count back from now (old chats are pruned).
 //   seed.mjs, with HOME = a fresh home
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, truncateSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -38,6 +38,8 @@ mkdirSync(routinesDir(dir), { recursive: true });
 mkdirSync(project);
 writeFileSync(join(project, "README.md"), "# Demo\n\nThe stub core's project.\n");
 writeFileSync(join(project, "picture.png"), picture);
+writeFileSync(join(project, "large.png"), picture);
+truncateSync(join(project, "large.png"), 9 * 1024 * 1024); // over what a preview may have
 
 // Nothing runs by itself: no check-ins, no memory passes, no bots, and below no sprout with a clock or a source that is on.
 write("config.json", { openaiApiKey: "sk-stub", model: "gpt-stub", proactivity: "off", autoMemory: false, webSearch: false, delegateCli: "claude", disabledClis: ["opencode", "codex", "agy"] });
@@ -65,10 +67,17 @@ const thread = "200000000000000001";
 new ConversationCatalog(file, "discord", () => ago(30)).upsert({
   conversationId: thread, place: { kind: "thread", title: "Fix the demo" }, ownerId: "100000000000000001", live: { cli: "claude", sessionId: id(3) }, scopeId: "200000000000000000",
 });
+// An ordinary one, which can only be read.
+const plain = "200000000000000002";
+new ConversationCatalog(file, "discord", () => ago(40)).upsert({
+  conversationId: plain, place: { kind: "thread", title: "Lunch on Friday" }, ownerId: "100000000000000001", scopeId: "200000000000000000",
+});
 const db = openDb(file);
 transaction(db, () => {
-  insertTurn(db, thread, { role: "user", content: "Can you fix the demo?" }, { surface: "discord" });
+  insertTurn(db, thread, { role: "user", content: "[Dev]: Can you fix the demo?" }, { surface: "discord" });
   insertTurn(db, thread, { role: "assistant", content: "Done: the README says what it is." }, { surface: "discord" });
+  insertTurn(db, plain, { role: "user", content: "[Ann]: Where do we eat?" }, { surface: "discord" });
+  insertTurn(db, plain, { role: "assistant", content: "The noodle place has a table." }, { surface: "discord" });
 });
 recordDestination(file, { surface: "discord", conversationId: "200000000000000000", kind: "channel", platformName: "general", parentName: "Stub server" });
 

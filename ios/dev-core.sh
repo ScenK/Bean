@@ -82,7 +82,8 @@ rm -f "$dev/ios.env" "$dev/ipad.env"
 for name in ios ipad race; do
   pem="$dev/$name-key.pem"
   [ ! -f "$pem" ] || continue
-  (umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$pem")
+  # LibreSSL writes 1 key in 256 a byte short, and CryptoKit can't read that. Only those end in base64 padding.
+  while (umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "$pem"); grep -q = "$pem"; do :; done
   pub="$(ssh-keygen -y -f "$pem" | cut -d' ' -f1,2)"
   case "$name" in race) add "$pub" ios straight ;; *) add "$pub" "$name" ;; esac
 done
