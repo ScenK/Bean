@@ -46,7 +46,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   empty page, at an end it had only guessed. The table holds the first row on the screen in place while rows come in above or below, and follows the end until a person scrolls away.
   Cells are reused, so a row's `@State` is lost: what a person opened is in `Folds`, by row id.
 - **`Line` and `Look` are pure** and say what a row is and how it is drawn, by the rules of the desktop's `ChatPanel.tsx` and `RoomNotices.tsx`: change both sides together. A kind `Look` doesn't know shows its
-  `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`. Until #2005 to #2007 no card has a button.
+  `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`. `delegate`, `offer` and `plan` have no buttons until #2006 and #2007.
 - **`tailLimit` is 80 and `newestAtBefore` only ever comes from the core.** Older pages are asked for one at a time, near the top; one that failed waits for a tap.
 - **An agent's pictures (`Pictures`) are asked for one at a time**, only while on the screen, and only a thumbnail is kept. Each is known by Mac, chat, incarnation, row and path, and dropped when one of them
   changed. The paths come from the core, but are checked again (`AgentImages`): absolute, no more than 4, percent-encoded by segment. In Low Data Mode they wait for a tap, and all wait until
@@ -74,6 +74,16 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **What takes a while must come back to the chat it was for:** Home has the same id on every Mac. Hand the `Talk` on, as `Shell.pin` does, and not the chat's id.
 - **An audit that never returns, with the app idle,** was a simulator that had been up for hours of runs: `xcrun simctl shutdown` it and run again before looking for a cause in the app.
 - **Colors are asked for off the main thread too** (`Theme.swift`): a closure given to UIKit from a MainActor type crashes there; make it `nonisolated` and `@Sendable`.
+
+## Cards (`Cards.swift`, `CardSheet`, `LinkedNote`, #2005)
+
+- **`Card` is pure**: words, buttons and the request of each of the 8 kinds, by the desktop's cards (`NoteCard.tsx` and those beside it): change both sides together. `CardActs` holds what was typed, in memory, by card.
+- **A confirm sends the words on the screen** (`edits`), so what is saved is what the person read. The sheet's words go onto the card (`cardEdit`) when it closes; when that fails they stay here and go with the confirm.
+- **A press never goes through the outbox.** The core's card is the record and can be used once. After a lost connection nothing is said or sent again: the card comes back as the core has it, waiting or answered.
+- **Who answered comes from `actedBy` only** ("another device" without it); the core sets it on a dismissal too. A refusal with `actedBy`, or on a card that is settled meanwhile, is a lost race: a light haptic, no error.
+- **A note card in a linked chat changes that note without naming it** (no `originalTitle` or `baseVersion`): `NoteChip` gets the note and `CardActs.linked` puts its name on the card. Don't let one say only "Update note".
+- **What `Shell.features` lists the app must draw**: the core keeps a feature's cards from a shell that doesn't name it.
+- **An audit at the normal text size leaves out `.dynamicType` and `.textClipped`**: both change the size while contrast is measured, and rows that moved fail it. The largest size has them.
 
 ## The list of chats (`ChatListScreen`, `ChatList`, `Navigator`, #2003)
 

@@ -213,7 +213,7 @@ final class StubCoreTests: XCTestCase {
         XCTAssertEqual(reply["reply"]?["accepted"], .bool(true))
         let row = try await chat.row("the card as they left it") { $0.id == edited }
         XCTAssertEqual(row.fields["note"]?["title"], .string("Theirs"))
-        try await control("edit", ["chatId": .id(chat.id), "cardId": .string(edited)])
+        try await control("edit", ["chatId": .id(chat.id)]) // the newest that waits
         _ = try await chat.row("the card they dismissed") { $0.id == edited && $0.fields["state"] == .string("dismissed") }
     }
 

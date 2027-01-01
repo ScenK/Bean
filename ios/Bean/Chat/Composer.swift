@@ -12,6 +12,7 @@ struct Composer: View {
     @State private var isPicking = false
     @State private var isShooting = false
     @State private var isChoosing = false
+    @State private var isLinking = false
     @State private var picked: [PhotosPickerItem] = []
     @FocusState private var isWriting: Bool
     @Environment(\.dynamicTypeSize) private var size
@@ -63,6 +64,12 @@ struct Composer: View {
             .ignoresSafeArea()
         }
         .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.pdf]) { if case .success(let file) = $0 { pin(file) } }
+        .sheet(isPresented: $isLinking) {
+            NotePicker(shell: shell) { slug in
+                isLinking = false
+                if slug != meta?["noteSlug"]?.text { act { try await shell.intend(.setNote(slug: slug), in: chat) } }
+            } done: { isLinking = false }
+        }
         .task(id: talk.text.hasPrefix("/") && shell.state == .live) { if talk.text.hasPrefix("/") { shell.askSkills() } }
         .onChange(of: talk.quote) { if talk.quote != nil { isWriting = true } }
     }
@@ -148,6 +155,7 @@ struct Composer: View {
             Button("Photos", systemImage: "photo.on.rectangle") { isPicking = true }.disabled(isFull)
             if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Take Photo", systemImage: "camera") { isShooting = true }.disabled(isFull) }
             Button("PDF", systemImage: "doc.text") { isChoosing = true }.disabled(shell.state != .live)
+            Button("Note", systemImage: "note.text") { isLinking = true }.disabled(!isLive)
         } label: { Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(.rect) }
             .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("Attach").accessibilityIdentifier("attach")
     }

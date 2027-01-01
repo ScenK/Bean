@@ -37,6 +37,8 @@ nonisolated protocol Wire: Sendable {
     func roomDocument(chatId: UUID, mountId: UUID, pin: (data: Data, filename: String)?) async throws -> RoomDocumentReply
     func roomIntent(_ intent: RoomIntent, at cursor: RoomCursor, clientMsgId: UUID) async throws -> RoomIntentReply
     func listSkills() async throws -> [SkillInfo]
+    func roomCard(_ request: RoomCard) async throws -> RoomCardReply
+    func listNotes(includeArchived: Bool) async throws -> [Note]
     func translate(_ text: String) async throws -> String
 }
 
@@ -114,6 +116,8 @@ final class Shell {
     /// The core's no, in its words.
     struct Refused: LocalizedError {
         let why: String
+        /// The device that was first.
+        var by: String?
         var errorDescription: String? { why }
     }
 
@@ -158,9 +162,12 @@ final class Shell {
         self.pause = pause
     }
 
+    /// What this app can show of what a core may send (`SHELL_FEATURES`).
+    nonisolated static let features = ["routineDrafts", "coordinationCards", "sproutRunOnce", "noteLink"]
+
     private static func ssh(_ call: Call) -> Dialed {
         let link = SSHLink(target: call.mac.target, key: call.key)
-        return Dialed(wire: Attachment(link: link, shellId: call.shellId, device: .here, acks: call.acks, onFrame: call.onFrame, onEnd: call.onEnd)) { link.close() }
+        return Dialed(wire: Attachment(link: link, shellId: call.shellId, device: .here, features: features, acks: call.acks, onFrame: call.onFrame, onEnd: call.onEnd)) { link.close() }
     }
 
     private static func detachLeftovers(_ call: Call) async throws {
@@ -830,6 +837,31 @@ final class Shell {
         let answer = try await ask(from: chat) { wire, _ in try await wire.roomIntent(intent, at: cursor, clientMsgId: UUID()) }
         if !answer.accepted { throw Refused(why: answer.reason ?? "That didn't work.") }
     }
+
+    /// A press on a card, all but a proposal's. What comes of it, the card says.
+    func answer(_ card: String, _ tap: RoomCard.Tap, edits: CardEdit? = nil, asNew: Bool? = nil, includeImages: Bool? = nil, in chat: UUID) async throws {
+        let incarnation = room(chat)?.replica.current?.cursor.incarnation
+        let answer = try await ask(from: chat) { wire, mount in
+            try await wire.roomCard(RoomCard(chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card, tap: tap, incarnation: incarnation, edits: edits, asNew: asNew, includeImages: includeImages))
+        }
+        if case .refused(let why, let by) = answer { throw Refused(why: why, by: by) }
+    }
+
+    /// Runs the skill of a proposal. Not through `Talk`: the card is the record of it, and can't be used twice.
+    func run(_ proposal: WireRow, in chat: UUID) async throws {
+        let run = proposal.fields["run"], document = document(in: chat)?.id
+        let answer = try await ask(from: chat) { wire, mount in
+            try await wire.roomSend(RoomSend(
+                chatId: chat, mountId: mount, clientMsgId: UUID(), message: run?["composedPrompt"]?.text ?? "", source: .skill, display: "▶ \(run?["skillName"]?.text ?? "")",
+                cardId: proposal.id, documentId: document))
+        }
+        if case .refused(let why, let by) = answer { throw Refused(why: why, by: by) }
+    }
+
+    /// The archived ones too.
+    func notes() async throws -> [Note] { try await ask { try await $0.listNotes(includeArchived: true) } }
+
+    func words(_ error: Error) -> String { (error as? LinkEnd)?.message(host: store.selected?.name ?? "your Mac") ?? error.localizedDescription }
 
     /// nil takes the one there is off. Reading a file takes a while: by now the chat may be over, or another Mac selected, which must not get it.
     func pin(_ file: (data: Data, filename: String)?, for talk: Talk) async throws {

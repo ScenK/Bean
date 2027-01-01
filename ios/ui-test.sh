@@ -22,10 +22,12 @@ macs=MacsTests/testTwoMacsAtOneAddress
 list=ChatTests/testTheListOfChats
 paging=ChatTests/testHomeFromItsEndToItsStart
 writing=ChatTests/testWritingToBean
+cards=ChatTests/testTheCardsOfBean
 iphone_tests=("$smoke" "$macs" MacsTests/testAChangedHostKeyStopsEverything MacsTests/testWhyAMacCannotBeUsed
   "$paging" ChatTests/testRowsOfANewerBean ChatTests/testHomeWithoutAConnection "$list"
-  "$writing" ChatTests/testASkillAndTheMenuOfAMessage ChatTests/testAPrivateChat)
-ipad_tests=("$smoke" "$macs" "$list" "$paging" "$writing")
+  "$writing" ChatTests/testASkillAndTheMenuOfAMessage ChatTests/testAPrivateChat
+  "$cards" ChatTests/testAnotherDeviceIsFirst)
+ipad_tests=("$smoke" "$macs" "$list" "$paging" "$writing" "$cards")
 iphone_most=20 ipad_most=8
 iphone_only=(-only-testing:BeanTests -only-testing:BeanUITests)
 if [ "${BEAN_FORCE_UI_TEST_FAILURE:-}" = 1 ]; then

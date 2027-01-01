@@ -56,7 +56,7 @@ connection, never reused: that is what keeps a late frame of an old connection a
 - **What Bean says is by keyword, never by order** (`model.mjs`): `stub:<word>` in the message, e.g. `stub:note`, `stub:plan` (task chats only), `stub:error`; else "Stub reply: …".
   The fake `claude` (`bin/claude`) takes `agent:hang`, `agent:fail`, `agent:image`. `propose_routine` is only offered to a shell that announces `routineDrafts` in `features`.
 - **Control server** (`control.mjs`, JSON lines, one per command, for `NWConnection`; `StubControl` in the tests is the client): faults (`set`: `exit` 77/78/79, `shellLimit`, `app`, `unknown`, `rich`, `delayMs`,
-  `drop: <op>`), `cut`, `unreachable`, `rotateHostKey`, the other device's `open` / `claim` / `edit` / `say` / `make` (starts a chat and keeps it open) / `remove` (deletes one, whoever has it open), `push` (`simctl`, which a simulator can't run itself), `reset`. Faults stay until `reset`.
+  `drop: <op>`), `cut`, `unreachable`, `rotateHostKey`, the other device's `open` / `claim` / `edit` (without a `cardId`: the newest card that waits) / `say` / `make` (starts a chat and keeps it open) / `remove` (deletes one, whoever has it open), `push` (`simctl`, which a simulator can't run itself), `reset`. Faults stay until `reset`.
   `unknown` adds rows of kinds no app knows (one plain, a pending and a settled card), `rich` one of each known kind. `demo/large.png` is over the picture limit.
   It never lets a key in: keep it that way. A rotated host key stays rotated, so read the fingerprint from `status`.
 - **Faults are `bridge.mjs`'s**, the forced command around the real `bean-core attach`; `packages/host` has no test hook. It reads the state file for every frame, so a fault works on open connections too.

@@ -98,9 +98,10 @@ export function buildRoomIntents(deps: RoomIntentDeps) {
     }
   };
 
-  const dismiss = (room: ChatRoom, it: ChatItem | undefined): string | undefined => {
+  const dismiss = (room: ChatRoom, mountId: string, it: ChatItem | undefined): string | undefined => {
     if (!it || it.kind === "plan") return NOTHING;
-    const no = apply(room, { type: it.kind === "delegate" || it.kind === "sprout" ? it.kind : "card", step: "dismiss", id: it.id });
+    const actedBy = rooms.deviceOf(mountId);
+    const no = apply(room, { type: it.kind === "delegate" || it.kind === "sprout" ? it.kind : "card", step: "dismiss", id: it.id, ...(actedBy ? { actedBy } : {}) });
     if (no !== undefined) return no;
     if (it.kind === "coordination") deps.cancelChange(it.card.id, it.card.kind, room.chatId);
     if (it.kind === "delegate") deps.revokeGrant(room.chatId);
@@ -120,7 +121,7 @@ export function buildRoomIntents(deps: RoomIntentDeps) {
       case "react":
         return react(room, intent);
       case "cardDismiss":
-        return dismiss(room, room.state.items.find((it) => it.id === intent.cardId));
+        return dismiss(room, mountId, room.state.items.find((it) => it.id === intent.cardId));
       case "cardEdit":
         return apply(room, { type: "card", step: "edit", id: intent.cardId, edits: intent.edits });
       case "retryDismiss": {

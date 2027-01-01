@@ -91,6 +91,7 @@ nonisolated enum Look: Equatable {
     /// A line with one thing to press.
     case taskLink(String, chat: UUID?)
     case continued(String, conversation: String?)
+    case card
     /// A kind this app can't draw: what it says and maybe what to do, nothing to press.
     case inert(String, hint: String?)
 
@@ -119,6 +120,10 @@ nonisolated enum Look: Equatable {
         case "task-link": self = .taskLink("Moved to a task chat · \(row.text("title") ?? "")", chat: row.text("threadId").flatMap(UUID.init))
         case "continued": self = .continued("Continued in Discord · \(row.text("title") ?? "")", conversation: row.text("conversationId"))
         default:
+            if Card(row) != nil {
+                self = .card
+                return
+            }
             // Whatever has a state is a card.
             let hint = state == nil ? "Update Bean on this \(names.device)" : state == "pending" ? "Answer it on \(names.mac)." : nil
             self = .inert(row.fallbackText ?? "", hint: hint)

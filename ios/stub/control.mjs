@@ -67,6 +67,9 @@ const other = () => {
 };
 const text = (v, what) => { if (typeof v !== "string" || !v) throw new Error(`${what} is missing`); return v; };
 
+/** The card that is named, or else the newest that waits. */
+const cardOf = async (r, chatId, cardId) => cardId ?? r.waiting(chatId);
+
 const COMMANDS = {
   status: async () => ({ state: readState(stateFile), reachable: sshd !== undefined, fingerprint: await fingerprint() }),
   /** Any of `CALM`'s, and they stay until `reset`. `exit` and `shellLimit` are for the next connections. */
@@ -89,8 +92,14 @@ const COMMANDS = {
   },
   /** The other device opens the chat, so its `claim` is quick. */
   open: async ({ chatId }) => { await (await other()).open(text(chatId, "chatId")); },
-  claim: async ({ chatId, cardId, edits }) => ({ reply: await (await other()).claim(text(chatId, "chatId"), text(cardId, "cardId"), edits) }),
-  edit: async ({ chatId, cardId, edits }) => ({ reply: await (await other()).edit(text(chatId, "chatId"), text(cardId, "cardId"), edits) }),
+  claim: async ({ chatId, cardId, edits }) => {
+    const r = await other();
+    return { reply: await r.claim(text(chatId, "chatId"), await cardOf(r, chatId, cardId), edits) };
+  },
+  edit: async ({ chatId, cardId, edits }) => {
+    const r = await other();
+    return { reply: await r.edit(text(chatId, "chatId"), await cardOf(r, chatId, cardId), edits) };
+  },
   make: async ({ chatId, message }) => ({ reply: await (await other()).make(text(chatId, "chatId"), text(message, "message")) }),
   remove: async ({ chatId }) => ({ reply: await (await other()).remove(text(chatId, "chatId")) }),
   say: async ({ chatId, message }) => ({ reply: await (await other()).say(text(chatId, "chatId"), text(message, "message")) }),

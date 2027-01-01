@@ -77,7 +77,7 @@ remembers nothing. `saveDesktopChat` is left for tests that need a chat from bef
 and so does an offer's (#1945, #1946). That one also names, in its `edits`, the agent, project and model the card showed. Sprouts and todos (#1927): [project-sprout-dispatches](project-sprout-dispatches.md). The old per-kind ops are gone (#1928).
 
 - **The claim, edits included, is committed before any IO** (`room.commit`, and `changed` checked): two computers' taps make one side effect, the other hears
-  `actedBy`. Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
+  `actedBy`, which a dismissal sets too (#2005). Everything up to the claim is synchronous, the update latch too: an `await` there would let both through.
 - **A card is offered again only when surely nothing happened.** A file written in place (a skill, the outbox) or a sprout saved switched off settles
   `unknown`; a note is one transaction, so its failure is always a clean retry.
 - **A coordination card that changed gets a new row id**, so a late tap on the version another device still shows confirms nothing.

@@ -340,6 +340,132 @@ final class ChatTests: XCTestCase {
 
     /// The menu of a message, and the one in it. Returns how tall a line of it is: the audits of Dynamic Type and of clipped text change the text size, at which the
     /// system closes the menu, so those two never see it.
+    // MARK: cards
+
+    private let home = JSON.string("4b33a5fb-dfbf-241c-ba3c-4b234da5abbf")
+    /// The newest of a kind.
+    private func card(_ kind: String) -> XCUIElement {
+        let all = app.descendants(matching: .any).matching(identifier: "card-\(kind)")
+        return all.element(boundBy: max(0, all.count - 1))
+    }
+    /// The other device asks Bean for it.
+    private func bring(_ word: String, button: String, line: Int = #line) async throws {
+        try await control("say", ["chatId": home, "message": .string("stub:\(word)")])
+        try expect(app.buttons[button].waitForExistence(timeout: 30), line: line)
+    }
+    private func press(_ button: String, on kind: String, says words: String..., line: Int = #line) throws {
+        try reach(app.buttons[button], .down, line: line)
+        app.buttons[button].tap()
+        for words in words {
+            try expect(wait { self.card(kind).staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch.exists }, line: line)
+        }
+    }
+    private func closeSheet(_ name: String, line: Int = #line) throws {
+        app.navigationBars[name].buttons.firstMatch.tap()
+        try expect(app.navigationBars[name].waitForNonExistence(timeout: 5), line: line)
+    }
+    private func type(_ words: String, into id: String, line: Int = #line) throws {
+        let field = app.descendants(matching: .any)[id].firstMatch
+        try expect(field.waitForExistence(timeout: 10), line: line)
+        field.tap()
+        try expect(field.takesKeys(), line: line)
+        field.typeText(words)
+    }
+
+    /// On both devices.
+    func testTheCardsOfBean() async throws {
+        try await pair()
+        // Both change the size of the text, and with it where the rows are, as their contrast is looked at. The largest size has them.
+        let still = XCUIAccessibilityAuditType.all.subtracting([.dynamicType, .textClipped])
+        let here = isPad ? "iPad" : "iPhone"
+        try write("stub:note")
+        try send()
+        try expect(app.buttons["Save note"].waitForExistence(timeout: 30))
+        try audit(still)
+        try reach(app.buttons["Edit"], .down)
+        app.buttons["Edit"].tap()
+        try type("Mine ", into: "card-title")
+        try audit(still, isSheet: true)
+        try closeSheet("Note")
+        try expect(wait { self.app.buttons["Save note"].isEnabled })
+        try press("Save note", on: "note", says: "Mine", "Saved", "Confirmed on \(here)")
+
+        try await bring("skill", button: "Save skill")
+        try press("Dismiss", on: "skill", says: "Dismissed on \(here)")
+        try await bring("todo", button: "Run now")
+        try press("Run now", on: "todo", says: "Finished")
+        try await bring("sprout", button: "Run")
+        try press("Run", on: "sprout", says: "Finished")
+        try await bring("routine", button: "Save")
+        try press("Save", on: "routine", says: "Saved")
+
+        app.buttons["attach"].tap()
+        try expect(app.buttons["Note"].waitForExistence(timeout: 5))
+        app.buttons["Note"].tap()
+        try expect(app.buttons["Groceries"].waitForExistence(timeout: 10))
+        app.buttons["Groceries"].tap()
+        let chip = app.buttons["note-chip"]
+        try expect(chip.wait(for: \.label, toEqual: "Groceries", timeout: 10))
+        chip.tap()
+        try expect(text("Milk, tea.").waitForExistence(timeout: 10))
+        try closeSheet("Note")
+        try await Task.sleep(for: .seconds(1)) // it is dark for a moment yet
+        try audit(still)
+
+        launch(largest: true)
+        try expect(self.pill.wait(for: \.label, toEqual: "One, connected", timeout: 30))
+        try await bring("note", button: "Dismiss")
+        try expect(text("\"Groceries\" · v1 → v2").waitForExistence(timeout: 10)) // the card changes the chat's own note, and says which
+        try audit()
+        // Its text grew and shrank for that, which may have moved the chat.
+        if app.buttons["new-messages"].exists { app.buttons["new-messages"].tap() }
+        try reach(app.buttons["Edit"], .down)
+        app.buttons["Edit"].tap()
+        try expect(app.navigationBars["Note"].waitForExistence(timeout: 5))
+        try audit(isSheet: true)
+        try closeSheet("Note")
+        try press("Dismiss", on: "note", says: "Dismissed on \(here)")
+        app.buttons["unlink-note"].tap()
+        try expect(chip.waitForNonExistence(timeout: 10))
+    }
+
+    /// The stub core's other device, which is an iPhone too.
+    func testAnotherDeviceIsFirst() async throws {
+        try await pair()
+        try await control("open", ["chatId": home])
+        // While the person writes.
+        try await bring("note", button: "Save note")
+        try reach(app.buttons["Edit"], .down)
+        app.buttons["Edit"].tap()
+        try type("Mine ", into: "card-title")
+        try await control("claim", ["chatId": home])
+        let copy = app.buttons["copy-edits"].firstMatch
+        try expect(copy.waitForExistence(timeout: 10))
+        try expect(copy.label == "Already started on iPhone · Copy my edits")
+        copy.tap()
+        try expect(copy.wait(for: \.label, toEqual: "Copied", timeout: 5))
+        try closeSheet("Note")
+
+        // As the person presses: what the other one did isn't here yet.
+        try await bring("note", button: "Save note")
+        try reach(app.buttons["Save note"], .down)
+        try await control.set(["delayMs": .number(4000)])
+        try await control("claim", ["chatId": home])
+        try press("Save note", on: "note", says: "Confirmed on iPhone")
+        try await control("reset")
+        try expect(wait { self.card("note").staticTexts["Saved"].exists })
+
+        // And without a connection nothing can be pressed.
+        try await bring("note", button: "Save note")
+        try await control("unreachable")
+        try expect(app.staticTexts["card-blocked"].waitForExistence(timeout: 30))
+        try expect(!app.buttons["Save note"].isEnabled && !app.buttons["Dismiss"].isEnabled)
+        try await control("reset")
+        try expect(app.buttons["Save note"].wait(for: \.isEnabled, toEqual: true, timeout: 60))
+        try await control("edit", ["chatId": home])
+        try expect(wait { self.card("note").staticTexts["Dismissed on iPhone"].exists })
+    }
+
     private func auditMenu(of message: String, line: Int = #line) throws -> CGFloat {
         let bubble = text(message)
         try expect(bubble.waitForExistence(timeout: 30) && wait { !bubble.frame.isEmpty && bubble.isHittable }, line: line) // asked of a row without a place yet, `isHittable` fails the test
@@ -534,7 +660,7 @@ final class ChatTests: XCTestCase {
         if !ok { throw StubControl.Refused(message: "line \(line): \(app.debugDescription)") }
     }
 
-    private func audit(_ what: XCUIAccessibilityAuditType = .all, growing bottom: CGFloat = .infinity, line: Int = #line) throws {
+    private func audit(_ what: XCUIAccessibilityAuditType = .all, growing bottom: CGFloat = .infinity, isSheet: Bool = false, line: Int = #line) throws {
         let keyboard = app.keyboards.firstMatch, keys = keyboard.exists ? CGRect(x: 0, y: keyboard.frame.minY - 60, width: app.frame.width, height: app.frame.height) : .null
         let alert = app.alerts.firstMatch.exists ? app.alerts.firstMatch.frame : .null
         try app.performAccessibilityAudit(for: what) { issue in
@@ -542,6 +668,7 @@ final class ChatTests: XCTestCase {
             guard let element = issue.element, element.frame.minY >= self.pill.frame.maxY || element == self.pill else { return true }
             if element.label.isEmpty, keys.contains(element.frame) { return true } // the system's own
             if issue.auditType == .dynamicType, element.frame.minY > bottom { return true }
+            if isSheet, !element.isHittable { return true } // the chat behind it, which an iPad darkens
             // The words of a system alert grow, but not to the largest size: "partially unsupported", whatever the app does. Its buttons pass.
             if issue.auditType == .dynamicType, element.elementType == .staticText, alert.contains(element.frame) { return true }
             XCTFail("line \(line): \(issue.compactDescription): \(issue.element?.debugDescription.prefix(300) ?? "no element"). \(issue.detailedDescription)")

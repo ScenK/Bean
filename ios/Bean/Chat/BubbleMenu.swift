@@ -146,7 +146,7 @@ final class RowActs {
     /// `row` = where it says what went wrong.
     func intend(_ intent: RoomIntent, for row: String) {
         problems[row] = nil
-        Task { do { try await shell.intend(intent, in: chat) } catch { problems[row] = say(error) } }
+        Task { do { try await shell.intend(intent, in: chat) } catch { problems[row] = shell.words(error) } }
     }
 
     func translate(_ row: WireRow, _ words: String) {
@@ -164,6 +164,4 @@ final class RowActs {
         return error is LinkEnd ? "Offline — reconnect to translate." : why.contains("20,000") ? "Too long to translate (20,000 character limit)."
             : why.contains("Too many translations") ? "Too many translations running — try again in a moment." : "Couldn't translate."
     }
-
-    private func say(_ error: Error) -> String { (error as? LinkEnd)?.message(host: shell.store.selected?.name ?? "your Mac") ?? error.localizedDescription }
 }

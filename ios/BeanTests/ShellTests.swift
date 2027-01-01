@@ -9,6 +9,7 @@ actor FakeWire: Wire {
 
     private let handshake = Handshake(contract: 11, core: "test", platform: "darwin", capabilities: [])
     private var meta: JSON
+    private var cards: [WireRow] = []
     private let listing: Listing
     private let missing: Set<UUID>
     private(set) var opened: [Opened] = []
@@ -29,7 +30,7 @@ actor FakeWire: Wire {
         opened.append(Opened(chat: chatId, mount: mountId, since: since))
         if holding { await withCheckedContinuation { held.append($0) } }
         if missing.contains(chatId) { throw Attachment.CallFailed(message: "That chat isn't here any more.") }
-        return (mountId, .snapshot(Sample.snapshot(chatId, rev: 1, meta: meta)))
+        return (mountId, .snapshot(Sample.snapshot(chatId, rev: 1, meta: meta, cards: cards)))
     }
 
     func release() {
@@ -84,6 +85,19 @@ actor FakeWire: Wire {
         return try JSON.object(["chatId": .string(cursor.chatId), "incarnation": .string("i"), "rev": .int(cursor.rev), "accepted": .bool(refuses == nil), "reason": refuses.map(JSON.string) ?? .null]).decode(RoomIntentReply.self)
     }
     func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: "Draft reply", description: "", enabled: true, target: "chat", body: "---\ntarget: chat\n---\n# Draft\n")] }
+    /// What a room has below its messages, from its next opening on.
+    func shows(_ cards: [WireRow], meta: JSON = Sample.saved) { (self.cards, self.meta) = (cards, meta) }
+    private(set) var tapped: [RoomCard] = []
+    private var taps: [Result<RoomCardReply, Error>] = []
+    func taps(_ taps: [Result<RoomCardReply, Error>]) { self.taps = taps }
+    func roomCard(_ request: RoomCard) async throws -> RoomCardReply {
+        tapped.append(request)
+        return try taps.isEmpty ? .accepted(RoomCursor(chatId: request.chatId.wire, incarnation: "i", rev: 1)) : taps.removeFirst().get()
+    }
+    func listNotes(includeArchived: Bool) async throws -> [Note] {
+        did.append("notes \(includeArchived)")
+        return []
+    }
     func translate(_ text: String) async throws -> String { "In English: \(text)" }
     func look(at attention: Attention?) async { if let attention { looks.append(attention) } }
 

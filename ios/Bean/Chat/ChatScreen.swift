@@ -13,6 +13,7 @@ struct ChatScreen: View {
     @State private var pictures: Pictures
     @State private var folds = Folds()
     @State private var acts: RowActs
+    @State private var cards: CardActs
     /// The person closed a chat that had ended.
     let close: () -> Void
 
@@ -25,6 +26,7 @@ struct ChatScreen: View {
         self.read = read
         self.close = close
         _acts = State(initialValue: RowActs(shell: shell, chat: chat))
+        _cards = State(initialValue: CardActs(shell: shell, chat: chat))
         _pictures = State(initialValue: Pictures(shell: shell))
     }
 
@@ -49,7 +51,7 @@ struct ChatScreen: View {
                 TranscriptView(shell: shell, chat: chat, view: view, context: RowContext(
                     names: Names(bean: shell.bean, mac: mac.name, device: DeviceKind.here.name), mac: mac.id, chat: chat, incarnation: view.cursor.incarnation,
                     isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: read,
-                    acts: shell.hasEnded(chat) ? nil : acts, isPrivate: view.meta["incognito"] != .bool(false), retry: RowActs.retry(view.rows)?.row.id))
+                    acts: shell.hasEnded(chat) ? nil : acts, cards: shell.hasEnded(chat) ? nil : cards, isPrivate: view.meta["incognito"] != .bool(false), retry: RowActs.retry(view.rows)?.row.id))
                 .overlay(alignment: .top) { if isCatchingUp { Pill(text: "Reconnecting…").accessibilityIdentifier("reconnecting") } }
             } else if isBlank {
                 Page {
@@ -62,9 +64,15 @@ struct ChatScreen: View {
             } else if shell.refusal(of: chat) == nil {
                 ProgressView().accessibilityLabel("Opening the chat").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
+            if !shell.hasEnded(chat), let slug = shell.view(of: chat)?.meta["noteSlug"]?.text {
+                NoteChip(shell: shell, chat: chat, slug: slug, cards: cards) { acts.intend(.setNote(slug: nil), for: "note") }
+                if let problem = acts.problems["note"] { Banner(text: problem) }
+            }
             if !shell.hasEnded(chat) { Composer(shell: shell, mac: mac, chat: chat, talk: shell.talk(in: chat)) }
         }
         .modifier(Links(mac: mac.name))
+        .sheet(item: $cards.editing) { one in CardSheet(acts: cards, id: one.id) { cards.editing = nil } }
+        .sensoryFeedback(.impact(weight: .light), trigger: cards.losses)
         .safeAreaInset(edge: .top, spacing: 0) {
             if let refusal = shell.refusal(of: chat), !shell.isCurrent(chat) {
                 VStack(spacing: 0) {

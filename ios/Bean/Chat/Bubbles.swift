@@ -13,6 +13,7 @@ struct RowContext {
     let openThread: (DiscordThread) -> Void
     /// What can be done with a row; nil = it is only to read.
     var acts: RowActs?
+    var cards: CardActs?
     /// Off the record now: then nothing of it may be planted.
     var isPrivate = false
     /// The row that offers Bean's turn again.
@@ -58,6 +59,7 @@ private struct RowView: View {
         case .working: Bubble(speaker: speaker(row.text("agent"))) { Text(verbatim: "\(row.text("text") ?? "")…") }
         case .post: post.modifier(BubbleMenu(row: row, context: context))
         case .dm: dm.modifier(BubbleMenu(row: row, context: context))
+        case .card: if let card = context.cards?.card(row) ?? Card(row) { CardView(card: card, acts: context.cards) }
         default: StatusRow(look: look, row: row, context: context)
         }
     }
