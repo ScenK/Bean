@@ -26,7 +26,7 @@ beforeEach(() => {
   file = join(mkdtempSync(join(tmpdir(), "bean-room-intents-")), "bean.db");
   ownsSchedulerLease(file, "me"); // makes the tables
   claimSchedulerLease(file, "me", "me", Date.now(), 90_000);
-  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true });
+  rooms = new ChatRoomStore({ dbFile: file, leaseHolder: () => "me", push: () => true, deviceOf: () => "ipad" });
   let id = 0;
   send = buildRoomIntents({
     rooms, holder: (m) => (m === M ? ME : OTHER), mainLogOn: () => true, newId: () => `n${++id}`, now: () => new Date("2026-12-01T10:00:00.000Z"), ...(deps as object),
@@ -153,6 +153,7 @@ test("cardDismiss: each kind, and what a card allowed or kept goes with it", asy
   const drop = (cardId: string): RoomIntent => ({ type: "cardDismiss", cardId });
   for (const id of ["n", "p", "d", "s", "c"]) await yes(room, drop(id));
   expect(["n", "p", "d", "s", "c"].map((id) => get(room, id)?.state)).toEqual(["dismissed", "cancelled", "dismissed", "dismissed", "dismissed"]);
+  expect(["n", "p", "d", "s", "c"].map((id) => get(room, id)?.actedBy)).toEqual(Array(5).fill("ipad")); // every other device says who
   expect(deps.revokeGrant).toHaveBeenCalledExactlyOnceWith(A);
   expect(deps.cancelChange).toHaveBeenCalledExactlyOnceWith("kept", "signal", A);
   for (const id of ["n", "pl", "u1", "nope"]) await no(room, drop(id));

@@ -35,19 +35,25 @@ final class MacStoreTests: XCTestCase {
         ])
         XCTAssertEqual(try kept(one, in: again), "One")
         XCTAssertEqual(try kept(two, in: again), "Two")
-        XCTAssertNotEqual(store.mount(of: one.id), store.mount(of: two.id))
-        XCTAssertEqual(store.mount(of: one.id), store.mount(of: one.id))
     }
 
     func testPairingAgainForgetsWhatWasKeptOfThatMacAlone() throws {
         let store = try both()
-        let mounts = [one, two].map { store.mount(of: $0.id) }
         try store.pairAgain(one.id, fingerprint: "SHA256:new")
         XCTAssertEqual(store.macs.map(\.fingerprint), ["SHA256:new", "SHA256:two"])
         XCTAssertNil(try kept(one, in: store))
         XCTAssertEqual(try kept(two, in: store), "Two")
-        XCTAssertNotEqual(store.mount(of: one.id), mounts[0])
-        XCTAssertEqual(store.mount(of: two.id), mounts[1])
+    }
+
+    func testAMacOfAnOlderBuildIsFollowedFromNowOn() throws {
+        let file = root.appending(path: "macs.json")
+        var old = one
+        old.added = nil
+        try MacStore(root: root).add(old)
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("added"))
+        let added = try XCTUnwrap(MacStore(root: root).macs[0].added)
+        XCTAssertEqual(added.timeIntervalSinceNow, 0, accuracy: 60)
+        XCTAssertEqual(MacStore(root: root).macs[0].added, added, "noted once")
     }
 
     func testEditingKeepsThePinAndTheState() throws {

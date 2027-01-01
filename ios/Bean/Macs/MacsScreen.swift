@@ -3,13 +3,13 @@ import SwiftUI
 
 /// Every paired Mac. The whole app while there is none.
 struct MacsScreen: View {
-    let connection: Connection
+    let shell: Shell
     /// Closes it, where it is over something.
     var done: (() -> Void)?
     @State private var problem: String?
     @State private var path: [Edited] = []
 
-    private var store: MacStore { connection.store }
+    private var store: MacStore { shell.store }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -20,12 +20,17 @@ struct MacsScreen: View {
                         Section { Text("Bean runs on your Mac. Add it to use it from this \(DeviceKind.here.name).") }
                     }
                     Section("Macs") {
-                        ForEach(store.macs) { mac in row(mac) }
+                        ForEach(store.macs) { mac in
+                            row(mac)
+                            if let trouble = shell.pushTroubles[mac.id] {
+                                Text(verbatim: trouble.words(mac: mac.name, device: DeviceKind.here.name)).font(.footnote).foregroundStyle(Color.problem).accessibilityIdentifier("push-trouble-\(mac.name)")
+                            }
+                        }
                         NavigationLink(value: Edited.new) { Text("Add a Mac").frame(minHeight: 44) }.accessibilityIdentifier("add-mac")
                     }
                     Section("This device") {
                         Text(DeviceKind.here.name).accessibilityIdentifier("device-kind")
-                        if let problem = connection.keyProblem { Text(problem).foregroundStyle(Color.problem).accessibilityIdentifier("key-problem") }
+                        if let problem = shell.keyProblem { Text(problem).foregroundStyle(Color.problem).accessibilityIdentifier("key-problem") }
                     }
                 }
                 .foregroundStyle(Color.ink)
@@ -34,7 +39,7 @@ struct MacsScreen: View {
             .scrollContentBackground(.hidden)
             .background(Color.ground)
             .navigationTitle(done == nil ? "Bean" : "Macs")
-            .navigationDestination(for: Edited.self) { MacForm(connection: connection, edited: $0) }
+            .navigationDestination(for: Edited.self) { MacForm(shell: shell, edited: $0) }
             .toolbar {
                 if let done { ToolbarItem(placement: .cancellationAction) { Button(role: .close, action: done) } }
             }
@@ -46,7 +51,7 @@ struct MacsScreen: View {
         HStack {
             Button {
                 do {
-                    try connection.select(mac.id)
+                    try shell.select(mac.id)
                     done?()
                 } catch { problem = error.localizedDescription }
             } label: {
@@ -80,7 +85,7 @@ enum Edited: Hashable {
 
 /// A new Mac, or the address of one there is.
 struct MacForm: View {
-    let connection: Connection
+    let shell: Shell
     private let mac: Mac?
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
@@ -100,8 +105,8 @@ struct MacForm: View {
         var id: UUID { mac.id }
     }
 
-    init(connection: Connection, edited: Edited) {
-        self.connection = connection
+    init(shell: Shell, edited: Edited) {
+        self.shell = shell
         if case .mac(let mac) = edited { self.mac = mac } else { mac = nil }
         _name = State(initialValue: mac?.name ?? "")
         _host = State(initialValue: mac?.host ?? "")
@@ -116,8 +121,8 @@ struct MacForm: View {
                     Section("On your Mac") {
                         Text("1. Open Bean's Settings → Other devices and allow your other devices to connect.")
                         Text("2. Choose \(DeviceKind.here.name), paste the key of this \(DeviceKind.here.name), and run the command it gives you.")
-                        if let key = connection.key { PublicKey(key: key) }
-                        if let problem = connection.keyProblem { Text(problem).foregroundStyle(Color.problem) }
+                        if let key = shell.key { PublicKey(key: key) }
+                        if let problem = shell.keyProblem { Text(problem).foregroundStyle(Color.problem) }
                         Text("3. Enter the host and user it shows here.")
                     }
                 }
@@ -131,7 +136,7 @@ struct MacForm: View {
                 Section {
                     Button(mac == nil ? "Connect" : "Save", action: submit).disabled(busy || typed == nil).accessibilityIdentifier("submit")
                     if let mac { Button("Remove \(mac.name)", role: .destructive) { asking = true }.foregroundStyle(Color.problem).disabled(busy).accessibilityIdentifier("remove") }
-                    if busy { ProgressView().frame(maxWidth: .infinity) }
+                    if busy { ProgressView().accessibilityLabel(mac == nil ? "Connecting" : "Removing").frame(maxWidth: .infinity) }
                 }
                 .frame(minHeight: 44)
             }
@@ -149,7 +154,7 @@ struct MacForm: View {
         .onDisappear { contact?.cancel() }
         .sheet(item: $offered) { offered in
             TrustSheet(name: offered.mac.name, fingerprint: offered.mac.fingerprint) {
-                do { try connection.add(offered.mac) } catch { problem = error.localizedDescription }
+                do { try shell.add(offered.mac) } catch { problem = error.localizedDescription }
             }
         }
         .alert("Remove \(mac?.name ?? "")?", isPresented: $asking) {
@@ -160,7 +165,7 @@ struct MacForm: View {
         }
         .alert("\(mac?.name ?? "") wasn't told", isPresented: Binding { unreached != nil } set: { if !$0 { unreached = nil } }, presenting: unreached) { _ in
             Button("Remove Anyway", role: .destructive, action: forget)
-            Button("Keep", role: .cancel) { connection.keep() }
+            Button("Keep", role: .cancel) { shell.keep() }
         } message: {
             Text("\($0)\n\nIf you remove it now, nothing is cleaned up there: it may go on sending notifications to this \(DeviceKind.here.name).")
         }
@@ -187,7 +192,7 @@ struct MacForm: View {
         problem = nil
         if mac != nil {
             do {
-                try connection.edit(typed)
+                try shell.edit(typed)
                 dismiss()
             } catch { problem = error.localizedDescription }
             return
@@ -196,7 +201,7 @@ struct MacForm: View {
         contact = Task {
             defer { busy = false }
             do {
-                typed.fingerprint = try await connection.fingerprint(host: typed.host, port: typed.port)
+                typed.fingerprint = try await shell.fingerprint(host: typed.host, port: typed.port)
                 if !Task.isCancelled { offered = Offered(mac: typed) }
             } catch { problem = LinkEnd(error).message(host: typed.name) }
         }
@@ -207,7 +212,7 @@ struct MacForm: View {
         busy = true
         Task {
             defer { busy = false }
-            do { try await connection.leave(mac) } catch {
+            do { try await shell.leave(mac) } catch {
                 unreached = (error as? LinkEnd)?.message(host: mac.name) ?? error.localizedDescription
                 return
             }
@@ -218,11 +223,11 @@ struct MacForm: View {
     private func forget() {
         guard let mac else { return }
         do {
-            try connection.remove(mac)
+            try shell.remove(mac)
             dismiss()
         } catch {
             problem = error.localizedDescription
-            connection.keep()
+            shell.keep()
         }
     }
 }

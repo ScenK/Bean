@@ -180,6 +180,8 @@ call-chatThreadDelete.force 0000006e {"type":"call","id":77,"op":"chatThreadDele
 result-chatThreadDelete.force 0000003c {"type":"result","id":77,"ok":true,"value":{"deleted":true}}
 call-syncedChatList 00000037 {"type":"call","id":78,"op":"syncedChatList","args":[]}
 result-syncedChatList 0000012c {"type":"result","id":78,"ok":true,"value":[{"surface":"discord","conversationId":"123","kind":"thread","title":"周末","updatedAt":"2026-12-30T10:00:00.000Z","live":true,"liveCli":"claude","resumable":true,"archived":false,"adoptable":true,"boundDesktopId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}]}
+call-syncedChatGet 0000006d {"type":"call","id":102,"op":"syncedChatGet","args":["discord","123","6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"]}
+result-syncedChatGet 000000f4 {"type":"result","id":102,"ok":true,"value":[{"role":"user","text":"周末去哪儿？","name":"Ann"},{"role":"agent","text":"**Done**","agent":"claude"},{"role":"bean","text":"OK"},{"role":"status","text":"Earlier messages were summarized."}]}
 call-pushRegister 000000ae {"type":"call","id":79,"op":"pushRegister","args":[{"token":"abababababababababababababababababababababababababababababababab","mac":"6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c"}]}
 result-pushRegister 00000023 {"type":"result","id":79,"ok":true}
 call-pushUnregister 00000037 {"type":"call","id":80,"op":"pushUnregister","args":[]}
@@ -196,6 +198,8 @@ call-getPersona 00000033 {"type":"call","id":85,"op":"getPersona","args":[]}
 result-getPersona 0000004b {"type":"result","id":85,"ok":true,"value":{"name":"Bean","tags":["Warm"]}}
 call-translate 0000003d {"type":"call","id":86,"op":"translate","args":["去海边"]}
 result-translate 00000038 {"type":"result","id":86,"ok":true,"value":"To the sea"}
+call-workGet 00000057 {"type":"call","id":103,"op":"workGet","args":["5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"]}
+result-workGet 00000184 {"type":"result","id":103,"ok":true,"value":{"work":{"id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"},"entries":[{"kind":"leg","id":"e1"},{"kind":"plan","id":"e2","payload":{"planId":"p1","steps":[{"id":"s1","who":"claude"},{"id":"s2","who":"command"}],"statuses":["passed","interrupted"],"rounds":[1,0],"current":1,"state":"interrupted","expired":true}}],"older":0,"children":[],"files":[]}}
 call-routinesList 00000035 {"type":"call","id":87,"op":"routinesList","args":[]}
 result-routinesList 00000111 {"type":"result","id":87,"ok":true,"value":[{"name":"mail","description":"Reads mail","enabled":true,"cron":"0 9 * * *","todoDriven":false,"projects":["/p"],"steps":[{"kind":"command","command":"true"}],"watch":{"kind":"feed","url":"https://example.com/feed"},"sinks":{}}]}
 call-routinesState 00000036 {"type":"call","id":88,"op":"routinesState","args":[]}
@@ -239,6 +243,7 @@ room-delta 00000289 {"type":"room","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8
 room-reset 0000008a {"type":"room","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"reset":true}
 room-deleted 0000009d {"type":"roomDeleted","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","reason":"private","device":"mac"}
 event-threads 00000069 {"type":"event","kind":"threads","payload":{"kind":"delete","id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}}
+event-threads.upsert 00000124 {"type":"event","kind":"threads","payload":{"kind":"upsert","row":{"id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","title":"周末计划 🗓️","updatedAt":"2026-12-30T10:00:00.000Z","agents":["claude"],"starred":true,"groupName":null,"activity":{"working":false,"live":true,"awaiting":true}}}}
 event-chatops 0000005b {"type":"event","kind":"chatops","payload":{"bot":"discord","running":true,"enabled":true}}
 
 # Refusals

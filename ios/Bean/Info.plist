@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Bean takes photos to attach to your chats and notes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Bean connects to your Mac over SSH, on your local network when both are on it.</string>
 </dict>

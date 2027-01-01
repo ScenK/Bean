@@ -5,21 +5,21 @@ import SwiftUI
 struct Trouble: View {
     let end: LinkEnd
     let mac: Mac
-    let connection: Connection
+    let shell: Shell
 
     var body: some View {
         if case .hostChanged(let seen) = end.reason {
-            HostChanged(message: end.message(host: mac.name), seen: seen, mac: mac, connection: connection)
+            HostChanged(message: end.message(host: mac.name), seen: seen, mac: mac, shell: shell)
         } else {
             Page {
                 Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(Color.problem).accessibilityHidden(true)
                 Text(end.message(host: mac.name)).font(.headline).foregroundStyle(Color.ink).accessibilityIdentifier("trouble")
                 if let hint { Text(hint).foregroundStyle(Color.dim) }
-                if end.reason == .keyRefused, let key = connection.key {
+                if end.reason == .keyRefused, let key = shell.key {
                     Text("On that Mac, open Bean's Settings → Other devices and set up this \(DeviceKind.here.name) with its key:").foregroundStyle(Color.dim)
                     PublicKey(key: key)
                 }
-                Button("Try Again") { connection.connect() }.buttonStyle(.filled).accessibilityIdentifier("try-again")
+                Button("Try Again") { shell.connect() }.buttonStyle(.filled).accessibilityIdentifier("try-again")
             }
         }
     }
@@ -38,7 +38,7 @@ private struct HostChanged: View {
     let message: String
     let seen: String
     let mac: Mac
-    let connection: Connection
+    let shell: Shell
     @State private var checking = false
     @State private var problem: String?
 
@@ -53,13 +53,13 @@ private struct HostChanged: View {
             Fingerprint(seen).accessibilityIdentifier("seen-fingerprint")
             if let problem { Text(problem) }
             Button("Check and Set Up Again…") { checking = true }.buttonStyle(.filled(.white, on: .alarm)).accessibilityIdentifier("pair-again")
-            Button("Try Again") { connection.connect() }.buttonStyle(.filled(.white, on: .alarm))
+            Button("Try Again") { shell.connect() }.buttonStyle(.filled(.white, on: .alarm))
         }
         .foregroundStyle(.white)
         .background(Color.alarm.ignoresSafeArea())
         .sheet(isPresented: $checking) {
             TrustSheet(name: mac.name, fingerprint: seen, changed: true) {
-                do { try connection.pairAgain(mac.id, fingerprint: seen) } catch { problem = error.localizedDescription }
+                do { try shell.pairAgain(mac.id, fingerprint: seen) } catch { problem = error.localizedDescription }
             }
         }
     }
@@ -116,11 +116,10 @@ struct PublicKey: View {
     @State private var copied = false
 
     var body: some View {
-        Button(copied ? "Copied" : "Copy Key") {
+        LinkButton(title: copied ? "Copied" : "Copy Key") {
             UIPasteboard.general.string = key.publicKey
             copied = true
         }
-        .frame(minHeight: 44)
         Text(verbatim: key.publicKey.map(String.init).joined(separator: "\u{200B}")).accessibilityLabel(key.publicKey).font(.footnote.monospaced()).foregroundStyle(Color.ink).accessibilityIdentifier("public-key")
     }
 }

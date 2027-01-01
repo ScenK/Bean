@@ -3,6 +3,7 @@ import Foundation
 // The core's ops a phone uses (`REMOTE_OPS` in packages/host/src/remote.ts), typed. packages/host/__test__/fixtures/wire/frames.txt has a call and an answer
 // of each, which both sides check. Every one throws `Unsupported` when this core doesn't have it, else as `call` does.
 
+/// Home is in the list only once something in it was saved.
 public struct ChatListing: Decodable, Equatable, Sendable {
     public var id: String, title: String, updatedAt: String
     public var agents: [String]
@@ -11,6 +12,29 @@ public struct ChatListing: Decodable, Equatable, Sendable {
     public var home: Bool?
     /// The Discord thread it is linked to, by title; "" = unknown.
     public var linkedTo: String?
+    public var activity: ChatActivity?
+}
+
+/// What goes on in a chat: `working` = something runs, `live` = an agent session is open, `awaiting` = a card or a plan waits for an answer.
+public struct ChatActivity: Decodable, Equatable, Sendable { public var working: Bool, live: Bool, awaiting: Bool }
+
+/// What an event of kind `threads` says of the list (`RoomListChange`).
+public enum ChatListChange: Decodable, Equatable, Sendable {
+    case upsert(ChatListing)
+    case delete(id: String)
+    /// Ask for the list again.
+    case refresh
+
+    private enum Key: String, CodingKey { case kind, row, id }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "upsert": self = .upsert(try c.decode(ChatListing.self, forKey: .row))
+        case "delete": self = .delete(id: try c.decode(String.self, forKey: .id))
+        default: self = .refresh
+        }
+    }
 }
 
 public struct ChatHit: Decodable, Equatable, Sendable { public var id: String, excerpt: String }
@@ -50,6 +74,14 @@ public struct SyncedChat: Decodable, Equatable, Sendable {
     public var boundDesktopId: String?
 }
 
+/// What was said in one: `role` is `user`, `bean`, `agent` or `status`.
+public struct SyncedRow: Decodable, Equatable, Sendable {
+    public var role: String, text: String
+    /// Who, when it wasn't the owner.
+    public var name: String?
+    public var agent: String?
+}
+
 public struct FilePreview: Decodable, Equatable, Sendable {
     public struct Lines: Decodable, Equatable, Sendable { public var start: Int, end: Int }
     /// `text` has `content`, `image` a `dataUrl`, `binary` a `reason`, `error` a `message`.
@@ -69,11 +101,25 @@ public struct SkillInfo: Decodable, Equatable, Sendable {
     public var enabled: Bool?
     /// `chat` = Bean runs it itself.
     public var target: String?
+    /// The whole file, which a message that runs it is made of.
+    public var body: String?
 }
 
 public struct ProjectInfo: Decodable, Equatable, Sendable {
     public var name: String, path: String
     public var skills: [String]?
+}
+
+/// What a chat's work has of its last plan, also when the chat itself lost it in a restart.
+public struct PlanProgress: Decodable, Equatable, Sendable {
+    /// `who` = its agent, or `command`.
+    public struct Step: Decodable, Equatable, Sendable { public var id: String, who: String }
+    public var planId: String
+    public var steps: [Step], statuses: [String], rounds: [Int]
+    /// The step it is at, or was at last, from 0.
+    public var current: Int
+    public var state: String
+    public var expired: Bool?
 }
 
 public struct ModelInfo: Decodable, Equatable, Sendable {
@@ -89,11 +135,13 @@ public struct ModelInfo: Decodable, Equatable, Sendable {
 
 public struct Persona: Decodable, Equatable, Sendable { public var name: String, tags: [String] }
 
-public struct Sprout: Decodable, Equatable, Sendable {
+public struct Sprout: Codable, Equatable, Sendable {
     public var name: String
     public var description: String?
     public var enabled: Bool
     public var cron: String?
+    /// Another sprout starts it.
+    public var triggered: Bool?
     public var todoDriven: Bool?
     public var schedulePending: Bool?
     public var projects: [String]?
@@ -102,7 +150,7 @@ public struct Sprout: Decodable, Equatable, Sendable {
     public var watch: JSON?
 }
 
-public struct SproutRun: Decodable, Equatable, Sendable {
+public struct SproutRun: Codable, Equatable, Sendable {
     public var id: String?
     public var startedAt: String, finishedAt: String
     /// `ok`, `failed` or `needs-attention`.
@@ -112,11 +160,13 @@ public struct SproutRun: Decodable, Equatable, Sendable {
     public var stopped: Bool?
 }
 
-public struct SproutState: Decodable, Equatable, Sendable {
-    public struct Queue: Decodable, Equatable, Sendable { public var pending: Int, running: Int }
-    public struct Ended: Decodable, Equatable, Sendable { public var archived: Bool, text: String }
-    public struct Once: Decodable, Equatable, Sendable { public var at: String }
-    public struct Unreadable: Decodable, Equatable, Sendable { public var file: String, error: String }
+public struct SproutState: Codable, Equatable, Sendable {
+    public struct Queue: Codable, Equatable, Sendable { public var pending: Int, running: Int }
+    public struct Ended: Codable, Equatable, Sendable { public var archived: Bool, text: String }
+    public struct Once: Codable, Equatable, Sendable { public var at: String }
+    /// Where it stands now, in the core's words.
+    public struct Standing: Codable, Equatable, Sendable { public var kind: String, text: String }
+    public struct Unreadable: Codable, Equatable, Sendable { public var file: String, error: String }
     public var running: Bool
     public var runningCount: Int
     /// Newest first.
@@ -130,6 +180,7 @@ public struct SproutState: Decodable, Equatable, Sendable {
     public var pausedUntil: String?
     public var runOnce: Once?
     public var sinkProblems: [String]?
+    public var standing: Standing?
     /// Not a sprout but a file that doesn't load: its key starts with "/".
     public var unreadable: Unreadable?
 }
@@ -152,7 +203,7 @@ public struct StepAttempt: Decodable, Equatable, Sendable {
     public var truncated: Bool?
 }
 
-public struct Note: Decodable, Equatable, Sendable {
+public struct Note: Codable, Equatable, Sendable {
     public var slug: String, title: String, body: String
     public var project: String?
     public var updated: String
@@ -170,18 +221,21 @@ public struct NoteDraft: Equatable, Sendable {
     /// The note it changes; nil = a new one. `expectedVersion` = the one it was written on: the core refuses the save when the note moved on.
     public var slug: String?
     public var expectedVersion: Int?
+    /// `manual` or `chat`: who wrote it first.
+    public var source: String
 
-    public init(title: String, body: String, project: String? = nil, slug: String? = nil, expectedVersion: Int? = nil) {
+    public init(title: String, body: String, project: String? = nil, slug: String? = nil, expectedVersion: Int? = nil, source: String = "manual") {
         self.title = title
         self.body = body
         self.project = project
         self.slug = slug
         self.expectedVersion = expectedVersion
+        self.source = source
     }
 
     var json: JSON {
         .fields([
-            "title": .string(title), "body": .string(body), "project": project.map(JSON.string), "source": .string("manual"), "slug": slug.map(JSON.string),
+            "title": .string(title), "body": .string(body), "project": project.map(JSON.string), "source": .string(source), "slug": slug.map(JSON.string),
             "expectedVersion": expectedVersion.map(JSON.int),
         ])
     }
@@ -289,6 +343,10 @@ extension Attachment {
         try await run("chatThreadDelete", [.id(id)] + (force ? [.fields(["force": .bool(true)])] : [])).answer()
     }
     public func syncedChatList() async throws -> [SyncedChat] { try await run("syncedChatList").answer() }
+    /// Reads one, and changes nothing. `mountId` = any this connection has.
+    public func syncedChatGet(surface: String, conversationId: String, mountId: UUID) async throws -> [SyncedRow] {
+        try await run("syncedChatGet", [.string(surface), .string(conversationId), .id(mountId)]).answer()
+    }
 }
 
 // Push, catalogs, utilities.
@@ -300,6 +358,11 @@ extension Attachment {
     public func availableModels() async throws -> [ModelInfo] { try await run("availableModels").answer() }
     public func getPersona() async throws -> Persona { try await run("getPersona").answer() }
     public func translate(_ text: String) async throws -> String { try await run("translate", [.string(text)]).answer() }
+    /// How far the chat's last plan got; nil = it never had one, or the chat has no work.
+    public func planProgress(of chat: UUID) async throws -> PlanProgress? {
+        let work: JSON = try await run("workGet", [.id(chat)]).answer()
+        return try work["entries"]?.list?.last { $0["kind"]?.text == "plan" }?["payload"]?.decode(PlanProgress.self)
+    }
 }
 
 // Sprouts and notes.

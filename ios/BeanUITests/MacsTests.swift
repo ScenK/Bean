@@ -46,7 +46,7 @@ final class MacsTests: XCTestCase {
         try press(app.buttons["One"])
         try expect(element("switching").waitForExistence(timeout: 5))
         try expect(element("switching").label.contains("Switching to One…"))
-        try expect(app.staticTexts["connected"].waitForNonExistence(timeout: 1))
+        try expect(!element("mac-pill").label.hasSuffix(", connected"))
         try expect(element("switching").exists)
         try connected(one)
         try expect(element("switching").waitForNonExistence(timeout: 5))
@@ -117,13 +117,14 @@ final class MacsTests: XCTestCase {
         for (fault, reason) in faults {
             try await one.control.set(fault)
             launch()
-            try expect(app.staticTexts["trouble"].waitForExistence(timeout: 30))
-            XCTAssertEqual(app.staticTexts["trouble"].label, LinkEnd(reason).message(host: "One"))
+            let trouble = app.staticTexts["trouble"]
+            try expect(trouble.waitForExistence(timeout: 30))
+            try expect(trouble.wait(for: \.label, toEqual: LinkEnd(reason).message(host: "One"), timeout: 10), trouble.label)
         }
         try audit()
+        try expect(element("try-again").exists)
         try await one.control("reset")
-        try press(element("try-again"))
-        try connected(one)
+        try connected(one) // by itself
     }
 
     // MARK: -
@@ -150,9 +151,9 @@ final class MacsTests: XCTestCase {
     }
 
     private func connected(_ core: Core) throws {
-        let page = app.staticTexts["connected"]
-        try expect(page.waitForExistence(timeout: 30))
-        try expect(page.wait(for: \.label, toEqual: "Connected to \(core.name)", timeout: 10), page.label)
+        let pill = element("mac-pill")
+        try expect(pill.waitForExistence(timeout: 30))
+        try expect(pill.wait(for: \.label, toEqual: "\(core.name), connected", timeout: 30), pill.label)
     }
 
     /// From the list of Macs to a connection; the fingerprint it was asked about, which is the core's.
@@ -161,6 +162,7 @@ final class MacsTests: XCTestCase {
         for (field, text) in [("address", "127.0.0.1"), ("user", user), ("port", String(core.port)), ("name", core.name + "\n")] {
             let field = app.textFields[field]
             try reach(field)
+            try expect(field.takesKeys(), "no keyboard focus: \(field)")
             if let there = field.value as? String, !there.isEmpty { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count)) }
             field.typeText(text)
         }
@@ -192,10 +194,23 @@ final class MacsTests: XCTestCase {
 
     private func audit(line: Int = #line) throws {
         try app.performAccessibilityAudit { issue in
-            // Without one it is what a sheet on the iPad covers and dims.
-            guard issue.element != nil else { return true }
+            // Without one it is what a sheet on the iPad covers and dims. One that begins over the screen is a row of the chat, judged by the half that isn't seen.
+            guard let element = issue.element, element.frame.minY >= 0 else { return true }
             XCTFail("line \(line): \(issue.compactDescription): \(issue.element?.debugDescription.prefix(300) ?? "no element"). \(issue.detailedDescription)")
             return true
         }
+    }
+}
+
+extension XCUIElement {
+    /// Whether what is typed goes into this field, which was just tapped. On a slow machine that takes a while, or the tap came before the page was at rest;
+    /// `typeText` without the focus fails, and leaves an async test hanging.
+    @MainActor func takesKeys() -> Bool {
+        func focused() -> Bool {
+            XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: self)], timeout: 10) == .completed
+        }
+        if focused() { return true }
+        tap()
+        return focused()
     }
 }

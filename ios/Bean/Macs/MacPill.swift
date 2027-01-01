@@ -2,16 +2,17 @@ import SwiftUI
 
 /// Which Mac this is, and the way to the others.
 struct MacPill: View {
-    let connection: Connection
+    let shell: Shell
     let mac: Mac
     let manage: () -> Void
     @State private var problem: String?
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Menu {
-            ForEach(connection.store.macs) { other in
+            ForEach(shell.store.macs) { other in
                 Button {
-                    do { try connection.select(other.id) } catch { problem = error.localizedDescription }
+                    do { try shell.select(other.id) } catch { problem = error.localizedDescription }
                 } label: {
                     if other.id == mac.id { Label(other.name, systemImage: "checkmark") } else { Text(other.name) }
                 }
@@ -20,8 +21,8 @@ struct MacPill: View {
             Button("Macs…", systemImage: "desktopcomputer", action: manage)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: icon).foregroundStyle(connection.state == .live ? Color.good : .dim)
-                Text(mac.name).lineLimit(1)
+                Image(systemName: icon).foregroundStyle(shell.state == .live ? Color.good : .dim)
+                Text(mac.name).lineLimit(size.isAccessibilitySize ? 2 : 1)
                 Image(systemName: "chevron.down").font(.caption)
             }
             .foregroundStyle(Color.ink)
@@ -37,7 +38,7 @@ struct MacPill: View {
     }
 
     private var icon: String {
-        switch connection.state {
+        switch shell.state {
         case .live: "checkmark.circle.fill"
         case .connecting: "ellipsis.circle"
         case .idle, .ended: "exclamationmark.circle"
@@ -45,7 +46,7 @@ struct MacPill: View {
     }
 
     private var status: String {
-        switch connection.state {
+        switch shell.state {
         case .live: "connected"
         case .connecting: "connecting"
         case .idle, .ended: "not connected"
