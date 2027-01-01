@@ -419,7 +419,7 @@ final class ChatTests: XCTestCase {
         app.buttons["end-claude"].tap()
         try expect(app.buttons["end-claude"].waitForNonExistence(timeout: 20))
         try closeSheet("Agents")
-        app.buttons["agent-bean"].tap()
+        try expect(app.staticTexts["agent-caption"].waitForNonExistence(timeout: 5)) // it is Bean's chat again
 
         app.buttons["attach"].tap()
         try expect(app.buttons["Note"].waitForExistence(timeout: 5))

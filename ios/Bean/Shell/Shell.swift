@@ -802,7 +802,11 @@ final class Shell {
         if talk.adding > 0 { return "Getting the photos ready…" }
         let route = Agents.route(talk.text, to: talk.to), names = Names(bean: bean)
         if route.ask.isEmpty, route.isNamed, talk.photos.isEmpty { return "Add a message to send to \(Agents.names(route.to, names))." }
-        if route.agents.isEmpty { return meta?["turn"] != nil && Say.skill(route.ask, skills)?.skill.isBeans == true ? "\(bean) is still answering." : nil }
+        if route.agents.isEmpty {
+            guard let skill = Say.skill(route.ask, skills)?.skill else { return nil }
+            if skill.isBeans { return meta?["turn"] != nil ? "\(bean) is still answering." : nil }
+            return talk.card != nil ? "Start or dismiss the card above first." : nil
+        }
         if let clis, case let off = route.agents.filter({ !clis.contains($0) }), !off.isEmpty { return "\(Agents.names(off, names)) \(off.count == 1 ? "isn't" : "aren't") installed or turned off in Settings." }
         if document(in: chat) != nil { return "\(Agents.names(route.agents, names)) can't open this document. Message \(bean) on its own, or take it off." }
         if !talk.photos.isEmpty, isPrivate(chat) { return ImageLabels.refused }
@@ -968,7 +972,14 @@ final class Shell {
 
     func live(_ what: RoomLiveDo, in chat: UUID) async throws {
         guard let incarnation = room(chat)?.replica.current?.cursor.incarnation else { throw LinkEnd(.closed) }
+        let talk = talk(in: chat), was = talk.to, view = view(of: chat)
         try done(await ask(from: chat) { wire, mount in try await wire.roomLive(what, chatId: chat, incarnation: incarnation, mountId: mount, clientMsgId: UUID()) })
+        guard talk.to == was else { return } // the person picked another one meanwhile
+        switch what {
+        case .resume(let id): if let agent = view?.rows.first(where: { $0.id == id })?.fields["receipt"]?["agent"]?.text { talk.to = agent }
+        case .end(let ids): if Live.all(view?.meta).contains(where: { $0.agent == was && ids.contains($0.id) }) { talk.to = "bean" }
+        default: break
+        }
     }
 
     /// Once more to the one that `row` says didn't get it, and to nobody else.
@@ -1012,11 +1023,12 @@ final class Shell {
 
     /// A press on a card, all but a proposal's. What comes of it, the card says.
     func answer(_ card: String, _ tap: RoomCard.Tap, edits: CardEdit? = nil, asNew: Bool? = nil, includeImages: Bool? = nil, in chat: UUID) async throws {
-        let incarnation = room(chat)?.replica.current?.cursor.incarnation
+        let incarnation = room(chat)?.replica.current?.cursor.incarnation, talk = talk(in: chat), was = talk.to
         let answer = try await ask(from: chat) { wire, mount in
             try await wire.roomCard(RoomCard(chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card, tap: tap, incarnation: incarnation, edits: edits, asNew: asNew, includeImages: includeImages))
         }
         if case .refused(let why, let by) = answer { throw Refused(why: why, by: by) }
+        if tap == .confirm, case .offer(let cli, _, _, _) = edits, talk.to == was { talk.to = cli } // you talk to the agent it starts
     }
 
     /// Runs the skill of a proposal. Not through `Talk`: the card is the record of it, and can't be used twice.

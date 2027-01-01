@@ -432,7 +432,7 @@ final class CardActs {
 
     init(shell: Shell, chat: UUID) { (self.shell, self.chat) = (shell, chat) }
 
-    func card(_ row: WireRow) -> Card? { Card(row, typed: typed[row.id], skills: shell.skills.map(\.name), linked: linked, choices: row.kind == "delegate" || row.kind == "offer" ? choices : Card.Choices()) }
+    func card(_ row: WireRow) -> Card? { Card(row, typed: row.id == local?.id ? shell.talk(in: chat).cardEdit : typed[row.id], skills: shell.skills.map(\.name), linked: linked, choices: row.kind == "delegate" || row.kind == "offer" ? choices : Card.Choices()) }
     /// As the chat has it now.
     func card(_ id: String) -> Card? { (shell.view(of: chat)?.rows.first { $0.id == id } ?? (local?.id == id ? local : nil)).flatMap(card) }
     /// A card that only this device has yet.
@@ -491,7 +491,7 @@ final class CardActs {
     }
 
     func edit(_ card: Card) { editing = Editing(id: card.id) }
-    func type(_ edit: CardEdit, into id: String) { typed[id] = edit }
+    func type(_ edit: CardEdit, into id: String) { if id == local?.id { shell.talk(in: chat).cardEdit = edit } else { typed[id] = edit } }
 
     /// What was typed goes onto the card, for every device. When it can't, it stays here, and goes with the confirm.
     func keep(_ id: String) {

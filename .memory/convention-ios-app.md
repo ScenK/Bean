@@ -96,7 +96,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **Images for agents are staged when the message goes out**, one after another, with a lowercase `chatId` (the core makes a folder of it), and get their `[Image #N]` then. A late answer counts only while `Shell.isWaiting` says the
   same message, `Talk` and connection still wait for it. Never in a chat off the record: the core writes them to its disk.
 - **The project is asked for at the first message** and goes with it as `projectPath`; there is no request that sets it. Once an agent is open the core's choice holds.
-- **Who a chat talks to (`Talk.to`) is in memory only**, and the strip says so.
+- **Who a chat talks to (`Talk.to`) is in memory only**, and the strip says so. As on the desktop, Continue live and a started offer move it to that agent, and End gives it back to Bean, once the core took it: never on a refusal, nor over a later pick.
 
 ## The list of chats (`ChatListScreen`, `ChatList`, `Navigator`, #2003)
 

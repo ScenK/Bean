@@ -29,7 +29,9 @@ final class Talk {
     private(set) var staged: [Int: String] = [:]
     private var stagedIn: String?
     /// A background agent's card that only this device has yet.
-    var card: WireRow?
+    var card: WireRow? { didSet { if card?.id != oldValue?.id { cardEdit = nil } } }
+    /// What was changed on it. Here and not in `CardActs`, which goes with the page.
+    var cardEdit: CardEdit?
     /// Why the last thing didn't work.
     var problem: String?
     /// It starts off the record.

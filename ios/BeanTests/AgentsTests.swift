@@ -355,8 +355,35 @@ final class AgentsTests: XCTestCase {
         XCTAssertEqual(talk.text, "more")
     }
 
+    func testWhoTheChatTalksToFollowsItsAgents() async throws {
+        let ended = row("e", "status", ["receipt": .object(["agent": .string("codex"), "sessionId": .string("t")])])
+        let (shell, wire, chat, talk) = try await start([ended], meta: try meta(#"{"live":[{"agent":"claude","sessionId":"s","state":"open","turns":1},{"agent":"codex","sessionId":"t","state":"open","turns":1}]}"#))
+        func refused(_ what: RoomLiveDo) async { do { try await shell.live(what, in: chat); XCTFail("not refused") } catch { XCTAssertEqual(error.localizedDescription, "No.") } }
+        await wire.answers(refusing: "No.")
+        await refused(.resume(rowId: "e"))
+        XCTAssertEqual(talk.to, "bean")
+        await wire.answers()
+        try await shell.live(.resume(rowId: "e"), in: chat)
+        XCTAssertEqual(talk.to, "codex")
+        await wire.answers(refusing: "No.")
+        await refused(.end(sessionIds: ["t"]))
+        XCTAssertEqual(talk.to, "codex")
+        await wire.answers()
+        try await shell.live(.end(sessionIds: ["s"]), in: chat)
+        XCTAssertEqual(talk.to, "codex", "another one ended")
+        try await shell.live(.end(sessionIds: ["s", "t"]), in: chat)
+        XCTAssertEqual(talk.to, "bean")
+    }
+
+    func testARefusedOfferLeavesTheChatWithWhomItWas() async throws {
+        let (shell, wire, chat, talk) = try await start([row("o", "offer", ["state": .string("pending"), "offer": .object([:])])])
+        await wire.taps([.success(.refused("No.", actedBy: nil))])
+        do { try await shell.answer("o", .confirm, edits: .offer(cli: "codex", projectPath: ""), in: chat); XCTFail("not refused") } catch { XCTAssertEqual(talk.to, "bean") }
+    }
+
     func testASkillForABackgroundAgentWaitsForATap() async throws {
-        let (shell, wire, chat, talk) = try await start(cold: true), cards = CardActs(shell: shell, chat: chat)
+        let (shell, wire, chat, talk) = try await start(cold: true)
+        var cards = CardActs(shell: shell, chat: chat)
         await wire.hasSkill("review-pr", target: nil)
         try await shell.loadSkills()
         talk.text = "/review-pr 7 — now"
@@ -366,8 +393,16 @@ final class AgentsTests: XCTestCase {
         XCTAssertNil(cards.blocked)
         var tapped = await wire.tapped
         XCTAssertTrue(tapped.isEmpty)
+        talk.text = "/review-pr 8"
+        XCTAssertEqual(shell.blocked(chat), "Start or dismiss the card above first.")
+        shell.send(in: chat)
+        XCTAssertEqual(talk.card?.id, card.id, "the first one still waits")
+        talk.text = ""
         cards.pick(.delegate(prompt: "P", projectPath: "/demo", cli: "codex"), on: card)
+        // The person looks at another chat, and comes back.
+        cards = CardActs(shell: shell, chat: chat)
         card = try XCTUnwrap(cards.card(card.id))
+        XCTAssertEqual(card.edit, .delegate(prompt: "P", projectPath: "/demo", cli: "codex"))
         cards.press(.confirm, card)
         try await until { talk.card == nil && shell.view(of: chat) != nil }
         tapped = await wire.tapped
@@ -394,12 +429,14 @@ final class AgentsTests: XCTestCase {
 
     /// The card on the core has no place for it.
     func testAnOffersEffortIsKeptUntilItStarts() async throws {
-        let (shell, wire, chat, _) = try await start([row("o", "offer", ["state": .string("pending"), "offer": .object(["projectPath": .string("/demo"), "instruction": .string("x")])])])
+        let (shell, wire, chat, talk) = try await start([row("o", "offer", ["state": .string("pending"), "offer": .object(["projectPath": .string("/demo"), "instruction": .string("x")])])])
         let cards = CardActs(shell: shell, chat: chat), mine = CardEdit.offer(cli: "codex", projectPath: "/demo", model: "m", effort: "high")
         cards.pick(mine, on: try XCTUnwrap(cards.card("o")))
         try await until { cards.going.isEmpty }
+        XCTAssertEqual(talk.to, "bean")
         cards.press(.confirm, try XCTUnwrap(cards.card("o")))
         try await until { cards.going.isEmpty }
+        XCTAssertEqual(talk.to, "codex", "the person talks to the agent it starts")
         let did = await wire.did, tapped = await wire.tapped
         XCTAssertEqual(did, ["\(RoomIntent.cardEdit(cardId: "o", mine))"])
         XCTAssertEqual(tapped.map(\.edits), [mine])
