@@ -26,7 +26,7 @@ connection, never reused: that is what keeps a late frame of an old connection a
 
 - **`shellId` is the install's**, made once and kept; one `Attachment` at a time per Mac, each with the next `Connection.generation`. Hand every frame
   and answer over with the generation it came on: `RoomReplica` drops those of an older one.
-- **Before replacing an attachment**, read its `acks` once it is over and give them to the next. Same `shellId` + `acks` + mounts = the same client goes on.
+- **Before replacing an attachment**, take the `acks` of what was handled of it and give them to the next (the app's `Shell` counts them itself; the attachment's own are right only once it is over and all its frames were taken). Same `shellId` + `acks` + mounts = the same client goes on.
 - **To the foreground:** new link, `attach`, `replica.connected`, then `openRoom`. **To the background:** `link.close()`, `replica.disconnected()`, `outbox.disconnected()`.
 - **`RoomReplica` is pure** and hands back requests; run them outside `onFrame`, and give each answer back under its ticket. It follows `room-view.ts`: a gap →
   subscribe with what is held; a reset, another incarnation, or a change it can't place → afresh. `rowChanges` only ever moves a row up,
@@ -40,10 +40,31 @@ connection, never reused: that is what keeps a late frame of an old connection a
 - **The same decisions on both sides:** `room-replay.test.ts` records what a real room sent and what a client must ask (`room-replay.json`); `RoomReplicaTests` replays it.
   `RoomSoakTests` has its own small core: when that disagrees with the host, fix the model, and only then the replica.
 
-## Tests and the probe
+## Tests
 
-- **Tests:** `FakeServer` is an in-process SSH server. `ios/dev-core.sh` runs a real sshd and `bean-core` on a data dir of its own; with it up,
-  `BEAN_DEV="$PWD/ios/.dev" swift test --package-path ios/BeanLink` runs the live test too.
-- **`ios/BeanLinkProbe`** has the real app's bundle id (`dev.scenk.bean.ios`), because that is the push topic: installing one replaces the other.
-  Its README is the real-iPhone checklist.
-- **iOS CI runs on `xcode-27`, not `macos-latest`**: GitHub puts one Xcode major on each macOS image, and `macos-latest` is still macOS 26 with Xcode 26 (no iOS 27 SDK). `ios.yml` runs `swift test` and builds the probe unsigned.
+- **Tests:** `FakeServer` is an in-process SSH server. `ios/dev-core.sh` runs a real sshd and `bean-core` on a data dir of its own. While it is up,
+  its folder has `ios.env` and `ipad.env`: `(set -a; . ios/.dev/ios.env; swift test --package-path ios/BeanLink)` runs the live tests too, as that kind of device.
+- **The live tests' variables:** `BEAN_DEV_PORT`, `BEAN_DEV_DEVICE` (`ios` / `ipad`), `BEAN_DEV_KEY` (the private key's path); a stub's also
+  `BEAN_DEV_CONTROL_PORT` and `BEAN_DEV_CONTROL_TOKEN`. None set = skipped, only some = failed. `xcodebuild test` needs `TEST_RUNNER_` before each.
+- **`ios/.dev` paths stay short:** macOS takes about 103 bytes for a socket's path, and `home/.bean/core.sock` comes after the folder; the script refuses over 100 (`--dir` moves it).
+
+## The stub core (`ios/dev-core.sh --stub`, #1998)
+
+- **Two at once:** `--stub` is port 2222 in `ios/.dev/1`, `--stub --port 2223` is `ios/.dev/2`; control is the port + 1000, the model + 2000. Each start empties
+  the folder and seeds it anew (`ios/stub/seed.mjs`). Nothing starts by itself: no cron or watch that is on, proactivity off. `ios/stub/smoke.sh` runs both with the live tests, as CI's `dev-core` job does.
+- **Three keys a core:** `ios`, `ipad`, and `race`, one more iPhone that the control server uses to be first at a card. A key has one connection at a time: a second one with it ends the first.
+- **What Bean says is by keyword, never by order** (`model.mjs`): `stub:<word>` in the message, e.g. `stub:note`, `stub:plan` (task chats only), `stub:error`; else "Stub reply: …".
+  The fake `claude` (`bin/claude`) takes `agent:hang`, `agent:fail`, `agent:image`. `propose_routine` is only offered to a shell that announces `routineDrafts` in `features`.
+- **Control server** (`control.mjs`, JSON lines, one per command, for `NWConnection`; `StubControl` in the tests is the client): faults (`set`: `exit` 77/78/79, `shellLimit`, `app`, `unknown`, `rich`, `delayMs`,
+  `drop: <op>`), `cut`, `unreachable`, `rotateHostKey`, the other device's `open` / `claim` / `edit` (without a `cardId`: the newest card that waits) / `say` / `make` (starts a chat and keeps it open) / `remove` (deletes one, whoever has it open), `takeToken` (registers a push token under the other device's key, so the core refuses it to the app's), `push` (`simctl`, which a simulator can't run itself), `reset`. Faults stay until `reset`.
+  `unknown` adds rows of kinds no app knows (one plain, a pending and a settled card), `rich` one of each known kind. `demo/large.png` is over the picture limit.
+  It never lets a key in: keep it that way. A rotated host key stays rotated, so read the fingerprint from `status`.
+- **Faults are `bridge.mjs`'s**, the forced command around the real `bean-core attach`; `packages/host` has no test hook. It reads the state file for every frame, so a fault works on open connections too.
+- **A connection that hung ("didn't answer", #2018, cause not found):** `SSHLink` logs one line a connection, how far it got and when (subsystem `dev.scenk.bean.link`), and each stub bridge writes
+  `bridge.log` in the core's folder, by the port sshd names. `ios/ui-test.sh` prints both after a failure. `sent` without a bridge that started = sshd or the shell; `device's first bytes` without `core's` = `bean-core`; no `signedIn` = the handshake.
+  Tried without a hang, on a Mac: some 6000 connections to `FakeServer` and 1000 to a stub core, a fingerprint read before each, also in pieces through a proxy, with the core at background priority, and 8 devices at once. Not tried: a simulator on a slow machine, which is where it was seen.
+- **sshd has two processes a connection:** to break one, kill both, or the inner one keeps the socket open.
+
+## CI
+
+- **iOS CI runs on `xcode-27`, not `macos-latest`**: GitHub puts one Xcode major on each macOS image, and `macos-latest` is still macOS 26 with Xcode 26 (no iOS 27 SDK). `ios.yml` runs `swift test`, runs the two stub cores (`dev-core`), and the app's own tests (`ios-ui`, [convention-ios-app.md](convention-ios-app.md)).
