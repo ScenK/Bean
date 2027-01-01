@@ -1,8 +1,21 @@
+import BeanLink
 import SwiftUI
 
 /// Where the person is in the app, for the pages and the keyboard's shortcuts alike.
 @Observable
 final class Navigator {
+    enum Tab: String, CaseIterable {
+        case chats, sprouts, notes
+        var title: String { rawValue.capitalized }
+        var symbol: String { switch self { case .chats: "bubble.left.and.bubble.right"; case .sprouts: "leaf"; case .notes: "note.text" } }
+    }
+
+    /// Which list there is, and whose page beside it. The chat stays open behind the others.
+    private(set) var tab = Tab.chats
+    private(set) var sprout: String?
+    /// The run whose report is read (`Sprouts.Report.id`); nil = the newest.
+    private(set) var report: String?
+    private(set) var note: String?
     private(set) var chat = homeChat
     /// The new chats the core doesn't know yet, one of each kind: whoever goes back to one finds the words.
     private var new: UUID?
@@ -17,15 +30,95 @@ final class Navigator {
     var managing = false
     /// One more = the cursor goes to the search field.
     private(set) var searches = 0
-    /// Why the chat that was open isn't.
-    var notice: String?
+    /// Why the chat that was open isn't, or what else there is to say over the page.
+    var notice: String? { didSet { back = nil } }
+    /// The Mac the person came from, offered with the notice.
+    private(set) var back: Back?
+    struct Back: Equatable { let mac: Mac, chat: UUID }
+    /// The row a tapped notification is about. Another `step` each time, so that the same row is gone to again.
+    private(set) var aim: Aim?
+    struct Aim: Equatable { let chat: UUID, item: String, step: Int }
+    /// One more each time another page is opened.
+    private(set) var steps = 0
+    /// One more with each notification that was tapped.
+    private(set) var arrivals = 0
+    /// The Mac all this is about, once it isn't the first any more.
+    private var mac: UUID?
     /// The chat to open once its Mac is the selected one.
     private var next: UUID?
 
-    func open(_ chat: UUID) {
+    /// `item` = the row to go to.
+    func open(_ chat: UUID, at item: String? = nil) {
+        step()
+        aim = item.map { Aim(chat: chat, item: $0, step: steps) }
         if chat != self.chat { self.chat = chat }
         notice = nil
-        side = .detail
+        (tab, side) = (.chats, .detail)
+    }
+
+    private func step() { (steps, aim) = (steps + 1, nil) }
+
+    func say(_ words: String, back: Back? = nil) {
+        notice = words
+        self.back = back
+    }
+
+    /// Nothing may be over what it opens.
+    func arrived() {
+        arrivals += 1
+        managing = false
+    }
+
+    func goBack(in shell: Shell) {
+        guard let back, shell.store.macs.contains(where: { $0.id == back.mac.id }) else { return notice = nil }
+        do {
+            try shell.select(back.mac.id)
+            next = back.chat
+            moved(to: back.mac.id)
+        } catch { notice = error.localizedDescription }
+    }
+
+    func show(_ tab: Tab) {
+        step()
+        (self.tab, side, columns) = (tab, .sidebar, .all)
+    }
+
+    func openSprout(_ name: String) {
+        step()
+        if name != sprout { (sprout, report) = (name, nil) }
+        (tab, side) = (.sprouts, .detail)
+    }
+    func read(_ report: String?) { self.report = report }
+
+    func openNote(_ slug: String) {
+        step()
+        (note, tab, side) = (slug, .notes, .detail)
+    }
+    /// Back to the list, if that one is still open.
+    func closeNote(_ slug: String) {
+        guard note == slug else { return }
+        note = nil
+        if tab == .notes { side = .sidebar }
+    }
+
+    /// A chat about a note: the one that is open, or a new one, which is linked with its first message.
+    func ask(about note: Note, in shell: Shell, here: Bool) async throws {
+        guard here else {
+            try startChat(in: shell).note = (note.slug, note.title)
+            return
+        }
+        let chat = chat
+        if shell.view(of: chat)?.meta["noteSlug"]?.text != note.slug { try await shell.intend(.setNote(slug: note.slug), in: chat) }
+        open(chat)
+    }
+
+    /// A new chat about something. Never the one that was begun about something else.
+    func startChat(in shell: Shell) throws -> Talk {
+        if let begun = new.map(shell.talk(in:)), !begun.isEmpty || begun.document != nil || begun.note != nil || begun.start != nil {
+            throw Shell.Refused(why: "Your new chat already has something in it. Send it or clear it first.")
+        }
+        newChat()
+        return shell.talk(in: chat)
     }
 
     func newChat() {
@@ -67,9 +160,9 @@ final class Navigator {
 
     /// The person deleted the chat that is open, from the list, which stays.
     func deleted() {
-        let side = side
+        let (tab, side) = (tab, side)
         open(homeChat)
-        self.side = side
+        (self.tab, self.side) = (tab, side)
     }
 
     /// A chat off the record, which may be another Mac's.
@@ -83,11 +176,15 @@ final class Navigator {
         } else { open(`private`.id) }
     }
 
-    /// Another Mac is selected.
-    func moved() {
+    /// Another Mac is selected. Said twice when a notification did it: by that, and by the page.
+    func moved(to mac: UUID) {
+        guard mac != self.mac else { return }
+        self.mac = mac
         managing = false
-        (new, newPrivate) = (nil, nil)
+        (new, newPrivate, sprout, report, note) = (nil, nil, nil, nil, nil)
+        let tab = tab
         open(next ?? homeChat)
+        if next == nil, tab != .chats { show(tab) }
         next = nil
     }
 }
@@ -105,7 +202,7 @@ struct ChatCommands: Commands {
             Button("New Private Chat") { navigator.newPrivateChat(in: shell) }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(isOff)
         }
         CommandMenu("Chats") {
-            Button("Search Chats") { navigator.search() }.keyboardShortcut("f").disabled(isOff)
+            Button("Search") { navigator.search() }.keyboardShortcut("f").disabled(isOff)
             Button("Home") { navigator.open(homeChat) }.keyboardShortcut("0").disabled(isOff)
         }
         CommandMenu("Macs") {

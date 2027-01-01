@@ -240,10 +240,9 @@ struct PlanCard: View {
 
     private func step(_ number: Int, _ step: Plan.Step) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                if let cli = step.cli, Agents.all.contains(cli) { AgentIcon(agent: cli) }
-                Text(verbatim: "\(number). \(plan.label(step))").bold()
-                if case let word = plan.word(step), !word.isEmpty { quiet(word) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { head(number, step) }.fixedSize()
+                VStack(alignment: .leading, spacing: 2) { head(number, step) }
             }
             // In full: a command runs exactly as shown.
             Text(verbatim: step.text).font(step.cli == nil ? .footnote.monospaced() : .body)
@@ -251,6 +250,12 @@ struct PlanCard: View {
             if let line = plan.failLine(step) { quiet(line) }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func head(_ number: Int, _ step: Plan.Step) -> some View {
+        if let cli = step.cli, Agents.all.contains(cli) { AgentIcon(agent: cli) }
+        Text(verbatim: "\(number). \(plan.label(step))").bold()
+        if case let word = plan.word(step), !word.isEmpty { quiet(word) }
     }
 
     @ViewBuilder private func foot(_ acts: CardActs) -> some View {
@@ -266,9 +271,13 @@ struct PlanCard: View {
             let why = blocked ?? acts.refusal
             if let why { quiet(why).accessibilityIdentifier("card-blocked") }
             problem(acts)
-            HStack(spacing: 16) {
+            let buttons = Group {
                 MainButton(title: "Start", isOn: why == nil && !isOff) { acts.start(plan) }
                 LinkButton(title: "Cancel") { acts.cancel(plan) }.disabled(isOff)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { buttons }.fixedSize()
+                VStack(alignment: .leading, spacing: 4) { buttons }
             }
         } else {
             problem(acts)
