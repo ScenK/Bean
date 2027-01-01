@@ -176,6 +176,7 @@ nonisolated struct PrivateWords {
     func unreachable(_ left: Duration) -> String {
         left > .zero ? "Can't reach \(mac). This private chat ends there in about \(PrivateChat.minutes(left)) min." : "Can't reach \(mac). This private chat may have ended there."
     }
+    var another: String { "There is a private chat on \(mac) already. End that one first." }
     static let ended = "This private chat has ended."
     static let endTitle = "End private chat?"
     static func end(agents: [String]) -> String {

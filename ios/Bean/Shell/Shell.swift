@@ -743,10 +743,10 @@ final class Shell {
         Task { if let skills = try? await ask({ try await $0.listSkills() }), let mac = store.selected?.id { sessions[mac]?.skills = skills } }
     }
 
-    /// The document Bean reads in this chat.
+    /// The document Bean reads in this chat. Once the core has the chat, only the core says so: it may have been taken off.
     func document(in chat: UUID) -> RoomDocumentReply.Document? {
-        guard let it = view(of: chat)?.meta["document"] else { return talk(in: chat).document }
-        return try? it.decode(RoomDocumentReply.Document.self)
+        guard let view = view(of: chat) else { return talk(in: chat).document }
+        return try? view.meta["document"]?.decode(RoomDocumentReply.Document.self)
     }
 
     /// Why nothing can be sent in this chat now; nil = it can.
@@ -855,6 +855,12 @@ final class Shell {
     }
 
     func isPrivate(_ chat: UUID) -> Bool { view(of: chat)?.isPrivate ?? store.selected.map { talks[$0.id]?[chat]?.startsPrivate == true } ?? false }
+    /// The one chat off the record the selected Mac may have from here: it is open, or something for it is written.
+    func privateChat(besides chat: UUID? = nil) -> UUID? {
+        guard let mac = store.selected?.id else { return nil }
+        let begun = (talks[mac] ?? [:]).filter { $0.value.startsPrivate && ($0.value.start != nil || !$0.value.isEmpty || $0.value.document != nil) }
+        return Set(begun.keys).union((sessions[mac]?.rooms ?? [:]).keys).filter { $0 != chat && isPrivate($0) && !hasEnded($0) }.min { $0.uuidString < $1.uuidString }
+    }
     /// The core said that it is gone. What was said stays until it is closed.
     func hasEnded(_ chat: UUID) -> Bool { room(chat)?.ended != nil }
     /// How long the core keeps the chats of this device yet; nil = it is there.

@@ -34,9 +34,10 @@ final class Navigator {
         open(chat)
     }
 
-    /// One off the record, from its first word on.
+    /// One off the record, from its first word on, or the one there is.
     func newPrivateChat(in shell: Shell) {
-        let chat = newPrivate ?? UUID()
+        let chat = shell.privateChat() ?? newPrivate ?? UUID()
+        guard shell.view(of: chat) == nil else { return open(chat) }
         newPrivate = chat
         shell.startPrivate(chat)
         open(chat)

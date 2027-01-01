@@ -527,6 +527,54 @@ final class ShellTests: XCTestCase {
         try await until("kept") { try await library.draft(of: chat) == "next" }
     }
 
+    func testADocumentTakenOffIsNotSentAgain() async throws {
+        guard case .object(var meta) = Sample.saved else { return }
+        meta["document"] = .object(["id": .string("d1"), "name": .string("a.pdf"), "size": .int(5)])
+        let wire = FakeWire(meta: .object(meta)), shell = shell(wire)
+        try await live(shell)
+        try await shell.pin((Data("%PDF-".utf8), "a.pdf"), in: chat)
+        let talk = shell.talk(in: chat)
+        talk.text = "first"
+        shell.send(in: chat)
+        try await until("opened") { shell.blocked(chat) == nil && shell.view(of: chat) != nil }
+        XCTAssertEqual(shell.document(in: chat)?.id, "d1")
+        try await shell.pin(nil, in: chat)
+        await calls[0].onFrame(.room(try JSON.object([
+            "chatId": .string(chat.wire), "incarnation": .string("i"), "rev": .int(2), "ops": .array([.object(["op": .string("meta"), "meta": Sample.saved])]),
+        ]).decode(RoomPush.self)))
+        XCTAssertNil(shell.document(in: chat))
+        talk.text = "second"
+        shell.send(in: chat)
+        try await until("sent") { await wire.sent.count == 2 }
+        let documents = await wire.sent.map(\.documentId)
+        XCTAssertEqual(documents, ["d1", nil])
+    }
+
+    func testAMacHasOnePrivateChat() async throws {
+        let shell = shell(FakeWire(meta: Sample.incognito)), navigator = Navigator()
+        try await live(shell)
+        navigator.newPrivateChat(in: shell)
+        let first = navigator.chat
+        XCTAssertNil(shell.privateChat()) // nothing is written yet
+        shell.talk(in: first).text = "secret"
+        XCTAssertEqual(shell.privateChat(besides: chat), first)
+        shell.send(in: first)
+        try await until("opened") { shell.view(of: first) != nil }
+        navigator.started(first)
+        navigator.open(homeChat)
+        navigator.newPrivateChat(in: shell)
+        XCTAssertEqual(navigator.chat, first)
+        XCTAssertNil(navigator.blank)
+        XCTAssertEqual(shell.privateChat(besides: chat), first)
+        XCTAssertNil(shell.privateChat(besides: first))
+        // One that has ended is in nobody's way.
+        await calls[0].onFrame(.roomDeleted(RoomDeleted(chatId: first.wire, incarnation: "i", reason: "deleted")))
+        XCTAssertNil(shell.privateChat())
+        navigator.newPrivateChat(in: shell)
+        XCTAssertNotEqual(navigator.chat, first)
+        XCTAssertEqual(navigator.blank, navigator.chat)
+    }
+
     /// The core may have had it, answered, and forgotten it as it stopped: nobody asks Bean twice but the person.
     func testThePrivateFirstMessageNeverGoesAgainByItself() async throws {
         let first = FakeWire(meta: Sample.incognito), second = FakeWire(meta: Sample.incognito, missing: [chat]), shell = shell(first, second, pause: .milliseconds(10))

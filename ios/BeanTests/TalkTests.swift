@@ -106,6 +106,7 @@ final class TalkTests: XCTestCase {
             XCTAssertEqual(words.unreachable(.zero), "Can't reach One. This private chat may have ended there.")
             XCTAssertEqual(words.endedOffline, "Can't reach One. It ends this chat when Bean reconnects, or within about 30 minutes.")
         }
+        XCTAssertEqual(PrivateWords(mac: "One").another, "There is a private chat on One already. End that one first.")
         XCTAssertEqual(PrivateWords.ended, "This private chat has ended.")
         XCTAssertEqual("\(PrivateWords.endTitle) \(PrivateWords.end(agents: []))", "End private chat? Bean keeps nothing of it.")
         let rows = [row("user", ["targets": .array([.string("bean"), .string("claude")])]), row("reply", ["agent": .string("claude")])]

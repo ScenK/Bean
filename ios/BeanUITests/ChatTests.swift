@@ -332,11 +332,51 @@ final class ChatTests: XCTestCase {
         launch()
         try expect(text("Stub reply: Yes \(mark)").waitForExistence(timeout: 30))
         try expect(!app.staticTexts["translation"].exists)
+        let small = try auditMenu(of: "Stub reply: Yes \(mark)")
+        launch(largest: true)
+        let large = try auditMenu(of: "Stub reply: Yes \(mark)")
+        XCTAssertGreaterThan(large, small * 1.5)
+    }
+
+    /// The menu of a message, and the one in it. Returns how tall a line of it is: the audits of Dynamic Type and of clipped text change the text size, at which the
+    /// system closes the menu, so those two never see it.
+    private func auditMenu(of message: String, line: Int = #line) throws -> CGFloat {
+        let bubble = text(message)
+        try expect(bubble.waitForExistence(timeout: 30) && wait { !bubble.frame.isEmpty && bubble.isHittable }, line: line) // asked of a row without a place yet, `isHittable` fails the test
+        bubble.press(forDuration: 1)
+        try expect(app.buttons["React"].waitForExistence(timeout: 5), line: line)
+        try audit(.all.subtracting([.dynamicType, .textClipped]), line: line)
+        try expect(app.buttons["React"].exists, line: line)
+        let height = app.buttons["React"].frame.height
+        app.buttons["React"].tap()
+        try expect(app.buttons["❤️ Love"].waitForExistence(timeout: 5), line: line)
+        try audit(.all.subtracting([.dynamicType, .textClipped]), line: line)
+        try expect(app.buttons["❤️ Love"].exists, line: line)
+        return height
+    }
+
+    /// In a saved chat, and given up. Returns how tall the dialog's title is.
+    private func auditOffTheRecord(line: Int = #line) throws -> CGFloat {
+        try toList()
+        app.buttons["chat-A short task chat"].tap()
+        try expect(app.buttons["chat-options"].waitForExistence(timeout: 10), line: line)
+        app.buttons["chat-options"].tap()
+        let toggle = app.descendants(matching: .any)["Off the record"].firstMatch
+        try expect(toggle.waitForExistence(timeout: 5) && wait { toggle.isEnabled }, line: line)
+        toggle.tap()
+        let ask = app.alerts["Take it off the record?"]
+        try expect(ask.waitForExistence(timeout: 5), line: line)
+        try audit(line: line)
+        let height = ask.staticTexts["Take it off the record?"].frame.height
+        ask.buttons["Cancel"].tap()
+        try expect(ask.waitForNonExistence(timeout: 5), line: line)
+        return height
     }
 
     func testAPrivateChat() async throws {
         try await pair()
         let mark = "secret\(UUID().uuidString.prefix(6))"
+        let small = try auditOffTheRecord()
         try toList()
         app.buttons["new-private-chat"].tap()
         try expect(app.staticTexts["blank-chat"].waitForExistence(timeout: 5))
@@ -378,7 +418,9 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(try kept(mark), [])
 
         launch(largest: true)
-        try expect(app.buttons["chats"].waitForExistence(timeout: 30))
+        try expect(pill.wait(for: \.label, toEqual: "One, connected", timeout: 30))
+        let large = try auditOffTheRecord()
+        XCTAssertGreaterThan(large, small * 1.5)
         try toList()
         app.buttons["new-private-chat"].tap()
         try expect(app.staticTexts["blank-chat"].waitForExistence(timeout: 5))
@@ -386,7 +428,7 @@ final class ChatTests: XCTestCase {
         app.buttons["chat-options"].tap()
         app.buttons["End Private Chat"].tap()
         try expect(app.alerts["End private chat?"].waitForExistence(timeout: 5))
-        try audit(.all.subtracting(.dynamicType))
+        try audit()
         app.alerts.buttons["End Chat"].tap()
     }
 
@@ -408,7 +450,7 @@ final class ChatTests: XCTestCase {
         let ask = app.alerts["End private chat?"]
         try expect(ask.waitForExistence(timeout: 5))
         try expect(ask.staticTexts["Bean keeps nothing of it."].exists)
-        try audit(.all.subtracting(.dynamicType)) // the system's alerts grow, but not to the end
+        try audit()
         ask.buttons["End Chat"].tap()
         try expect(app.descendants(matching: .any)["transcript"].firstMatch.waitForExistence(timeout: 10))
     }
@@ -494,11 +536,14 @@ final class ChatTests: XCTestCase {
 
     private func audit(_ what: XCUIAccessibilityAuditType = .all, growing bottom: CGFloat = .infinity, line: Int = #line) throws {
         let keyboard = app.keyboards.firstMatch, keys = keyboard.exists ? CGRect(x: 0, y: keyboard.frame.minY - 60, width: app.frame.width, height: app.frame.height) : .null
+        let alert = app.alerts.firstMatch.exists ? app.alerts.firstMatch.frame : .null
         try app.performAccessibilityAudit(for: what) { issue in
             // Without one there is nothing to look at; and a row half under the top is judged by the half that isn't seen.
             guard let element = issue.element, element.frame.minY >= self.pill.frame.maxY || element == self.pill else { return true }
             if element.label.isEmpty, keys.contains(element.frame) { return true } // the system's own
             if issue.auditType == .dynamicType, element.frame.minY > bottom { return true }
+            // The words of a system alert grow, but not to the largest size: "partially unsupported", whatever the app does. Its buttons pass.
+            if issue.auditType == .dynamicType, element.elementType == .staticText, alert.contains(element.frame) { return true }
             XCTFail("line \(line): \(issue.compactDescription): \(issue.element?.debugDescription.prefix(300) ?? "no element"). \(issue.detailedDescription)")
             return true
         }

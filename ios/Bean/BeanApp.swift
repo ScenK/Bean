@@ -168,7 +168,8 @@ private struct MacView: View {
         Menu {
             if shell.view(of: chat) != nil, !shell.hasEnded(chat) {
                 Toggle("Off the record", systemImage: "eye.slash", isOn: Binding { shell.view(of: chat)?.meta["incognito"] == .bool(true) } set: { isOn in
-                    if isOn, !shell.isPrivate(chat) { question = .goPrivate } else { setPrivate(isOn) }
+                    guard isOn, !shell.isPrivate(chat) else { return setPrivate(isOn) }
+                    if shell.privateChat(besides: chat) == nil { question = .goPrivate } else { navigator.notice = PrivateWords(mac: mac.name).another }
                 }).disabled(!shell.isCurrent(chat))
             }
             if shell.hasEnded(chat) { Button("Close Chat", systemImage: "xmark") { end() } }
