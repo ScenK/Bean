@@ -6,8 +6,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   targets are `nonisolated` by default, as XCTest's own overrides are; mark a test class `@MainActor` when it needs it.
 - **`KeyStore` fails closed:** only `errSecItemNotFound` makes a key. Any other Keychain error, or a saved key it can't read, is an error on the screen, and
   what is saved stays: a new key would lock the device out of every Mac that knows the old one. A real device's key is in the Secure Enclave, with no
-  fallback. The account is `device-key`; the probe's was `probe-key`. `UserDefaults` keys must not be the probe's either (`host`, `port`, `user`,
-  `fingerprint`, `wanted`): same bundle id, so its values are still there.
+  fallback. `UserDefaults` keys must not be `host`, `port`, `user`, `fingerprint` or `wanted`: an earlier test app had the same bundle id, so on a phone that ran it its values are still there.
 - **Test hooks are `#if DEBUG && targetEnvironment(simulator)`** and named `BEAN_TEST_…`: `BEAN_TEST_DEVICE_KEY` (a PEM) is the key a stub core lets in. CI looks for
   that prefix in the Release binary, so keep the name over 15 letters: Swift puts shorter strings in the code, where a search misses them.
 - **A Mac's state goes by its own UUID, never its address** (`MacStore`, #2000): two may share one. Its files go in `folder(of:)`, which `library(of:)` keeps, the thing
@@ -22,7 +21,16 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   `Trouble` shows `LinkEnd.message(host:)` as it is; its own hints go below.
 - **What the accessibility audit wants:** no words in a toolbar (their size is capped; an X or a chevron is fine), keys and fingerprints with a zero-width space between
   characters and the plain text as the label, and in a `List` row with two things to tap a style on each (`.plain`, `.borderless`), never a `NavigationLink` beside a button.
-- **Nothing from the web:** `BeanTests/SourceTests` fails on `WKWebView`, `WebShell`, `AsyncImage`, `URLSession` or `LPMetadataProvider` anywhere in `ios/Bean`, comments too.
+- **Nothing from the web, and nothing for the system to keep:** `BeanTests/SourceTests` has the list of names that may not be anywhere in `ios/Bean`, comments too. CI's `beanlink` job fails when a file of what this app replaced is back in the repo.
+
+## VoiceOver and large text (#2010)
+
+- **A message is one element** when nothing in it has to be reached on its own (`Said.isWhole`: no link, heading, table, steps or picture), else its parts, each with the message's actions. Copy and Reply are named actions (`.accessibilityActions`):
+  a `.contextMenu` gives VoiceOver none, it only opens by a double tap and hold. The `swipeActions` of a list are actions by themselves.
+- **What comes by itself is said with `Spoken.say`**, after what is being read: a reply that is finished, a card answered on another device, the end of a switch between Macs. Never post an announcement directly.
+- **At the accessibility sizes** two things side by side go below each other: `ViewThatFits`, or `dynamicTypeSize.isAccessibilitySize` where one of them wraps. `.frame(minHeight: 44)` *around* a `Button` doesn't make it easier to hit: use `LinkButton`.
+- **`SpokenTests` reads the elements SwiftUI made** and their actions. It makes none until accessibility is on, hence `automation(true)`. It also holds the palettes to 4.5 : 1: a new color under words goes in its list.
+  The audit's "Contrast failed" on words that pass there is the audit's: it measures pixels, also of rows that move.
 
 ## What is kept on the device (`Library`, `Drafts.swift`, #2001)
 

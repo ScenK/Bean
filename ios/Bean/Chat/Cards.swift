@@ -425,6 +425,8 @@ final class CardActs {
     private var withoutPictures: Set<String> = []
     /// How often another device was first.
     private(set) var losses = 0
+    /// The last time, in words.
+    private(set) var loss = ""
     /// Answered from here, or already counted.
     private var told: Set<String> = []
     /// The chat's note, once it is here.
@@ -518,7 +520,11 @@ final class CardActs {
     }
 
     /// Another device was first.
-    func lose(_ id: String) { if told.insert(id).inserted { losses += 1 } }
+    func lose(_ id: String, to by: String? = nil) {
+        guard told.insert(id).inserted else { return }
+        losses += 1
+        loss = (by ?? row(id)?.text("actedBy")).map { "Already answered on \(Card.device($0))." } ?? "This card can't be answered any more."
+    }
 
     /// The cards that wait for an answer; nil = the core hasn't said yet, and what was answered before this chat was opened is no news.
     var waiting: Set<String>? {
@@ -632,7 +638,7 @@ final class CardActs {
             } catch {
                 let by = (error as? Shell.Refused)?.by, isBehind = row(id)?.text("state") == was
                 if answers { told.remove(id) }
-                if by != nil || !isBehind { lose(id) }
+                if by != nil || !isBehind { lose(id, to: by) }
                 if isBehind { problems[id] = by.map { "Already answered on \(Card.device($0))." } ?? error.localizedDescription }
             }
         }

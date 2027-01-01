@@ -86,7 +86,7 @@ private struct MacView: View {
                     if new != chat { shell.leave(new) }
                 }
             }
-            .onChange(of: shell.hasEnded(chat)) { _, hasEnded in if hasEnded { AccessibilityNotification.Announcement(PrivateWords.ended).post() } }
+            .onChange(of: shell.hasEnded(chat)) { _, hasEnded in if hasEnded { Spoken.say(PrivateWords.ended) } }
             .alert(PrivateWords.endTitle, isPresented: asks(.end)) {
                 Button("End Chat", role: .destructive) { end() }
                 Button("Cancel", role: .cancel) {}
@@ -99,13 +99,15 @@ private struct MacView: View {
                 guard let gone = lost.gone, chat != homeChat else { return }
                 let words = ChatScreen.words(gone, title: shell.title(of: chat))
                 navigator.left(because: words)
-                AccessibilityNotification.Announcement(words).post()
+                Spoken.say(words)
             }
             .onChange(of: seen, initial: true) { _, seen in
                 shell.look(at: seen.chat, report: seen.report, inFront: seen.inFront)
             }
             .onChange(of: shell.switching) {
-                if shell.switching { AccessibilityNotification.Announcement("Switching to \(mac.name)").post() }
+                if shell.switching { Spoken.say("Switching to \(mac.name)") }
+                else if shell.state == .live { Spoken.say("Connected to \(mac.name)") }
+                else if case .ended(let end) = shell.state { Spoken.say(end.message(host: mac.name)) }
             }
     }
 

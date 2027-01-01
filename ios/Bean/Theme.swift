@@ -18,7 +18,7 @@ extension Color {
     static let mine = pair(0xFCDEC7, 0x1C4159)
     static let theirs = pair(0xF7F1E9, 0x1B1E25)
     /// Behind a non-agent card's icon.
-    static let tint = pair(0xFCDEC7, 0x1B394C)
+    static let tint = pair(0xFCDEC7, 0x183243)
     static let problem = pair(0xB71824, 0xF2716A)
     /// The whole page when a Mac's host key has changed, under white text.
     static let alarm = pair(0xB71824, 0x8E1019)

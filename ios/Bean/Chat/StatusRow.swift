@@ -38,7 +38,8 @@ struct StatusRow: View {
     var body: some View {
         VStack(spacing: 0) {
             switch look {
-            case .line(let text, let tone, let details) where details.isEmpty: words(text, tone)
+            case .line(let text, let tone, let details) where details.isEmpty:
+                words(text, tone).accessibilityActions { if let acts = context.acts, context.isLive, RowActs.undo(row) == true { Button("Undo") { acts.undo(row) } } }
             case .line(let text, let tone, let details):
                 Fold(title: text, key: row.id, startsOpen: row.isOn("open"), folds: context.folds) {
                     ForEach(Array(details.enumerated()), id: \.offset) { Text(verbatim: $0.element).foregroundStyle(Color.dim) }
@@ -46,7 +47,7 @@ struct StatusRow: View {
                 .foregroundStyle(color(tone))
             case .taskLink(let text, let chat):
                 VStack(spacing: 0) {
-                    words(text, .done)
+                    words(text, .done).accessibilityActions { if let chat { Button("Open") { context.openChat(chat) } } }
                     if let chat { action("Open") { context.openChat(chat) } }
                 }
             case .continued(let text, let conversation):

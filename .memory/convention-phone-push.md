@@ -45,7 +45,7 @@
 ## On the iPhone (#2009)
 
 - What a tap opens, and the app's side of registering: [convention-ios-app.md](convention-ios-app.md#notifications-pushswift-2009).
-- **A refused token** ("Another device key already registered…") is a phone that the core has from an earlier setup: under the key of the probe app (gone since #2009, same bundle id), or under the id of an earlier pairing. The app says on that Mac's row what to do. Mac app: Other devices off and on, which forgets
+- **A refused token** ("Another device key already registered…") is a phone that the core has from an earlier setup: under another key (an earlier test app had the same bundle id), or under the id of an earlier pairing. The app says on that Mac's row what to do. Mac app: Other devices off and on, which forgets
   **every** `desktop` phone, each of which registers again as it connects. `bean-core`: take the old entry out of `phones.json` (stays 0600); it is read each time, so no restart.
 
 ### To check on a real iPhone

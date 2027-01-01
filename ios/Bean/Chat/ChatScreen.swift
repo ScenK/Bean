@@ -97,6 +97,11 @@ struct ChatScreen: View {
         .task(id: cards.progressKey) { await cards.readProgress() }
         .onChange(of: cards.waiting) { cards.settle($0, $1) }
         .sensoryFeedback(.impact(weight: .light), trigger: cards.losses)
+        .onChange(of: cards.losses) { Spoken.say(cards.loss) }
+        .onChange(of: Spoken.Replies(shell.view(of: chat)?.rows ?? [], isCurrent: shell.isCurrent(chat))) { old, now in
+            guard let id = now.new(since: old), let row = shell.view(of: chat)?.rows.first(where: { $0.id == id }) else { return }
+            Spoken.say("\(Names(bean: shell.bean).of(row.text("agent"))) has replied.")
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let refusal = shell.refusal(of: chat), !shell.isCurrent(chat) {
                 VStack(spacing: 0) {

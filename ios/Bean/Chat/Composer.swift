@@ -113,9 +113,16 @@ struct Composer: View {
     private func entry(_ text: String, _ state: String, @ViewBuilder buttons: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: text.isEmpty ? "Photos" : text).lineLimit(2).foregroundStyle(Color.ink)
-            HStack(spacing: 16) {
-                Text(verbatim: state).foregroundStyle(Color.dim)
-                buttons()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    Text(verbatim: state).foregroundStyle(Color.dim)
+                    buttons()
+                }
+                .fixedSize()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: state).foregroundStyle(Color.dim)
+                    buttons()
+                }
             }
         }
         .font(.footnote).accessibilityElement(children: .contain)

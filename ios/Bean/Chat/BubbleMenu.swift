@@ -9,7 +9,9 @@ struct BubbleMenu: ViewModifier {
     func body(content: Content) -> some View {
         if let acts = context.acts, let words = Said.words(row) {
             VStack(alignment: row.kind == "user" ? .trailing : .leading, spacing: 4) {
-                content.contextMenu { menu(acts, words) }
+                Group { if Said.isWhole(row) { content.accessibilityElement(children: .combine) } else { content } }
+                    .accessibilityActions { spoken(acts, words) }
+                    .contextMenu { menu(acts, words) }
                 let picks = Reactions.picked(row)
                 if !picks.isEmpty {
                     Text(picks.map(\.sign).joined(separator: " ")).font(.footnote).padding(.horizontal, 4)
@@ -51,6 +53,12 @@ struct BubbleMenu: ViewModifier {
         if case .done(_, words)? = acts.translations[row.id] { Button("Hide Translation", systemImage: "translate") { acts.translations[row.id] = nil } }
         else { Button("Translate", systemImage: "translate") { acts.translate(row, words) }.disabled(!context.isLive) }
     }
+
+    /// VoiceOver's actions: the two most used at once. The rest is in the menu, which it opens too.
+    @ViewBuilder private func spoken(_ acts: RowActs, _ words: String) -> some View {
+        Button("Copy") { UIPasteboard.general.string = words }
+        if let quote = Said.quote(row) { Button("Reply") { acts.reply(quote) } }
+    }
 }
 
 /// What a row says, for a copy or a quote: the desktop's rules (ChatPanel.tsx).
@@ -65,6 +73,12 @@ nonisolated enum Said {
         }
         let words = (row.text("display") ?? row.text("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return words.isEmpty || ["(image)", "(PDF)", "(file)"].contains(words) || words.hasPrefix("[image attached") ? nil : words
+    }
+
+    /// VoiceOver reads it as one: nothing in it is to be pressed, or reached on its own.
+    static func isWhole(_ row: WireRow) -> Bool {
+        let isMine = row.kind == "user" || row.text("role") == "user"
+        return isMine || Steps(row) == nil && AgentImages.paths(of: row).isEmpty && Markdown.of(row.text("display") ?? row.text("text") ?? "").isPlain
     }
 
     static func quote(_ row: WireRow) -> RoomQuote? {
