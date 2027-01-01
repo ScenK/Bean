@@ -21,7 +21,7 @@ nonisolated struct Card: Equatable, Identifiable {
     /// What was typed here into a card that went on without it.
     let lost: String?
     /// A skill of this name is there already.
-    private let updates: Bool
+    let updates: Bool
     /// The chat's own note, when this changes it: the card doesn't say which one that is.
     private let linked: Note?
 
@@ -285,10 +285,14 @@ nonisolated struct Card: Equatable, Identifiable {
         return (press == .queue ? .queue : press == .force ? .force : .confirm, edits, press == .asNew ? true : nil, self.pictures > 0 && pictures ? true : nil)
     }
 
-    /// `browser: true` in what comes before its text.
+    /// `browser: true` in what comes before its text, read as core's `parseFrontmatter` does: the last one counts, and only once `---` closes it.
     static func usesBrowser(_ body: String) -> Bool {
-        let lines = trimmed(body).split(separator: "\n", omittingEmptySubsequences: false)
-        return lines.first == "---" && lines.dropFirst().prefix { $0 != "---" }.contains { $0.wholeMatch(of: /(?i)browser:\s*["']?true["']?\s*/) != nil }
+        guard let head = trimmed(body).prefixMatch(of: /---\n((?s).*?)\n---/)?.1 else { return false }
+        let values = head.split(separator: "\n").compactMap { line -> String? in
+            let pair = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map { trimmed(String($0)) }
+            return pair.count == 2 && pair[0] == "browser" ? pair[1] : nil
+        }
+        return values.last?.wholeMatch(of: /(?i)(["']?)true\1/) != nil
     }
 
     struct Option: Equatable { let id: String, surface: String, label: String, detail: String }
@@ -315,6 +319,8 @@ final class CardActs {
     private var withoutPictures: Set<String> = []
     /// How often another device was first.
     private(set) var losses = 0
+    /// Answered from here, or already counted.
+    private var told: Set<String> = []
     /// The chat's note, once it is here.
     var linked: Note?
     /// The one that is open to be changed.
@@ -343,18 +349,20 @@ final class CardActs {
     func press(_ press: Card.Press, _ card: Card) {
         guard blocked == nil, problem(card) == nil else { return }
         let ask = card.request(press, pictures: takesPictures(card))
-        act(on: card) { [shell, chat] in
+        act(on: card, answers: true) { [shell, chat] in
+            if card.kind == .skill, !card.updates {
+                // Another device may have given it the name of one there is, and a save replaces that one.
+                try await shell.loadSkills()
+                if Card(card.row, typed: card.edit, skills: shell.skills.map(\.name))?.updates == true { throw Shell.Refused(why: "There is a skill of this name already. Saving replaces it.") }
+            }
             if card.kind == .proposal { try await shell.run(card.row, in: chat) }
             else { try await shell.answer(card.id, ask.tap, edits: ask.edits, asNew: ask.asNew, includeImages: ask.includeImages, in: chat) }
         }
     }
 
-    func dismiss(_ card: Card) { act(on: card) { [shell, chat] in try await shell.intend(.cardDismiss(cardId: card.id), in: chat) } }
+    func dismiss(_ card: Card) { act(on: card, answers: true) { [shell, chat] in try await shell.intend(.cardDismiss(cardId: card.id), in: chat) } }
 
-    func edit(_ card: Card) {
-        if card.kind == .skill { shell.askSkills() } // does one of a new name exist?
-        editing = Editing(id: card.id)
-    }
+    func edit(_ card: Card) { editing = Editing(id: card.id) }
     func type(_ edit: CardEdit, into id: String) { typed[id] = edit }
 
     /// What was typed goes onto the card, for every device. When it can't, it stays here, and goes with the confirm.
@@ -369,13 +377,30 @@ final class CardActs {
         copied.insert(card.id)
     }
 
-    /// Another device was first, as the person still wrote.
-    func lose() { losses += 1 }
+    /// Another device was first.
+    func lose(_ id: String) { if told.insert(id).inserted { losses += 1 } }
 
-    private func act(on card: Card, _ what: @escaping () async throws -> Void) {
+    /// The cards that wait for an answer; nil = the core hasn't said yet, and what was answered before this chat was opened is no news.
+    var waiting: Set<String>? {
+        guard shell.isCurrent(chat), let rows = shell.view(of: chat)?.rows else { return nil }
+        return Set(rows.filter { card($0)?.isPending == true }.map(\.id))
+    }
+    /// One that the person only looks at was answered elsewhere.
+    func settle(_ old: Set<String>?, _ new: Set<String>?) {
+        guard let old, let new else { return }
+        told.subtract(new.subtracting(old)) // it waits again
+        for id in old.subtracting(new) where card(id)?.row.text("actedBy") != nil { lose(id) }
+    }
+
+    /// The name to look up among the skills there are.
+    func skill(of card: Card) -> String? { card.kind == .skill && card.isPending && blocked == nil ? card.row.fields["skill"]?["name"]?.text : nil }
+    func askSkills() { shell.askSkills() }
+
+    private func act(on card: Card, answers: Bool = false, _ what: @escaping () async throws -> Void) {
         let id = card.id, mine = typed[id]
         guard going.insert(id).inserted else { return }
         problems[id] = nil
+        if answers { told.insert(id) }
         Task {
             defer { going.remove(id) }
             do {
@@ -385,7 +410,8 @@ final class CardActs {
                 // Nobody knows: the card says that there is no connection, and then what became of it.
             } catch {
                 let by = (error as? Shell.Refused)?.by, isBehind = self.card(id)?.state == card.state
-                if by != nil || !isBehind { losses += 1 }
+                if answers { told.remove(id) }
+                if by != nil || !isBehind { lose(id) }
                 if isBehind { problems[id] = by.map { "Already answered on \(Card.device($0))." } ?? error.localizedDescription }
             }
         }
@@ -414,6 +440,7 @@ struct CardView: View {
         .overlay { RoundedRectangle(cornerRadius: 18).stroke(Color.line) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("card-\(card.kind.rawValue)")
+        .task(id: acts?.skill(of: card)) { if let acts, acts.skill(of: card) != nil { acts.askSkills() } }
     }
 
     private var head: some View {

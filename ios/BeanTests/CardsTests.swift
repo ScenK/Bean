@@ -73,8 +73,19 @@ final class CardsTests: XCTestCase {
         XCTAssertEqual(ended("sprout", #"{"action":"check"}"#, "Nothing new", [:]), "Checked")
         XCTAssertEqual(ended("sprout", #"{"action":"check"}"#, "No", ["failed": .bool(true)]), "Failed")
         XCTAssertEqual(ended("todo", "{}", "Started — see the Dashboard for how it went"), "Outcome unknown")
-        XCTAssertTrue(Card.usesBrowser("---\nbrowser: true\n---\nx"))
-        XCTAssertFalse(Card.usesBrowser("browser: true"))
+    }
+
+    /// As `parseFrontmatter` of core reads it.
+    func testASkillThatUsesTheBrowserSaysSo() {
+        for head in ["browser: true", " browser: true", "browser : true", "\tbrowser\t:\ttrue\t", "browser:true", "browser: TRUE", "browser: \"true\"", "browser: 'True'", "a: b\nbrowser: true\nc", "browser: false\nbrowser: true"] {
+            XCTAssertTrue(Card.usesBrowser("\n---\n\(head)\n---\nx"), head)
+        }
+        for head in ["browser: false", "Browser: true", "browser: \"true'", "browser: true # yes", "xbrowser: true", ": true", "browser: true\nbrowser: false"] {
+            XCTAssertFalse(Card.usesBrowser("---\n\(head)\n---\nx"), head)
+        }
+        for body in ["browser: true", "---\nbrowser: true", "---\n---\nbrowser: true", "x\n---\nbrowser: true\n---"] { XCTAssertFalse(Card.usesBrowser(body), body) }
+        XCTAssertTrue(Card.usesBrowser("---\nbrowser: true\n---"), "nothing below it")
+        has(Card(row("skill", #"{"name":"a","body":"---\n browser : true\n---\nx"}"#)), "uses your browser")
     }
 
     func testWhoAnswered() {
@@ -210,6 +221,54 @@ final class CardsTests: XCTestCase {
         try await press()
         XCTAssertEqual(acts.problems["c"], "Already answered on iPad.")
         XCTAssertEqual(acts.losses, 1)
+    }
+
+    @MainActor func testASaveNeverReplacesASkillUnsaid() async throws {
+        let (_, acts, wire, _) = try await start([row("skill", #"{"name":"there","body":"b","updating":false}"#)])
+        await wire.hasSkill("there")
+        let card = try XCTUnwrap(acts.card("c"))
+        XCTAssertEqual(card.actions.first?.title, "Save skill")
+        acts.press(.confirm, card)
+        try await until { acts.going.isEmpty }
+        var tapped = await wire.tapped
+        XCTAssertTrue(tapped.isEmpty)
+        XCTAssertEqual(acts.problems["c"], "There is a skill of this name already. Saving replaces it.")
+        XCTAssertEqual(acts.losses, 0)
+        let now = try XCTUnwrap(acts.card("c"))
+        XCTAssertEqual(now.actions.first?.title, "Update skill")
+        acts.press(.confirm, now)
+        try await until { acts.going.isEmpty }
+        tapped = await wire.tapped
+        XCTAssertEqual(tapped.map(\.edits), [.skill(name: "there", body: "b")])
+    }
+
+    /// What `ChatScreen` sees of a card that leaves those that wait.
+    @MainActor func testACardAnsweredElsewhereIsFeltOnceAndOneFromHereIsNot() async throws {
+        func answered(by: String?, pressing: Bool = false) async throws -> CardActs {
+            let (shell, acts, wire, chat) = try await start([row("note", note)])
+            XCTAssertEqual(acts.waiting, ["c"])
+            if pressing {
+                acts.press(.confirm, try XCTUnwrap(acts.card("c")))
+                try await until { acts.going.isEmpty }
+            }
+            shell.close()
+            XCTAssertNil(acts.waiting)
+            await wire.shows([row("note", note, state: by == nil ? "expired" : "saved", by.map { ["actedBy": .string($0)] } ?? [:])])
+            shell.resume()
+            try await until { shell.isCurrent(chat) }
+            XCTAssertEqual(acts.waiting, [])
+            acts.settle(nil, acts.waiting)
+            XCTAssertEqual(acts.losses, 0, "it was answered before the core was there")
+            acts.settle(["c"], acts.waiting)
+            return acts
+        }
+        let other = try await answered(by: "ipad")
+        XCTAssertEqual(other.losses, 1)
+        other.lose("c") // the open sheet sees it too
+        XCTAssertEqual(other.losses, 1)
+        let mine = try await answered(by: "ios", pressing: true), expired = try await answered(by: nil)
+        XCTAssertEqual(mine.losses, 0)
+        XCTAssertEqual(expired.losses, 0)
     }
 
     @MainActor func testNothingIsPressedOnAStaleOrReadOnlyCard() async throws {

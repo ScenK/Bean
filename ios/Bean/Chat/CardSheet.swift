@@ -35,7 +35,7 @@ struct CardSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close, action: done) } }
         }
         .tint(.accentInk)
-        .onChange(of: card?.isPending) { if card?.isPending == false { acts.lose() } }
+        .onChange(of: card?.isPending) { if card?.isPending == false { acts.lose(id) } }
         .onDisappear { acts.keep(id) }
     }
 

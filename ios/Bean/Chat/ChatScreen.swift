@@ -72,6 +72,7 @@ struct ChatScreen: View {
         }
         .modifier(Links(mac: mac.name))
         .sheet(item: $cards.editing) { one in CardSheet(acts: cards, id: one.id) { cards.editing = nil } }
+        .onChange(of: cards.waiting) { cards.settle($0, $1) }
         .sensoryFeedback(.impact(weight: .light), trigger: cards.losses)
         .safeAreaInset(edge: .top, spacing: 0) {
             if let refusal = shell.refusal(of: chat), !shell.isCurrent(chat) {

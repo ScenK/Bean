@@ -84,7 +84,9 @@ actor FakeWire: Wire {
         did.append("\(intent)")
         return try JSON.object(["chatId": .string(cursor.chatId), "incarnation": .string("i"), "rev": .int(cursor.rev), "accepted": .bool(refuses == nil), "reason": refuses.map(JSON.string) ?? .null]).decode(RoomIntentReply.self)
     }
-    func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: "Draft reply", description: "", enabled: true, target: "chat", body: "---\ntarget: chat\n---\n# Draft\n")] }
+    private var skillName = "Draft reply"
+    func hasSkill(_ name: String) { skillName = name }
+    func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: skillName, description: "", enabled: true, target: "chat", body: "---\ntarget: chat\n---\n# Draft\n")] }
     /// What a room has below its messages, from its next opening on.
     func shows(_ cards: [WireRow], meta: JSON = Sample.saved) { (self.cards, self.meta) = (cards, meta) }
     private(set) var tapped: [RoomCard] = []

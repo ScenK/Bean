@@ -747,8 +747,10 @@ final class Shell {
     }
 
     var skills: [SkillInfo] { session?.skills ?? [] }
-    func askSkills() {
-        Task { if let skills = try? await ask({ try await $0.listSkills() }), let mac = store.selected?.id { sessions[mac]?.skills = skills } }
+    func askSkills() { Task { try? await loadSkills() } }
+    func loadSkills() async throws {
+        let skills = try await ask { try await $0.listSkills() }
+        if let mac = store.selected?.id { sessions[mac]?.skills = skills }
     }
 
     /// The document Bean reads in this chat. Once the core has the chat, only the core says so: it may have been taken off.

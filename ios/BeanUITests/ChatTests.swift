@@ -360,6 +360,8 @@ final class ChatTests: XCTestCase {
             try expect(wait { self.card(kind).staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch.exists }, line: line)
         }
     }
+    /// The text grew and shrank for an audit, which may have moved the chat.
+    private func settle() { if app.buttons["new-messages"].exists { app.buttons["new-messages"].tap() } }
     private func closeSheet(_ name: String, line: Int = #line) throws {
         app.navigationBars[name].buttons.firstMatch.tap()
         try expect(app.navigationBars[name].waitForNonExistence(timeout: 5), line: line)
@@ -375,17 +377,20 @@ final class ChatTests: XCTestCase {
     /// On both devices.
     func testTheCardsOfBean() async throws {
         try await pair()
-        // Both change the size of the text, and with it where the rows are, as their contrast is looked at. The largest size has them.
-        let still = XCUIAccessibilityAuditType.all.subtracting([.dynamicType, .textClipped])
+        // Two of them change the size of the text, and with it where the rows are: on their own, or the contrast is looked at in the wrong place.
+        let sized: XCUIAccessibilityAuditType = [.dynamicType, .textClipped], still = XCUIAccessibilityAuditType.all.subtracting(sized)
         let here = isPad ? "iPad" : "iPhone"
         try write("stub:note")
         try send()
         try expect(app.buttons["Save note"].waitForExistence(timeout: 30))
         try audit(still)
+        try audit(sized)
+        settle()
         try reach(app.buttons["Edit"], .down)
         app.buttons["Edit"].tap()
         try type("Mine ", into: "card-title")
         try audit(still, isSheet: true)
+        try audit(sized, isSheet: true)
         try closeSheet("Note")
         try expect(wait { self.app.buttons["Save note"].isEnabled })
         try press("Save note", on: "note", says: "Mine", "Saved", "Confirmed on \(here)")
@@ -411,14 +416,14 @@ final class ChatTests: XCTestCase {
         try closeSheet("Note")
         try await Task.sleep(for: .seconds(1)) // it is dark for a moment yet
         try audit(still)
+        try audit(sized)
 
         launch(largest: true)
         try expect(self.pill.wait(for: \.label, toEqual: "One, connected", timeout: 30))
         try await bring("note", button: "Dismiss")
         try expect(text("\"Groceries\" · v1 → v2").waitForExistence(timeout: 10)) // the card changes the chat's own note, and says which
         try audit()
-        // Its text grew and shrank for that, which may have moved the chat.
-        if app.buttons["new-messages"].exists { app.buttons["new-messages"].tap() }
+        settle()
         try reach(app.buttons["Edit"], .down)
         app.buttons["Edit"].tap()
         try expect(app.navigationBars["Note"].waitForExistence(timeout: 5))
@@ -668,6 +673,7 @@ final class ChatTests: XCTestCase {
             guard let element = issue.element, element.frame.minY >= self.pill.frame.maxY || element == self.pill else { return true }
             if element.label.isEmpty, keys.contains(element.frame) { return true } // the system's own
             if issue.auditType == .dynamicType, element.frame.minY > bottom { return true }
+            if issue.auditType == .dynamicType, element.identifier == "synced-footer" { return true } // the end of an iPad's list: larger, it leaves the screen
             if isSheet, !element.isHittable { return true } // the chat behind it, which an iPad darkens
             // The words of a system alert grow, but not to the largest size: "partially unsupported", whatever the app does. Its buttons pass.
             if issue.auditType == .dynamicType, element.elementType == .staticText, alert.contains(element.frame) { return true }
