@@ -36,7 +36,7 @@ struct StatusRow: View {
     let context: RowContext
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             switch look {
             case .line(let text, let tone, let details) where details.isEmpty: words(text, tone)
             case .line(let text, let tone, let details):
@@ -61,6 +61,11 @@ struct StatusRow: View {
                 }
             default: EmptyView()
             }
+            if let acts = context.acts {
+                if let undo = RowActs.undo(row) { action("Undo") { acts.undo(row) }.disabled(!context.isLive || !undo) }
+                if context.retry == row.id { action(acts.edits(row) ? "Edit & resend" : "Try again") { acts.again(row) }.disabled(!context.isLive) }
+                if let problem = acts.problems[row.id] { words(problem, .error) }
+            }
         }
         .font(.footnote)
         .multilineTextAlignment(.center)
@@ -73,14 +78,25 @@ struct StatusRow: View {
     private func color(_ tone: Look.Tone) -> Color {
         switch tone { case .info: .dim; case .done: .good; case .error: .problem }
     }
-    private func action(_ title: String, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { Text(title).bold().frame(minWidth: 44, minHeight: 44).contentShape(.rect) }.buttonStyle(.plain).foregroundStyle(Color.accentInk)
+    private func action(_ title: String, _ act: @escaping () -> Void) -> some View { LinkButton(title: title, act: act) }
+}
+
+/// Words to press, as large a target as any.
+struct LinkButton: View {
+    let title: String
+    let act: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: act) { Text(title).bold().frame(minWidth: 44, minHeight: 44).contentShape(.rect) }.buttonStyle(.plain).foregroundStyle(enabled ? Color.accentInk : .dim)
     }
 }
 
 /// What a chat has to say over its rows, in the desktop's words (RoomNotices.tsx).
 struct RoomNotices: View {
     let meta: JSON
+    let isLive: Bool
+    let saveAgain: () -> Void
 
     static func texts(_ meta: JSON) -> [(text: String, isProblem: Bool)] {
         var all: [(String, Bool)] = []
@@ -92,6 +108,7 @@ struct RoomNotices: View {
 
     var body: some View {
         ForEach(Self.texts(meta), id: \.text) { notice in Banner(text: notice.text, isProblem: notice.isProblem) }
+        if meta["saveError"]?.text != nil { LinkButton(title: "Try again", act: saveAgain).font(.footnote).disabled(!isLive).accessibilityIdentifier("save-again") }
     }
 }
 

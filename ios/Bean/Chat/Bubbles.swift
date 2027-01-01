@@ -11,9 +11,15 @@ struct RowContext {
     let folds: Folds
     let openChat: (UUID) -> Void
     let openThread: (DiscordThread) -> Void
+    /// What can be done with a row; nil = it is only to read.
+    var acts: RowActs?
+    /// Off the record now: then nothing of it may be planted.
+    var isPrivate = false
+    /// The row that offers Bean's turn again.
+    var retry: String?
 
     /// Draws every row the same.
-    func isSame(_ other: RowContext) -> Bool { (names, mac, chat, incarnation, isLive) == (other.names, other.mac, other.chat, other.incarnation, other.isLive) }
+    func isSame(_ other: RowContext) -> Bool { (names, mac, chat, incarnation, isLive) == (other.names, other.mac, other.chat, other.incarnation, other.isLive) && (isPrivate, retry) == (other.isPrivate, other.retry) }
 }
 
 struct LineView: View {
@@ -47,11 +53,11 @@ private struct RowView: View {
     var body: some View {
         let look = Look(row, context.names)
         switch look {
-        case .user: mine
-        case .reply: reply
+        case .user: mine.modifier(BubbleMenu(row: row, context: context))
+        case .reply: reply.modifier(BubbleMenu(row: row, context: context))
         case .working: Bubble(speaker: speaker(row.text("agent"))) { Text(verbatim: "\(row.text("text") ?? "")…") }
-        case .post: post
-        case .dm: dm
+        case .post: post.modifier(BubbleMenu(row: row, context: context))
+        case .dm: dm.modifier(BubbleMenu(row: row, context: context))
         default: StatusRow(look: look, row: row, context: context)
         }
     }

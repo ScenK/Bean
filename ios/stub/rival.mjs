@@ -73,6 +73,14 @@ export async function connectRival({ port, key }) {
       await open(chatId, mountId);
       return reply;
     },
+    /** There is no room of this id, not even one only its own device may see: that one refuses others, and a room that is gone has nothing to take off. */
+    isFree: async (chatId) => {
+      const mountId = randomUUID();
+      await call("chatAttach", mountId);
+      const reply = await call("roomDocument", { chatId, mountId, pin: null });
+      await call("chatRelease", mountId);
+      return reply.refused === undefined;
+    },
     /** Deletes a chat, whoever has it open. */
     remove: (chatId) => call("chatThreadDelete", chatId, { force: true }),
     /** Sends a message to Bean. */

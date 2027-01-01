@@ -6,39 +6,63 @@ struct ChatScreen: View {
     let shell: Shell
     let mac: Mac
     let chat: UUID
+    /// The core doesn't know it yet.
+    let isBlank: Bool
     let show: (UUID) -> Void
     let read: (DiscordThread) -> Void
     @State private var pictures: Pictures
     @State private var folds = Folds()
+    @State private var acts: RowActs
+    /// The person closed a chat that had ended.
+    let close: () -> Void
 
-    init(shell: Shell, mac: Mac, chat: UUID, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void) {
+    init(shell: Shell, mac: Mac, chat: UUID, isBlank: Bool, close: @escaping () -> Void, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void) {
         self.shell = shell
         self.mac = mac
         self.chat = chat
+        self.isBlank = isBlank
         self.show = show
         self.read = read
+        self.close = close
+        _acts = State(initialValue: RowActs(shell: shell, chat: chat))
         _pictures = State(initialValue: Pictures(shell: shell))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if case .ended(let end) = shell.state {
+            if shell.hasEnded(chat) {
                 VStack(spacing: 0) {
-                    Banner(text: end.message(host: mac.name)).accessibilityIdentifier("trouble")
+                    Banner(text: PrivateWords.ended, isProblem: false).accessibilityIdentifier("private-ended")
+                    LinkButton(title: "Close", act: close).font(.footnote)
+                }
+            } else if case .ended(let end) = shell.state {
+                VStack(spacing: 0) {
+                    if shell.isPrivate(chat), shell.view(of: chat) != nil {
+                        TimelineView(.everyMinute) { _ in Banner(text: privately.unreachable(shell.grace() ?? PrivateChat.grace)).accessibilityIdentifier("trouble") }
+                    } else { Banner(text: end.message(host: mac.name)).accessibilityIdentifier("trouble") }
                     again { shell.connect() }.accessibilityIdentifier("try-again")
                 }
             }
             if let view = shell.view(of: chat) {
-                RoomNotices(meta: view.meta)
+                RoomNotices(meta: view.meta, isLive: shell.isCurrent(chat)) { acts.intend(.retrySave, for: "save") }
+                if let problem = acts.problems["save"] { Banner(text: problem) }
                 TranscriptView(shell: shell, chat: chat, view: view, context: RowContext(
                     names: Names(bean: shell.bean, mac: mac.name, device: DeviceKind.here.name), mac: mac.id, chat: chat, incarnation: view.cursor.incarnation,
-                    isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: read))
+                    isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: read,
+                    acts: shell.hasEnded(chat) ? nil : acts, isPrivate: view.meta["incognito"] != .bool(false), retry: RowActs.retry(view.rows)?.row.id))
                 .overlay(alignment: .top) { if isCatchingUp { Pill(text: "Reconnecting…").accessibilityIdentifier("reconnecting") } }
+            } else if isBlank {
+                Page {
+                    Text(shell.isPrivate(chat) ? "New private chat" : "New chat").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(shell.isPrivate(chat) ? privately.start : "Say something to \(shell.bean).").accessibilityIdentifier("blank-chat")
+                }
+                .foregroundStyle(Color.ink)
             } else if let gone = shell.gone(chat) {
                 Page { Text(Self.words(gone, title: shell.title(of: chat))).foregroundStyle(Color.ink).accessibilityIdentifier("gone") }
             } else if shell.refusal(of: chat) == nil {
                 ProgressView().accessibilityLabel("Opening the chat").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
+            if !shell.hasEnded(chat) { Composer(shell: shell, mac: mac, chat: chat, talk: shell.talk(in: chat)) }
         }
         .modifier(Links(mac: mac.name))
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -51,9 +75,11 @@ struct ChatScreen: View {
         }
     }
 
+    private var privately: PrivateWords { PrivateWords(mac: mac.name, device: DeviceKind.here.name) }
+
     private var isCatchingUp: Bool {
         if case .ended = shell.state { return false }
-        return !shell.isCurrent(chat) && shell.refusal(of: chat) == nil
+        return !shell.isCurrent(chat) && !shell.hasEnded(chat) && shell.refusal(of: chat) == nil
     }
 
     private func again(_ act: @escaping () -> Void) -> some View {

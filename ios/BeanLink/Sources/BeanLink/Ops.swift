@@ -101,6 +101,8 @@ public struct SkillInfo: Decodable, Equatable, Sendable {
     public var enabled: Bool?
     /// `chat` = Bean runs it itself.
     public var target: String?
+    /// The whole file, which a message that runs it is made of.
+    public var body: String?
 }
 
 public struct ProjectInfo: Decodable, Equatable, Sendable {

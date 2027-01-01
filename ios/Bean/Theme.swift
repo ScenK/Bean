@@ -25,13 +25,14 @@ extension Color {
     static let good = pair(0x067132, 0x71D6A3)
     static let star = pair(0xA36500, 0xF1BA4B)
 
-    private static func pair(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(UIColor { UIColor(hex: $0.userInterfaceStyle == .dark ? dark : light) })
+    /// SwiftUI also asks for the color off the main thread, while something moves.
+    private nonisolated static func pair(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(UIColor { @Sendable in UIColor(hex: $0.userInterfaceStyle == .dark ? dark : light) })
     }
 }
 
 private extension UIColor {
-    convenience init(hex: UInt32) {
+    nonisolated convenience init(hex: UInt32) {
         self.init(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
     }
 }

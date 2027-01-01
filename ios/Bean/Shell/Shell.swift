@@ -30,6 +30,14 @@ nonisolated protocol Wire: Sendable {
     func chatPreviewFile(_ path: String, mountId: UUID) async throws -> FilePreview
     func getPersona() async throws -> Persona
     func look(at attention: Attention?) async
+    var clientId: Int? { get async }
+    func roomSend(_ request: RoomSend) async throws -> RoomSendReply
+    func roomStop(chatId: UUID, _ what: RoomStop) async throws -> RoomDone
+    func roomQueue(chatId: UUID, id: String, _ what: RoomQueueDo) async throws -> RoomDone
+    func roomDocument(chatId: UUID, mountId: UUID, pin: (data: Data, filename: String)?) async throws -> RoomDocumentReply
+    func roomIntent(_ intent: RoomIntent, at cursor: RoomCursor, clientMsgId: UUID) async throws -> RoomIntentReply
+    func listSkills() async throws -> [SkillInfo]
+    func translate(_ text: String) async throws -> String
 }
 
 extension Attachment: Wire {}
@@ -69,6 +77,10 @@ final class Shell {
         var olderFailed = false
         /// Why the core didn't open it, on this connection.
         var refusal: String?
+        /// The last of a chat off the record that is gone on the core: it stays until the person closes it.
+        var ended: RoomReplica.View?
+
+        var shown: RoomReplica.View? { replica.view ?? ended }
     }
 
     /// What there is of a Mac in memory, also while another one is selected.
@@ -92,10 +104,17 @@ final class Shell {
         /// The newest post on the screen, and the last one the core was told of.
         var homePost: String?, homeTold: String?
         var synced: [SyncedChat] = []
+        var skills: [SkillInfo] = []
         /// Mounts that were let go without a connection to say so on.
         var owed: [UUID] = []
         /// When its last connection ended; nil = there is one.
         var left: ContinuousClock.Instant?
+    }
+
+    /// The core's no, in its words.
+    struct Refused: LocalizedError {
+        let why: String
+        var errorDescription: String? { why }
     }
 
     struct ThreadGone: LocalizedError { var errorDescription: String? { "That thread isn't there any more." } }
@@ -123,6 +142,10 @@ final class Shell {
     /// The Mac being removed, which nothing connects to meanwhile.
     private var leaving: UUID?
     private var gaze = Gaze()
+    /// What is said in each chat, by Mac. Not in `sessions`, or every letter would draw the whole chat again.
+    @ObservationIgnored private var talks: [UUID: [UUID: Talk]] = [:]
+    /// Who this device is to the core on this connection (`OutboxReconciler`).
+    private var client = 0
     private let dial: @MainActor (Call) -> Dialed
     private let clear: @MainActor (Call) async throws -> Void
     private let pause: (Int) -> Duration
@@ -155,7 +178,12 @@ final class Shell {
             let library = store.library(of: mac.id)
             Task { await library.catchUp() }
         }
-        if let mac = store.selected?.id { for chat in sessions[mac, default: Session()].rooms.keys { load(chat, of: mac) } }
+        if let mac = store.selected?.id { 
+            for chat in sessions[mac, default: Session()].rooms.keys {
+                load(chat, of: mac)
+                read(chat, of: mac)
+            }
+        }
         if state == .idle { connect() }
     }
 
@@ -182,6 +210,12 @@ final class Shell {
         attaching?.cancel()
         dialed?.close()
         dialed = nil
+        for (mac, talks) in talks {
+            for talk in talks.values {
+                talk.disconnected()
+                if talk.start != nil { follow(talk, of: mac) } // the next one says whether it is there
+            }
+        }
         for mac in sessions.keys {
             for chat in sessions[mac]!.rooms.keys {
                 sessions[mac]!.rooms[chat]!.replica.disconnected()
@@ -208,6 +242,8 @@ final class Shell {
                     sessions[mac.id, default: Session()].cleared = true
                 }
                 _ = try await dialed.wire.attach()
+                let client = await dialed.wire.clientId
+                if isCurrent(mine) { self.client = client ?? 0 }
             } catch { return ended(LinkEnd(error), mine) }
             await attached(mine)
         }
@@ -291,13 +327,13 @@ final class Shell {
     // MARK: the chats
 
     /// What there is to show of a chat of the selected Mac: from the disk first, then the core's.
-    func view(of chat: UUID) -> RoomReplica.View? { store.selected.flatMap { sessions[$0.id]?.rooms[chat]?.replica.view } }
+    func view(of chat: UUID) -> RoomReplica.View? { room(chat)?.shown }
 
     private func room(_ chat: UUID) -> Room? { store.selected.flatMap { sessions[$0.id]?.rooms[chat] } }
 
     /// `view` is the core's word, not what was kept or is being caught up with.
     func isCurrent(_ chat: UUID) -> Bool { state == .live && room(chat)?.replica.current != nil }
-    func gone(_ chat: UUID) -> RoomReplica.Gone? { room(chat)?.replica.gone }
+    func gone(_ chat: UUID) -> RoomReplica.Gone? { hasEnded(chat) ? nil : room(chat)?.replica.gone }
     func refusal(of chat: UUID) -> String? { room(chat)?.refusal }
     func older(than chat: UUID) -> Older {
         guard let room = room(chat), room.replica.view?.hasMoreBefore == true else { return .start }
@@ -310,6 +346,7 @@ final class Shell {
         guard let mac = store.selected?.id, sessions[mac]?.rooms[chat] == nil else { return }
         sessions[mac, default: Session()].rooms[chat] = Room(replica: RoomReplica(chatId: chat))
         load(chat, of: mac)
+        read(chat, of: mac)
     }
 
     /// The person went to another chat. One off the record stays open, as it would end; of any other the disk has the rows, and the core isn't
@@ -319,11 +356,11 @@ final class Shell {
     }
 
     private func leave(_ chat: UUID, of mac: UUID) {
-        guard chat != homeChat, let room = sessions[mac]?.rooms[chat], room.replica.view?.isPrivate != true else { return }
+        guard chat != homeChat, let room = sessions[mac]?.rooms[chat], room.replica.view?.isPrivate != true, talks[mac]?[chat]?.start == nil else { return }
         let library = store.library(of: mac)
         if room.unsaved, let view = room.replica.view, let pass = library.pass(for: chat) { Task { try? await library.save(view, pass) } }
         sessions[mac]!.rooms[chat] = nil
-        release(room.mount, of: mac)
+        if room.ended != nil { talks[mac]?[chat] = nil } else { release(room.mount, of: mac) }
     }
 
     /// Has the core let go of a mount, as soon as it can be told.
@@ -356,8 +393,8 @@ final class Shell {
         store.macs.flatMap { mac -> [PrivateChat] in
             let here = mac.id == store.selected?.id, left = PrivateChat.grace - (sessions[mac.id]?.left?.duration(to: now) ?? .zero)
             guard here || left > .zero else { return [] }
-            return (sessions[mac.id]?.rooms ?? [:]).filter { $0.value.replica.view?.isPrivate == true }.keys.sorted { $0.uuidString < $1.uuidString }
-                .map { PrivateChat(id: $0, mac: mac.id, elsewhere: here ? nil : (mac.name, left)) }
+            return (sessions[mac.id]?.rooms ?? [:]).filter { $0.value.shown?.isPrivate == true }.sorted { $0.key.uuidString < $1.key.uuidString }
+                .map { PrivateChat(id: $0.key, mac: mac.id, elsewhere: here ? nil : (mac.name, left), hasEnded: $0.value.ended != nil) }
         }
     }
 
@@ -406,6 +443,7 @@ final class Shell {
             if answer == .deleted {
                 store.library(of: mac).forget(chat, forGood: true)
                 sessions[mac]?.rooms[chat] = nil
+                talks[mac]?[chat] = nil
                 _ = sessions[mac]?.list.take(.delete(id: chat.uuidString))
             } else { rejoin(chat, connection) }
             return answer
@@ -436,6 +474,7 @@ final class Shell {
             if sessions[mac]?.rooms[chat] == nil {
                 sessions[mac, default: Session()].rooms[chat] = Room(replica: RoomReplica(chatId: chat), mount: mount)
                 load(chat, of: mac)
+                read(chat, of: mac)
             } else { release(mount, of: mac) }
             return chat
         } catch {
@@ -551,7 +590,10 @@ final class Shell {
             let held = try? await library.view(of: chat) // not while the device is locked: then the core's
             guard sessions[mac]?.rooms[chat] != nil else { return }
             sessions[mac]!.rooms[chat]!.loading = false
-            if let held, let pass, library.isValid(pass) { sessions[mac]!.rooms[chat]!.replica = RoomReplica(chatId: chat, held: held) }
+            if let held, let pass, library.isValid(pass) {
+                sessions[mac]!.rooms[chat]!.replica = RoomReplica(chatId: chat, held: held)
+                talks[mac]?[chat]?.isSaved = true // or it wouldn't be there
+            }
             guard state == .live, store.selected?.id == mac else { return }
             let connection = Connection(macId: mac, generation: attempt)
             await run(change(chat, of: mac) { $0.connected(connection) })
@@ -563,7 +605,8 @@ final class Shell {
         let mac = connection.macId
         // Before anything else happens. Its owner goes on seeing a chat that went off the record.
         if let chat = frame.lostChat { store.library(of: mac).forget(chat, forGood: true) }
-        if case .push(let mount, let seq, _, _) = frame { sessions[mac, default: Session()].acks[mount] = seq }
+        // One of a mount nobody knows here is an earlier run's, or a chat's that was let go.
+        if case .push(let mount, let seq, _, _) = frame, sessions[mac]?.rooms.values.contains(where: { $0.mount.uuidString.lowercased() == mount }) == true { sessions[mac]!.acks[mount] = seq }
         if let change = frame.listChange {
             if sessions[mac, default: Session()].list.take(change) { Task { await askList(connection) } }
             switch change {
@@ -607,6 +650,12 @@ final class Shell {
                     if case .subscribe = ask { $0.subscribeFailed(error, for: ticket) } else { $0.pageFailed(for: ticket) }
                     return []
                 }
+                // The core has no such chat, so its first message surely never ran. It doesn't go again by itself: one off the record may have run, and have
+                // ended with the core since.
+                if let talk = talks[mac]?[chat], let start = talk.start, sessions[mac]?.rooms[chat]?.replica.gone != nil {
+                    sessions[mac]!.rooms[chat] = nil
+                    talk.giveBack(start.id, because: "Not sent: the connection was lost.")
+                }
             }
             await run(next)
         }
@@ -618,8 +667,17 @@ final class Shell {
         let was = replica.view, asks = how(&replica)
         sessions[mac]!.rooms[chat]!.replica = replica
         if let title = replica.view?.meta["title"]?.text { sessions[mac]!.rooms[chat]!.title = title }
-        defer { if replica.current != nil { markRead() } }
+        if let view = replica.view { talks[mac]?[chat]?.isSaved = !view.isPrivate }
+        defer {
+            if replica.current != nil { markRead() }
+            if let talk = talks[mac]?[chat], !talk.sent.isEmpty, replica.current != nil {
+                for send in talk.reconcile(with: replica, client: client) { deliver(send, for: talk, of: mac) }
+            }
+        }
         guard replica.view != was else { return asks }
+        if replica.gone != nil, let was {
+            if was.isPrivate { sessions[mac]!.rooms[chat]!.ended = was } else { talks[mac]?[chat] = nil }
+        }
         // Gone after it was there. One the core never knew may be new here, with a draft.
         if replica.view?.isPrivate ?? true { store.library(of: mac).forget(chat, forGood: true) } else { save(chat, of: mac) }
         return asks
@@ -641,6 +699,179 @@ final class Shell {
         }
     }
 
+    // MARK: what the person says
+
+    func talk(in chat: UUID) -> Talk {
+        guard let mac = store.selected?.id else { return Talk(chat: chat) }
+        if let talk = talks[mac]?[chat] { return talk }
+        let library = store.library(of: mac), talk = Talk(chat: chat) { [weak self] in self?.keep($0, in: library) }
+        if let view = sessions[mac]?.rooms[chat]?.replica.view { talk.isSaved = !view.isPrivate }
+        talks[mac, default: [:]][chat] = talk
+        return talk
+    }
+
+    /// The draft and the messages on their way, from the disk.
+    private func read(_ chat: UUID, of mac: UUID) {
+        guard store.selected?.id == mac, case let talk = talk(in: chat), !talk.isRead else { return }
+        let library = store.library(of: mac)
+        Task {
+            guard let draft = try? await library.draft(of: chat) as String??, let sent = try? await library.outbox(of: chat), !talk.isRead else { return } // not while the device is locked
+            talk.read(draft: draft, sent)
+            if let replica = sessions[mac]?.rooms[chat]?.replica, mac == connected { for send in talk.reconcile(with: replica, client: client) { deliver(send, for: talk, of: mac) } }
+        }
+    }
+
+    /// Keeps the words of a saved chat, never a picture. What it may keep is asked as it is written.
+    private func keep(_ talk: Talk, in library: Library) {
+        talk.isChanged = true
+        guard !talk.isKeeping else { return }
+        talk.isKeeping = true
+        Task {
+            while talk.isChanged {
+                try? await Task.sleep(for: .milliseconds(300))
+                talk.isChanged = false
+                guard talk.isSaved, talk.isRead, let pass = library.pass(for: talk.chat) else { continue }
+                try? await library.save(draft: talk.text, pass)
+                try? await library.save(outbox: talk.sent.compactMap { Unsent($0.send, client: $0.client, sentAt: $0.sentAt) }, pass)
+            }
+            talk.isKeeping = false
+        }
+    }
+
+    var skills: [SkillInfo] { session?.skills ?? [] }
+    func askSkills() {
+        Task { if let skills = try? await ask({ try await $0.listSkills() }), let mac = store.selected?.id { sessions[mac]?.skills = skills } }
+    }
+
+    /// The document Bean reads in this chat.
+    func document(in chat: UUID) -> RoomDocumentReply.Document? {
+        guard let it = view(of: chat)?.meta["document"] else { return talk(in: chat).document }
+        return try? it.decode(RoomDocumentReply.Document.self)
+    }
+
+    /// Why nothing can be sent in this chat now; nil = it can.
+    func blocked(_ chat: UUID) -> String? {
+        let mac = store.selected?.name ?? "your Mac", talk = talk(in: chat), meta = view(of: chat)?.meta
+        if hasEnded(chat) { return PrivateWords.ended }
+        if state != .live || (room(chat) != nil && talk.start == nil && !isCurrent(chat)) {
+            if case .ended = state { return "Not connected to \(mac). You can write, and send it later." }
+            return "Connecting to \(mac)…"
+        }
+        if talk.start != nil { return "The first message is still on its way." }
+        if meta?["readOnly"] == .bool(true) || meta?["unreadable"] == .bool(true) { return "This chat is read-only for now." }
+        if talk.adding > 0 { return "Getting the photos ready…" }
+        if Say.isForAgent(talk.text) { return "Message agents from your Mac for now." }
+        if meta?["turn"] != nil, Say.skill(talk.text, skills) != nil { return "\(bean) is still answering." }
+        return nil
+    }
+
+    /// Sends what is in the composer. It comes back there when the core surely doesn't have it.
+    func send(in chat: UUID) {
+        let talk = talk(in: chat)
+        guard blocked(chat) == nil, !talk.isEmpty, let mac = store.selected?.id else { return }
+        let words = talk.text.trimmingCharacters(in: .whitespacesAndNewlines), run = Say.skill(words, skills), cursor = room(chat)?.replica.current?.cursor
+        if cursor == nil, talk.document == nil { talk.mount = UUID() } // one the core let go of is never taken again
+        let send = RoomSend(
+            chatId: chat, mountId: room(chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: run.map { Say.prompt($0.skill, $0.rest) } ?? (words.isEmpty ? Say.image : words),
+            source: run == nil ? .typed : .skill, display: run.map { Say.display($0.skill, $0.rest) }, quote: talk.quote, images: talk.photos.map(\.image),
+            documentId: document(in: chat)?.id, create: cursor == nil ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+        talk.take()
+        talk.going(send, client: client, at: cursor)
+        deliver(send, for: talk, of: mac)
+    }
+
+    /// Bean's turn on that message again, in place of what `row` says.
+    func tryAgain(_ row: WireRow, turn: WireRow, in chat: UUID) {
+        guard isCurrent(chat), let mac = store.selected?.id, let room = room(chat), let cursor = room.replica.current?.cursor else { return }
+        let talk = talk(in: chat)
+        let send = RoomSend(
+            chatId: chat, mountId: room.mount, clientMsgId: UUID(), message: turn.text("text") ?? "", source: turn.text("source") == "skill" ? .skill : .typed, display: turn.text("display"),
+            retryRowId: row.id, documentId: document(in: chat)?.id)
+        talk.going(send, client: client, at: cursor)
+        deliver(send, for: talk, of: mac)
+    }
+
+    private func deliver(_ send: RoomSend, for talk: Talk, of mac: UUID) {
+        let mine = Connection(macId: mac, generation: attempt), id = send.clientMsgId
+        var send = send
+        if let mount = sessions[mac]?.rooms[talk.chat]?.mount { send.mountId = mount } // it may have a new one
+        Task { [send] in
+            guard await Photos.fits(send) else { return talk.answered(id, .refused(Photos.tooLarge, actedBy: nil)) }
+            guard isCurrent(mine), talks[mac]?[talk.chat] === talk, let wire = dialed?.wire else { return } // `hangUp` has said so, or it was ended
+            do {
+                if send.create != nil { try await wire.chatAttach(mountId: send.mountId) }
+                let answer = try await wire.roomSend(send)
+                guard isCurrent(mine), talks[mac]?[talk.chat] === talk else { return }
+                if send.create != nil, case .admitted = answer { follow(talk, of: mac) }
+                talk.answered(id, answer)
+            } catch {
+                guard isCurrent(mine), talks[mac]?[talk.chat] === talk else { return }
+                talk.failed(id, error)
+                if talk.start != nil { follow(talk, of: mac) }
+            }
+        }
+    }
+
+    /// Opens a chat that its first message made, or may have made.
+    private func follow(_ talk: Talk, of mac: UUID) {
+        guard let start = talk.start, sessions[mac] != nil, sessions[mac]!.rooms[talk.chat] == nil else { return }
+        talk.isRead = true // there is nothing of it on the disk
+        sessions[mac]!.rooms[talk.chat] = Room(replica: RoomReplica(chatId: talk.chat), mount: start.send.mountId)
+        load(talk.chat, of: mac)
+    }
+
+    func stop(_ turn: String, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomStop(chatId: chat, .turn(turn)) }) }
+    func queued(_ id: String, _ what: RoomQueueDo, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomQueue(chatId: chat, id: id, what) }) }
+    private func done(_ answer: RoomDone) throws { if case .refused(let why, _, _) = answer { throw Refused(why: why) } }
+
+    func intend(_ intent: RoomIntent, in chat: UUID) async throws {
+        guard let cursor = room(chat)?.replica.current?.cursor else { throw LinkEnd(.closed) }
+        let answer = try await ask(from: chat) { wire, _ in try await wire.roomIntent(intent, at: cursor, clientMsgId: UUID()) }
+        if !answer.accepted { throw Refused(why: answer.reason ?? "That didn't work.") }
+    }
+
+    /// nil takes the one there is off.
+    func pin(_ file: (data: Data, filename: String)?, in chat: UUID) async throws {
+        let talk = talk(in: chat), isNew = room(chat) == nil, mount = room(chat)?.mount ?? talk.mount
+        let answer = try await ask { wire in
+            if isNew { try await wire.chatAttach(mountId: mount) }
+            return try await wire.roomDocument(chatId: chat, mountId: mount, pin: file)
+        }
+        switch answer {
+        case .refused(let why): throw Refused(why: why)
+        case .attached(let document): if isNew { talk.document = document }
+        }
+    }
+
+    /// Kept nowhere.
+    func translate(_ text: String) async throws -> String { try await ask { try await $0.translate(text) } }
+
+    // MARK: off the record
+
+    /// A new chat of which nothing is ever kept.
+    func startPrivate(_ chat: UUID) {
+        keepNothing(of: chat)
+        talk(in: chat).startsPrivate = true
+    }
+
+    func isPrivate(_ chat: UUID) -> Bool { view(of: chat)?.isPrivate ?? store.selected.map { talks[$0.id]?[chat]?.startsPrivate == true } ?? false }
+    /// The core said that it is gone. What was said stays until it is closed.
+    func hasEnded(_ chat: UUID) -> Bool { room(chat)?.ended != nil }
+    /// How long the core keeps the chats of this device yet; nil = it is there.
+    func grace(at now: ContinuousClock.Instant = .now) -> Duration? { session?.left.map { PrivateChat.grace - $0.duration(to: now) } }
+
+    /// The person ends it, here at once. False = the core couldn't be told: it is as soon as there is a connection, or ends it by itself.
+    @discardableResult
+    func end(_ chat: UUID) -> Bool {
+        guard let mac = store.selected?.id else { return true }
+        let room = sessions[mac]?.rooms[chat], talk = talks[mac]?[chat]
+        sessions[mac]?.rooms[chat] = nil
+        talks[mac]?[chat] = nil
+        guard room?.ended == nil, let mount = room?.mount ?? (talk?.start != nil || talk?.document != nil ? talk?.mount : nil) else { return true }
+        release(mount, of: mac)
+        return state == .live
+    }
+
     // MARK: the Macs
 
     func select(_ id: UUID) throws {
@@ -659,7 +890,7 @@ final class Shell {
     func pairAgain(_ id: UUID, fingerprint: String) throws {
         close()
         defer { connect() }
-        sessions[id] = nil
+        (sessions[id], talks[id]) = (nil, nil)
         try store.pairAgain(id, fingerprint: fingerprint)
     }
 
@@ -702,7 +933,7 @@ final class Shell {
 
     func remove(_ mac: Mac) throws {
         defer { leaving = nil }
-        sessions[mac.id] = nil
+        (sessions[mac.id], talks[mac.id]) = (nil, nil)
         if mac.id == store.selected?.id { try moving { try store.remove(mac.id) } } else { try store.remove(mac.id) }
     }
 

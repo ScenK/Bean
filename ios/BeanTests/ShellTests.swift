@@ -58,6 +58,33 @@ actor FakeWire: Wire {
         return [SyncedRow(role: "user", text: "Ready?", name: "Ann"), SyncedRow(role: "agent", text: "Yes", agent: "claude"), SyncedRow(role: "bean", text: "Good"), SyncedRow(role: "status", text: "Later")]
     }
     func getPersona() async throws -> Persona { Persona(name: "Mocha", tags: []) }
+    let clientId: Int? = 7
+    /// What was sent, and what comes back; none left = admitted.
+    private(set) var sent: [RoomSend] = []
+    private var replies: [Result<RoomSendReply, Error>] = []
+    private(set) var did: [String] = []
+    private var refuses: String?
+    func answers(_ replies: [Result<RoomSendReply, Error>] = [], refusing: String? = nil) { (self.replies, refuses) = (replies, refusing) }
+    func roomSend(_ request: RoomSend) async throws -> RoomSendReply {
+        sent.append(request)
+        return try replies.isEmpty ? .admitted(RoomCursor(chatId: request.chatId.wire, incarnation: "i", rev: 1), .running) : replies.removeFirst().get()
+    }
+    private func done(_ what: String) -> RoomDone {
+        did.append(what)
+        return refuses.map { .refused($0) } ?? .done
+    }
+    func roomStop(chatId: UUID, _ what: RoomStop) async throws -> RoomDone { done("stop \(what)") }
+    func roomQueue(chatId: UUID, id: String, _ what: RoomQueueDo) async throws -> RoomDone { done("\(what) \(id)") }
+    func roomDocument(chatId: UUID, mountId: UUID, pin: (data: Data, filename: String)?) async throws -> RoomDocumentReply {
+        did.append("pin \(pin?.filename ?? "nothing")")
+        return refuses.map { .refused($0) } ?? .attached(pin.map { .init(id: "d1", name: $0.filename, size: $0.data.count) })
+    }
+    func roomIntent(_ intent: RoomIntent, at cursor: RoomCursor, clientMsgId: UUID) async throws -> RoomIntentReply {
+        did.append("\(intent)")
+        return try JSON.object(["chatId": .string(cursor.chatId), "incarnation": .string("i"), "rev": .int(cursor.rev), "accepted": .bool(refuses == nil), "reason": refuses.map(JSON.string) ?? .null]).decode(RoomIntentReply.self)
+    }
+    func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: "Draft reply", description: "", enabled: true, target: "chat", body: "---\ntarget: chat\n---\n# Draft\n")] }
+    func translate(_ text: String) async throws -> String { "In English: \(text)" }
     func look(at attention: Attention?) async { if let attention { looks.append(attention) } }
 
     /// What was asked of the list and of mounts, in order.
@@ -389,6 +416,234 @@ final class ShellTests: XCTestCase {
         }
         let chats = await wire.opened.map(\.chat)
         XCTAssertEqual(chats, [chat], "no chat came of it")
+    }
+
+    // MARK: what the person says
+
+    private func live(_ shell: Shell) async throws {
+        shell.resume()
+        try await until("live") { shell.state == .live }
+    }
+    private func admitted(_ state: RoomSendReply.State = .running) -> Result<RoomSendReply, Error> { .success(.admitted(RoomCursor(chatId: chat.wire, incarnation: "i", rev: 1), state)) }
+
+    func testADraftIsThereAgainAndCanBeWrittenWithoutAConnection() async throws {
+        let first = shell(FakeWire())
+        try await opened(first)
+        first.close()
+        first.talk(in: chat).text = "not yet"
+        XCTAssertNotNil(first.blocked(chat))
+        first.send(in: chat)
+        XCTAssertEqual(first.talk(in: chat).text, "not yet")
+        try await until("kept") { try await library.draft(of: chat) == "not yet" }
+        calls = []
+        store = MacStore(root: root)
+        let wire = FakeWire(), next = shell(wire)
+        try await opened(next)
+        try await until("read") { next.talk(in: chat).text == "not yet" }
+        try await until("current") { next.blocked(chat) == nil }
+        next.send(in: chat)
+        try await until("sent") { await wire.sent.count == 1 }
+        let send = await wire.sent[0]
+        XCTAssertEqual(send.message, "not yet")
+        XCTAssertNil(send.create)
+        try await until("gone") { try await library.draft(of: chat) == nil }
+    }
+
+    func testADraftIsKeptThoughTheMacWasNeverThere() async throws {
+        let pass = try XCTUnwrap(library.pass(for: chat))
+        try await library.save(Sample.view(chat), pass)
+        let shell = shell(FakeWire())
+        shell.open(chat)
+        let talk = shell.talk(in: chat) // before its rows are read
+        talk.text = "offline"
+        try await until("kept") { try await library.draft(of: chat) == "offline" }
+    }
+
+    func testAMessageTheCoreRefusesComesBack() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        try await opened(shell)
+        try await until("current") { shell.blocked(chat) == nil }
+        await wire.answers([.success(.refused("No.", actedBy: nil))])
+        let talk = shell.talk(in: chat), quote = RoomQuote(id: "r0", from: "user", text: "words 0")
+        (talk.text, talk.quote, talk.photos) = ("Look", quote, [Photo(image: ImageData(data: Data([1]), mimeType: "image/jpeg"))])
+        shell.send(in: chat)
+        XCTAssertTrue(talk.isEmpty)
+        talk.text = "and more"
+        try await until("back") { talk.problem == "Not sent: No." }
+        XCTAssertEqual(talk.text, "Look\n\nand more")
+        XCTAssertEqual(talk.photos.count, 1)
+        XCTAssertEqual(talk.quote, quote)
+        XCTAssertTrue(talk.sent.isEmpty)
+        // Four large ones never leave.
+        talk.photos = (0..<4).map { _ in Photo(image: ImageData(data: Data(count: 3_200_000), mimeType: "image/jpeg")) }
+        shell.send(in: chat)
+        try await until("too large") { talk.problem == "Not sent: \(Photos.tooLarge)" }
+        XCTAssertEqual(talk.photos.count, 4)
+        let sent = await wire.sent.count
+        XCTAssertEqual(sent, 1)
+    }
+
+    /// The same request under the same id, as the core may have had it.
+    func testALostAnswerIsCheckedAndNeverCalledNotSent() async throws {
+        let first = FakeWire(), second = FakeWire(holding: true), shell = shell(first, second, pause: .milliseconds(10))
+        try await opened(shell)
+        try await until("current") { shell.blocked(chat) == nil }
+        await first.answers([.failure(LinkEnd(.lost("")))])
+        let talk = shell.talk(in: chat)
+        talk.text = "Hello"
+        shell.send(in: chat)
+        try await until("sent") { await first.sent.count == 1 }
+        try await until("checking") { talk.sent.first.map { talk.isChecking($0.id) } == true }
+        await calls[0].onEnd(LinkEnd(.lost("")))
+        try await until("asked again") { await !second.opened.isEmpty }
+        XCTAssertTrue(talk.isChecking(talk.sent[0].id))
+        XCTAssertNil(talk.problem)
+        await second.release()
+        try await until("sent again") { await second.sent.count == 1 }
+        let sent = await (first.sent[0], second.sent[0])
+        XCTAssertEqual(sent.0, sent.1)
+        try await until("taken") { talk.sent.isEmpty }
+        XCTAssertEqual(talk.text, "")
+    }
+
+    func testANewChatOpensOnceItsFirstMessageIsThere() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        try await live(shell)
+        shell.askSkills()
+        try await until("skills") { !shell.skills.isEmpty }
+        let talk = shell.talk(in: chat)
+        talk.text = "@claude hi"
+        XCTAssertEqual(shell.blocked(chat), "Message agents from your Mac for now.")
+        talk.text = "/draft-reply thanks"
+        shell.send(in: chat)
+        try await until("opened") { shell.view(of: chat) != nil }
+        let send = await wire.sent[0]
+        XCTAssertEqual(send.create, RoomCreate())
+        XCTAssertEqual(send.source, .skill)
+        XCTAssertEqual(send.message, "# Draft\n\n## Task\nthanks")
+        let mount = await wire.opened[0].mount
+        XCTAssertEqual(mount, send.mountId)
+        talk.text = "next"
+        try await until("kept") { try await library.draft(of: chat) == "next" }
+    }
+
+    /// The core may have had it, answered, and forgotten it as it stopped: nobody asks Bean twice but the person.
+    func testThePrivateFirstMessageNeverGoesAgainByItself() async throws {
+        let first = FakeWire(meta: Sample.incognito), second = FakeWire(meta: Sample.incognito, missing: [chat]), shell = shell(first, second, pause: .milliseconds(10))
+        try await live(shell)
+        shell.startPrivate(chat)
+        XCTAssertTrue(shell.isPrivate(chat))
+        await first.answers([.failure(LinkEnd(.lost("")))])
+        let talk = shell.talk(in: chat)
+        talk.text = "secret"
+        shell.send(in: chat)
+        try await until("sent") { await first.sent.count == 1 }
+        let create = await first.sent[0].create
+        XCTAssertEqual(create, RoomCreate(incognito: true))
+        await calls[0].onEnd(LinkEnd(.lost("")))
+        try await until("back") { talk.problem == "Not sent: the connection was lost." }
+        XCTAssertEqual(talk.text, "secret")
+        try await Task.sleep(for: .milliseconds(500))
+        let again = await second.sent
+        XCTAssertTrue(again.isEmpty)
+        XCTAssertNil(shell.gone(chat))
+        XCTAssertFalse(isKept(chat))
+    }
+
+    func testAPrivateChatStaysOnTheScreenWhenTheCoreLetsItGo() async throws {
+        for meta in [Sample.incognito, Sample.sticky] {
+            let wire = FakeWire(meta: meta), shell = shell(wire), chat = UUID()
+            calls = []
+            shell.resume()
+            shell.open(chat)
+            try await until("current") { shell.blocked(chat) == nil }
+            shell.talk(in: chat).text = "secret"
+            let rows = shell.view(of: chat)?.rows
+            await calls[0].onFrame(.roomDeleted(RoomDeleted(chatId: chat.wire, incarnation: "i", reason: "deleted")))
+            XCTAssertTrue(shell.hasEnded(chat))
+            XCTAssertNil(shell.gone(chat))
+            XCTAssertEqual(shell.view(of: chat)?.rows, rows)
+            XCTAssertEqual(shell.blocked(chat), "This private chat has ended.")
+            XCTAssertEqual(shell.privateChats().map(\.words), ["This private chat has ended."])
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertFalse(isKept(chat))
+            shell.leave(chat)
+            XCTAssertNil(shell.view(of: chat))
+            let released = await wire.released
+            XCTAssertTrue(released.isEmpty)
+            shell.close()
+        }
+    }
+
+    func testEndingAPrivateChatLetsGoOfItsMountAlsoLater() async throws {
+        let first = FakeWire(meta: Sample.incognito), second = FakeWire(), shell = shell(first, second)
+        shell.resume()
+        for chat in [chat, other] { shell.open(chat) }
+        try await until("current") { shell.blocked(chat) == nil && shell.blocked(other) == nil }
+        let mounts = await Dictionary(uniqueKeysWithValues: first.opened.map { ($0.chat, $0.mount) })
+        shell.leave(chat) // another one is looked at: it stays
+        XCTAssertNotNil(shell.view(of: chat))
+        XCTAssertTrue(shell.end(chat))
+        XCTAssertNil(shell.view(of: chat))
+        try await until("let go") { await first.released == [mounts[chat]!] }
+        shell.close()
+        XCTAssertFalse(shell.end(other))
+        shell.resume()
+        try await until("let go later") { await second.released == [mounts[other]!] }
+        let opened = await second.opened
+        XCTAssertTrue(opened.isEmpty)
+    }
+
+    func testWhatIsDoneInAChat() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        try await opened(shell)
+        try await until("current") { shell.blocked(chat) == nil }
+        try await shell.stop("t1", in: chat)
+        try await shell.queued("u1", .cancel, in: chat)
+        try await shell.queued("u1", .resend, in: chat)
+        try await shell.intend(.memoryUndo(rowId: "m1"), in: chat)
+        try await shell.intend(.forgotUndo(rowId: "f1"), in: chat)
+        try await shell.pin((Data("%PDF-".utf8), "a.pdf"), in: chat)
+        try await shell.pin(nil, in: chat)
+        let did = await wire.did
+        XCTAssertEqual(did, ["stop turn(\"t1\")", "cancel u1", "resend u1", "memoryUndo(rowId: \"m1\")", "forgotUndo(rowId: \"f1\")", "pin a.pdf", "pin nothing"])
+        await wire.answers(refusing: "Already started.")
+        do { try await shell.queued("u1", .cancel, in: chat); XCTFail("not refused") } catch { XCTAssertEqual(error.localizedDescription, "Already started.") }
+        do { try await shell.intend(.retrySave, in: chat); XCTFail("not refused") } catch { XCTAssertEqual(error.localizedDescription, "Already started.") }
+
+        await wire.answers()
+        shell.tryAgain(WireRow(id: "s1", kind: "status", [:]), turn: WireRow(id: "u1", kind: "user", ["text": .string("Hi"), "display": .string("Hi there")]), in: chat)
+        try await until("tried again") { await wire.sent.count == 1 }
+        let send = await wire.sent[0]
+        XCTAssertEqual([send.retryRowId, send.message, send.display], ["s1", "Hi", "Hi there"])
+    }
+
+    func testATranslationIsKeptNowhere() async throws {
+        let shell = shell(FakeWire())
+        try await opened(shell)
+        try await until("current") { shell.blocked(chat) == nil }
+        let acts = RowActs(shell: shell, chat: chat), row = WireRow(id: "r1", kind: "reply", ["text": .string("Hallo")])
+        acts.translate(row, "Hallo")
+        try await until("translated") { acts.translations["r1"] == .done("In English: Hallo", of: "Hallo") }
+        try await Task.sleep(for: .milliseconds(1200)) // past the next save
+        let files = try FileManager.default.subpathsOfDirectory(atPath: root.path()).map { root.appending(path: $0) }.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            XCTAssertNil(try Data(contentsOf: file).range(of: Data("In English".utf8)), file.lastPathComponent)
+        }
+        shell.close()
+        acts.translate(row, "Hallo")
+        try await until("offline") { acts.problems["r1"] == "Offline — reconnect to translate." }
+        XCTAssertEqual(RowActs.untranslated(Shell.Refused(why: "At most 20,000 characters")), "Too long to translate (20,000 character limit).")
+    }
+
+    func testAPushForAnUnknownMountIsIgnored() async throws {
+        let first = FakeWire(), second = FakeWire(), shell = shell(first, second)
+        try await opened(shell)
+        await calls[0].onFrame(.push(mountId: UUID().wire, seq: 9, kind: "x", payload: nil))
+        shell.connect()
+        try await until("live again") { calls.count == 2 }
+        XCTAssertEqual(calls[1].acks, [:])
     }
 
     // MARK: the list

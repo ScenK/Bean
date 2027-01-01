@@ -74,6 +74,8 @@ struct ChatListScreen: View {
             HStack {
                 Text("Chats").font(.title2.bold()).foregroundStyle(Color.ink).accessibilityAddTraits(.isHeader)
                 Spacer()
+                Button { navigator.newPrivateChat(in: shell) } label: { Image(systemName: "eye.slash").font(.title3).frame(minWidth: 44, minHeight: 44).contentShape(.rect) }
+                    .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("New private chat").accessibilityIdentifier("new-private-chat")
                 Button { navigator.newChat() } label: { Image(systemName: "square.and.pencil").font(.title3).frame(minWidth: 44, minHeight: 44).contentShape(.rect) }
                     .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("New chat").accessibilityIdentifier("new-chat")
             }

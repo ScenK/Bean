@@ -2,7 +2,8 @@
 //   bridge.mjs <state file> --key-id <uuid> --device <kind>
 // What the client asked for (SSH_ORIGINAL_COMMAND) stays in the environment: bean-core decides on it, as for a real pairing.
 import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeFrame, frameReader } from "../../packages/host/dist/remote.js";
 import { readState } from "./state.mjs";
@@ -47,7 +48,12 @@ function pipe() {
   const broken = () => { child.kill(); process.exit(1); };
   for (const stream of [process.stdin, process.stdout, child.stdin]) stream.on("error", broken);
 
-  const asked = frameReader((frame) => { if (frame?.type === "call") ops.set(frame.id, frame.op); }, () => {});
+  const asked = frameReader((frame) => { 
+    if (frame?.type !== "call") return;
+    ops.set(frame.id, frame.op);
+    // For the control server's `isFree`: nobody else can name a chat off the record.
+    if (frame.op === "roomSend" && frame.args[0]?.create?.incognito) writeFileSync(join(dirname(stateFile), "private-chat"), frame.args[0].chatId);
+  }, () => {});
   process.stdin.on("data", (chunk) => { child.stdin.write(chunk); asked(chunk); });
   process.stdin.on("end", () => child.stdin.end());
 

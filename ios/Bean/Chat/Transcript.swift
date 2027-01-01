@@ -361,6 +361,7 @@ final class RowTable: UITableView {
         separatorStyle = .none
         backgroundColor = .clear
         allowsSelection = false
+        keyboardDismissMode = .interactive
         accessibilityIdentifier = "transcript"
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not from a nib") }

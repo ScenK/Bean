@@ -4,7 +4,7 @@
 // does is closed, and no command of it lets a key in.
 import { execFile, spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -94,6 +94,8 @@ const COMMANDS = {
   make: async ({ chatId, message }) => ({ reply: await (await other()).make(text(chatId, "chatId"), text(message, "message")) }),
   remove: async ({ chatId }) => ({ reply: await (await other()).remove(text(chatId, "chatId")) }),
   say: async ({ chatId, message }) => ({ reply: await (await other()).say(text(chatId, "chatId"), text(message, "message")) }),
+  /** Whether the core let go of the last chat a device started off the record. */
+  isFree: async () => ({ free: await (await other()).isFree(readFileSync(join(dev, "private-chat"), "utf8")) }),
   /** A push to a simulator, which the simulator itself can't ask for. */
   push: async ({ device = "booted", bundle = "dev.scenk.bean.ios", payload }) => {
     if (!/^(booted|[0-9A-Fa-f-]{36})$/.test(device) || !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(bundle)) throw new Error("no such simulator or app");
@@ -105,7 +107,7 @@ const COMMANDS = {
 };
 
 // One at a time where sshd or the state changes; the other device's may race.
-const RACES = new Set(["open", "claim", "edit", "make", "remove", "say", "push"]);
+const RACES = new Set(["open", "claim", "edit", "make", "remove", "say", "isFree", "push"]);
 let turn = Promise.resolve();
 const handle = async (line) => {
   let ask;

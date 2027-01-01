@@ -231,6 +231,188 @@ final class ChatTests: XCTestCase {
         try audit()
     }
 
+    // MARK: writing
+
+    private var composer: XCUIElement { app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"] }
+    private func write(_ words: String, line: Int = #line) throws {
+        try expect(wait { self.composer.exists && self.composer.isHittable }, line: line)
+        composer.tap()
+        try expect(composer.takesKeys(), line: line)
+        composer.typeText(words)
+    }
+    private func send(line: Int = #line) throws {
+        try expect(app.buttons["send"].wait(for: \.isEnabled, toEqual: true, timeout: 20), line: line)
+        app.buttons["send"].tap()
+    }
+    private func choose(_ what: String, on message: String, line: Int = #line) throws {
+        let bubble = text(message)
+        try expect(bubble.waitForExistence(timeout: 20) && wait { bubble.isHittable }, line: line)
+        bubble.press(forDuration: 1)
+        try expect(app.buttons[what].waitForExistence(timeout: 5), line: line)
+        app.buttons[what].tap()
+    }
+
+    /// On both devices.
+    func testWritingToBean() async throws {
+        try await pair()
+        let mark = String(UUID().uuidString.prefix(6))
+        try write("Look at this \(mark)")
+        app.buttons["attach"].tap()
+        try expect(app.buttons["Photos"].waitForExistence(timeout: 5))
+        app.buttons["Photos"].tap()
+        // The system's picker, in a process of its own.
+        let photo = app.scrollViews.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
+        try expect(photo.waitForExistence(timeout: 30))
+        photo.tap()
+        app.buttons["Add"].firstMatch.tap()
+        try expect(app.buttons["photo"].waitForExistence(timeout: 20))
+        try audit(.all.subtracting(.dynamicType))
+        try send()
+        try expect(text("Stub reply: Look at this \(mark)").waitForExistence(timeout: 30))
+        try expect(text("🖼 1 image").exists)
+        try expect(app.buttons["photo"].waitForNonExistence(timeout: 5))
+
+        try write("Wait stub:hang")
+        try send()
+        try expect(app.buttons["stop"].waitForExistence(timeout: 20))
+        app.buttons["stop"].tap()
+        try expect(app.buttons["stop"].waitForNonExistence(timeout: 20))
+        try expect(app.buttons["Edit & resend"].waitForExistence(timeout: 10))
+        try write("Not yet \(mark)")
+        try await Task.sleep(for: .seconds(2)) // it is kept after a moment
+        app.terminate()
+        try await control("unreachable")
+        launch()
+        try expect(wait { self.composer.exists && self.composer.value as? String == "Not yet \(mark)" })
+        try expect(app.staticTexts["send-blocked"].waitForExistence(timeout: 30))
+        try expect(!app.buttons["send"].isEnabled)
+        try write("more")
+        let words = try XCTUnwrap(composer.value as? String)
+        try await control("reset")
+        try expect(self.pill.wait(for: \.label, toEqual: "One, connected", timeout: 60))
+        try send()
+        try expect(text("Stub reply: \(words)").waitForExistence(timeout: 30))
+        launch(largest: true)
+        try expect(app.buttons["send"].waitForExistence(timeout: 30))
+        try audit()
+    }
+
+    func testASkillAndTheMenuOfAMessage() async throws {
+        try await pair()
+        let mark = String(UUID().uuidString.prefix(6))
+        try write("/")
+        let skill = app.buttons["skill-draft-reply"]
+        try expect(skill.waitForExistence(timeout: 10))
+        try expect(skill.label.contains("Runs on One"))
+        try expect(!app.buttons["skill-review-pr"].exists)
+        try audit(.all.subtracting(.dynamicType))
+        skill.tap()
+        try write("thank \(mark)")
+        try send()
+        try expect(text("▶ draft-reply — thank \(mark)").waitForExistence(timeout: 20))
+
+        try write("Hello \(mark)")
+        try send()
+        let reply = "Stub reply: Hello \(mark)"
+        try choose("React", on: reply)
+        try expect(app.buttons["❤️ Love"].waitForExistence(timeout: 5))
+        app.buttons["❤️ Love"].tap()
+        try expect(app.staticTexts["reactions"].firstMatch.waitForExistence(timeout: 10))
+        try choose("Translate", on: reply)
+        try expect(app.staticTexts["translation"].waitForExistence(timeout: 20))
+        try expect(app.staticTexts["translation"].label == "Stub reply.")
+        try audit(.all.subtracting(.dynamicType))
+        try choose("Reply", on: reply)
+        try expect(text("Replying to Bean: \(reply)").waitForExistence(timeout: 5))
+        try write("Yes \(mark)")
+        try send()
+        let quoted = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Replying to Bean: \(reply)")).firstMatch
+        try expect(text("Stub reply: Yes \(mark)").waitForExistence(timeout: 20))
+        try expect(quoted.exists)
+        launch()
+        try expect(text("Stub reply: Yes \(mark)").waitForExistence(timeout: 30))
+        try expect(!app.staticTexts["translation"].exists)
+    }
+
+    func testAPrivateChat() async throws {
+        try await pair()
+        let mark = "secret\(UUID().uuidString.prefix(6))"
+        try toList()
+        app.buttons["new-private-chat"].tap()
+        try expect(app.staticTexts["blank-chat"].waitForExistence(timeout: 5))
+        try expect(app.staticTexts["blank-chat"].label == "This chat won't be remembered or kept in history. It ends if Bean closes on this iPhone.")
+        try audit()
+        try write(mark)
+        try send()
+        try expect(text("Stub reply: \(mark)").waitForExistence(timeout: 20))
+
+        // Nothing of it in the app switcher.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard"), sign = app.images["privacy-sign"]
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)), withVelocity: .slow, thenHoldForDuration: 1)
+        try expect(sign.waitForExistence(timeout: 10))
+        _ = springboard.wait(for: .runningForeground, timeout: 5)
+        app.activate()
+        try expect(sign.waitForNonExistence(timeout: 10))
+        try expect(text("Stub reply: \(mark)").waitForExistence(timeout: 20))
+
+        try end()
+        try toList()
+        try expect(app.buttons["private-chat"].waitForNonExistence(timeout: 5))
+        try expect(!text(mark).exists)
+
+        // One that is open as the app is killed: the next run has the core let go of it before anything else.
+        app.buttons["new-private-chat"].tap()
+        try write("\(mark) again")
+        try send()
+        try expect(text("Stub reply: \(mark) again").waitForExistence(timeout: 20))
+        let before = try await control("isFree")
+        XCTAssertEqual(before["free"], .bool(false))
+        app.terminate()
+        XCTAssertEqual(try kept(mark), [])
+        launch()
+        try expect(pill.wait(for: \.label, toEqual: "One, connected", timeout: 30))
+        let after = try await control("isFree")
+        XCTAssertEqual(after["free"], .bool(true))
+        try toList()
+        try expect(!app.buttons["private-chat"].exists)
+        XCTAssertEqual(try kept(mark), [])
+
+        launch(largest: true)
+        try expect(app.buttons["chats"].waitForExistence(timeout: 30))
+        try toList()
+        app.buttons["new-private-chat"].tap()
+        try expect(app.staticTexts["blank-chat"].waitForExistence(timeout: 5))
+        try audit()
+        app.buttons["chat-options"].tap()
+        app.buttons["End Private Chat"].tap()
+        try expect(app.alerts["End private chat?"].waitForExistence(timeout: 5))
+        try audit(.all.subtracting(.dynamicType))
+        app.alerts.buttons["End Chat"].tap()
+    }
+
+    /// The app's files that have these words. In a simulator every app's are in reach.
+    private func kept(_ words: String) throws -> [String] {
+        let files = FileManager.default, apps = URL(filePath: NSHomeDirectory()).deletingLastPathComponent()
+        let mine = try files.contentsOfDirectory(at: apps, includingPropertiesForKeys: nil).first {
+            NSDictionary(contentsOf: $0.appending(path: ".com.apple.mobile_container_manager.metadata.plist"))?["MCMMetadataIdentifier"] as? String == "dev.scenk.bean.ios"
+        }
+        let home = try XCTUnwrap(mine), all = try files.subpathsOfDirectory(atPath: home.path())
+        XCTAssertTrue(all.contains { $0.hasSuffix("rows.json") }, "these aren't the app's files")
+        return all.filter { (try? Data(contentsOf: home.appending(path: $0)).range(of: Data(words.utf8))) != nil }
+    }
+
+    private func end() throws {
+        app.buttons["chat-options"].tap()
+        try expect(app.buttons["End Private Chat"].waitForExistence(timeout: 5))
+        app.buttons["End Private Chat"].tap()
+        let ask = app.alerts["End private chat?"]
+        try expect(ask.waitForExistence(timeout: 5))
+        try expect(ask.staticTexts["Bean keeps nothing of it."].exists)
+        try audit(.all.subtracting(.dynamicType)) // the system's alerts grow, but not to the end
+        ask.buttons["End Chat"].tap()
+        try expect(app.descendants(matching: .any)["transcript"].firstMatch.waitForExistence(timeout: 10))
+    }
+
     // MARK: -
 
     private var isPad: Bool { core.device == .ipad }
@@ -311,9 +493,11 @@ final class ChatTests: XCTestCase {
     }
 
     private func audit(_ what: XCUIAccessibilityAuditType = .all, growing bottom: CGFloat = .infinity, line: Int = #line) throws {
+        let keyboard = app.keyboards.firstMatch, keys = keyboard.exists ? CGRect(x: 0, y: keyboard.frame.minY - 60, width: app.frame.width, height: app.frame.height) : .null
         try app.performAccessibilityAudit(for: what) { issue in
             // Without one there is nothing to look at; and a row half under the top is judged by the half that isn't seen.
             guard let element = issue.element, element.frame.minY >= self.pill.frame.maxY || element == self.pill else { return true }
+            if element.label.isEmpty, keys.contains(element.frame) { return true } // the system's own
             if issue.auditType == .dynamicType, element.frame.minY > bottom { return true }
             XCTFail("line \(line): \(issue.compactDescription): \(issue.element?.debugDescription.prefix(300) ?? "no element"). \(issue.detailedDescription)")
             return true

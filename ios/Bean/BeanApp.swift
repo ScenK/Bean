@@ -16,6 +16,7 @@ struct RootView: View {
     let shell: Shell
     let navigator: Navigator
     @Environment(\.scenePhase) private var phase
+    @State private var cover = PrivacyCover()
 
     var body: some View {
         ZStack {
@@ -24,6 +25,7 @@ struct RootView: View {
         }
         .tint(.accentInk)
         .gesture(TouchWatch { shell.touched() })
+        .onChange(of: phase != .active && shell.isPrivate(navigator.chat), initial: true) { _, isOn in cover.show(isOn) }
         // Inactive is still on the screen, under a system question for one.
         .onChange(of: phase, initial: true) {
             if phase == .background { shell.close() } else { shell.resume() }
@@ -37,6 +39,8 @@ private struct MacView: View {
     let mac: Mac
     @Bindable var navigator: Navigator
     @State private var thread: DiscordThread?
+    @State private var question: Question?
+    private enum Question { case end, goPrivate }
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.scenePhase) private var phase
     @Environment(\.horizontalSizeClass) private var width
@@ -71,6 +75,21 @@ private struct MacView: View {
                 shell.leave(old)
             }
             .onChange(of: Shown(mac: mac, chat: chat, state: shell.state), initial: true) { if navigator.blank != chat { shell.open(chat) } }
+            .onChange(of: navigator.unstarted.filter { shell.view(of: $0) != nil }) { _, started in
+                for new in started {
+                    navigator.started(new)
+                    if new != chat { shell.leave(new) }
+                }
+            }
+            .onChange(of: shell.hasEnded(chat)) { _, hasEnded in if hasEnded { AccessibilityNotification.Announcement(PrivateWords.ended).post() } }
+            .alert(PrivateWords.endTitle, isPresented: asks(.end)) {
+                Button("End Chat", role: .destructive) { end() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(PrivateWords.end(agents: PrivateWords.agents(shell.view(of: chat)?.rows ?? [], Names(bean: shell.bean)))) }
+            .alert("Take it off the record?", isPresented: asks(.goPrivate)) {
+                Button("Off the Record", role: .destructive) { setPrivate(true) }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("This also removes the chat from history, on every device. \(PrivateWords(mac: mac.name, device: DeviceKind.here.name).start)") }
             .onChange(of: Lost(chat: chat, gone: shell.gone(chat)), initial: true) { _, lost in
                 guard let gone = lost.gone, chat != homeChat else { return }
                 let words = ChatScreen.words(gone, title: shell.title(of: chat))
@@ -83,6 +102,19 @@ private struct MacView: View {
             .onChange(of: shell.switching) {
                 if shell.switching { AccessibilityNotification.Announcement("Switching to \(mac.name)").post() }
             }
+    }
+
+    private func asks(_ which: Question) -> Binding<Bool> { Binding { question == which } set: { if !$0, question == which { question = nil } } }
+
+    private func end() {
+        let chat = chat, wasTold = shell.end(chat)
+        navigator.started(chat)
+        navigator.open(homeChat)
+        if !wasTold { navigator.notice = PrivateWords(mac: mac.name).endedOffline }
+    }
+
+    private func setPrivate(_ isOn: Bool) {
+        Task { do { try await shell.intend(.setIncognito(isOn), in: chat) } catch { navigator.notice = (error as? LinkEnd)?.message(host: mac.name) ?? error.localizedDescription } }
     }
 
     private var page: some View {
@@ -113,7 +145,7 @@ private struct MacView: View {
                 Spacer(minLength: 0)
                 MacPill(shell: shell, mac: mac) { navigator.managing = true }
                 Spacer(minLength: 0)
-                Color.clear.frame(width: 44, height: 1) // the pill is in the middle
+                if chat == homeChat || (navigator.blank == chat && !shell.isPrivate(chat)) { Color.clear.frame(width: 44, height: 1) } else { more } // the pill is in the middle
             }
             .padding(.horizontal, 8)
             // At the largest sizes it would take the page; the list says it there.
@@ -132,17 +164,24 @@ private struct MacView: View {
         .background { if showsChat { Color.ground.ignoresSafeArea() } } // the rows go by under it
     }
 
+    private var more: some View {
+        Menu {
+            if shell.view(of: chat) != nil, !shell.hasEnded(chat) {
+                Toggle("Off the record", systemImage: "eye.slash", isOn: Binding { shell.view(of: chat)?.meta["incognito"] == .bool(true) } set: { isOn in
+                    if isOn, !shell.isPrivate(chat) { question = .goPrivate } else { setPrivate(isOn) }
+                }).disabled(!shell.isCurrent(chat))
+            }
+            if shell.hasEnded(chat) { Button("Close Chat", systemImage: "xmark") { end() } }
+            else if shell.isPrivate(chat) { Button("End Private Chat", systemImage: "xmark", role: .destructive) { question = .end } }
+        } label: { Image(systemName: shell.isPrivate(chat) ? "eye.slash" : "ellipsis").font(.title3).frame(width: 44, height: 44).contentShape(.rect) }
+            .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel(shell.isPrivate(chat) ? "Private chat" : "Chat options").accessibilityIdentifier("chat-options")
+    }
+
     @ViewBuilder private var content: some View {
         if let problem = shell.keyProblem {
             Page { Text(problem).foregroundStyle(Color.problem) }
-        } else if navigator.blank == chat {
-            Page {
-                Text("New chat").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text("You can't write on this \(DeviceKind.here.name) yet. Start the chat on \(mac.name), and it opens here.").accessibilityIdentifier("blank-chat")
-            }
-            .foregroundStyle(Color.ink)
         } else if showsChat {
-            ChatScreen(shell: shell, mac: mac, chat: chat) { navigator.open($0) } read: { thread = $0 }.id([mac.id, chat])
+            ChatScreen(shell: shell, mac: mac, chat: chat, isBlank: navigator.blank == chat, close: end) { navigator.open($0) } read: { thread = $0 }.id([mac.id, chat])
         } else if case .ended(let end) = shell.state {
             Trouble(end: end, mac: mac, shell: shell)
         } else {
@@ -155,7 +194,7 @@ private struct MacView: View {
         switch shell.state {
         case .live: shell.keyProblem == nil
         case .ended(let end) where !end.mayRetry: false
-        default: shell.keyProblem == nil && shell.view(of: chat) != nil
+        default: shell.keyProblem == nil && (shell.view(of: chat) != nil || navigator.blank == chat)
         }
     }
 }

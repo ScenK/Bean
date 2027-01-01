@@ -55,6 +55,21 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **Markdown never loads anything:** an image is its words and a link. A `file:` link is a path on the Mac, to copy.
 - **What a person looks at is told by `Gaze`** from their last real touch, never by a timer that says "active": the core takes a look for stale after 30 s and a person for away after 120 s.
 
+## Writing, and chats off the record (`Composer`, `Talk`, `BubbleMenu`, #2004)
+
+- **`Talk` is what the person says in one chat**: the composer, and the messages the chat doesn't show yet, by BeanLink's `OutboxReconciler`. It isn't in `Shell.sessions`, or each letter would draw the chat again, and it outlives the chat's `Room`.
+  "Checking…" while an answer may have been lost; "Not sent", with everything back in the composer, only when the core surely doesn't have it. Words of a saved chat are kept after 0.3 s (`Shell.keep`), photos never.
+- **A new chat has no `Room` until its first message is in** (`create`, on `Talk.mount`). When that answer is lost, the next connection opens the chat: there = taken, "isn't here any more" = not sent. It is never sent again by itself:
+  one off the record may have run and ended with the core.
+- **Photos become JPEGs of at most 2048 px** (`Photos`) before the core's 10 MiB each is checked, and a message is measured whole, as the JSON of its frame (`RoomSend.fits`), against the wire's 16 MiB: four pictures within their own limit can be over it, and
+  a frame that is too large fails like a lost connection.
+- **A `/skill` message is made here**, as on the desktop: the skill's body without its front matter, then `## Task`. Skills for a coding agent aren't offered and `@agent` at the start can't be sent until #2006.
+- **A translation is only in `RowActs`**, which goes with the page: never in `Library`.
+- **The app that starts detaches on a connection of its own first** (`Attachment.detachLeftovers`, once per Mac and run) and opens no mount until the core confirmed it by hanging up; when that fails the connection has failed and it is tried again.
+  So no chat off the record outlives the app. A push for a mount nobody knows here isn't taken or acknowledged to the next connection. "Ended" is said only when the core says the chat is gone; its rows stay in `Room.ended` until it is closed.
+- **`PrivacyCover` is a window over all others**, sheets and alerts too, while `scenePhase` isn't active and the open chat `isPrivate` (`incognito`, or `notSaved` for good): the system keeps its picture for the app switcher on the disk. Nothing in `@SceneStorage`, `NSUserActivity` or a temporary file.
+- **Colors are asked for off the main thread too** (`Theme.swift`): a closure given to UIKit from a MainActor type crashes there; make it `nonisolated` and `@Sendable`.
+
 ## The list of chats (`ChatListScreen`, `ChatList`, `Navigator`, #2003)
 
 - **The list is in memory only**, by Mac (`Shell.Session.list`): a title kept on the disk would outlive a chat deleted elsewhere. Without a connection it is the last one, or a line that says to connect.
@@ -82,6 +97,6 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **Ad-hoc signing (`CODE_SIGN_IDENTITY=-`, no team), never `CODE_SIGNING_ALLOWED=NO`:** an unsigned app has no Keychain. `-parallel-testing-enabled NO`: clones would share the stub cores.
 - **What a test gets:** the first core's `BEAN_DEV_…`, the second's `BEAN_DEV2_…`; the first one's device keys get into both. `BEAN_TEST_FORGET_MACS` starts with no Macs, as they outlive a test. `NSUserName()` is empty in a simulator: `BEAN_DEV_USER`. `DevCore.swift` (with `StubControl`) is `BeanLinkTests`' own file, compiled into `BeanUITests` too.
 - **In an async test throw, don't stop by `continueAfterFailure = false`:** that leaves the test and all after it hanging. A failed `tap()` can too, hence `press` in `MacsTests`, `takesKeys()` before every `typeText`, and the 10-minute allowance in `ui-test.sh`.
-- **A UI test knows it is connected by the `mac-pill`'s label** ("<name>, connected"). Put VoiceOver's extra words in a hint: a label longer than what is shown is "Text clipped" to the audit.
+- **A UI test knows it is connected by the `mac-pill`'s label** ("<name>, connected"). `isFree` of the stub's control server says whether the core let go of the last private chat. The system's alerts stop growing before the largest text size: their audit leaves out `.dynamicType`. Put VoiceOver's extra words in a hint: a label longer than what is shown is "Text clipped" to the audit.
   The audit of the chat with every kind of row leaves out `.dynamicType`: rows leave the screen while it makes the text grow. That test runs again at the largest size instead. For the same reason the list's audit leaves it out for rows in the lower half.
 - **`BEAN_FORCE_UI_TEST_FAILURE=1`** makes the smoke test fail; CI checks each time that the script then fails as well. No `|| true` in it.

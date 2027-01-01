@@ -152,7 +152,7 @@ final class OpsTests: XCTestCase {
              [["user", "Ann", nil], ["agent", nil, "claude"], ["bean", nil, nil], ["status", nil, nil]])
         try await it.pushRegister(token: Data(repeating: 0xAB, count: 32), mac: mount)
         try await it.pushUnregister()
-        same(try await it.listSkills(), [SkillInfo(name: "plan", description: "Plans", enabled: true, target: "chat")])
+        same(try await it.listSkills(), [SkillInfo(name: "plan", description: "Plans", enabled: true, target: "chat", body: "Plan it.")])
         same(try await it.listProjects(), [ProjectInfo(name: "Bean", path: "/p", skills: ["plan"])])
         same(try await it.availableClis(), ["claude", "codex"])
         same(try await it.availableModels().first?.effortsByCli?["claude"]?.defaultEffort, "high")
