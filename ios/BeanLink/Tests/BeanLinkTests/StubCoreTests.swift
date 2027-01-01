@@ -19,6 +19,20 @@ final class StubCoreTests: XCTestCase {
 
     override func tearDown() async throws { try await control?("reset") }
 
+    /// The app tells the person what to do by these words of the core (`PushTrouble`).
+    func testATokenThatAnotherKeyHasIsRefused() async throws {
+        let token = Data(UUID().uuidString.replacing("-", with: "").utf8), it = attachment(link())
+        try await control("takeToken", ["push": .string(token.map { String(format: "%02x", $0) }.joined())])
+        _ = try await it.attach()
+        addTeardownBlock { await it.detach() }
+        do {
+            try await it.pushRegister(token: token, mac: UUID())
+            XCTFail("not refused")
+        } catch let no as Attachment.CallFailed { XCTAssertTrue(no.message.contains("Another device key"), no.message) }
+        try await it.pushRegister(token: Data(UUID().uuidString.replacing("-", with: "").utf8), mac: UUID())
+        try await it.pushUnregister()
+    }
+
     private struct Chat {
         let it: Attachment, id: UUID, mount: UUID
 

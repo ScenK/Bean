@@ -13,6 +13,8 @@ struct Composer: View {
     @State private var isShooting = false
     @State private var isChoosing = false
     @State private var isLinking = false
+    /// The project is asked for, and then it goes out.
+    @State private var isPlacing = false
     @State private var picked: [PhotosPickerItem] = []
     @FocusState private var isWriting: Bool
     @Environment(\.dynamicTypeSize) private var size
@@ -24,6 +26,7 @@ struct Composer: View {
         let blocked = shell.blocked(chat)
         VStack(alignment: .leading, spacing: 6) {
             waiting
+            AgentStrip(shell: shell, chat: chat, talk: talk)
             if let skills = Say.menu(talk.text, shell.skills) { menu(skills) }
             if let quote = talk.quote { chip("Replying to \(quote.from == "user" ? "yourself" : Names(bean: shell.bean).of(quote.from)): \(quote.text)", "arrowshape.turn.up.left", remove: "Don't reply to it") { talk.quote = nil } }
             if let document = shell.document(in: chat) {
@@ -39,9 +42,9 @@ struct Composer: View {
                     .padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44).background(Color.cell, in: .rect(cornerRadius: 20))
                     .accessibilityIdentifier("composer")
                 if let turn = meta?["turn"], let id = turn["id"]?.text {
-                    round("stop.fill", "Stop", isOn: isLive && turn["stopping"] != .bool(true)) { act { try await shell.stop(id, in: chat) } }.accessibilityIdentifier("stop")
+                    round("stop.fill", "Stop", isOn: isLive && turn["stopping"] != .bool(true)) { act { try await shell.stop(.turn(id), in: chat) } }.accessibilityIdentifier("stop")
                 }
-                round("arrow.up", "Send", isOn: blocked == nil && !talk.isEmpty) { shell.send(in: chat) }
+                round("arrow.up", "Send", isOn: blocked == nil && !talk.isEmpty) { if shell.needsProject(chat) { isPlacing = true } else { shell.send(in: chat) } }
                     .keyboardShortcut(.return, modifiers: .command).accessibilityHint(blocked ?? "").accessibilityIdentifier("send")
             }
         }
@@ -69,6 +72,13 @@ struct Composer: View {
                 isLinking = false
                 if slug != meta?["noteSlug"]?.text { act { try await shell.intend(.setNote(slug: slug), in: chat) } }
             } done: { isLinking = false }
+        }
+        .sheet(isPresented: $isPlacing) {
+            ProjectSheet(shell: shell, agents: Agents.names(Agents.route(talk.text, to: talk.to).agents, Names(bean: shell.bean)), last: talk.project) { path in
+                isPlacing = false
+                talk.project = path
+                shell.send(in: chat, project: path)
+            } done: { isPlacing = false }
         }
         .task(id: talk.text.hasPrefix("/") && shell.state == .live) { if talk.text.hasPrefix("/") { shell.askSkills() } }
         .onChange(of: talk.quote) { if talk.quote != nil { isWriting = true } }
@@ -103,9 +113,16 @@ struct Composer: View {
     private func entry(_ text: String, _ state: String, @ViewBuilder buttons: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: text.isEmpty ? "Photos" : text).lineLimit(2).foregroundStyle(Color.ink)
-            HStack(spacing: 16) {
-                Text(verbatim: state).foregroundStyle(Color.dim)
-                buttons()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    Text(verbatim: state).foregroundStyle(Color.dim)
+                    buttons()
+                }
+                .fixedSize()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: state).foregroundStyle(Color.dim)
+                    buttons()
+                }
             }
         }
         .font(.footnote).accessibilityElement(children: .contain)
@@ -122,7 +139,7 @@ struct Composer: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: "/\(Say.slug(skill.name))").bold().foregroundStyle(Color.ink)
-                            Text(verbatim: "Runs on \(mac.name)").font(.footnote).foregroundStyle(Color.dim)
+                            Text(verbatim: skill.isBeans ? "Runs on \(mac.name)" : "Background agent on \(mac.name)").font(.footnote).foregroundStyle(Color.dim)
                         }
                         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
                     }
@@ -155,6 +172,11 @@ struct Composer: View {
             Button("Photos", systemImage: "photo.on.rectangle") { isPicking = true }.disabled(isFull)
             if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Take Photo", systemImage: "camera") { isShooting = true }.disabled(isFull) }
             Button("PDF", systemImage: "doc.text") { isChoosing = true }.disabled(shell.state != .live)
+            Button("Ask an Agent", systemImage: "at") {
+                if Mentions.token(talk.text) == nil { talk.text += talk.text.isEmpty || talk.text.last!.isWhitespace ? "@" : " @" }
+                isWriting = true
+                shell.askAgents() // one may have been turned on since
+            }
             Button("Note", systemImage: "note.text") { isLinking = true }.disabled(!isLive)
         } label: { Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(.rect) }
             .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("Attach").accessibilityIdentifier("attach")

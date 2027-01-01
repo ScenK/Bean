@@ -4,6 +4,7 @@ import Network
 import NIOCore
 import NIOSSH
 import NIOTransportServices
+import os
 
 /// One computer to reach: where, as whom, and the host key it must present.
 public struct Target: Equatable, Sendable {
@@ -48,6 +49,10 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
     /// The bridge gone but the connection still open: a server that never says how the command ended.
     private static let linger = TimeAmount.seconds(5)
     private static let group = NIOTSEventLoopGroup(loopCount: 1)
+    /// One line a connection, with how far it got and when: `ios/ui-test.sh` prints them after a failure (#2018). No host, user or words in it.
+    private static let log = Logger(subsystem: "dev.scenk.bean.link", category: "connections")
+
+    enum Step: String { case tcp, hostKey, keyOffered, signedIn, channel, sent, answer, outputEnd }
 
     /// Too much is waiting to be sent already. The connection stays.
     public struct OutboxFull: Error {}
@@ -67,6 +72,8 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
     private var reader: CheckedContinuation<Result<Frame, LinkEnd>, Never>?
     private var codec = FrameCodec()
     private var deadline: Scheduled<Void>?
+    private var began = ContinuousClock.now
+    private var steps: [(step: Step, at: Duration)] = []
 
     // Why it ended, from the surest down (`finish`).
     private var why: LinkEnd.Reason?
@@ -124,6 +131,7 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
     private func connect() {
         guard !opened, end == nil else { return }
         opened = true
+        began = .now
         deadline = loop.scheduleTask(in: patience) { self.stop(.noAnswer) }
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
@@ -159,6 +167,7 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
     private func connected(_ channel: Channel) {
         guard end == nil else { return channel.close(promise: nil) }
         connection = channel
+        reached(.tcp)
         // A turn later: what came in just before is still on its way through the pipeline.
         channel.closeFuture.whenComplete { _ in self.loop.execute { self.finish() } }
         let made = loop.makePromise(of: Channel.self)
@@ -185,6 +194,7 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
         child.closeFuture.whenComplete { _ in self.connection?.close(promise: nil) }
         guard end == nil else { return child.close(promise: nil) }
         session = child
+        reached(.channel)
         for (bytes, sent) in unsent { child.writeAndFlush(bytes, promise: sent) }
         unsent = []
     }
@@ -196,7 +206,10 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
         let sent = loop.makePromise(of: Void.self)
         sent.futureResult.whenComplete { [self] result in
             outbox -= bytes.readableBytes
-            guard case .failure(let error) = result else { return c.resume() }
+            guard case .failure(let error) = result else {
+                reached(.sent)
+                return c.resume()
+            }
             // The connection is going. Why is known a moment later.
             cut = cut ?? error
             connection?.close(promise: nil)
@@ -232,7 +245,27 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
         if reading { session.read() }
     }
 
+    /// The first time only. Nothing of it changes what the link does.
+    fileprivate func reached(_ step: Step) {
+        if !steps.contains(where: { $0.step == step }) { steps.append((step, began.duration(to: .now))) }
+    }
+
+    /// The steps up to now, in the order they came.
+    func stepsSoFar() async -> [Step] {
+        await withCheckedContinuation { c in loop.execute { c.resume(returning: self.steps.map(\.step)) } }
+    }
+
+    private func logSteps(_ end: LinkEnd) {
+        guard opened else { return }
+        func seconds(_ d: Duration) -> String { d.formatted(.units(allowed: [.seconds], width: .narrow, fractionalPart: .show(length: 2)).locale(Locale(identifier: "en_US_POSIX"))) }
+        let way = steps.map { "\($0.step.rawValue) \(seconds($0.at))" }.joined(separator: ", ")
+        // Only the case: what it carries may be a fingerprint or the other side's words.
+        let why = String(describing: end.reason).prefix { $0 != "(" }
+        Self.log.notice("\(why, privacy: .public) after \(seconds(self.began.duration(to: .now)), privacy: .public): \(way, privacy: .public)")
+    }
+
     fileprivate func received(_ bytes: ByteBuffer) {
+        reached(.answer)
         guard end == nil, why == nil else { return }
         codec.append(Data(bytes.readableBytesView))
         do {
@@ -274,6 +307,7 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
 
     /// The command's output is over; its exit status and the close follow.
     fileprivate func outputEnded() {
+        reached(.outputEnd)
         loop.scheduleTask(in: Self.linger) { self.connection?.close(promise: nil) }
     }
 
@@ -285,7 +319,10 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
     /// Before anything of this device's is sent, its name and key included.
     fileprivate func trusts(_ host: NIOSSHPublicKey) -> Bool {
         let seen = Self.fingerprint(host)
-        if seen == target.fingerprint { return true }
+        if seen == target.fingerprint {
+            reached(.hostKey)
+            return true
+        }
         stop(target.fingerprint == nil ? .unknownHost(fingerprint: seen) : .hostChanged(fingerprint: seen))
         return false
     }
@@ -310,6 +347,7 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
         guard end == nil else { return }
         let end = LinkEnd(reason(), exitStatus: exitStatus)
         self.end = end
+        logSteps(end)
         deadline?.cancel()
         connection?.close(promise: nil)
         reader?.resume(returning: .failure(end))
@@ -375,6 +413,7 @@ private final class KeyAuth: NIOSSHClientUserAuthenticationDelegate {
             return link.stop(.keyRefused)
         }
         offered = true
+        link.reached(.keyOffered)
         nextChallengePromise.succeed(.init(username: user, serviceName: "", offer: .privateKey(.init(privateKey: key))))
     }
 }
@@ -384,6 +423,10 @@ private final class Failures: ChannelInboundHandler {
     private let link: SSHLink
     init(link: SSHLink) { self.link = link }
     func errorCaught(context: ChannelHandlerContext, error: Error) { link.failed(error) }
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is UserAuthSuccessEvent { link.reached(.signedIn) }
+        context.fireUserInboundEventTriggered(event)
+    }
 }
 
 /// The exec channel: stdout is frames, stderr is only words.

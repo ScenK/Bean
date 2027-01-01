@@ -106,6 +106,12 @@ nonisolated struct Markdown: Equatable, Sendable {
         }
     }
 
+    // MARK: spoken
+
+    /// Nothing in it has to be reached on its own: no link, heading or table.
+    var isPlain: Bool { blocks.allSatisfy { ($0.kind == .paragraph || $0.kind == .code) && $0.text.runs.allSatisfy { $0.link == nil } } }
+    var words: String { blocks.map { String($0.text.characters) }.joined(separator: "\n") }
+
     // MARK: links
 
     enum Tap: Equatable { case web(URL), onMac(path: String), nothing }

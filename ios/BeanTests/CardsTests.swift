@@ -44,7 +44,7 @@ final class CardsTests: XCTestCase {
                 XCTAssertNotNil(card.status)
             }
             // Only these have words to change; a destination is picked on the card.
-            XCTAssertEqual(Card(row(kind.rawValue, "{}"))!.canEdit, kind == .note || kind == .skill)
+            XCTAssertEqual(Card(row(kind.rawValue, "{}"))!.canEdit, kind == .note || kind == .skill || kind == .delegate)
         }
     }
 
@@ -228,6 +228,7 @@ final class CardsTests: XCTestCase {
         XCTAssertNil(acts.problems["c"])
         try await press()
         XCTAssertEqual(acts.problems["c"], "Already answered on iPad.")
+        XCTAssertEqual(acts.loss, "Already answered on iPad.")
         XCTAssertEqual(acts.losses, 1)
     }
 
@@ -272,6 +273,7 @@ final class CardsTests: XCTestCase {
         }
         let other = try await answered(by: "ipad")
         XCTAssertEqual(other.losses, 1)
+        XCTAssertEqual(other.loss, "Already answered on iPad.")
         other.lose("c") // the open sheet sees it too
         XCTAssertEqual(other.losses, 1)
         let mine = try await answered(by: "ios", pressing: true), expired = try await answered(by: nil)

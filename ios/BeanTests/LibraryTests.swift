@@ -11,10 +11,10 @@ enum Sample {
 
     static func time(_ n: Int) -> String { Date(timeIntervalSince1970: 1_798_000_000 + Double(n) * 60).formatted(WireRow.iso) }
 
-    static func snapshot(_ chat: UUID, rev: Int = 1, rows: Int = 3, meta: JSON = saved, cards: [WireRow] = []) -> RoomSnapshot {
+    static func snapshot(_ chat: UUID, rev: Int = 1, rows: Int = 3, meta: JSON = saved, cards: [WireRow] = [], more: Bool = false) -> RoomSnapshot {
         let items = (0..<rows).map { JSON.object(["id": .string("r\($0)"), "kind": .string("user"), "text": .string("words \($0)"), "at": .string(time($0))]) } + cards.map { .object($0.fields) }
         return try! JSON.object([
-            "chatId": .string(chat.wire), "incarnation": .string("i"), "rev": .int(rev), "meta": meta, "items": .array(items), "hasMoreBefore": .bool(false), "totalCount": .int(items.count),
+            "chatId": .string(chat.wire), "incarnation": .string("i"), "rev": .int(rev), "meta": meta, "items": .array(items), "hasMoreBefore": .bool(more), "totalCount": .int(items.count + (more ? 9 : 0)),
         ]).decode(RoomSnapshot.self)
     }
 

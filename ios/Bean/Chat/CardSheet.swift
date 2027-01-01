@@ -1,7 +1,7 @@
 import BeanLink
 import SwiftUI
 
-/// The words of a note's or a skill's card, to change. Closing it keeps them, on the card.
+/// The words of a note's, a skill's or a background agent's card, to change. Closing it keeps them, on the card.
 struct CardSheet: View {
     let acts: CardActs
     let id: String
@@ -20,6 +20,8 @@ struct CardSheet: View {
                         field("Name", name) { acts.type(.skill(name: $0, body: body), into: id) }
                         if let problem = Card.nameProblem(name) { Text(verbatim: problem).font(.footnote).foregroundStyle(Color.problem) }
                         field("Text", body) { acts.type(.skill(name: name, body: $0), into: id) }
+                    case .delegate(let prompt, let path, let cli, let model, let effort):
+                        field("Prompt", prompt) { acts.type(.delegate(prompt: $0, projectPath: path, cli: cli, model: model, effort: effort), into: id) }
                     default: EmptyView()
                     }
                     if let blocked = acts.blocked { Text(verbatim: blocked).font(.footnote).foregroundStyle(Color.dim) }
@@ -30,7 +32,7 @@ struct CardSheet: View {
             }
             .foregroundStyle(Color.ink)
             .background(Color.ground)
-            .navigationTitle(card?.kind == .skill ? "Skill" : "Note")
+            .navigationTitle(card?.kind == .skill ? "Skill" : card?.kind == .delegate ? "Prompt" : "Note")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close, action: done) } }
         }

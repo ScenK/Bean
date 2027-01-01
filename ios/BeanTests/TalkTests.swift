@@ -43,23 +43,23 @@ final class TalkTests: XCTestCase {
         XCTAssertFalse(large)
     }
 
-    func testAnAgentsNameAtTheStartIsForTheMac() {
-        for text in ["@claude fix it", "  ＠Codex", "@agy, look", "@opencode\nhi"] { XCTAssertTrue(Say.isForAgent(text), text) }
-        for text in ["@claudette", "@codex/x", "@bean hi", "ask @claude", "", "@"] { XCTAssertFalse(Say.isForAgent(text), text) }
-    }
-
     func testASkillRunsByItsName() throws {
         func skill(_ name: String, target: String? = "chat", enabled: Bool? = nil) -> SkillInfo { SkillInfo(name: name, description: "", enabled: enabled, target: target, body: "---\ntarget: chat\n---\n\n# Do it\n") }
         let skills = [skill("Draft reply"), skill("review-pr", target: nil), skill("old", enabled: false)]
-        XCTAssertEqual(Say.menu("/", skills)?.map(\.name), ["Draft reply"])
+        XCTAssertEqual(Say.menu("/", skills)?.map(\.name), ["Draft reply", "review-pr"])
         XCTAssertEqual(Say.menu("/rep", skills)?.count, 1)
+        XCTAssertNil(Say.skill("/old", skills))
         XCTAssertEqual(Say.menu("/zzz", skills)?.count, 0)
         XCTAssertNil(Say.menu("/draft-reply now", skills))
         XCTAssertNil(Say.menu("hello", skills))
         let hit = try XCTUnwrap(Say.skill(" /draft-reply  thank them ", skills))
         XCTAssertEqual(Say.prompt(hit.skill, hit.rest), "# Do it\n\n## Task\nthank them")
         XCTAssertEqual(Say.prompt(hit.skill, ""), "# Do it")
-        XCTAssertNil(Say.skill("/review-pr 7", skills))
+        // A background agent's: the card the core would make.
+        let run = try XCTUnwrap(Say.skill("/review-pr 7", skills)), card = try XCTUnwrap(Card(Say.card(run.skill, run.rest, id: "k")))
+        XCTAssertFalse(run.skill.isBeans)
+        XCTAssertEqual(card.title, "review-pr")
+        XCTAssertEqual(card.parts, [.text("7"), .fold("Prompt", "# Do it\n\n## Task\n7")])
         let send = RoomSend(chatId: UUID(), mountId: UUID(), clientMsgId: UUID(), message: "# Do it", source: .skill, display: Say.display(hit.skill, hit.rest))
         XCTAssertEqual(send.display, "▶ Draft reply — thank them")
         XCTAssertEqual(Say.typed(send), "/draft-reply thank them")

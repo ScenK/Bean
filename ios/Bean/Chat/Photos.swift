@@ -35,4 +35,5 @@ nonisolated enum Photos {
 
     /// As it goes over the wire, in base64. It takes a moment.
     @concurrent static func fits(_ send: RoomSend) async -> Bool { send.fits }
+    @concurrent static func fits(_ send: RoomAgentSend) async -> Bool { send.fits }
 }

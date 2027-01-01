@@ -8,6 +8,8 @@ final class Talk {
         var send: RoomSend
         let client: Int
         let sentAt: RoomCursor?
+        /// It goes to agents: `send` is only what the person wrote, for the composer to have back.
+        var isForAgents = false
         var id: UUID { send.clientMsgId }
     }
 
@@ -17,6 +19,19 @@ final class Talk {
     /// Photos that are being made ready.
     var adding = 0
     var quote: RoomQuote?
+    /// Who gets what names nobody: Bean, or the agent that was named last. In memory, for this chat alone.
+    var to = "bean"
+    /// What an agent that isn't open starts with, by agent.
+    var picks: [String: RoomAgentSend.Pick] = [:]
+    /// The project picked here last, to offer first.
+    var project: String?
+    /// The images the core holds for this chat's agents, by number, and the opening of the room they are of; nil = of a chat without one.
+    private(set) var staged: [Int: String] = [:]
+    private var stagedIn: String?
+    /// A card that only this device has yet: a background agent's, or what is left of a plan.
+    var card: WireRow? { didSet { if card?.id != oldValue?.id { cardEdit = nil } } }
+    /// What was changed on it. Here and not in `CardActs`, which goes with the page.
+    var cardEdit: CardEdit?
     /// Why the last thing didn't work.
     var problem: String?
     /// It starts off the record.
@@ -24,6 +39,9 @@ final class Talk {
     /// Of a chat the core doesn't have yet: its mount, and the PDF that waits there.
     var mount = UUID()
     var document: RoomDocumentReply.Document?
+    /// And the note it will be about, from its first message on.
+    var note: (slug: String, title: String)?
+    var create: RoomCreate { RoomCreate(incognito: startsPrivate ? true : nil, noteSlug: note?.slug) }
     private(set) var sent: [Sent] = []
     private var outbox = OutboxReconciler()
 
@@ -59,9 +77,9 @@ final class Talk {
         (text, photos, quote, problem) = ("", [], nil, nil)
     }
 
-    func going(_ send: RoomSend, client: Int, at cursor: RoomCursor?) {
-        sent.append(Sent(send: send, client: client, sentAt: cursor))
-        outbox.sending(send.clientMsgId, .turn, client: client, at: cursor)
+    func going(_ send: RoomSend, client: Int, at cursor: RoomCursor?, toAgents: Bool = false) {
+        sent.append(Sent(send: send, client: client, sentAt: cursor, isForAgents: toAgents))
+        outbox.sending(send.clientMsgId, toAgents ? .agents : .turn, client: client, at: cursor)
         changed()
     }
 
@@ -69,6 +87,23 @@ final class Talk {
         outbox.answered(id, .turn(answer))
         settle()
     }
+
+    func answered(_ id: UUID, _ answer: RoomAgentSendReply) {
+        if case .sent = answer { return drop(id) } // the chat says who didn't get it
+        outbox.answered(id, .agents(answer))
+        settle()
+    }
+
+    func hold(_ image: String, as label: Int, in room: String?) {
+        if stagedIn != room { staged = [:] }
+        (staged[label], stagedIn) = (image, room)
+    }
+    /// The numbers that still stand for an image, now that the chat's room is `room`: a new chat's go with it into its first one.
+    func held(in room: String?) -> [Int: String] {
+        if stagedIn == nil { stagedIn = room }
+        return stagedIn == room ? staged : [:]
+    }
+    func letGoOfImages() { if !staged.isEmpty { (staged, stagedIn) = ([:], nil) } }
 
     func failed(_ id: UUID, _ error: Error) {
         outbox.failed(id, error)
@@ -80,6 +115,8 @@ final class Talk {
     /// Returns what goes out again by itself: the core surely knows it, when it has it.
     func reconcile(with replica: RoomReplica, client: Int) -> [RoomSend] {
         let again = outbox.reconcile(with: replica, client: client)
+        // Once its row is there the chat says the rest: who has read it, and who didn't get it.
+        if let rows = replica.current?.rows { for one in sent where one.isForAgents && rows.contains(where: { $0.id == one.id.wire }) { drop(one.id) } }
         settle()
         return again.compactMap { id in sent.first { $0.id == id }?.send }
     }
@@ -96,12 +133,12 @@ final class Talk {
 
     /// Back into the composer, before what was written since.
     func giveBack(_ id: UUID, because why: String?) {
-        guard let one = sent.first(where: { $0.id == id })?.send else { return }
+        guard let it = sent.first(where: { $0.id == id }), case let one = it.send, case let isForAgents = it.isForAgents else { return }
         drop(id)
         problem = why
-        if one.create != nil { (mount, document) = (UUID(), nil) } // the core may have let go of that one
+        if one.create != nil { (mount, document, staged, stagedIn) = (UUID(), nil, [:], nil) } // the core may have let go of that one
         guard one.retryRowId == nil else { return } // its row has the words
-        refill(Say.typed(one))
+        refill(isForAgents ? Say.typed(one) : Mentions.forBean(Say.typed(one)))
         photos = Array((one.images.map { Photo(image: $0) } + photos).prefix(Photos.most)) // shortcut: what is over four is let go, until somebody misses it
         quote = quote ?? one.quote
     }
@@ -117,33 +154,32 @@ final class Talk {
     }
 }
 
-/// The rules for what is typed, the desktop's (slash-commands.ts, mentions.ts).
+nonisolated extension SkillInfo {
+    /// Bean runs it itself; any other goes to a background agent.
+    var isBeans: Bool { target == "chat" }
+}
+
+/// The rules for what is typed, the desktop's (slash-commands.ts).
 nonisolated enum Say {
     static let image = "(image)"
-
-    /// It starts with an agent's name. `@bean` is no other than Bean.
-    static func isForAgent(_ text: String) -> Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).firstMatch(of: /(?i)^[@＠](?:claude|codex|opencode|agy)(?![\p{L}\p{N}_\/\-])/) != nil
-    }
 
     static func slug(_ name: String) -> String {
         name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
     }
 
-    /// Those Bean runs itself.
-    static func own(_ skills: [SkillInfo]) -> [SkillInfo] { skills.filter { $0.enabled != false && $0.target == "chat" && $0.body != nil && !slug($0.name).isEmpty } }
+    static func usable(_ skills: [SkillInfo]) -> [SkillInfo] { skills.filter { $0.enabled != false && $0.body != nil && !slug($0.name).isEmpty } }
 
     /// What to offer while only `/…` is there; nil = no menu.
     static func menu(_ text: String, _ skills: [SkillInfo]) -> [SkillInfo]? {
         guard text.hasPrefix("/"), !text.contains(where: \.isWhitespace) else { return nil }
         let typed = slug(String(text.dropFirst()))
-        return own(skills).filter { typed.isEmpty || slug($0.name).contains(typed) }
+        return usable(skills).filter { typed.isEmpty || slug($0.name).contains(typed) }
     }
 
     /// The skill a message runs, and what it is to do.
     static func skill(_ text: String, _ skills: [SkillInfo]) -> (skill: SkillInfo, rest: String)? {
         guard let match = text.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: /\/(?:skill:)?(\S+)(?:\s+([\s\S]*))?/) else { return nil }
-        let named = own(skills).filter { slug($0.name) == slug(String(match.1)) }
+        let named = usable(skills).filter { slug($0.name) == slug(String(match.1)) }
         guard named.count == 1 else { return nil }
         return (named[0], match.2.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? "")
     }
@@ -155,6 +191,13 @@ nonisolated enum Say {
     }
 
     static func display(_ skill: SkillInfo, _ rest: String) -> String { "▶ \(skill.name)\(rest.isEmpty ? "" : " — \(rest)")" }
+
+    /// The card of a skill that a background agent runs, as the core will make it (`skillCard`).
+    static func card(_ skill: SkillInfo, _ rest: String, id: String) -> WireRow {
+        WireRow(id: id, kind: "delegate", ["state": .string("pending"), "proposal": .object([
+            "projectPath": .string(""), "instruction": .string(skill.name + (rest.isEmpty ? "" : " — \(rest)")), "skillName": .string(skill.name), "composedPrompt": .string(prompt(skill, rest)),
+        ])])
+    }
 
     /// What the person had written for it.
     static func typed(_ send: RoomSend) -> String {
