@@ -83,6 +83,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **Who answered comes from `actedBy` only** ("another device" without it); the core sets it on a dismissal too. A refusal with `actedBy`, or on a card that is settled meanwhile, is a lost race: a light haptic, no error.
   So is a waiting card that is answered elsewhere while the chat is open (`CardActs.settle`). `told` keeps it to one haptic a card, and none for an answer from here: the change can come before the reply, and `actedBy` names a kind of device, not this one.
 - **The card's `updating` is of the name Bean gave it**; another device may have renamed it since. A confirm of "Save skill" asks for the skills first, and sends nothing when it would replace one: the button then says "Update skill".
+  `listSkills` leaves out hidden skills, so "Save skill" always comes with a line that it may replace one. Names are compared without their capitals: a Mac's disk takes them for one file.
 - **`Card.usesBrowser` must read front matter as core's `parseFrontmatter` does**: what it misses, the person allows without being told.
 - **A note card in a linked chat changes that note without naming it** (no `originalTitle` or `baseVersion`): `NoteChip` gets the note and `CardActs.linked` puts its name on the card. Don't let one say only "Update note".
 - **What `Shell.features` lists the app must draw**: the core keeps a feature's cards from a shell that doesn't name it.

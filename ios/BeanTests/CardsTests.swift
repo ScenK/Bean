@@ -137,6 +137,14 @@ final class CardsTests: XCTestCase {
         for (name, problem) in [(" ", "Name is required"), ("a/b", "Name can't contain / \\ or .."), ("a..b", "Name can't contain / \\ or .."), ("a b", nil)] { XCTAssertEqual(why(row("skill", "{}"), typed: .skill(name: name, body: "")), problem) }
         // A new name may be one there is.
         XCTAssertEqual(Card(row("skill", #"{"name":"a","body":"b"}"#), typed: .skill(name: "there", body: "b"), skills: ["there"])?.title, "Update skill")
+        // So is one that differs in its capitals only, on a Mac's disk.
+        XCTAssertEqual(Card(row("skill", #"{"name":"There","body":"b"}"#), skills: ["there"])?.actions.first?.title, "Update skill")
+        // A hidden one isn't in the list: a card that says "Save" says what that may do.
+        let warning = Card.Part.quiet("If a skill of this name exists, saving replaces it.")
+        func warns(_ state: String = "pending", skills: [String] = []) -> Bool { Card(row("skill", #"{"name":"a","body":"b"}"#, state: state), skills: skills)!.parts.contains(warning) }
+        XCTAssertTrue(warns())
+        XCTAssertFalse(warns(skills: ["a"]), "it says that it replaces one")
+        XCTAssertFalse(warns("saved"))
     }
 
     // MARK: on a core

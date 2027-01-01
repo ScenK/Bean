@@ -39,7 +39,8 @@ nonisolated struct Card: Equatable, Identifiable {
         lost = isOpen || typed == shown ? nil : typed.flatMap(Self.words)
         if case .skill(let name, _)? = edit {
             let name = Self.trimmed(name)
-            updates = skills.contains(name) || (name == row.fields["skill"]?["name"]?.text && row.fields["skill"]?["updating"] == .bool(true))
+            // A Mac's disk takes `Plan` and `plan` for one file.
+            updates = skills.contains { $0.caseInsensitiveCompare(name) == .orderedSame } || (name == row.fields["skill"]?["name"]?.text && row.fields["skill"]?["updating"] == .bool(true))
         } else { updates = false }
     }
 
@@ -178,6 +179,8 @@ nonisolated struct Card: Equatable, Identifiable {
                 if Self.usesBrowser(body) { all.append(.quiet("🌐 uses your browser (and computer on codex)")) }
                 all.append(.lines(name, [body]))
                 if isPending, let problem = Self.nameProblem(name) { all.append(.problem(problem)) }
+                // The core lists no hidden skills, so nobody here can rule it out.
+                else if isPending, !updates { all.append(.quiet("If a skill of this name exists, saving replaces it.")) }
             }
         case .send:
             if let option = chosen { all.append(.lines(option.label, [[Self.platform(option.surface), option.detail].filter { !$0.isEmpty }.joined(separator: " · ")])) }
