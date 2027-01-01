@@ -110,6 +110,18 @@ public struct ProjectInfo: Decodable, Equatable, Sendable {
     public var skills: [String]?
 }
 
+/// What a chat's work has of its last plan, also when the chat itself lost it in a restart.
+public struct PlanProgress: Decodable, Equatable, Sendable {
+    /// `who` = its agent, or `command`.
+    public struct Step: Decodable, Equatable, Sendable { public var id: String, who: String }
+    public var planId: String
+    public var steps: [Step], statuses: [String], rounds: [Int]
+    /// The step it is at, or was at last, from 0.
+    public var current: Int
+    public var state: String
+    public var expired: Bool?
+}
+
 public struct ModelInfo: Decodable, Equatable, Sendable {
     public struct Efforts: Decodable, Equatable, Sendable {
         public var efforts: [String]
@@ -338,6 +350,11 @@ extension Attachment {
     public func availableModels() async throws -> [ModelInfo] { try await run("availableModels").answer() }
     public func getPersona() async throws -> Persona { try await run("getPersona").answer() }
     public func translate(_ text: String) async throws -> String { try await run("translate", [.string(text)]).answer() }
+    /// How far the chat's last plan got; nil = it never had one, or the chat has no work.
+    public func planProgress(of chat: UUID) async throws -> PlanProgress? {
+        let work: JSON = try await run("workGet", [.id(chat)]).answer()
+        return try work["entries"]?.list?.last { $0["kind"]?.text == "plan" }?["payload"]?.decode(PlanProgress.self)
+    }
 }
 
 // Sprouts and notes.

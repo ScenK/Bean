@@ -82,7 +82,7 @@ struct ModelMenu: View {
     }
 }
 
-private struct PickMenu<Content: View>: View {
+struct PickMenu<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
     @Environment(\.isEnabled) private var isOn

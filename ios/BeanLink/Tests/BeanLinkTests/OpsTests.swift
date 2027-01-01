@@ -157,6 +157,8 @@ final class OpsTests: XCTestCase {
         same(try await it.availableClis(), ["claude", "codex"])
         same(try await it.availableModels().first?.effortsByCli?["claude"]?.defaultEffort, "high")
         same(try await it.getPersona(), Persona(name: "Bean", tags: ["Warm"]))
+        same(try await it.planProgress(of: chat), PlanProgress(
+            planId: "p1", steps: [.init(id: "s1", who: "claude"), .init(id: "s2", who: "command")], statuses: ["passed", "interrupted"], rounds: [1, 0], current: 1, state: "interrupted", expired: true))
         same(try await it.translate("去海边"), "To the sea")
 
         same(try await it.routinesList().map(\.steps.count), [1])

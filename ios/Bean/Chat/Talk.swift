@@ -28,7 +28,7 @@ final class Talk {
     /// The images the core holds for this chat's agents, by number, and the opening of the room they are of; nil = of a chat without one.
     private(set) var staged: [Int: String] = [:]
     private var stagedIn: String?
-    /// A background agent's card that only this device has yet.
+    /// A card that only this device has yet: a background agent's, or what is left of a plan.
     var card: WireRow? { didSet { if card?.id != oldValue?.id { cardEdit = nil } } }
     /// What was changed on it. Here and not in `CardActs`, which goes with the page.
     var cardEdit: CardEdit?

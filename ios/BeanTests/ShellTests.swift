@@ -124,6 +124,15 @@ actor FakeWire: Wire {
         lived.append(what)
         return refuses.map { .refused($0) } ?? .done
     }
+    private(set) var planned: [RoomPlanDo] = []
+    private var planReplies: [Result<RoomDone, Error>] = [], progress: PlanProgress?
+    func hasPlan(_ plans: [Result<RoomDone, Error>] = [], progress: PlanProgress? = nil) { (planReplies, self.progress) = (plans, progress) }
+    func roomPlan(_ what: RoomPlanDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone {
+        guard incarnation == "i", opened.contains(where: { $0.mount == mountId }) else { throw Attachment.CallFailed(message: "another room") }
+        planned.append(what)
+        return try planReplies.isEmpty ? .done : planReplies.removeFirst().get()
+    }
+    func planProgress(of chat: UUID) async throws -> PlanProgress? { progress }
     func listProjects() async throws -> [ProjectInfo] { [ProjectInfo(name: "demo", path: "/demo")] }
     func availableClis() async throws -> [String] { ["claude", "codex"] }
     func availableModels() async throws -> [ModelInfo] { [] }

@@ -120,7 +120,7 @@ nonisolated enum Look: Equatable {
         case "task-link": self = .taskLink("Moved to a task chat · \(row.text("title") ?? "")", chat: row.text("threadId").flatMap(UUID.init))
         case "continued": self = .continued("Continued in Discord · \(row.text("title") ?? "")", conversation: row.text("conversationId"))
         default:
-            if Card(row) != nil {
+            if Card(row) != nil || Plan(row) != nil {
                 self = .card
                 return
             }

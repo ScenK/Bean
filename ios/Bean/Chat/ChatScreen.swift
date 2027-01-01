@@ -69,15 +69,28 @@ struct ChatScreen: View {
                 if let problem = acts.problems["note"] { Banner(text: problem) }
             }
             if !shell.hasEnded(chat) {
-                if let card = cards.local.flatMap(cards.card) {
-                    ScrollView { CardView(card: card, acts: cards, folds: folds).padding(.horizontal, 12).frame(maxWidth: 784) }.frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
+                if let local = cards.local {
+                    ScrollView {
+                        Group {
+                            if let card = cards.card(local) { CardView(card: card, acts: cards, folds: folds) } else if let plan = Plan(local) { PlanCard(plan: plan, acts: cards) }
+                        }
+                        .padding(.horizontal, 12).frame(maxWidth: 784)
+                    }
+                    .frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
                 }
+                PlanBar(shell: shell, chat: chat, acts: cards)
                 AgentsBar(shell: shell, chat: chat, acts: acts)
             }
             if !shell.hasEnded(chat) { Composer(shell: shell, mac: mac, chat: chat, talk: shell.talk(in: chat)) }
         }
         .modifier(Links(mac: mac.name))
         .sheet(item: $cards.editing) { one in CardSheet(acts: cards, id: one.id) { cards.editing = nil } }
+        .alert("Save as Sprout", isPresented: Binding { cards.naming != nil } set: { if !$0 { cards.naming = nil } }, presenting: cards.naming) { one in
+            TextField("Sprout name", text: $cards.sproutName)
+            Button("Save sprout") { cards.graduate(one.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { one in Text(verbatim: cards.plan(one.id)?.disclosure ?? "") }
+        .task(id: cards.progressKey) { await cards.readProgress() }
         .onChange(of: cards.waiting) { cards.settle($0, $1) }
         .sensoryFeedback(.impact(weight: .light), trigger: cards.losses)
         .safeAreaInset(edge: .top, spacing: 0) {

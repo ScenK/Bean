@@ -44,6 +44,8 @@ nonisolated protocol Wire: Sendable {
     func roomAgentSend(retry: RoomLegRetry) async throws -> RoomAgentSendReply
     func roomStageImage(_ request: RoomStageImage) async throws -> RoomStageImageReply
     func roomLive(_ what: RoomLiveDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone
+    func roomPlan(_ what: RoomPlanDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone
+    func planProgress(of chat: UUID) async throws -> PlanProgress?
     func listProjects() async throws -> [ProjectInfo]
     func availableClis() async throws -> [String]
     func availableModels() async throws -> [ModelInfo]
@@ -692,6 +694,8 @@ final class Shell {
         }
         defer {
             if replica.current != nil { markRead() }
+            // Its answer was lost, and it did start.
+            if let card = talks[mac]?[chat]?.card, replica.current?.rows.contains(where: { $0.id == card.id }) == true { talks[mac]![chat]!.card = nil }
             if let talk = talks[mac]?[chat], !talk.sent.isEmpty, replica.current != nil {
                 for send in talk.reconcile(with: replica, client: client) { deliver(send, for: talk, of: mac) }
             }
@@ -993,13 +997,18 @@ final class Shell {
 
     /// Starts the card that only this device has (`Talk.card`), which puts it in the chat, or makes the chat with it. Its id makes sure it runs once.
     func start(_ card: WireRow, edits: CardEdit?, in chat: UUID) async throws {
-        guard let mac = store.selected?.id, let name = card.fields["proposal"]?["skillName"]?.text, let asked = card.fields["proposal"]?["instruction"]?.text else { return }
+        guard let mac = store.selected?.id else { return }
+        let local: RoomCard.Local
+        if let plan = card.text("fromCardId") { local = .restOfPlan(cardId: plan) }
+        else if let name = card.fields["proposal"]?["skillName"]?.text, let asked = card.fields["proposal"]?["instruction"]?.text {
+            local = .skill(name: name, rest: asked.hasPrefix("\(name) — ") ? String(asked.dropFirst(name.count + 3)) : "")
+        } else { return }
         let talk = talk(in: chat), isNew = room(chat) == nil, incarnation = room(chat)?.replica.current?.cursor.incarnation
         guard isNew || incarnation != nil else { throw LinkEnd(.closed) }
         if isNew, talk.document == nil { talk.mount = UUID() }
-        let mount = room(chat)?.mount ?? talk.mount, rest = asked.hasPrefix("\(name) — ") ? String(asked.dropFirst(name.count + 3)) : ""
+        let mount = room(chat)?.mount ?? talk.mount
         let request = RoomCard(
-            chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card.id, tap: .confirm, incarnation: incarnation, edits: edits, local: .skill(name: name, rest: rest),
+            chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card.id, tap: .confirm, incarnation: incarnation, edits: edits, local: local,
             create: isNew ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
         let answer = try await ask { wire in
             if isNew { try await wire.chatAttach(mountId: mount) }
@@ -1010,6 +1019,14 @@ final class Shell {
         if isNew { enter(talk, on: mount, of: mac) }
         talk.card = nil
     }
+
+    /// A press on the chat's plan. It is never sent again by itself.
+    func plan(_ what: RoomPlanDo, in chat: UUID) async throws {
+        guard let incarnation = room(chat)?.replica.current?.cursor.incarnation else { throw LinkEnd(.closed) }
+        let answer = try await ask(from: chat) { wire, mount in try await wire.roomPlan(what, chatId: chat, incarnation: incarnation, mountId: mount, clientMsgId: UUID()) }
+        if case .refused(let why, _, let by) = answer { throw Refused(why: why, by: by) }
+    }
+    func progress(of chat: UUID) async throws -> PlanProgress? { try await ask { try await $0.planProgress(of: chat) } }
 
     func stop(_ what: RoomStop, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomStop(chatId: chat, what) }) }
     func queued(_ id: String, _ what: RoomQueueDo, in chat: UUID) async throws { try done(await ask(from: chat) { wire, _ in try await wire.roomQueue(chatId: chat, id: id, what) }) }

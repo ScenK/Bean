@@ -65,7 +65,7 @@ private struct RowView: View {
                     CardView(card: card, acts: context.cards, folds: context.folds, rows: context.acts)
                     pictures
                 }
-            }
+            } else if let plan = context.cards?.plan(row) ?? Plan(row) { PlanCard(plan: plan, acts: context.cards) }
         default: StatusRow(look: look, row: row, context: context)
         }
     }

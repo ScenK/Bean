@@ -46,7 +46,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   empty page, at an end it had only guessed. The table holds the first row on the screen in place while rows come in above or below, and follows the end until a person scrolls away.
   Cells are reused, so a row's `@State` is lost: what a person opened is in `Folds`, by row id.
 - **`Line` and `Look` are pure** and say what a row is and how it is drawn, by the rules of the desktop's `ChatPanel.tsx` and `RoomNotices.tsx`: change both sides together. A kind `Look` doesn't know shows its
-  `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`. `plan` has no buttons until #2007.
+  `fallbackText`; one with a `state` is a card, which says where to answer it while `pending`.
 - **`tailLimit` is 80 and `newestAtBefore` only ever comes from the core.** Older pages are asked for one at a time, near the top; one that failed waits for a tap.
 - **An agent's pictures (`Pictures`) are asked for one at a time**, only while on the screen, and only a thumbnail is kept. Each is known by Mac, chat, incarnation, row and path, and dropped when one of them
   changed. The paths come from the core, but are checked again (`AgentImages`): absolute, no more than 4, percent-encoded by segment. In Low Data Mode they wait for a tap, and all wait until
@@ -128,3 +128,11 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **A UI test knows it is connected by the `mac-pill`'s label** ("<name>, connected"). `isFree` of the stub's control server says whether the core let go of the last private chat. The system's alerts stop growing before the largest text size: their audit leaves out `.dynamicType`. Put VoiceOver's extra words in a hint: a label longer than what is shown is "Text clipped" to the audit.
   The audit of the chat with every kind of row leaves out `.dynamicType`: rows leave the screen while it makes the text grow. That test runs again at the largest size instead. For the same reason the list's audit leaves it out for rows in the lower half.
 - **`BEAN_FORCE_UI_TEST_FAILURE=1`** makes the smoke test fail; CI checks each time that the script then fails as well. No `|| true` in it.
+
+## Plans (`PlanCard`, `PlanBar`, #2007)
+
+- **`Plan` is the card, `PlanAt` where the core says the plan is (`RoomMeta.plan`)**, both pure and by the rules of the desktop's `PlanCard.tsx` and core's `chat-transcript-cards.ts`: change all sides together. A press takes its
+  generation, state and step from `PlanAt`. What a paused step's press repeats is only on the card, so while that isn't among the rows held the bar has Stop alone and pages up for it.
+- **"Retry", "Run again" and "Resume" all send `resume`**, as on the desktop. `status` goes out after a control was refused: the core then tells everybody again where the plan is.
+- **There are two ways on from a plan that was cut off, never both on one card.** While the core holds it (`run.continuable`): `continueExpired`, back to its question. Else `Plan.again`, core's `planAgain`, which needs the chat's work
+  (`planProgress`, op `workGet`): a card only this device has (`Talk.card` with `fromCardId`) until Start confirms it with `local`. A refusal drops that card; a lost connection keeps it, as its id never runs twice.
