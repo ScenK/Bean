@@ -379,7 +379,8 @@ final class Shell {
     /// Gets the whole list of chats, and forgets those that aren't there any more.
     private func askList(_ connection: Connection) async {
         let mac = connection.macId
-        guard isCurrent(connection), let wire = dialed?.wire else { return }
+        // Before `attach` has returned the core hangs up on any request. `attached` asks for the list itself.
+        guard state == .live, isCurrent(connection), let wire = dialed?.wire else { return }
         guard sessions[mac, default: Session()].listing != connection else {
             sessions[mac]!.listAgain = true
             return
@@ -478,7 +479,7 @@ final class Shell {
     private var session: Session? { store.selected.flatMap { sessions[$0.id] } }
 
     var list: ChatList { session?.list ?? ChatList() }
-    var listFailed: Bool { session?.listFailed ?? false }
+    var listFailed: Bool { state == .live && session?.listFailed == true }
     /// Posts in Home that nobody has seen.
     var homeIsUnread: Bool { (session?.pending ?? 0) > 0 }
     /// The owner's chats in Discord and Teams, but for those that are in the list.
