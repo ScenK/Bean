@@ -11,6 +11,8 @@ struct ChatListScreen: View {
     @State private var query = ""
     /// What the core found, and for which words.
     @State private var found: (query: String, hits: [UUID: String]) = ("", [:])
+    /// The words the core couldn't be asked about.
+    @State private var unfound: String?
     @State private var question: Question?
     @State private var title = ""
     @State private var problem: String?
@@ -18,6 +20,7 @@ struct ChatListScreen: View {
     @State private var adopting: String?
     @FocusState private var isSearching: Bool
 
+    private struct Search: Equatable { let words: String, isLive: Bool }
     private enum Question: Equatable {
         case rename(Chat), delete(Chat), deleteThere(Chat, [String])
     }
@@ -35,10 +38,13 @@ struct ChatListScreen: View {
             .onAppear { shell.refreshList() }
             .onChange(of: navigator.searches) { isSearching = true }
             .onChange(of: navigator.chat) { isSearching = false }
-            .task(id: words) {
+            .task(id: Search(words: words, isLive: isLive)) {
                 let words = words
-                guard !words.isEmpty, (try? await Task.sleep(for: .milliseconds(250))) != nil, let hits = try? await shell.search(words), !Task.isCancelled else { return }
-                found = (words, hits)
+                unfound = nil
+                guard isLive, !words.isEmpty, (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+                let hits = try? await shell.search(words)
+                guard !Task.isCancelled else { return }
+                if let hits { found = (words, hits) } else { unfound = words }
             }
             .alert("Rename chat", isPresented: asks { if case .rename = $0 { true } else { false } }, presenting: question) { asked in
                 TextField("Name", text: $title)
@@ -131,6 +137,7 @@ struct ChatListScreen: View {
         ForEach(chats) { row($0, now: now, excerpt: found.query == words ? found.hits[$0.id] : nil) }
         ForEach(threads, id: \.conversationId, content: thread)
         if !isLive { Text("Connect to \(mac.name) to search what was said.").font(.footnote).foregroundStyle(Color.ink) }
+        else if unfound == words { Text("Couldn't search what was said on \(mac.name).").foregroundStyle(Color.problem) }
         else if chats.isEmpty, threads.isEmpty { Text(found.query == words ? "Nothing found." : "Searching…").foregroundStyle(Color.ink) }
     }
 

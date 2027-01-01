@@ -89,8 +89,8 @@ final class Shell {
         var read: [UUID: Date]?
         /// How many posts in Home nobody has seen, on any device.
         var pending = 0
-        /// The newest post there is where the end of Home is on the screen, and the last one the core was told of.
-        var homeEnd: String?, homeTold: String?
+        /// The newest post on the screen, and the last one the core was told of.
+        var homePost: String?, homeTold: String?
         var synced: [SyncedChat] = []
         /// Mounts that were let go without a connection to say so on.
         var owed: [UUID] = []
@@ -452,16 +452,16 @@ final class Shell {
         Task { try? await pass.library.markRead(at: at, pass.pass) }
     }
 
-    /// `post` = the newest one in Home, when its end is on the screen; else nil.
+    /// `post` = the newest one in Home that is on the screen. It stands for all before it.
     func homeShows(post: String?, of mac: UUID) {
-        sessions[mac]?.homeEnd = post
+        sessions[mac]?.homePost = post
         markHomeSeen()
     }
 
     /// Only for a person who is there: the desktop's `homeSeen`.
     private func markHomeSeen() {
         guard gaze.inFront, gaze.chat == homeChat, isCurrent(homeChat), gaze.input.map({ $0.duration(to: .now) <= .seconds(120) }) == true,
-              let mac = store.selected?.id, let post = sessions[mac]?.homeEnd, post != sessions[mac]?.homeTold else { return }
+              let mac = store.selected?.id, let post = sessions[mac]?.homePost, post != sessions[mac]?.homeTold else { return }
         sessions[mac]!.homeTold = post
         Task {
             if let pending = try? await ask({ try await $0.homeMarkSeen(upTo: post) }) { sessions[mac]?.pending = pending } else if sessions[mac]?.homeTold == post { sessions[mac]!.homeTold = nil }

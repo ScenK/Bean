@@ -45,6 +45,17 @@ final class MacStoreTests: XCTestCase {
         XCTAssertEqual(try kept(two, in: store), "Two")
     }
 
+    func testAMacOfAnOlderBuildIsFollowedFromNowOn() throws {
+        let file = root.appending(path: "macs.json")
+        var old = one
+        old.added = nil
+        try MacStore(root: root).add(old)
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("added"))
+        let added = try XCTUnwrap(MacStore(root: root).macs[0].added)
+        XCTAssertEqual(added.timeIntervalSinceNow, 0, accuracy: 60)
+        XCTAssertEqual(MacStore(root: root).macs[0].added, added, "noted once")
+    }
+
     func testEditingKeepsThePinAndTheState() throws {
         let store = try both()
         var moved = one

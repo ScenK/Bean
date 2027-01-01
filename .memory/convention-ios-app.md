@@ -61,7 +61,8 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **An answer to `chatThreadList` can be older than an event that came before it.** `ChatList` replays what came while it asked. A `threads` event it can't read = ask again.
   The core tells of stars, names and deletions to all devices, this one too, but **not of a chat made by `chatAdopt`**: ask for the list after it.
 - **Unread is this device's own:** the core's `updatedAt` against what was last shown here (`Library`'s read mark), or `Mac.added` for a chat never opened here. Never the device's clock.
-  Home's dot is the core's pending posts instead; `homeMarkSeen` goes out only with Home in front, at its end, and touched within 120 s.
+  Home's dot is the core's pending posts instead; `homeMarkSeen` goes out only with Home in front and touched within 120 s, for the newest post whose end is on the
+  screen (`Reading.post`), never just because the chat is at its end: a long reply may have pushed the post out of sight.
 - **A chat that is left gives up its mount** (`Shell.leave`), or it would count as open here and hold up deletion elsewhere. Home and chats off the record keep theirs; a release that couldn't be sent is `owed` to the next connection.
 - **Deleting:** its own `chatRelease` first, then `chatThreadDelete`; `openOn` is asked about and sent again with `force`; `running` only says why. What is kept goes when the core says it is gone, not before.
   The core never says which device deleted a chat, only which one took it off the record. Deleting a linked chat frees its Discord thread, so the synced chats are asked for again.

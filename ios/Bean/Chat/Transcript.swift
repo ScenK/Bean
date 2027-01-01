@@ -18,6 +18,15 @@ nonisolated enum Line: Equatable, Identifiable {
         }
     }
 
+    /// The post that ends it.
+    var post: String? {
+        switch self {
+        case .time: nil
+        case .row(let row, _): row.text("postId")
+        case .batch(_, _, let lines): lines.last?.post
+        }
+    }
+
     static let gap: TimeInterval = 3 * 60 * 60
 
     static func all(_ rows: [WireRow], newestAtBefore: String?) -> [Line] {
@@ -135,6 +144,8 @@ final class Reading {
     /// The last line as they left the end; nil = the end is followed.
     fileprivate(set) var lastSeen: String?
     fileprivate(set) var isNearTop = false
+    /// The newest post in Home that was read: its end is on the screen, which is at rest.
+    fileprivate(set) var post: String?
     @ObservationIgnored fileprivate var toEnd: () -> Void = {}
 }
 
@@ -156,8 +167,8 @@ struct TranscriptView: View {
             .onChange(of: Need(first: view.rows.first?.id, isNearTop: reading.isNearTop, isLive: context.isLive), initial: true) { _, need in
                 if need.isNearTop, need.isLive, shell.older(than: chat) == .more { shell.loadOlder(chat) }
             }
-            // nil = the person is further up, or these are only the rows that were kept.
-            .onChange(of: chat == homeChat && context.isLive && reading.lastSeen == nil ? view.rows.last { $0.text("postId") != nil }?.text("postId") : nil, initial: true) { _, post in
+            // nil = none is on the screen, or these are only the rows that were kept.
+            .onChange(of: chat == homeChat && context.isLive ? reading.post : nil, initial: true) { _, post in
                 shell.homeShows(post: post, of: context.mac)
             }
             .overlay(alignment: .bottom) {
@@ -288,10 +299,16 @@ struct Rows<Top: View>: UIViewRepresentable {
         private func moved(_ table: RowTable) {
             let last = rows?.lines.last?.id
             // Not now: it may be in the middle of an update of SwiftUI's.
-            Task { [reading] in
+            Task { [weak self, reading] in
                 if table.followsEnd { if reading.lastSeen != nil { reading.lastSeen = nil } } else if reading.lastSeen == nil { reading.lastSeen = last }
                 if reading.isNearTop != table.isNearTop { reading.isNearTop = table.isNearTop }
+                // Not those that only go by.
+                if let self, !table.isDragging, !table.isDecelerating, case let post = newestPost(in: table), reading.post != post { reading.post = post }
             }
+        }
+
+        private func newestPost(in table: RowTable) -> String? {
+            table.rowsWithTheirEndInSight.reversed().lazy.compactMap { [source, byId] in source?.itemIdentifier(for: $0).flatMap { byId[$0]?.post } }.first
         }
 
         func scrollViewDidScroll(_ view: UIScrollView) { (view as? RowTable)?.didScroll() }
@@ -328,6 +345,14 @@ final class RowTable: UITableView {
     }
     var moved: () -> Void = {}
     var isNearTop: Bool { contentOffset.y + adjustedContentInset.top < 600 }
+    /// Under what covers the top, and over what covers the bottom.
+    var rowsWithTheirEndInSight: [IndexPath] {
+        let top = contentOffset.y + adjustedContentInset.top, bottom = contentOffset.y + bounds.height - adjustedContentInset.bottom
+        return (indexPathsForVisibleRows ?? []).filter {
+            let end = rectForRow(at: $0).maxY
+            return end > top + 30 && end < bottom + 20 // no range of the two: a table that isn't laid out yet has its bottom over its top
+        }
+    }
     private var laidOut = CGRect.zero
     private var isHolding = false
 
