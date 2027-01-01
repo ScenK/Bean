@@ -66,8 +66,9 @@ It's a **pnpm-workspace monorepo** with five packages:
 | **`@bean/discord`** | `packages/discord/` | Discord bot server. Node, tsc+esbuild-built. |
 | **`@bean/teams`** | `packages/teams/` | Teams bot server. Node, tsc+esbuild-built. |
 
-`ios/BeanLink` (SwiftPM, outside the pnpm workspace) is the iPhone's side of the remote wire: `swift test --package-path ios/BeanLink`, in CI by `ios.yml`. `ios/BeanLinkProbe`
-is a small app to try it on a real iPhone, `ios/dev-core.sh` a throwaway core for both ([`.memory/convention-ios-link.md`](.memory/convention-ios-link.md)).
+`ios/BeanLink` (SwiftPM, outside the pnpm workspace) is the iPhone's side of the remote wire: `swift test --package-path ios/BeanLink`, in CI by `ios.yml`;
+`ios/dev-core.sh` is a throwaway core for it and the app ([`.memory/convention-ios-link.md`](.memory/convention-ios-link.md)).
+`ios/Bean` is the iPhone and iPad app itself: native SwiftUI, iOS 27, tested by `ios/ui-test.sh` (at most 20 UI tests on the iPhone and 8 on the iPad) ([`.memory/convention-ios-app.md`](.memory/convention-ios-app.md)).
 
 Per-user runtime data lives in `~/.bean/` (not in the repo) — see [Runtime config](#runtime-config-bean).
 
@@ -129,7 +130,8 @@ and use fresh temp `HOME`/`~/.bean` fixtures when config affects the result). CI
 (`.github/workflows/ci.yml`) runs the same two commands on every push to `main` and every PR,
 plus an `e2e` job (Playwright driving the real built Electron app — see `packages/app/e2e/`) on
 `macos-latest` (arm64; a pull request's first attempt: `macos-26-intel`): `test:e2e:ci` on pull requests, the full `test:e2e` on pushes to `main`. A red
-main e2e run doesn't block anyone — the E2E Patrol sprout reads it.
+main e2e run doesn't block anyone — the E2E Patrol sprout reads it. `ios.yml` runs the iOS jobs when their paths change; its
+`ios-ui` runs on `main` only, so run `ios/ui-test.sh` on a Mac before a pull request that touches `ios/`.
 
 ---
 

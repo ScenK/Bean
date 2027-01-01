@@ -16,12 +16,24 @@ public actor Attachment {
         public var errorDescription: String? { message }
     }
 
-    /// The last push applied, per mount.
+    /// The core doesn't run that op for this device: nothing was sent.
+    public struct Unsupported: LocalizedError, Equatable {
+        public let op: String
+        public var errorDescription: String? { "Bean on that computer doesn't have this yet. Update it there." }
+    }
+
+    /// The last push applied, per mount. Read it when the connection is over, for the next one's `acks`.
     public private(set) var acks: [String: Int]
+    /// Who this device is to the core, once attached: the same number as before = the core still knows what it sent then
+    /// (`OutboxReconciler`). A `detach` or the end of the grace makes it another one.
+    public private(set) var clientId: Int?
 
     private let link: SSHLink
     private let shellId: UUID
     private let device: DeviceKind
+    private let features: [String]?
+    /// What the core said it runs; nil = it didn't say, so it is asked and refuses what it doesn't have. `[]` = nothing.
+    private var ops: Set<String>?
     private let onFrame: @Sendable (Frame) async -> Void
     private let onEnd: @Sendable (LinkEnd) async -> Void
     private var calls: [Int: CheckedContinuation<JSON?, Error>] = [:]
@@ -31,14 +43,15 @@ public actor Attachment {
     private var over: LinkEnd?
     private var beating: Task<Void, Never>?
 
-    /// `shellId` is this install's, the same for good. `onFrame` gets every push, room change and event, one at a time and in
+    /// `shellId` is this install's, the same for good. `features` = what this build shows beyond the base contract (`SHELL_FEATURES`). `onFrame` gets every push, room change and event, one at a time and in
     /// order; the next waits for it, so never await a `call` in there: its answer comes the same way. `onEnd` comes once, after
     /// an `attach` that worked.
-    public init(link: SSHLink, shellId: UUID, device: DeviceKind, acks: [String: Int] = [:],
+    public init(link: SSHLink, shellId: UUID, device: DeviceKind, features: [String]? = nil, acks: [String: Int] = [:],
                 onFrame: @escaping @Sendable (Frame) async -> Void, onEnd: @escaping @Sendable (LinkEnd) async -> Void) {
         self.link = link
         self.shellId = shellId
         self.device = device
+        self.features = features
         self.acks = acks
         self.onFrame = onFrame
         self.onEnd = onEnd
@@ -51,18 +64,9 @@ public actor Attachment {
     }
 
     private func hello() async throws -> Handshake {
-        link.open()
-        // `ifFree`: an older core that takes one device at a time must not throw another one off.
-        try await link.send(.attach(Attach(
-            shellId: shellId.wire, contract: Self.contract, minContract: Self.contract, maxContract: Self.contract, ifFree: true, device: Device(kind: device.rawValue))))
-        guard case .attached(let handshake, _, _) = try await link.next() else {
-            link.close()
-            throw LinkEnd(.wire(.malformed))
-        }
-        if let mismatch = LinkEnd.mismatch(handshake) {
-            link.close()
-            throw LinkEnd(mismatch)
-        }
+        let (handshake, client) = try await Self.greet(link, shellId: shellId, device: device, features: features)
+        ops = handshake.ops.map(Set.init)
+        clientId = client
         try await link.send(.resume(acks: acks))
         attached = true
         Task { await self.receive() }
@@ -73,6 +77,54 @@ public actor Attachment {
             }
         }
         return handshake
+    }
+
+    /// Up to the core's `attached`, as it answered it.
+    private static func greet(_ link: SSHLink, shellId: UUID, device: DeviceKind, features: [String]?) async throws -> (Handshake, clientId: Int) {
+        link.open()
+        // `ifFree`: an older core that takes one device at a time must not throw another one off.
+        try await link.send(.attach(Attach(
+            shellId: shellId.wire, contract: contract, minContract: contract, maxContract: contract, ifFree: true,
+            features: features?.isEmpty == false ? features : nil, device: Device(kind: device.rawValue))))
+        guard case .attached(let handshake, _, let clientId) = try await link.next() else {
+            link.close()
+            throw LinkEnd(.wire(.malformed))
+        }
+        if let mismatch = LinkEnd.mismatch(handshake) {
+            link.close()
+            throw LinkEnd(mismatch)
+        }
+        return (handshake, clientId)
+    }
+
+    /// Lets go of everything this install still holds on the core, for an app that starts and no longer knows its mounts: do it before
+    /// any `attach`, on a `link` of its own. It returns only once the core has answered the detach by hanging up; it throws when that isn't
+    /// certain (the `LinkEnd`), and then the old mounts may still be there: try again before opening one.
+    public static func detachLeftovers(over link: SSHLink, shellId: UUID, device: DeviceKind, patience: Duration = .seconds(10)) async throws {
+        try await withTaskCancellationHandler {
+            _ = try await greet(link, shellId: shellId, device: device, features: nil)
+            try await link.send(.detach)
+            let late = Task {
+                try await Task.sleep(for: patience)
+                link.close()
+            }
+            defer { late.cancel() }
+            var end: LinkEnd?
+            while end == nil { do throws(LinkEnd) { _ = try await link.next() } catch { end = error } }
+            // The bridge ended in order (79 the Mac app's, 0 `bean-core`'s) and the core had no complaint: it hung up because it was asked
+            // to, or is gone and its mounts with it. A connection that broke has no exit status.
+            switch (end!.reason, end!.exitStatus) {
+            case (.beanAway, 79), (.lost, 0): return
+            default: throw end!
+            }
+        } onCancel: { link.close() }
+    }
+
+    /// `call` for the typed ops: one this core doesn't have for this device isn't sent.
+    @discardableResult
+    func run(_ op: String, _ args: [JSON] = []) async throws -> JSON? {
+        if let ops, !ops.contains(op) { throw Unsupported(op: op) }
+        return try await call(op, args)
     }
 
     /// Runs one of the handshake's `ops`; nil when it answers nothing. Throws `CallFailed`, or the `LinkEnd` when the connection
@@ -98,7 +150,7 @@ public actor Attachment {
     /// A view of one chat, which its subscription and messages name: another chat needs another. `mountId` is made up per screen
     /// and kept across connections; once the core has let go of it (its grace ran out, or a `detach`), only a new one works.
     public func chatAttach(mountId: UUID) async throws {
-        try await call("chatAttach", [.string(mountId.wire)])
+        try await run("chatAttach", [.string(mountId.wire)])
     }
 
     /// Follows a chat: what changes in it comes as `room` frames from here on, and `onFrame` may get
@@ -110,23 +162,19 @@ public actor Attachment {
             opts["sinceRev"] = .number(Double(since.rev))
         }
         if let tailLimit { opts["tailLimit"] = .number(Double(tailLimit)) }
-        return try await call("roomSubscribe", [.string(chatId.wire), .object(opts)]).answer()
+        return try await run("roomSubscribe", [.string(chatId.wire), .object(opts)]).answer()
     }
 
     /// Sends a message to Bean; the reply comes as `room` frames. Keep `clientMsgId` when sending the same one again: the core
     /// takes it once. `startPrivate` = it starts this chat, off the record. Throws `CallFailed` when the core refuses it.
     public func roomSend(chatId: UUID, mountId: UUID, clientMsgId: UUID, message: String, startPrivate: Bool = false) async throws {
-        var request: [String: JSON] = [
-            "chatId": .string(chatId.wire), "mountId": .string(mountId.wire), "clientMsgId": .string(clientMsgId.wire), "message": .string(message), "source": .string("typed"),
-        ]
-        if startPrivate { request["create"] = .object(["incognito": .bool(true)]) }
-        let answer = try await call("roomSend", [.object(request)])
-        if case .object(let o)? = answer, case .string(let why)? = o["refused"] { throw CallFailed(message: why) }
+        let request = RoomSend(chatId: chatId, mountId: mountId, clientMsgId: clientMsgId, message: message, create: startPrivate ? RoomCreate(incognito: true) : nil)
+        if case .refused(let why, _) = try await roomSend(request) { throw CallFailed(message: why) }
     }
 
     /// Where Apple finds this app, and what it calls this core: each push hands `mac` back. Only a paired phone's `ops` have it.
     public func pushRegister(token: Data, mac: UUID) async throws {
-        try await call("pushRegister", [.object(["token": .string(token.map { String(format: "%02x", $0) }.joined()), "mac": .string(mac.wire)])])
+        try await run("pushRegister", [.object(["token": .string(token.map { String(format: "%02x", $0) }.joined()), "mac": .string(mac.wire)])])
     }
 
     /// What the person at this device looks at, from now on; nil = not said.
@@ -173,11 +221,11 @@ public actor Attachment {
     }
 }
 
-private extension JSON? {
+extension JSON? {
     func answer<T: Decodable>() throws -> T { try (self ?? .null).decode(T.self) }
 }
 
 extension UUID {
     /// As the core writes its own.
-    var wire: String { uuidString.lowercased() }
+    public var wire: String { uuidString.lowercased() }
 }
