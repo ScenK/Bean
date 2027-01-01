@@ -9,7 +9,9 @@ struct BubbleMenu: ViewModifier {
     func body(content: Content) -> some View {
         if let acts = context.acts, let words = Said.words(row) {
             VStack(alignment: row.kind == "user" ? .trailing : .leading, spacing: 4) {
-                content.contextMenu { menu(acts, words) }
+                Group { if Said.isWhole(row) { content.accessibilityElement(children: .combine) } else { content } }
+                    .accessibilityActions { spoken(acts, words) }
+                    .contextMenu { menu(acts, words) }
                 let picks = Reactions.picked(row)
                 if !picks.isEmpty {
                     Text(picks.map(\.sign).joined(separator: " ")).font(.footnote).padding(.horizontal, 4)
@@ -51,6 +53,12 @@ struct BubbleMenu: ViewModifier {
         if case .done(_, words)? = acts.translations[row.id] { Button("Hide Translation", systemImage: "translate") { acts.translations[row.id] = nil } }
         else { Button("Translate", systemImage: "translate") { acts.translate(row, words) }.disabled(!context.isLive) }
     }
+
+    /// VoiceOver's actions: the two most used at once. The rest is in the menu, which it opens too.
+    @ViewBuilder private func spoken(_ acts: RowActs, _ words: String) -> some View {
+        Button("Copy") { UIPasteboard.general.string = words }
+        if let quote = Said.quote(row) { Button("Reply") { acts.reply(quote) } }
+    }
 }
 
 /// What a row says, for a copy or a quote: the desktop's rules (ChatPanel.tsx).
@@ -65,6 +73,12 @@ nonisolated enum Said {
         }
         let words = (row.text("display") ?? row.text("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return words.isEmpty || ["(image)", "(PDF)", "(file)"].contains(words) || words.hasPrefix("[image attached") ? nil : words
+    }
+
+    /// VoiceOver reads it as one: nothing in it is to be pressed, or reached on its own.
+    static func isWhole(_ row: WireRow) -> Bool {
+        let isMine = row.kind == "user" || row.text("role") == "user"
+        return isMine || Steps(row) == nil && AgentImages.paths(of: row).isEmpty && Markdown.of(row.text("display") ?? row.text("text") ?? "").isPlain
     }
 
     static func quote(_ row: WireRow) -> RoomQuote? {
@@ -140,14 +154,36 @@ final class RowActs {
     func edits(_ row: WireRow) -> Bool { row.fields["retry"]?["edit"] == .bool(true) }
     func again(_ row: WireRow) {
         guard let hit = Self.retry(shell.view(of: chat)?.rows ?? []), hit.row.id == row.id else { return }
-        if edits(row) { shell.talk(in: chat).refill(hit.turn.text("text") ?? "") } else { shell.tryAgain(row, turn: hit.turn, in: chat) }
+        if edits(row) {
+            shell.talk(in: chat).to = "bean"
+            shell.talk(in: chat).refill(Mentions.forBean(hit.turn.text("text") ?? ""))
+        } else { shell.tryAgain(row, turn: hit.turn, in: chat) }
     }
 
     /// `row` = where it says what went wrong.
     func intend(_ intent: RoomIntent, for row: String) {
         problems[row] = nil
-        Task { do { try await shell.intend(intent, in: chat) } catch { problems[row] = say(error) } }
+        Task { do { try await shell.intend(intent, in: chat) } catch { problems[row] = shell.words(error) } }
     }
+
+    // What the chat's agents take, from a row or from above the composer.
+    private(set) var going: Set<String> = []
+    private func act(_ id: String, _ what: @escaping () async throws -> Void) {
+        guard going.insert(id).inserted else { return }
+        problems[id] = nil
+        Task {
+            defer { going.remove(id) }
+            do { try await what() } catch { problems[id] = shell.words(error) }
+        }
+    }
+    func live(_ what: RoomLiveDo, for id: String) { act(id) { [shell, chat] in try await shell.live(what, in: chat) } }
+    func retryLeg(_ row: WireRow) { act(row.id) { [shell, chat] in try await shell.retryLeg(row, in: chat) } }
+    func retryWarning(_ row: WireRow, _ names: Names) -> String {
+        guard let leg = row.fields["deliveryRetry"], let to = leg["rowId"]?.text, let agent = leg["agent"]?.text else { return "" }
+        return Agents.retryWarning(shell.view(of: chat)?.rows ?? [], row: to, agent: agent, names)
+    }
+    /// The agent that goes on in this chat with a tap on `row`.
+    func continues(_ row: WireRow) -> String? { row.fields["receipt"] == nil ? nil : Agents.continues(row, clis: shell.clis ?? [], live: Live.all(shell.view(of: chat)?.meta)) }
 
     func translate(_ row: WireRow, _ words: String) {
         (problems[row.id], translations[row.id]) = (nil, .working)
@@ -164,6 +200,4 @@ final class RowActs {
         return error is LinkEnd ? "Offline — reconnect to translate." : why.contains("20,000") ? "Too long to translate (20,000 character limit)."
             : why.contains("Too many translations") ? "Too many translations running — try again in a moment." : "Couldn't translate."
     }
-
-    private func say(_ error: Error) -> String { (error as? LinkEnd)?.message(host: shell.store.selected?.name ?? "your Mac") ?? error.localizedDescription }
 }

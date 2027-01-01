@@ -52,6 +52,11 @@ const answers: Record<string, Guard> = {
   pushRegister: none, pushUnregister: none, translate: str, availableClis: arr(str), getPersona: shape({ name: str, tags: arr(str) }),
   listSkills: arr(shape({ name: str, description: str, enabled: opt(bool), target: opt(str) })), listProjects: arr(shape({ name: str, path: str, skills: opt(arr(str)) })),
   availableModels: arr(shape({ id: str, label: str, availableOn: arr(str), effortsByCli: opt(shape({ claude: opt(shape({ efforts: arr(str), defaultEffort: opt(str) })) })) })),
+  workGet: either(shape({ gone: oneOf(true) }), shape({
+    entries: arr(either(shape({ kind: oneOf("leg", "question", "verdict") }), shape({ kind: oneOf("plan"), payload: shape({
+      planId: str, steps: arr(shape({ id: str, who: str })), statuses: arr(str), rounds: arr(num), current: num, state: str, expired: opt(oneOf(true)),
+    }) }))),
+  })),
   routinesList: arr(shape({ name: str, description: opt(str), enabled: bool, cron: opt(str), todoDriven: opt(bool), projects: opt(arr(str)), steps: arr(shape({ kind: str })) })),
   routinesState: (v) => arr(shape({
     running: bool, runningCount: num, history: arr(shape({ id: opt(str), startedAt: str, finishedAt: str, status: oneOf("ok", "failed", "needs-attention"), digest: str })),

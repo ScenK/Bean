@@ -3,12 +3,13 @@ import XCTest
 @testable import BeanLink
 
 /// The core, by script: each call waits until the test answers it.
-actor FakeWire: Wire {
+actor FakeWire {
     struct Opened { let chat: UUID, mount: UUID, since: RoomCursor? }
     enum Listing { case chats([UUID]), fails }
 
-    private let handshake = Handshake(contract: 11, core: "test", platform: "darwin", capabilities: [])
+    private let handshake: Handshake
     private var meta: JSON
+    private var cards: [WireRow] = []
     private let listing: Listing
     private let missing: Set<UUID>
     private(set) var opened: [Opened] = []
@@ -16,7 +17,8 @@ actor FakeWire: Wire {
     private var held: [CheckedContinuation<Void, Never>] = []
     private var holding: Bool
 
-    init(meta: JSON = Sample.saved, listing: Listing = .fails, missing: Set<UUID> = [], holding: Bool = false) {
+    init(meta: JSON = Sample.saved, listing: Listing = .fails, missing: Set<UUID> = [], holding: Bool = false, app: Bool? = nil) {
+        handshake = Handshake(contract: 11, core: "test", platform: "darwin", capabilities: [], app: app)
         self.meta = meta
         self.listing = listing
         self.missing = missing
@@ -29,16 +31,32 @@ actor FakeWire: Wire {
         opened.append(Opened(chat: chatId, mount: mountId, since: since))
         if holding { await withCheckedContinuation { held.append($0) } }
         if missing.contains(chatId) { throw Attachment.CallFailed(message: "That chat isn't here any more.") }
-        return (mountId, .snapshot(Sample.snapshot(chatId, rev: 1, meta: meta)))
+        return (mountId, .snapshot(Sample.snapshot(chatId, rev: 1, meta: meta, cards: cards, more: !older.isEmpty)))
     }
 
     func release() {
-        (holding, previewing, listingHeld) = (false, false, false)
+        (holding, previewing, listingHeld, staging) = (false, false, false, false)
         for one in held { one.resume() }
         held = []
     }
 
-    func roomLoadOlder(_ cursor: RoomCursor, before rowId: String, limit: Int) async throws -> RoomPage { .snapshotRequired(cursor) }
+    func roomLoadOlder(_ cursor: RoomCursor, before rowId: String, limit: Int) async throws -> RoomPage {
+        asked.append("older")
+        guard !older.isEmpty else { return .snapshotRequired(cursor) }
+        let page = older.removeFirst()
+        return .page(cursor, items: page, hasMoreBefore: !older.isEmpty, newestAtBefore: nil)
+    }
+    /// The pages above what a room opens with.
+    private var older: [[WireRow]] = []
+    func has(older: [[WireRow]]) { self.older = older }
+    /// What was registered for notifications; `pushRefusal` = the core's words.
+    private(set) var registered: [String] = []
+    private var pushRefusal: String?
+    func refusesPush(_ why: String?) { pushRefusal = why }
+    func pushRegister(token: Data, mac: UUID) async throws {
+        registered.append("\(String(decoding: token, as: UTF8.self)) \(mac)")
+        if let pushRefusal { throw Attachment.CallFailed(message: pushRefusal) }
+    }
 
     private(set) var looks: [Attention] = []
     /// Each path asked for, and what comes back; `previewing` = it waits for `release`.
@@ -83,8 +101,104 @@ actor FakeWire: Wire {
         did.append("\(intent)")
         return try JSON.object(["chatId": .string(cursor.chatId), "incarnation": .string("i"), "rev": .int(cursor.rev), "accepted": .bool(refuses == nil), "reason": refuses.map(JSON.string) ?? .null]).decode(RoomIntentReply.self)
     }
-    func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: "Draft reply", description: "", enabled: true, target: "chat", body: "---\ntarget: chat\n---\n# Draft\n")] }
+    private var skillName = "Draft reply"
+    private var skillTarget: String? = "chat"
+    func hasSkill(_ name: String, target: String? = "chat") { (skillName, skillTarget) = (name, target) }
+    func listSkills() async throws -> [SkillInfo] { [SkillInfo(name: skillName, description: "", enabled: true, target: skillTarget, body: "---\ntarget: chat\n---\n# Draft\n")] }
+    /// What a room has below its messages, from its next opening on.
+    func shows(_ cards: [WireRow], meta: JSON = Sample.saved) { (self.cards, self.meta) = (cards, meta) }
+    private(set) var tapped: [RoomCard] = []
+    private var taps: [Result<RoomCardReply, Error>] = []
+    func taps(_ taps: [Result<RoomCardReply, Error>]) { self.taps = taps }
+    func roomCard(_ request: RoomCard) async throws -> RoomCardReply {
+        tapped.append(request)
+        return try taps.isEmpty ? .accepted(RoomCursor(chatId: request.chatId.wire, incarnation: "i", rev: 1)) : taps.removeFirst().get()
+    }
+    func listNotes(includeArchived: Bool) async throws -> [Note] {
+        did.append("notes \(includeArchived)")
+        let answer = notes
+        if holdingNotes {
+            holdingNotes = false
+            await withCheckedContinuation { held.append($0) }
+        }
+        return answer
+    }
+    /// The core's notes, and what goes wrong: `losing` = the next save is done and its answer never comes; `holding` = the next list waits for `release`.
+    private(set) var notes: [Note] = []
+    private(set) var drafts: [NoteDraft] = []
+    private var losing = false, holdingNotes = false, noteImages: [String: String] = [:], imageProblem: String?
+    func has(notes: [Note], losing: Bool = false, holding: Bool = false) { (self.notes, self.losing, holdingNotes) = (notes, losing, holding) }
+    func has(noteImages: [String: String], problem: String? = nil) { (self.noteImages, imageProblem) = (noteImages, problem) }
+    func saveNote(_ draft: NoteDraft) async throws -> String {
+        drafts.append(draft)
+        let slug = draft.slug ?? "new-\(drafts.count)"
+        if let asked = draft.slug {
+            guard let at = notes.firstIndex(where: { $0.slug == asked }) else { throw Attachment.CallFailed(message: "note \(asked) does not exist") }
+            if notes[at].archivedAt != nil { throw Attachment.CallFailed(message: "note \(asked) is archived") }
+            if notes[at].version != draft.expectedVersion { throw Attachment.CallFailed(message: "note \(asked) changed since Bean read it") }
+            (notes[at].title, notes[at].body, notes[at].version) = (draft.title, draft.body, notes[at].version + 1)
+        } else { notes.append(Sample.note(slug, title: draft.title, draft.body)) }
+        if losing {
+            losing = false
+            throw LinkEnd(.lost(""))
+        }
+        return slug
+    }
+    func archiveNote(slug: String) async throws { if let at = notes.firstIndex(where: { $0.slug == slug }) { notes[at].archivedAt = Sample.time(9) } }
+    func starNote(slug: String, _ starred: Bool) async throws { if let at = notes.firstIndex(where: { $0.slug == slug }) { notes[at].starred = starred } }
+    func noteImage(id: String) async throws -> String? {
+        did.append("image \(id)")
+        return noteImages[id]
+    }
+    func saveNoteImage(_ bytes: Data) async throws -> String {
+        if let imageProblem { throw Attachment.CallFailed(message: imageProblem) }
+        return Sample.image
+    }
+    private var sprouts: [Sprout] = [], states: [String: SproutState] = [:], admission = SproutAdmission(started: true)
+    func has(sprouts: [Sprout], states: [String: SproutState], admission: SproutAdmission = SproutAdmission(started: true)) { (self.sprouts, self.states, self.admission) = (sprouts, states, admission) }
+    func routinesList() async throws -> [Sprout] { sprouts }
+    func routinesState() async throws -> [String: SproutState] { states }
+    func routinesRunNow(_ name: String, force: Bool) async throws -> SproutAdmission {
+        did.append("run \(name) \(force)")
+        return admission
+    }
+    func routineStop(_ name: String, run id: String?) async throws { did.append("stop \(name)") }
+    func routinesAttempts(runId: String) async throws -> [StepAttempt] { [] }
     func translate(_ text: String) async throws -> String { "In English: \(text)" }
+    private(set) var toAgents: [RoomAgentSend] = [], legs: [RoomLegRetry] = [], images: [RoomStageImage] = [], lived: [RoomLiveDo] = []
+    private var agentReplies: [Result<RoomAgentSendReply, Error>] = [], imageReplies: [RoomStageImageReply] = [], staging = false
+    func answers(agents: [Result<RoomAgentSendReply, Error>] = [], images: [RoomStageImageReply] = [], holdingImages: Bool = false) { (agentReplies, imageReplies, staging) = (agents, images, holdingImages) }
+    func roomAgentSend(_ request: RoomAgentSend) async throws -> RoomAgentSendReply {
+        toAgents.append(request)
+        return try agentReplies.isEmpty ? .sent(RoomCursor(chatId: request.chatId.wire, incarnation: "i", rev: 1), legs: []) : agentReplies.removeFirst().get()
+    }
+    func roomAgentSend(retry: RoomLegRetry) async throws -> RoomAgentSendReply {
+        legs.append(retry)
+        return try agentReplies.isEmpty ? .sent(RoomCursor(chatId: retry.chatId.wire, incarnation: "i", rev: 1), legs: []) : agentReplies.removeFirst().get()
+    }
+    func roomStageImage(_ request: RoomStageImage) async throws -> RoomStageImageReply {
+        images.append(request)
+        if staging { await withCheckedContinuation { held.append($0) } }
+        if !imageReplies.isEmpty { return imageReplies.removeFirst() }
+        if case .stage(_, let least, _) = request.what { return .staged(id: "image \(images.count)", label: least ?? 1) }
+        return .dropped
+    }
+    func roomLive(_ what: RoomLiveDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone {
+        lived.append(what)
+        return refuses.map { .refused($0) } ?? .done
+    }
+    private(set) var planned: [RoomPlanDo] = []
+    private var planReplies: [Result<RoomDone, Error>] = [], progress: PlanProgress?
+    func hasPlan(_ plans: [Result<RoomDone, Error>] = [], progress: PlanProgress? = nil) { (planReplies, self.progress) = (plans, progress) }
+    func roomPlan(_ what: RoomPlanDo, chatId: UUID, incarnation: String, mountId: UUID, clientMsgId: UUID) async throws -> RoomDone {
+        guard incarnation == "i", opened.contains(where: { $0.mount == mountId }) else { throw Attachment.CallFailed(message: "another room") }
+        planned.append(what)
+        return try planReplies.isEmpty ? .done : planReplies.removeFirst().get()
+    }
+    func planProgress(of chat: UUID) async throws -> PlanProgress? { progress }
+    func listProjects() async throws -> [ProjectInfo] { [ProjectInfo(name: "demo", path: "/demo")] }
+    func availableClis() async throws -> [String] { ["claude", "codex"] }
+    func availableModels() async throws -> [ModelInfo] { [] }
     func look(at attention: Attention?) async { if let attention { looks.append(attention) } }
 
     /// What was asked of the list and of mounts, in order.
@@ -135,7 +249,10 @@ actor FakeWire: Wire {
     }
 }
 
-private final class Count: @unchecked Sendable {
+// Not in its first line: compiled beside some other files, Swift 6 then takes `nonisolated` from the protocol onto the actor, and refuses it.
+extension FakeWire: Wire {}
+
+final class Count: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var n: Int { lock.withLock { count } }
@@ -512,8 +629,6 @@ final class ShellTests: XCTestCase {
         shell.askSkills()
         try await until("skills") { !shell.skills.isEmpty }
         let talk = shell.talk(in: chat)
-        talk.text = "@claude hi"
-        XCTAssertEqual(shell.blocked(chat), "Message agents from your Mac for now.")
         talk.text = "/draft-reply thanks"
         shell.send(in: chat)
         try await until("opened") { shell.view(of: chat) != nil }
@@ -681,7 +796,7 @@ final class ShellTests: XCTestCase {
         let wire = FakeWire(), shell = shell(wire)
         try await opened(shell)
         try await until("current") { shell.blocked(chat) == nil }
-        try await shell.stop("t1", in: chat)
+        try await shell.stop(.turn("t1"), in: chat)
         try await shell.queued("u1", .cancel, in: chat)
         try await shell.queued("u1", .resend, in: chat)
         try await shell.intend(.memoryUndo(rowId: "m1"), in: chat)
@@ -847,7 +962,7 @@ final class ShellTests: XCTestCase {
         let navigator = Navigator()
         try navigator.open(shell.privateChats()[0], in: shell)
         XCTAssertEqual(store.selected?.id, mac.id)
-        navigator.moved()
+        navigator.moved(to: mac.id)
         XCTAssertEqual(navigator.chat, chat)
     }
 

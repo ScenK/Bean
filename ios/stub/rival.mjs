@@ -56,7 +56,16 @@ export async function connectRival({ port, key }) {
     chats.set(chatId, chat);
     return chat;
   };
+  /** The newest card of `chatId` that waits for an answer, for a test that only sees the screen. */
+  const waiting = async (chatId) => {
+    const { mountId } = await open(chatId);
+    const { items } = await call("roomSubscribe", chatId, { mountId, tailLimit: 10 });
+    const card = items.findLast((it) => it.state === "pending");
+    if (!card) throw new Error("no card waits there");
+    return card.id;
+  };
   return {
+    waiting,
     get over() { return over; },
     close: end,
     open,
@@ -81,6 +90,8 @@ export async function connectRival({ port, key }) {
       await call("chatRelease", mountId);
       return reply.refused === undefined;
     },
+    /** Registers a phone's push token as its own, which the core then refuses to every other key. */
+    takeToken: (token) => call("pushRegister", { token, mac: randomUUID() }),
     /** Deletes a chat, whoever has it open. */
     remove: (chatId) => call("chatThreadDelete", chatId, { force: true }),
     /** Sends a message to Bean. */

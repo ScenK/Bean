@@ -19,6 +19,20 @@ final class StubCoreTests: XCTestCase {
 
     override func tearDown() async throws { try await control?("reset") }
 
+    /// The app tells the person what to do by these words of the core (`PushTrouble`).
+    func testATokenThatAnotherKeyHasIsRefused() async throws {
+        let token = Data(UUID().uuidString.replacing("-", with: "").utf8), it = attachment(link())
+        try await control("takeToken", ["push": .string(token.map { String(format: "%02x", $0) }.joined())])
+        _ = try await it.attach()
+        addTeardownBlock { await it.detach() }
+        do {
+            try await it.pushRegister(token: token, mac: UUID())
+            XCTFail("not refused")
+        } catch let no as Attachment.CallFailed { XCTAssertTrue(no.message.contains("Another device key"), no.message) }
+        try await it.pushRegister(token: Data(UUID().uuidString.replacing("-", with: "").utf8), mac: UUID())
+        try await it.pushUnregister()
+    }
+
     private struct Chat {
         let it: Attachment, id: UUID, mount: UUID
 
@@ -213,7 +227,7 @@ final class StubCoreTests: XCTestCase {
         XCTAssertEqual(reply["reply"]?["accepted"], .bool(true))
         let row = try await chat.row("the card as they left it") { $0.id == edited }
         XCTAssertEqual(row.fields["note"]?["title"], .string("Theirs"))
-        try await control("edit", ["chatId": .id(chat.id), "cardId": .string(edited)])
+        try await control("edit", ["chatId": .id(chat.id)]) // the newest that waits
         _ = try await chat.row("the card they dismissed") { $0.id == edited && $0.fields["state"] == .string("dismissed") }
     }
 
