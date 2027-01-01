@@ -91,6 +91,18 @@ final class LiveAttachTests: XCTestCase {
         ])
     }
 
+    /// The core can hang up before `detach` gets any further: that is still this side's wish.
+    func testACoreThatHangsUpAtOnceOnADetach() async throws {
+        let link = link(try await core())
+        link.open()
+        link.leaving()
+        try await link.send(.detach)
+        do {
+            _ = try await link.next()
+            XCTFail("a frame")
+        } catch { XCTAssertEqual(error, LinkEnd(.closed, exitStatus: 79)) }
+    }
+
     func testCallsFailInTheCoresWordsAndEndWithTheConnection() async throws {
         let server = try await core(), heard = Heard(), link = link(server)
         let it = attachment(link, heard)

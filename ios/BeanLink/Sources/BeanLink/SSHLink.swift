@@ -117,11 +117,15 @@ public final class SSHLink: @unchecked Sendable { // everything mutable is touch
         loop.execute { self.stop(.closed) }
     }
 
+    /// Before a `detach`: the end is this side's wish from here on. The core may hang up before the `send` has returned.
+    func leaving() {
+        loop.execute { self.why = self.why ?? .closed }
+    }
+
     /// After a `detach`: the core hangs up, or this does soon.
     func closeSoon() {
         loop.execute { [self] in
             guard end == nil else { return }
-            why = why ?? .closed
             loop.scheduleTask(in: .seconds(2)) { self.stop(.closed) }
         }
     }

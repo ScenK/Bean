@@ -185,6 +185,7 @@ public actor Attachment {
 
     /// Leaves for good: the core lets go of this device's chats at once. To come back to them, `close` the link instead.
     public func detach() async {
+        link.leaving()
         try? await link.send(.detach)
         link.closeSoon()
     }
