@@ -1,14 +1,14 @@
 import BeanLink
 import SwiftUI
 
-/// The note this chat is about. Until the Notes tab (#2008) it is only read here.
+/// The note this chat is about.
 struct NoteChip: View {
     let shell: Shell
     let chat: UUID
     let slug: String
     let cards: CardActs
+    let open: (String) -> Void
     let unlink: () -> Void
-    @State private var isOpen = false
 
     /// `saved` = a card may have changed it.
     private struct Asked: Equatable { let slug: String, isLive: Bool, saved: Int }
@@ -17,7 +17,7 @@ struct NoteChip: View {
     var body: some View {
         let isLive = shell.isCurrent(chat)
         HStack(spacing: 8) {
-            Button { isOpen = true } label: {
+            Button { open(slug) } label: {
                 Label { Text(verbatim: title).lineLimit(2).foregroundStyle(Color.ink) } icon: { Image(systemName: "note.text").foregroundStyle(Color.dim) }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
             }
@@ -30,37 +30,23 @@ struct NoteChip: View {
         .task(id: Asked(slug: slug, isLive: isLive, saved: shell.view(of: chat)?.rows.count { $0.kind == "note" && $0.text("state") == "saved" } ?? 0)) {
             if isLive, let notes = try? await shell.notes() { cards.linked = notes.first { $0.slug == slug } }
         }
-        .sheet(isPresented: $isOpen) { NoteScreen(shell: shell, slug: slug) { isOpen = false } }
     }
 }
 
-private struct NoteScreen: View {
-    let shell: Shell
-    let slug: String
-    let done: () -> Void
-    @State private var note: Note?
-    @State private var problem: String?
+/// The note a new chat will be about, once something is said in it.
+struct NoteToBe: View {
+    let talk: Talk
 
     var body: some View {
-        NavigationStack {
-            Page {
-                if let note {
-                    Text(verbatim: note.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    Text(verbatim: "Version \(note.version)\(note.archivedAt == nil ? "" : " · archived")").font(.footnote).foregroundStyle(Color.dim)
-                    MarkdownText(note.body)
-                } else if let problem { Text(verbatim: problem).foregroundStyle(Color.problem) } else { ProgressView().accessibilityLabel("Opening the note") }
+        if let note = talk.note {
+            HStack(spacing: 8) {
+                Label { Text(verbatim: note.title).lineLimit(2).foregroundStyle(Color.ink) } icon: { Image(systemName: "note.text").foregroundStyle(Color.dim) }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).accessibilityIdentifier("note-to-be")
+                Button { talk.note = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect) }
+                    .buttonStyle(.plain).foregroundStyle(talk.start == nil ? Color.accentInk : .dim).disabled(talk.start != nil).accessibilityLabel("Unlink the note")
             }
-            .foregroundStyle(Color.ink).background(Color.ground)
-            .modifier(Links(mac: shell.store.selected?.name ?? "your Mac"))
-            .navigationTitle("Note").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close, action: done) } }
-        }
-        .tint(.accentInk)
-        .task {
-            do {
-                note = try await shell.notes().first { $0.slug == slug }
-                if note == nil { problem = "This note isn't there any more." }
-            } catch { problem = shell.words(error) }
+            .font(.footnote).padding(.leading, 12).background(Color.cell, in: .rect(cornerRadius: 12)).accessibilityElement(children: .contain)
+            .padding(.horizontal, 12).padding(.top, 8).frame(maxWidth: 784).frame(maxWidth: .infinity)
         }
     }
 }

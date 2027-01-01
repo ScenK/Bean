@@ -3,7 +3,7 @@ import XCTest
 @testable import BeanLink
 
 /// The core, by script: each call waits until the test answers it.
-actor FakeWire: Wire {
+actor FakeWire {
     struct Opened { let chat: UUID, mount: UUID, since: RoomCursor? }
     enum Listing { case chats([UUID]), fails }
 
@@ -99,8 +99,54 @@ actor FakeWire: Wire {
     }
     func listNotes(includeArchived: Bool) async throws -> [Note] {
         did.append("notes \(includeArchived)")
-        return []
+        let answer = notes
+        if holdingNotes {
+            holdingNotes = false
+            await withCheckedContinuation { held.append($0) }
+        }
+        return answer
     }
+    /// The core's notes, and what goes wrong: `losing` = the next save is done and its answer never comes; `holding` = the next list waits for `release`.
+    private(set) var notes: [Note] = []
+    private(set) var drafts: [NoteDraft] = []
+    private var losing = false, holdingNotes = false, noteImages: [String: String] = [:], imageProblem: String?
+    func has(notes: [Note], losing: Bool = false, holding: Bool = false) { (self.notes, self.losing, holdingNotes) = (notes, losing, holding) }
+    func has(noteImages: [String: String], problem: String? = nil) { (self.noteImages, imageProblem) = (noteImages, problem) }
+    func saveNote(_ draft: NoteDraft) async throws -> String {
+        drafts.append(draft)
+        let slug = draft.slug ?? "new-\(drafts.count)"
+        if let asked = draft.slug {
+            guard let at = notes.firstIndex(where: { $0.slug == asked }) else { throw Attachment.CallFailed(message: "note \(asked) does not exist") }
+            if notes[at].archivedAt != nil { throw Attachment.CallFailed(message: "note \(asked) is archived") }
+            if notes[at].version != draft.expectedVersion { throw Attachment.CallFailed(message: "note \(asked) changed since Bean read it") }
+            (notes[at].title, notes[at].body, notes[at].version) = (draft.title, draft.body, notes[at].version + 1)
+        } else { notes.append(Sample.note(slug, title: draft.title, draft.body)) }
+        if losing {
+            losing = false
+            throw LinkEnd(.lost(""))
+        }
+        return slug
+    }
+    func archiveNote(slug: String) async throws { if let at = notes.firstIndex(where: { $0.slug == slug }) { notes[at].archivedAt = Sample.time(9) } }
+    func starNote(slug: String, _ starred: Bool) async throws { if let at = notes.firstIndex(where: { $0.slug == slug }) { notes[at].starred = starred } }
+    func noteImage(id: String) async throws -> String? {
+        did.append("image \(id)")
+        return noteImages[id]
+    }
+    func saveNoteImage(_ bytes: Data) async throws -> String {
+        if let imageProblem { throw Attachment.CallFailed(message: imageProblem) }
+        return Sample.image
+    }
+    private var sprouts: [Sprout] = [], states: [String: SproutState] = [:], admission = SproutAdmission(started: true)
+    func has(sprouts: [Sprout], states: [String: SproutState], admission: SproutAdmission = SproutAdmission(started: true)) { (self.sprouts, self.states, self.admission) = (sprouts, states, admission) }
+    func routinesList() async throws -> [Sprout] { sprouts }
+    func routinesState() async throws -> [String: SproutState] { states }
+    func routinesRunNow(_ name: String, force: Bool) async throws -> SproutAdmission {
+        did.append("run \(name) \(force)")
+        return admission
+    }
+    func routineStop(_ name: String, run id: String?) async throws { did.append("stop \(name)") }
+    func routinesAttempts(runId: String) async throws -> [StepAttempt] { [] }
     func translate(_ text: String) async throws -> String { "In English: \(text)" }
     private(set) var toAgents: [RoomAgentSend] = [], legs: [RoomLegRetry] = [], images: [RoomStageImage] = [], lived: [RoomLiveDo] = []
     private var agentReplies: [Result<RoomAgentSendReply, Error>] = [], imageReplies: [RoomStageImageReply] = [], staging = false
@@ -185,6 +231,9 @@ actor FakeWire: Wire {
         return chats.map { ChatListing(id: $0.wire, title: "", updatedAt: "", agents: [], starred: false) }
     }
 }
+
+// Not in its first line: compiled beside some other files, Swift 6 then takes `nonisolated` from the protocol onto the actor, and refuses it.
+extension FakeWire: Wire {}
 
 private final class Count: @unchecked Sendable {
     private let lock = NSLock()

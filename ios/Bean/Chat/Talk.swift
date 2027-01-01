@@ -39,6 +39,9 @@ final class Talk {
     /// Of a chat the core doesn't have yet: its mount, and the PDF that waits there.
     var mount = UUID()
     var document: RoomDocumentReply.Document?
+    /// And the note it will be about, from its first message on.
+    var note: (slug: String, title: String)?
+    var create: RoomCreate { RoomCreate(incognito: startsPrivate ? true : nil, noteSlug: note?.slug) }
     private(set) var sent: [Sent] = []
     private var outbox = OutboxReconciler()
 

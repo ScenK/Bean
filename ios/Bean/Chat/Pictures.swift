@@ -153,9 +153,9 @@ nonisolated enum AgentImages {
     }
 
     /// A small copy of a PNG, JPEG or WebP; nil when it isn't one, or is too large to unfold. Its size is read before any of it is decoded.
-    @concurrent static func thumbnail(_ dataUrl: String) async -> Data? {
-        guard let match = dataUrl.prefixMatch(of: /data:image\/(?:png|jpeg|webp);base64,/), dataUrl.utf8.count <= mostBytes * 4 / 3 + 64,
-              let data = Data(base64Encoded: String(dataUrl[match.range.upperBound...])), data.count <= mostBytes,
+    @concurrent static func thumbnail(_ dataUrl: String, most: Int = mostBytes) async -> Data? {
+        guard let match = dataUrl.prefixMatch(of: /data:image\/(?:png|jpeg|webp);base64,/), dataUrl.utf8.count <= most * 4 / 3 + 64,
+              let data = Data(base64Encoded: String(dataUrl[match.range.upperBound...])), data.count <= most,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               ["public.png", "public.jpeg", "org.webmproject.webp"].contains(CGImageSourceGetType(source) as String? ?? ""),
               let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

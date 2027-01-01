@@ -5,6 +5,8 @@ import Foundation
 /// nothing, and after 120 s without input nobody is looking). Time only counts from what the person did: nothing here makes them look busy.
 nonisolated struct Gaze: Equatable {
     var chat: UUID?
+    /// The run whose report it is. The core takes one of the two: a chat goes first.
+    var report: UUID?
     var inFront = false
     /// The last thing they did; nil = nothing yet.
     var input: ContinuousClock.Instant?
@@ -22,6 +24,6 @@ nonisolated struct Gaze: Equatable {
 
     func attention(at now: ContinuousClock.Instant) -> Attention {
         let idle = input.map { Double($0.duration(to: now).components.seconds) } ?? Self.longest
-        return Attention(foreground: inFront, idleS: min(max(idle, 0), Self.longest), activeChatId: chat?.uuidString.lowercased())
+        return Attention(foreground: inFront, idleS: min(max(idle, 0), Self.longest), activeChatId: chat?.wire, activeReportId: chat == nil ? report?.wire : nil)
     }
 }

@@ -224,6 +224,24 @@ final class ChatTests: XCTestCase {
         try expect(app.buttons["chat-Fix the demo"].waitForNonExistence(timeout: 10))
         try expect(thread.waitForExistence(timeout: 10))
 
+        // The other two lists, each with its page.
+        app.buttons["tab-sprouts"].tap()
+        try expect(app.buttons["sprout-check-readme"].waitForExistence(timeout: 10))
+        app.buttons["sprout-check-readme"].tap()
+        try expect(app.buttons["run-sprout"].waitForExistence(timeout: 5))
+        app.buttons["run-sprout"].tap()
+        try expect(text("The README is fine.").waitForExistence(timeout: 40))
+        if !isPad { app.buttons["chats"].tap() }
+        app.buttons["tab-notes"].tap()
+        let ideas = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'note-' AND label BEGINSWITH 'Demo ideas'")).firstMatch
+        try expect(ideas.waitForExistence(timeout: 10))
+        ideas.tap()
+        let task = app.buttons["Name it"]
+        try expect(task.waitForExistence(timeout: 10))
+        let was = task.value as? String
+        task.tap()
+        try expect(wait { task.value as? String != was && task.isEnabled })
+
         launch(largest: true)
         try expect(app.buttons["chats"].waitForExistence(timeout: 30))
         if !isPad { app.buttons["chats"].tap() }
@@ -430,7 +448,10 @@ final class ChatTests: XCTestCase {
         try expect(chip.wait(for: \.label, toEqual: "Groceries", timeout: 10))
         chip.tap()
         try expect(text("Milk, tea.").waitForExistence(timeout: 10))
-        try closeSheet("Note")
+        app.buttons["ask-bean"].tap()
+        try expect(app.buttons["ask-here"].waitForExistence(timeout: 5))
+        app.buttons["ask-here"].tap()
+        try expect(chip.waitForExistence(timeout: 10))
         try await Task.sleep(for: .seconds(1)) // it is dark for a moment yet
         try audit(still)
         try audit(sized)

@@ -36,7 +36,6 @@ struct ChatListScreen: View {
             .background(Color.ground.ignoresSafeArea())
             .safeAreaInset(edge: .top, spacing: 0) { top }
             .onAppear { shell.refreshList() }
-            .onChange(of: navigator.searches) { isSearching = true }
             .onChange(of: navigator.chat) { isSearching = false }
             .task(id: Search(words: words, isLive: isLive)) {
                 let words = words
@@ -69,28 +68,12 @@ struct ChatListScreen: View {
     // MARK: what it looks like
 
     private var top: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if isAlone { MacPill(shell: shell, mac: mac) { navigator.managing = true }.frame(maxWidth: .infinity) }
-            HStack {
-                Text("Chats").font(.title2.bold()).foregroundStyle(Color.ink).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button { navigator.newPrivateChat(in: shell) } label: { Image(systemName: "eye.slash").font(.title3).frame(minWidth: 44, minHeight: 44).contentShape(.rect) }
-                    .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("New private chat").accessibilityIdentifier("new-private-chat")
-                Button { navigator.newChat() } label: { Image(systemName: "square.and.pencil").font(.title3).frame(minWidth: 44, minHeight: 44).contentShape(.rect) }
-                    .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("New chat").accessibilityIdentifier("new-chat")
-            }
-            HStack {
-                Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                TextField("Search chats", text: $query, prompt: Text("Search").foregroundStyle(Color.dim)).focused($isSearching).autocorrectionDisabled().submitLabel(.search)
-                    .foregroundStyle(Color.ink).frame(minHeight: 44).accessibilityIdentifier("search-chats")
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").frame(minWidth: 44, minHeight: 44).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("Clear the search")
-                }
-            }
-            .foregroundStyle(Color.dim).padding(.leading, 12).background(Color.cell, in: .rect(cornerRadius: 12))
+        ListTop(shell: shell, mac: mac, navigator: navigator, isAlone: isAlone, tab: .chats, query: $query, isSearching: $isSearching) {
+            Button { navigator.newPrivateChat(in: shell) } label: { Image(systemName: "eye.slash").font(.title3).frame(minWidth: 44, minHeight: 44).contentShape(.rect) }
+                .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("New private chat").accessibilityIdentifier("new-private-chat")
+            Button { navigator.newChat() } label: { Image(systemName: "square.and.pencil").font(.title3).frame(minWidth: 44, minHeight: 44).contentShape(.rect) }
+                .buttonStyle(.plain).foregroundStyle(Color.accentInk).accessibilityLabel("New chat").accessibilityIdentifier("new-chat")
         }
-        .padding(.horizontal, 16).padding(.bottom, 8)
-        .background(Color.ground.ignoresSafeArea())
     }
 
     private func list(now: Date) -> some View {
@@ -210,8 +193,8 @@ struct ChatListScreen: View {
     }
 }
 
-/// What a row of the list says. One thing to VoiceOver, with what the signs mean as its value.
-private struct Words: View {
+/// What a row of a list says. One thing to VoiceOver, with what the signs mean as its value.
+struct Words: View {
     let title: String
     var more: String?
     var time: String?

@@ -10,6 +10,7 @@ struct ChatScreen: View {
     let isBlank: Bool
     let show: (UUID) -> Void
     let read: (DiscordThread) -> Void
+    let openNote: (String) -> Void
     @State private var pictures: Pictures
     @State private var folds = Folds()
     @State private var acts: RowActs
@@ -17,13 +18,14 @@ struct ChatScreen: View {
     /// The person closed a chat that had ended.
     let close: () -> Void
 
-    init(shell: Shell, mac: Mac, chat: UUID, isBlank: Bool, close: @escaping () -> Void, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void) {
+    init(shell: Shell, mac: Mac, chat: UUID, isBlank: Bool, close: @escaping () -> Void, show: @escaping (UUID) -> Void, read: @escaping (DiscordThread) -> Void, openNote: @escaping (String) -> Void) {
         self.shell = shell
         self.mac = mac
         self.chat = chat
         self.isBlank = isBlank
         self.show = show
         self.read = read
+        self.openNote = openNote
         self.close = close
         _acts = State(initialValue: RowActs(shell: shell, chat: chat))
         _cards = State(initialValue: CardActs(shell: shell, chat: chat))
@@ -65,9 +67,9 @@ struct ChatScreen: View {
                 ProgressView().accessibilityLabel("Opening the chat").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
             if !shell.hasEnded(chat), let slug = shell.view(of: chat)?.meta["noteSlug"]?.text {
-                NoteChip(shell: shell, chat: chat, slug: slug, cards: cards) { acts.intend(.setNote(slug: nil), for: "note") }
+                NoteChip(shell: shell, chat: chat, slug: slug, cards: cards, open: openNote) { acts.intend(.setNote(slug: nil), for: "note") }
                 if let problem = acts.problems["note"] { Banner(text: problem) }
-            }
+            } else if isBlank, shell.view(of: chat) == nil { NoteToBe(talk: shell.talk(in: chat)) }
             if !shell.hasEnded(chat) {
                 if let local = cards.local {
                     ScrollView {

@@ -49,6 +49,16 @@ nonisolated protocol Wire: Sendable {
     func listProjects() async throws -> [ProjectInfo]
     func availableClis() async throws -> [String]
     func availableModels() async throws -> [ModelInfo]
+    func routinesList() async throws -> [Sprout]
+    func routinesState() async throws -> [String: SproutState]
+    func routinesRunNow(_ name: String, force: Bool) async throws -> SproutAdmission
+    func routineStop(_ name: String, run id: String?) async throws
+    func routinesAttempts(runId: String) async throws -> [StepAttempt]
+    func saveNote(_ draft: NoteDraft) async throws -> String
+    func archiveNote(slug: String) async throws
+    func starNote(slug: String, _ starred: Bool) async throws
+    func noteImage(id: String) async throws -> String?
+    func saveNoteImage(_ bytes: Data) async throws -> String
 }
 
 extension Attachment: Wire {}
@@ -160,6 +170,8 @@ final class Shell {
     private var gaze = Gaze()
     /// What is said in each chat, by Mac. Not in `sessions`, or every letter would draw the whole chat again.
     @ObservationIgnored private var talks: [UUID: [UUID: Talk]] = [:]
+    /// The Sprouts and Notes of each Mac.
+    @ObservationIgnored private var desks: [UUID: Desk] = [:]
     /// Who this device is to the core on this connection (`OutboxReconciler`).
     private var client = 0
     private let dial: @MainActor (Call) -> Dialed
@@ -552,7 +564,7 @@ final class Shell {
         return try await ask { try await question($0, mount) }
     }
 
-    private func ask<Answer: Sendable>(_ question: (any Wire) async throws -> Answer) async throws -> Answer {
+    func ask<Answer: Sendable>(_ question: (any Wire) async throws -> Answer) async throws -> Answer {
         guard state == .live, let wire = dialed?.wire, let mac = store.selected?.id else { throw LinkEnd(.closed) }
         let mine = Connection(macId: mac, generation: attempt)
         let answer = try await question(wire)
@@ -562,10 +574,10 @@ final class Shell {
 
     // MARK: what the person looks at
 
-    /// `chat` = the one on the screen, nil = none; `inFront` = nothing of the system's is over the app.
-    func look(at chat: UUID?, inFront: Bool) {
-        guard (gaze.chat, gaze.inFront) != (chat, inFront) else { return }
-        (gaze.chat, gaze.inFront) = (chat, inFront)
+    /// `chat` = the one on the screen, nil = none; `report` = the run whose report is; `inFront` = nothing of the system's is over the app.
+    func look(at chat: UUID?, report: UUID? = nil, inFront: Bool) {
+        guard (gaze.chat, gaze.report, gaze.inFront) != (chat, report, inFront) else { return }
+        (gaze.chat, gaze.report, gaze.inFront) = (chat, report, inFront)
         tell()
         markRead()
         markHomeSeen()
@@ -725,6 +737,13 @@ final class Shell {
         }
     }
 
+    func desk(of mac: UUID) -> Desk {
+        if let desk = desks[mac] { return desk }
+        let desk = Desk(mac: mac, shell: self, library: store.library(of: mac))
+        desks[mac] = desk
+        return desk
+    }
+
     // MARK: what the person says
 
     func talk(in chat: UUID) -> Talk {
@@ -840,7 +859,7 @@ final class Shell {
         let send = RoomSend(
             chatId: chat, mountId: room(chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: run.map { Say.prompt($0.skill, $0.rest) } ?? (route.ask.isEmpty ? Say.image : route.ask),
             source: run == nil ? .typed : .skill, display: run.map { Say.display($0.skill, $0.rest) }, quote: talk.quote, images: talk.photos.map(\.image),
-            documentId: document(in: chat)?.id, create: cursor == nil ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+            documentId: document(in: chat)?.id, create: cursor == nil ? talk.create : nil)
         talk.take()
         talk.going(send, client: client, at: cursor)
         deliver(send, for: talk, of: mac)
@@ -895,7 +914,7 @@ final class Shell {
         let path: String? = if let project { project } else if case .ready(let path) = Agents.gate(meta, projects: projects) { path } else { nil }
         let send = RoomSend(
             chatId: talk.chat, mountId: room(talk.chat)?.mount ?? talk.mount, clientMsgId: UUID(), message: talk.text.trimmingCharacters(in: .whitespacesAndNewlines), quote: talk.quote,
-            images: talk.photos.map(\.image), create: cursor == nil ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+            images: talk.photos.map(\.image), create: cursor == nil ? talk.create : nil)
         talk.take()
         talk.going(send, client: client, at: cursor, toAgents: true)
         Task {
@@ -1009,7 +1028,7 @@ final class Shell {
         let mount = room(chat)?.mount ?? talk.mount
         let request = RoomCard(
             chatId: chat, mountId: mount, clientMsgId: UUID(), cardId: card.id, tap: .confirm, incarnation: incarnation, edits: edits, local: local,
-            create: isNew ? RoomCreate(incognito: talk.startsPrivate ? true : nil) : nil)
+            create: isNew ? talk.create : nil)
         let answer = try await ask { wire in
             if isNew { try await wire.chatAttach(mountId: mount) }
             return try await wire.roomCard(request)
@@ -1136,7 +1155,7 @@ final class Shell {
     func pairAgain(_ id: UUID, fingerprint: String) throws {
         close()
         defer { connect() }
-        (sessions[id], talks[id]) = (nil, nil)
+        (sessions[id], talks[id], desks[id]) = (nil, nil, nil)
         try store.pairAgain(id, fingerprint: fingerprint)
     }
 
@@ -1179,7 +1198,7 @@ final class Shell {
 
     func remove(_ mac: Mac) throws {
         defer { leaving = nil }
-        (sessions[mac.id], talks[mac.id]) = (nil, nil)
+        (sessions[mac.id], talks[mac.id], desks[mac.id]) = (nil, nil, nil)
         if mac.id == store.selected?.id { try moving { try store.remove(mac.id) } } else { try store.remove(mac.id) }
     }
 

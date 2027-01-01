@@ -113,6 +113,18 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
   A sidebar's `horizontalSizeClass` is always compact: `isAlone` comes from the window's.
 - **No `ProgressView` in a `List` row:** the cell of a row that went is kept, hidden, and its spinner turns for good: XCTest then waits 60 s before each step ("App animations complete notification not received").
 
+## Sprouts and Notes (`Desk`, `Tabs`, `ios/Bean/Sprouts`, `ios/Bean/Notes`, #2008)
+
+- **The tabs change the list and the page of the one split view** (`Navigator.tab`), no `TabView`. The chat stays open behind the others, but the core is told of it only on its own tab.
+- **`Desk` is one Mac's sprouts and notes.** The core sends no event for either, so `DeskWatch` asks while the tab is shown, live and in front: sprouts every 30 s, 5 s while one runs; notes when the tab opens or the connection comes back.
+  An answer asked for before a change made here is dropped (`asked`). Every call checks that its Mac is still the selected one.
+- **A report is a run that isn't `quiet`, or that failed** (the desktop's rule, `Sprouts.reports`). `activeReportId` is the run's id when it is a UUID, never beside `activeChatId`: the core refuses both at once. "Discuss" pins the digest to a new chat
+  under the desktop's file name (`report-file.ts`), by which the core knows a report.
+- **Every change to a note carries `expectedVersion`.** The core has no codes for its refusals, so `NoteConflict` reads their words (`note-store.ts`): change both sides together. After a lost answer the same words can mean that this very save arrived: compare before you call it a conflict.
+  A lost answer to a *new* note is never sent again by itself.
+- **A tick changes one line by its number** and nothing else; lines are split at the byte 10, as Swift takes "\r\n" for one character.
+- **A note's pictures** go up on their own, and the text only names them (`bean-image:`). What fails waits in `NoteEdit.unsent`. Thumbnails are in `notes/<hash of the slug>/`, in the same 32 MiB as the chats', and go when the note is archived or gone. Archived notes are never on the shelf.
+
 ## Tests (`ios/ui-test.sh`, CI's `ios-ui`)
 
 - **What runs where** (#2017): `beanlink` and `dev-core` on pull requests and `main`; `ios-ui` on `main` only, since GitHub's runner takes 35 to 65 minutes for it. So before a pull request
@@ -122,6 +134,7 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - It starts two stub cores and the newest iOS 27 iPhone and iPad simulators, builds once, and runs `BeanTests` and all UI tests on the iPhone, the iPad's list on the iPad. Both run even when the first fails.
 - **A new UI test goes in its lists** (`iphone_tests`, and `ipad_tests` if the iPad runs it). What the `.xcresult` says ran must be exactly that and passed, since
   xcodebuild is content with a skipped test or none. **At most 20 on the iPhone and 8 on the iPad**; prefer `BeanTests` or `BeanLinkTests`.
+- **`FakeWire` conforms to `Wire` in an extension:** on the actor's own line, Swift 6.0 mode refuses it, depending on which test files the compiler takes together.
 - **Ad-hoc signing (`CODE_SIGN_IDENTITY=-`, no team), never `CODE_SIGNING_ALLOWED=NO`:** an unsigned app has no Keychain. `-parallel-testing-enabled NO`: clones would share the stub cores.
 - **What a test gets:** the first core's `BEAN_DEV_…`, the second's `BEAN_DEV2_…`; the first one's device keys get into both. `BEAN_TEST_FORGET_MACS` starts with no Macs, as they outlive a test. `NSUserName()` is empty in a simulator: `BEAN_DEV_USER`. `DevCore.swift` (with `StubControl`) is `BeanLinkTests`' own file, compiled into `BeanUITests` too.
 - **In an async test throw, don't stop by `continueAfterFailure = false`:** that leaves the test and all after it hanging. A failed `tap()` can too, hence `press` in `MacsTests`, `takesKeys()` before every `typeText`, and the 10-minute allowance in `ui-test.sh`.

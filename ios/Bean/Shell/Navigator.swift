@@ -1,8 +1,21 @@
+import BeanLink
 import SwiftUI
 
 /// Where the person is in the app, for the pages and the keyboard's shortcuts alike.
 @Observable
 final class Navigator {
+    enum Tab: String, CaseIterable {
+        case chats, sprouts, notes
+        var title: String { rawValue.capitalized }
+        var symbol: String { switch self { case .chats: "bubble.left.and.bubble.right"; case .sprouts: "leaf"; case .notes: "note.text" } }
+    }
+
+    /// Which list there is, and whose page beside it. The chat stays open behind the others.
+    private(set) var tab = Tab.chats
+    private(set) var sprout: String?
+    /// The run whose report is read (`Sprouts.Report.id`); nil = the newest.
+    private(set) var report: String?
+    private(set) var note: String?
     private(set) var chat = homeChat
     /// The new chats the core doesn't know yet, one of each kind: whoever goes back to one finds the words.
     private var new: UUID?
@@ -25,7 +38,35 @@ final class Navigator {
     func open(_ chat: UUID) {
         if chat != self.chat { self.chat = chat }
         notice = nil
-        side = .detail
+        (tab, side) = (.chats, .detail)
+    }
+
+    func show(_ tab: Tab) { (self.tab, side, columns) = (tab, .sidebar, .all) }
+
+    func openSprout(_ name: String) {
+        if name != sprout { (sprout, report) = (name, nil) }
+        (tab, side) = (.sprouts, .detail)
+    }
+    func read(_ report: String?) { self.report = report }
+
+    func openNote(_ slug: String) { (note, tab, side) = (slug, .notes, .detail) }
+    /// Back to the list, if that one is still open.
+    func closeNote(_ slug: String) {
+        guard note == slug else { return }
+        note = nil
+        if tab == .notes { side = .sidebar }
+    }
+
+    /// A chat about a note: the one that is open, or a new one, which is linked with its first message.
+    func ask(about note: Note, in shell: Shell, here: Bool) async throws {
+        guard here else {
+            newChat()
+            shell.talk(in: chat).note = (note.slug, note.title)
+            return
+        }
+        let chat = chat
+        if shell.view(of: chat)?.meta["noteSlug"]?.text != note.slug { try await shell.intend(.setNote(slug: note.slug), in: chat) }
+        open(chat)
     }
 
     func newChat() {
@@ -67,9 +108,9 @@ final class Navigator {
 
     /// The person deleted the chat that is open, from the list, which stays.
     func deleted() {
-        let side = side
+        let (tab, side) = (tab, side)
         open(homeChat)
-        self.side = side
+        (self.tab, self.side) = (tab, side)
     }
 
     /// A chat off the record, which may be another Mac's.
@@ -86,8 +127,10 @@ final class Navigator {
     /// Another Mac is selected.
     func moved() {
         managing = false
-        (new, newPrivate) = (nil, nil)
+        (new, newPrivate, sprout, report, note) = (nil, nil, nil, nil, nil)
+        let tab = tab
         open(next ?? homeChat)
+        if next == nil, tab != .chats { show(tab) }
         next = nil
     }
 }
@@ -105,7 +148,7 @@ struct ChatCommands: Commands {
             Button("New Private Chat") { navigator.newPrivateChat(in: shell) }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(isOff)
         }
         CommandMenu("Chats") {
-            Button("Search Chats") { navigator.search() }.keyboardShortcut("f").disabled(isOff)
+            Button("Search") { navigator.search() }.keyboardShortcut("f").disabled(isOff)
             Button("Home") { navigator.open(homeChat) }.keyboardShortcut("0").disabled(isOff)
         }
         CommandMenu("Macs") {
