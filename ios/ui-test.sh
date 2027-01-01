@@ -19,9 +19,11 @@ while pkill -P 1 -f '^bash \./dev-core\.sh --stub --port 222[23]$|xcodebuild -pr
 # Every UI test there is, and the ones the iPad runs too. One that is missing here, didn't run or was skipped fails the whole run.
 smoke=SmokeTests/testTheKeyOutlivesTheAppAndTheStubCoresAnswer
 macs=MacsTests/testTwoMacsAtOneAddress
+list=ChatTests/testTheListOfChats
+paging=ChatTests/testHomeFromItsEndToItsStart
 iphone_tests=("$smoke" "$macs" MacsTests/testAChangedHostKeyStopsEverything MacsTests/testWhyAMacCannotBeUsed
-  ChatTests/testHomeFromItsEndToItsStart ChatTests/testRowsOfANewerBean ChatTests/testHomeWithoutAConnection)
-ipad_tests=("$smoke" "$macs")
+  "$paging" ChatTests/testRowsOfANewerBean ChatTests/testHomeWithoutAConnection "$list")
+ipad_tests=("$smoke" "$macs" "$list" "$paging")
 iphone_most=20 ipad_most=8
 iphone_only=(-only-testing:BeanTests -only-testing:BeanUITests)
 if [ "${BEAN_FORCE_UI_TEST_FAILURE:-}" = 1 ]; then

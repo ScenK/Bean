@@ -33,7 +33,7 @@ actor FakeWire: Wire {
     }
 
     func release() {
-        (holding, previewing) = (false, false)
+        (holding, previewing, listingHeld) = (false, false, false)
         for one in held { one.resume() }
         held = []
     }
@@ -60,7 +60,49 @@ actor FakeWire: Wire {
     func getPersona() async throws -> Persona { Persona(name: "Mocha", tags: []) }
     func look(at attention: Attention?) async { if let attention { looks.append(attention) } }
 
+    /// What was asked of the list and of mounts, in order.
+    private(set) var asked: [String] = []
+    private(set) var released: [UUID] = []
+    private var rows: [ChatListing]?
+    private var deletes: [ChatDeleted] = []
+    private var threads: [SyncedChat] = [], adopted: OpenedChat?
+    private var pending = 0, listingHeld = false
+
+    func has(rows: [ChatListing]? = nil, deletes: [ChatDeleted] = [], threads: [SyncedChat] = [], adopted: OpenedChat? = nil, pending: Int = 0, holdingList: Bool = false) {
+        (self.rows, self.deletes, self.threads, self.adopted, self.pending, listingHeld) = (rows, deletes, threads, adopted, pending, holdingList)
+    }
+    func chatAttach(mountId: UUID) async throws { asked.append("attach") }
+    func chatRelease(mountId: UUID) async throws {
+        asked.append("release")
+        released.append(mountId)
+    }
+    func chatThreadSearch(_ query: String) async throws -> [ChatHit] { (rows ?? []).map { ChatHit(id: $0.id, excerpt: "…\(query)…") } }
+    func chatThreadStar(id: UUID, _ starred: Bool) async throws -> String? { "" }
+    func chatThreadRename(id: UUID, title: String) async throws -> String? { title }
+    func chatThreadDelete(id: UUID, force: Bool) async throws -> ChatDeleted {
+        asked.append(force ? "force" : "delete")
+        guard !deletes.isEmpty else { throw Attachment.CallFailed(message: "no such answer") }
+        return deletes.removeFirst()
+    }
+    func syncedChatList() async throws -> [SyncedChat] { threads }
+    func chatAdopt(conversationId: String, mountId: UUID) async throws -> OpenedChat {
+        asked.append("adopt")
+        guard let adopted else { throw Attachment.CallFailed(message: "That thread can't open as a desk chat.") }
+        return adopted
+    }
+    func homePending() async throws -> Int { pending }
+    func homeMarkSeen(upTo postId: String) async throws -> Int {
+        asked.append("seen \(postId)")
+        pending = 0
+        return 0
+    }
+
     func chatThreadList() async throws -> [ChatListing] {
+        asked.append("list")
+        if let rows {
+            if listingHeld { await withCheckedContinuation { held.append($0) } }
+            return rows
+        }
         guard case .chats(let chats) = listing else { throw LinkEnd(.lost("")) }
         return chats.map { ChatListing(id: $0.wire, title: "", updatedAt: "", agents: [], starred: false) }
     }
@@ -122,6 +164,18 @@ final class ShellTests: XCTestCase {
             try await library.save(draft: "mine", pass)
         }
     }
+    private func row(_ chat: UUID, _ title: String = "A chat", at minutes: Int = 0, starred: Bool = false) -> ChatListing {
+        ChatListing(id: chat.wire, title: title, updatedAt: Sample.time(minutes), agents: [], starred: starred)
+    }
+    private func upsert(_ row: ChatListing) -> Frame {
+        .event(kind: "threads", payload: .object(["kind": .string("upsert"), "row": .object([
+            "id": .string(row.id), "title": .string(row.title), "updatedAt": .string(row.updatedAt), "agents": .array([]), "starred": .bool(row.starred), "groupName": .null,
+        ])]))
+    }
+    private func thread(_ id: String, adoptable: Bool = true, bound: String? = nil) -> SyncedChat {
+        SyncedChat(surface: "discord", conversationId: id, kind: "thread", title: id, updatedAt: Sample.time(0), live: false, resumable: true, archived: false, adoptable: adoptable, boundDesktopId: bound)
+    }
+
     /// The chat open and its rows in the library.
     private func opened(_ shell: Shell) async throws {
         shell.resume()
@@ -335,5 +389,171 @@ final class ShellTests: XCTestCase {
         }
         let chats = await wire.opened.map(\.chat)
         XCTAssertEqual(chats, [chat], "no chat came of it")
+    }
+
+    // MARK: the list
+
+    func testTheListFollowsItsEventsAlsoWhileItIsAskedFor() async throws {
+        let wire = FakeWire(), shell = shell(wire), new = UUID()
+        await wire.has(rows: [row(chat, "Old name"), row(other)], holdingList: true)
+        shell.resume()
+        try await until("asked") { await wire.asked.contains("list") }
+        // All before the answer, which doesn't have them.
+        for frame in [upsert(row(chat, "New name", at: 5)), deleted(other), upsert(row(new))] { await calls[0].onFrame(frame) }
+        XCTAssertNil(shell.list.rows)
+        await wire.release()
+        try await until("listed") { shell.list.rows != nil }
+        XCTAssertEqual(shell.list.rows?.map(\.id), [chat, new])
+        XCTAssertEqual(shell.list[chat]?.title, "New name")
+        await calls[0].onFrame(deleted(new))
+        XCTAssertNil(shell.list[new])
+        await wire.has(rows: [row(other)])
+        await calls[0].onFrame(.event(kind: "threads", payload: .object(["kind": .string("refresh")])))
+        try await until("asked again") { shell.list.rows?.map(\.id) == [other] }
+        // What is known stays when there is no answer.
+        shell.close()
+        XCTAssertEqual(shell.list.rows?.map(\.id), [other])
+    }
+
+    func testAChatIsNewUntilItWasOnTheScreen() async throws {
+        let wire = FakeWire(), shell = shell(wire), later = 60 * 24 * 365 * 20 // after the Mac was paired
+        await wire.has(rows: [row(chat, at: later), row(other, at: -later)])
+        try await opened(shell)
+        try await until("read marks") { shell.list[chat].map(shell.isUnread) == true }
+        XCTAssertEqual(shell.list[other].map(shell.isUnread), false, "it was there before this device")
+        shell.look(at: chat, inFront: false)
+        XCTAssertEqual(shell.list[chat].map(shell.isUnread), true)
+        shell.look(at: chat, inFront: true)
+        XCTAssertEqual(shell.list[chat].map(shell.isUnread), false)
+        await calls[0].onFrame(upsert(row(chat, at: later + 1))) // read as it comes
+        XCTAssertEqual(shell.list[chat].map(shell.isUnread), false)
+        shell.look(at: nil, inFront: true)
+        await calls[0].onFrame(upsert(row(chat, at: later + 2)))
+        XCTAssertEqual(shell.list[chat].map(shell.isUnread), true)
+        try await until("kept") { try await library.lastRead(chat) == WireRow.date(Sample.time(later + 1)) }
+    }
+
+    func testDeletingLetsGoOfTheOwnMountFirst() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        await wire.has(rows: [row(chat)], deletes: [.openOn(["a Mac"]), .running("Something is still running in that chat."), .deleted])
+        try await opened(shell)
+        try await until("current") { shell.isCurrent(chat) && shell.list.rows != nil }
+        let mount = await wire.opened[0].mount
+        let first = try await shell.delete(chat)
+        XCTAssertEqual(first, .openOn(["a Mac"]))
+        var asked = await wire.asked.filter { $0 != "list" }, released = await wire.released
+        XCTAssertEqual(asked, ["release", "delete"])
+        XCTAssertEqual(released, [mount])
+        // Nothing is lost, and it is followed again.
+        XCTAssertNotNil(shell.view(of: chat))
+        try await until("open again") { shell.isCurrent(chat) }
+        let second = try await shell.delete(chat, force: true)
+        XCTAssertEqual(second, .running("Something is still running in that chat."))
+        XCTAssertNotNil(shell.view(of: chat))
+        XCTAssertTrue(isKept(chat))
+        XCTAssertNotNil(shell.list[chat])
+        try await until("open again") { shell.isCurrent(chat) }
+        let third = try await shell.delete(chat, force: true)
+        XCTAssertEqual(third, .deleted)
+        (asked, released) = (await wire.asked.filter { $0 != "list" }, await wire.released)
+        XCTAssertEqual(asked, ["release", "delete", "release", "force", "release", "force"])
+        XCTAssertEqual(Set(released).count, 3)
+        XCTAssertNil(shell.view(of: chat))
+        XCTAssertNil(shell.list[chat])
+        XCTAssertFalse(isKept(chat))
+        // One that fails takes nothing either.
+        await wire.has(rows: [row(other)])
+        do { _ = try await shell.delete(other); XCTFail("not refused") } catch {}
+    }
+
+    func testAChatThatWasLeftIsLetGoAndKept() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        try await opened(shell)
+        try await until("current") { shell.isCurrent(chat) }
+        let mount = await wire.opened[0].mount
+        shell.leave(chat)
+        XCTAssertNil(shell.view(of: chat))
+        try await until("let go") { await wire.released == [mount] }
+        XCTAssertTrue(isKept(chat))
+        // Without a connection, with the next one.
+        shell.open(chat)
+        try await until("current") { shell.isCurrent(chat) }
+        shell.close()
+        shell.leave(chat)
+        shell.resume()
+        try await until("let go") { await wire.released.count == 2 }
+        // Home, and one off the record, go on.
+        let secret = self.shell(FakeWire(meta: Sample.incognito))
+        calls = []
+        secret.resume()
+        secret.open(other)
+        try await until("shown") { secret.view(of: other) != nil }
+        secret.leave(other)
+        XCTAssertNotNil(secret.view(of: other))
+    }
+
+    func testAPrivateChatIsListedFromMemory() async throws {
+        let two = Mac(name: "Two", host: "127.0.0.1", user: "ann", fingerprint: "SHA256:two")
+        let shell = shell(FakeWire(meta: Sample.incognito))
+        try store.add(two)
+        try store.select(mac.id)
+        shell.resume()
+        shell.open(chat)
+        try await until("shown") { shell.isCurrent(chat) }
+        XCTAssertEqual(shell.privateChats().map(\.words), ["Private chat · still open"])
+        try shell.select(two.id)
+        XCTAssertEqual(shell.privateChats().map(\.words), ["Private chat on One · ends in about 30 min unless you go back"])
+        XCTAssertEqual(shell.privateChats(at: .now + .seconds(28.5 * 60)).map(\.words), ["Private chat on One · ends in about 2 min unless you go back"])
+        XCTAssertTrue(shell.privateChats(at: .now + .seconds(31 * 60)).isEmpty)
+        // And the way back to it.
+        let navigator = Navigator()
+        try navigator.open(shell.privateChats()[0], in: shell)
+        XCTAssertEqual(store.selected?.id, mac.id)
+        navigator.moved()
+        XCTAssertEqual(navigator.chat, chat)
+    }
+
+    func testADiscordThreadOpensAsAChatOnce() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        await wire.has(threads: [thread("live"), thread("plain", adoptable: false), thread("linked", bound: chat.wire)], adopted: OpenedChat(id: other.wire, title: "live"))
+        shell.resume()
+        try await until("asked") { !shell.synced.isEmpty }
+        XCTAssertEqual(shell.synced.map(\.conversationId), ["live", "plain"])
+        XCTAssertEqual(shell.synced.filter(\.opens).map(\.conversationId), ["live"])
+        await wire.has(rows: [row(other, "live")], adopted: OpenedChat(id: other.wire, title: "live"))
+        let opened = try await shell.adopt("live")
+        XCTAssertEqual(opened, other)
+        try await until("listed, which the core doesn't tell of") { shell.list[other] != nil }
+        try await until("open") { shell.isCurrent(other) }
+        var released = await wire.released
+        XCTAssertTrue(released.isEmpty)
+        // It is open already, or refused: no mount is left behind.
+        _ = try await shell.adopt("live")
+        await wire.has(threads: [], adopted: OpenedChat(missing: true))
+        do { _ = try await shell.adopt("live"); XCTFail("not refused") } catch { XCTAssertTrue(error is Shell.ThreadGone) }
+        try await until("let go") { await wire.released.count == 2 }
+        released = await wire.released
+        let mount = await wire.opened.last?.mount
+        XCTAssertFalse(released.contains { $0 == mount })
+    }
+
+    func testHomeIsSeenByAPersonWhoIsAtItsEnd() async throws {
+        let wire = FakeWire(), shell = shell(wire)
+        await wire.has(rows: [], pending: 2)
+        shell.resume()
+        shell.open(homeChat)
+        try await until("unread") { shell.isCurrent(homeChat) && shell.homeIsUnread }
+        shell.homeShows(post: nil, of: mac.id)
+        shell.look(at: homeChat, inFront: true)
+        shell.look(at: nil, inFront: true)
+        shell.homeShows(post: "p1", of: mac.id) // behind the list
+        XCTAssertTrue(shell.homeIsUnread)
+        shell.look(at: homeChat, inFront: true)
+        try await until("seen") { !shell.homeIsUnread }
+        shell.touched()
+        shell.look(at: homeChat, inFront: false)
+        shell.look(at: homeChat, inFront: true)
+        let told = await wire.asked.filter { $0.hasPrefix("seen") }
+        XCTAssertEqual(told, ["seen p1"])
     }
 }

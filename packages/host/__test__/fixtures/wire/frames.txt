@@ -241,6 +241,7 @@ room-delta 00000289 {"type":"room","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8
 room-reset 0000008a {"type":"room","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","rev":43,"reset":true}
 room-deleted 0000009d {"type":"roomDeleted","chatId":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","incarnation":"7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d","reason":"private","device":"mac"}
 event-threads 00000069 {"type":"event","kind":"threads","payload":{"kind":"delete","id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"}}
+event-threads.upsert 00000124 {"type":"event","kind":"threads","payload":{"kind":"upsert","row":{"id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","title":"周末计划 🗓️","updatedAt":"2026-12-30T10:00:00.000Z","agents":["claude"],"starred":true,"groupName":null,"activity":{"working":false,"live":true,"awaiting":true}}}}
 event-chatops 0000005b {"type":"event","kind":"chatops","payload":{"bot":"discord","running":true,"enabled":true}}
 
 # Refusals

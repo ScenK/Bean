@@ -35,7 +35,7 @@ struct ChatScreen: View {
                     isLive: shell.isCurrent(chat), pictures: pictures, folds: folds, openChat: show, openThread: read))
                 .overlay(alignment: .top) { if isCatchingUp { Pill(text: "Reconnecting…").accessibilityIdentifier("reconnecting") } }
             } else if let gone = shell.gone(chat) {
-                Page { Text(Self.words(gone)).foregroundStyle(Color.ink).accessibilityIdentifier("gone") }
+                Page { Text(Self.words(gone, title: shell.title(of: chat))).foregroundStyle(Color.ink).accessibilityIdentifier("gone") }
             } else if shell.refusal(of: chat) == nil {
                 ProgressView().accessibilityLabel("Opening the chat").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
@@ -60,11 +60,15 @@ struct ChatScreen: View {
         Button(action: act) { Text("Try Again").font(.footnote.bold()).frame(minWidth: 88, minHeight: 44).contentShape(.rect) }.buttonStyle(.plain).foregroundStyle(Color.accentInk)
     }
 
-    static func words(_ gone: RoomReplica.Gone) -> String {
-        guard let reason = gone.reason else { return "This chat isn't there any more." }
-        let device = gone.device.map { " on \(["mac": "a Mac", "windows": "a Windows PC", "ios": "an iPhone", "ipad": "an iPad"][$0] ?? $0)" } ?? ""
-        return (reason == "private" ? "Went off the record" : "Deleted") + device
+    /// Why the chat `title` isn't here any more.
+    static func words(_ gone: RoomReplica.Gone, title: String?) -> String {
+        let chat = title.map { $0.isEmpty ? "This chat" : "“\($0)”" } ?? "This chat"
+        guard let reason = gone.reason else { return "\(chat) isn't there any more." }
+        return "\(chat) \(reason == "private" ? "went off the record" : "was deleted")\(gone.device.map { " on \(device($0))" } ?? "")."
     }
+
+    /// The core says "a Mac" or the name of its own.
+    static func device(_ name: String) -> String { ["mac": "a Mac", "windows": "a Windows PC", "ios": "an iPhone", "ipad": "an iPad"][name] ?? name }
 }
 
 /// What a tap on a link in a row does.
@@ -117,4 +121,29 @@ struct TouchWatch: UIGestureRecognizerRepresentable {
         watcher.delaysTouchesEnded = false
         return watcher
     }
+}
+
+/// A swipe from the left edge, as the system's own way back, which goes with the navigation bar. Whatever scrolls or selects under it waits until it is
+/// none, and that is at once for a touch that doesn't start at the edge.
+struct EdgeSwipe: UIGestureRecognizerRepresentable {
+    let isOn: Bool
+    let swiped: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ edge: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { true }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
+        let edge = UIScreenEdgePanGestureRecognizer()
+        edge.edges = .left
+        edge.delegate = context.coordinator
+        edge.isEnabled = isOn
+        return edge
+    }
+
+    func updateUIGestureRecognizer(_ edge: UIScreenEdgePanGestureRecognizer, context: Context) { edge.isEnabled = isOn }
+
+    func handleUIGestureRecognizerAction(_ edge: UIScreenEdgePanGestureRecognizer, context: Context) { if edge.state == .began { swiped() } }
 }

@@ -11,6 +11,8 @@ struct Mac: Codable, Hashable, Identifiable, Sendable {
     var user: String
     /// "SHA256:…", the host key it must present.
     var fingerprint: String
+    /// What was said in its chats before is nothing new here. nil = paired by a build that didn't note it.
+    var added: Date? = .now
 
     var target: Target { Target(host: host, port: port, user: user, fingerprint: fingerprint) }
 }
@@ -70,9 +72,9 @@ final class MacStore {
     func edit(_ mac: Mac) throws {
         try change { saved in
             guard let at = saved.macs.firstIndex(where: { $0.id == mac.id }) else { return }
-            let pin = saved.macs[at].fingerprint
+            let was = saved.macs[at]
             saved.macs[at] = mac
-            saved.macs[at].fingerprint = pin
+            (saved.macs[at].fingerprint, saved.macs[at].added) = (was.fingerprint, was.added)
         }
     }
 

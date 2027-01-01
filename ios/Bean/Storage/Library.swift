@@ -128,6 +128,8 @@ actor Library {
     /// When this device last showed it.
     func markRead(at date: Date, _ pass: Pass) throws { try write(JSONEncoder().encode(date), "read.json", pass) }
     func lastRead(_ chat: UUID) throws -> Date? { try value("read.json", of: chat) }
+    /// Of those that have one.
+    func lastReads(_ chats: [UUID]) throws -> [UUID: Date] { try chats.reduce(into: [:]) { $0[$1] = try lastRead($1) } }
 
     /// The chats here that the core has, or had. A new one whose first message hasn't gone out isn't among them.
     func known() -> Set<UUID> {

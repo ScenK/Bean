@@ -49,7 +49,8 @@ final class ChatTests: XCTestCase {
         // A pull on the status bar goes to the top of what is there, and the page above comes.
         let start = app.staticTexts["start-of-chat"]
         for _ in 0..<30 where !start.exists {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.02)).tap()
+            // Over the chat: beside it an iPad has the list, which would scroll instead.
+            app.coordinate(withNormalizedOffset: CGVector(dx: isPad ? 0.9 : 0.12, dy: isPad ? 0.008 : 0.02)).tap()
             _ = start.waitForExistence(timeout: 2)
         }
         try expect(start.exists)
@@ -103,7 +104,163 @@ final class ChatTests: XCTestCase {
         try expect(text("Stub reply: once more").isHittable)
     }
 
+    /// On an iPad it is beside the chat.
+    func testTheListOfChats() async throws {
+        try await pair()
+        let list = app.descendants(matching: .any)["chat-list"].firstMatch, one = UUID().uuidString.lowercased(), two = UUID().uuidString.lowercased()
+        // The core keeps what a run that failed left.
+        let garden = "Plan the garden \(one.prefix(4))", boxes = "Pack the boxes \(two.prefix(4))"
+        let cells = ["first", "second", "third", "fourth"].map { "\($0) column is wide" }.joined(separator: " | ")
+        try await control("make", ["chatId": .string(one), "message": .string(garden)])
+        try await control("make", ["chatId": .string(two), "message": .string("\(boxes)\n\n| \(cells) |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |")])
+
+        if isPad {
+            try expect(list.waitForExistence(timeout: 5))
+            try expect(app.buttons.matching(identifier: "mac-pill").count == 1)
+            try expect(app.buttons["chat-home"].isSelected)
+            app.buttons["chats"].tap()
+            let home = app.buttons["chat-home"]
+            try expect(wait { !home.exists || !home.isHittable })
+            fromTheEdge()
+            try expect(wait { home.exists && home.isHittable })
+            app.typeKey("n", modifierFlags: .command)
+            try expect(app.staticTexts["blank-chat"].waitForExistence(timeout: 5))
+            app.typeKey("f", modifierFlags: .command)
+            try expect(app.textFields["search-chats"].takesKeys())
+            app.typeKey("0", modifierFlags: .command)
+            try expect(app.descendants(matching: .any)["transcript"].firstMatch.waitForExistence(timeout: 5))
+        } else {
+            try expect(!list.exists)
+            app.buttons["chats"].tap()
+            try expect(list.waitForExistence(timeout: 5))
+            app.buttons["chat-home"].tap()
+            try expect(list.waitForNonExistence(timeout: 5))
+            fromTheEdge()
+            try expect(list.waitForExistence(timeout: 5))
+        }
+        try expect(wait { self.value("chat-home")?.contains("Unread") == false })
+
+        // New here until it was opened.
+        try expect(wait { self.value("chat-\(garden)")?.contains("Unread") == true })
+        try audit(growing: app.frame.midY) // larger, the rows below leave the screen, which counts as not growing
+        let other = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat-\(boxes)")).firstMatch
+        try expect(other.waitForExistence(timeout: 5))
+        other.tap()
+        // A wide table is moved sideways, and the page isn't.
+        let cell = app.scrollViews.staticTexts["second column is wide"]
+        try expect(cell.waitForExistence(timeout: 10))
+        try await Task.sleep(for: .seconds(1))
+        let there = cell.frame.minX
+        cell.swipeLeft()
+        try expect(wait { cell.frame.minX < there - 20 })
+        app.scrollViews.containing(.staticText, identifier: "second column is wide").firstMatch.swipeRight()
+        try expect(app.staticTexts["chat-title"].exists)
+        if !isPad { try expect(!list.exists) }
+
+        // Another device deletes it while it is open.
+        try await control("remove", ["chatId": .string(two)])
+        let notice = app.staticTexts["notice"]
+        try expect(notice.waitForExistence(timeout: 10))
+        try expect(notice.label.hasSuffix("was deleted."))
+        try expect(!app.staticTexts["chat-title"].exists)
+        try toList()
+        try expect(!other.exists)
+
+        let search = app.textFields["search-chats"]
+        search.tap()
+        try expect(search.takesKeys())
+        search.typeText("question 7 of\n")
+        let hit = app.buttons["chat-A long task chat"]
+        try expect(wait { hit.exists && hit.label.contains("Question 7 of 400") })
+        app.buttons["Clear the search"].tap()
+
+        try act("Star", on: "chat-\(garden)")
+        try expect(wait { self.value("chat-\(garden)")?.contains("Starred") == true })
+        try act("Rename", on: "chat-\(garden)")
+        let name = app.alerts.textFields.firstMatch
+        try expect(name.waitForExistence(timeout: 5))
+        try expect(name.takesKeys())
+        name.typeText(" today")
+        app.alerts.buttons["Rename"].tap()
+        let renamed = app.buttons["chat-\(garden) today"]
+        try expect(renamed.waitForExistence(timeout: 10))
+        renamed.tap()
+        try expect(text("Stub reply: \(garden)").waitForExistence(timeout: 10))
+        try toList()
+        try expect(wait { self.value("chat-\(garden) today") == "Starred" })
+
+        // The other device has it open still; this one doesn't count.
+        try act("Delete", on: "chat-\(garden) today")
+        try expect(app.alerts["Delete chat?"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Delete"].tap()
+        let there2 = app.alerts["Delete it there too?"]
+        try expect(there2.waitForExistence(timeout: 10))
+        try expect(there2.staticTexts.containing(NSPredicate(format: "label CONTAINS 'is also open on an iPhone.'")).firstMatch.exists)
+        app.alerts.buttons["Cancel"].tap()
+        try expect(there2.waitForNonExistence(timeout: 5))
+        try expect(renamed.exists)
+        try act("Delete", on: "chat-\(garden) today")
+        try expect(app.alerts["Delete chat?"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Delete"].tap()
+        try expect(there2.waitForExistence(timeout: 10))
+        app.alerts.buttons["Delete"].tap()
+        try expect(renamed.waitForNonExistence(timeout: 10))
+
+        // A Discord thread with an agent becomes a chat here. Deleted, it is a thread again, for the next device's turn.
+        let thread = app.buttons["thread-Fix the demo"]
+        for _ in 0..<4 where !(thread.exists && thread.isHittable) { list.swipeUp() }
+        try expect(app.staticTexts["synced-footer"].exists)
+        thread.tap()
+        try expect(text("Can you fix the demo?").waitForExistence(timeout: 15))
+        try expect(app.staticTexts["chat-title"].label == "Fix the demo")
+        try toList()
+        try expect(app.buttons["chat-Fix the demo"].waitForExistence(timeout: 5))
+        for _ in 0..<4 where !app.buttons["chat-home"].exists { list.swipeDown() }
+        try expect(wait { self.value("chat-Fix the demo") == "" })
+        try expect(!thread.exists)
+        try act("Delete", on: "chat-Fix the demo")
+        try expect(app.alerts["Delete chat?"].waitForExistence(timeout: 5))
+        app.alerts.buttons["Delete"].tap()
+        try expect(app.buttons["chat-Fix the demo"].waitForNonExistence(timeout: 10))
+        try expect(thread.waitForExistence(timeout: 10))
+
+        launch(largest: true)
+        try expect(app.buttons["chats"].waitForExistence(timeout: 30))
+        if !isPad { app.buttons["chats"].tap() }
+        try expect(app.buttons["chat-A short task chat"].waitForExistence(timeout: 20))
+        try audit()
+    }
+
     // MARK: -
+
+    private var isPad: Bool { core.device == .ipad }
+    private func value(_ id: String) -> String? { app.buttons[id].firstMatch.exists ? app.buttons[id].firstMatch.value as? String : nil }
+
+    private func wait(_ ok: () -> Bool) -> Bool {
+        let end = Date.now + 10
+        while Date.now < end {
+            if ok() { return true }
+            RunLoop.current.run(until: .now + 0.2)
+        }
+        return ok()
+    }
+
+    private func fromTheEdge() {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.003, dy: 0.6)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.6)))
+    }
+
+    private func toList() throws {
+        if !isPad { app.buttons["chats"].tap() }
+        try expect(app.descendants(matching: .any)["chat-list"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    /// From the menu of a row.
+    private func act(_ what: String, on row: String, line: Int = #line) throws {
+        try expect(app.buttons[row].waitForExistence(timeout: 5), line: line)
+        app.buttons[row].press(forDuration: 1)
+        try expect(app.buttons[what].waitForExistence(timeout: 5), line: line)
+        app.buttons[what].tap()
+    }
 
     private var pill: XCUIElement { app.descendants(matching: .any)["mac-pill"].firstMatch }
     private func text(_ words: String) -> XCUIElement { app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch }
@@ -153,10 +310,11 @@ final class ChatTests: XCTestCase {
         if !ok { throw StubControl.Refused(message: "line \(line): \(app.debugDescription)") }
     }
 
-    private func audit(_ what: XCUIAccessibilityAuditType = .all, line: Int = #line) throws {
+    private func audit(_ what: XCUIAccessibilityAuditType = .all, growing bottom: CGFloat = .infinity, line: Int = #line) throws {
         try app.performAccessibilityAudit(for: what) { issue in
             // Without one there is nothing to look at; and a row half under the top is judged by the half that isn't seen.
             guard let element = issue.element, element.frame.minY >= self.pill.frame.maxY || element == self.pill else { return true }
+            if issue.auditType == .dynamicType, element.frame.minY > bottom { return true }
             XCTFail("line \(line): \(issue.compactDescription): \(issue.element?.debugDescription.prefix(300) ?? "no element"). \(issue.detailedDescription)")
             return true
         }

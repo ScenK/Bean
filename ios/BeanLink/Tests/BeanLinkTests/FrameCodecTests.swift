@@ -43,6 +43,16 @@ final class FrameCodecTests: XCTestCase {
 
     private func json(_ data: Data) throws -> JSON { try JSONDecoder().decode(JSON.self, from: data) }
 
+    func testWhatAnEventSaysOfTheList() throws {
+        XCTAssertEqual(try frame("event-threads").listChange, .delete(id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"))
+        guard case .upsert(let row)? = try frame("event-threads.upsert").listChange else { return XCTFail("no row") }
+        XCTAssertEqual([row.title, row.updatedAt], ["周末计划 🗓️", "2026-12-30T10:00:00.000Z"])
+        XCTAssertEqual(row.activity, ChatActivity(working: false, live: true, awaiting: true))
+        XCTAssertNil(try frame("event-chatops").listChange)
+        // One that makes no sense here: the whole list says what it was.
+        XCTAssertEqual(Frame.event(kind: "threads", payload: .object(["kind": .string("upsert")])).listChange, .refresh)
+    }
+
     func testEveryGoldenFrame() throws {
         for g in try Self.golden() {
             let got = read([g.header + g.body])

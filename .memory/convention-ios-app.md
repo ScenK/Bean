@@ -51,9 +51,23 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **An agent's pictures (`Pictures`) are asked for one at a time**, only while on the screen, and only a thumbnail is kept. Each is known by Mac, chat, incarnation, row and path, and dropped when one of them
   changed. The paths come from the core, but are checked again (`AgentImages`): absolute, no more than 4, percent-encoded by segment. In Low Data Mode they wait for a tap, and all wait until
   `NWPathMonitor` has reported once (`LowData`): its `currentPath` says "not constrained" before that.
-- **"Open thread" reads the Discord thread (`syncedChatGet`, `ThreadScreen`)** and makes nothing. `chatAdopt` links a live thread to a new chat for good and refuses all others: only for a person who asks for that (#2003).
+- **"Open thread" reads the Discord thread (`syncedChatGet`, `ThreadScreen`)** and makes nothing. `chatAdopt` links a live thread to a new chat for good and refuses all others: only on a tap on the thread in the list (#2003).
 - **Markdown never loads anything:** an image is its words and a link. A `file:` link is a path on the Mac, to copy.
 - **What a person looks at is told by `Gaze`** from their last real touch, never by a timer that says "active": the core takes a look for stale after 30 s and a person for away after 120 s.
+
+## The list of chats (`ChatListScreen`, `ChatList`, `Navigator`, #2003)
+
+- **The list is in memory only**, by Mac (`Shell.Session.list`): a title kept on the disk would outlive a chat deleted elsewhere. Without a connection it is the last one, or a line that says to connect.
+- **An answer to `chatThreadList` can be older than an event that came before it.** `ChatList` replays what came while it asked. A `threads` event it can't read = ask again.
+  The core tells of stars, names and deletions to all devices, this one too, but **not of a chat made by `chatAdopt`**: ask for the list after it.
+- **Unread is this device's own:** the core's `updatedAt` against what was last shown here (`Library`'s read mark), or `Mac.added` for a chat never opened here. Never the device's clock.
+  Home's dot is the core's pending posts instead; `homeMarkSeen` goes out only with Home in front, at its end, and touched within 120 s.
+- **A chat that is left gives up its mount** (`Shell.leave`), or it would count as open here and hold up deletion elsewhere. Home and chats off the record keep theirs; a release that couldn't be sent is `owed` to the next connection.
+- **Deleting:** its own `chatRelease` first, then `chatThreadDelete`; `openOn` is asked about and sent again with `force`; `running` only says why. What is kept goes when the core says it is gone, not before.
+  The core never says which device deleted a chat, only which one took it off the record. Deleting a linked chat frees its Discord thread, so the synced chats are asked for again.
+- **One `NavigationSplitView` for both devices, its bars hidden** (their words don't grow). That turns off the system's swipe back: `EdgeSwipe` does it from the left edge, before text selection and wide tables.
+  A sidebar's `horizontalSizeClass` is always compact: `isAlone` comes from the window's.
+- **No `ProgressView` in a `List` row:** the cell of a row that went is kept, hidden, and its spinner turns for good: XCTest then waits 60 s before each step ("App animations complete notification not received").
 
 ## Tests (`ios/ui-test.sh`, CI's `ios-ui`)
 
@@ -68,5 +82,5 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **What a test gets:** the first core's `BEAN_DEV_…`, the second's `BEAN_DEV2_…`; the first one's device keys get into both. `BEAN_TEST_FORGET_MACS` starts with no Macs, as they outlive a test. `NSUserName()` is empty in a simulator: `BEAN_DEV_USER`. `DevCore.swift` (with `StubControl`) is `BeanLinkTests`' own file, compiled into `BeanUITests` too.
 - **In an async test throw, don't stop by `continueAfterFailure = false`:** that leaves the test and all after it hanging. A failed `tap()` can too, hence `press` in `MacsTests`, `takesKeys()` before every `typeText`, and the 10-minute allowance in `ui-test.sh`.
 - **A UI test knows it is connected by the `mac-pill`'s label** ("<name>, connected"). Put VoiceOver's extra words in a hint: a label longer than what is shown is "Text clipped" to the audit.
-  The audit of the chat with every kind of row leaves out `.dynamicType`: rows leave the screen while it makes the text grow. That test runs again at the largest size instead.
+  The audit of the chat with every kind of row leaves out `.dynamicType`: rows leave the screen while it makes the text grow. That test runs again at the largest size instead. For the same reason the list's audit leaves it out for rows in the lower half.
 - **`BEAN_FORCE_UI_TEST_FAILURE=1`** makes the smoke test fail; CI checks each time that the script then fails as well. No `|| true` in it.

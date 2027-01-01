@@ -48,8 +48,8 @@ export async function connectRival({ port, key }) {
   await ready;
 
   /** Follows `chatId`; its cursor as of now. */
-  const open = async (chatId) => {
-    let mountId = chats.get(chatId)?.mountId;
+  const open = async (chatId, mine) => {
+    let mountId = mine ?? chats.get(chatId)?.mountId;
     if (!mountId) await call("chatAttach", (mountId = randomUUID()));
     const { incarnation, rev } = await call("roomSubscribe", chatId, { mountId, tailLimit: 1 });
     const chat = { chatId, mountId, incarnation, rev };
@@ -65,6 +65,16 @@ export async function connectRival({ port, key }) {
       const { mountId, incarnation } = chats.get(chatId) ?? await open(chatId);
       return call("roomCard", { chatId, incarnation, mountId, clientMsgId: randomUUID(), cardId, do: "confirm", ...(edits ? { edits } : {}) });
     },
+    /** Starts a chat with a message to Bean, and keeps it open. */
+    make: async (chatId, message) => {
+      const mountId = randomUUID();
+      await call("chatAttach", mountId);
+      const reply = await call("roomSend", { chatId, mountId, clientMsgId: randomUUID(), message, source: "typed", create: {} });
+      await open(chatId, mountId);
+      return reply;
+    },
+    /** Deletes a chat, whoever has it open. */
+    remove: (chatId) => call("chatThreadDelete", chatId, { force: true }),
     /** Sends a message to Bean. */
     say: async (chatId, message) => {
       const { mountId } = chats.get(chatId) ?? await open(chatId);

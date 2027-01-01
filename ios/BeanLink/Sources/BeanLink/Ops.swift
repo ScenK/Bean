@@ -12,6 +12,29 @@ public struct ChatListing: Decodable, Equatable, Sendable {
     public var home: Bool?
     /// The Discord thread it is linked to, by title; "" = unknown.
     public var linkedTo: String?
+    public var activity: ChatActivity?
+}
+
+/// What goes on in a chat: `working` = something runs, `live` = an agent session is open, `awaiting` = a card or a plan waits for an answer.
+public struct ChatActivity: Decodable, Equatable, Sendable { public var working: Bool, live: Bool, awaiting: Bool }
+
+/// What an event of kind `threads` says of the list (`RoomListChange`).
+public enum ChatListChange: Decodable, Equatable, Sendable {
+    case upsert(ChatListing)
+    case delete(id: String)
+    /// Ask for the list again.
+    case refresh
+
+    private enum Key: String, CodingKey { case kind, row, id }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "upsert": self = .upsert(try c.decode(ChatListing.self, forKey: .row))
+        case "delete": self = .delete(id: try c.decode(String.self, forKey: .id))
+        default: self = .refresh
+        }
+    }
 }
 
 public struct ChatHit: Decodable, Equatable, Sendable { public var id: String, excerpt: String }

@@ -156,6 +156,10 @@ struct TranscriptView: View {
             .onChange(of: Need(first: view.rows.first?.id, isNearTop: reading.isNearTop, isLive: context.isLive), initial: true) { _, need in
                 if need.isNearTop, need.isLive, shell.older(than: chat) == .more { shell.loadOlder(chat) }
             }
+            // nil = the person is further up, or these are only the rows that were kept.
+            .onChange(of: chat == homeChat && context.isLive && reading.lastSeen == nil ? view.rows.last { $0.text("postId") != nil }?.text("postId") : nil, initial: true) { _, post in
+                shell.homeShows(post: post, of: context.mac)
+            }
             .overlay(alignment: .bottom) {
                 if let seen = reading.lastSeen, seen != lines.last?.id {
                     Button { reading.toEnd() } label: {
