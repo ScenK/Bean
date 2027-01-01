@@ -112,7 +112,7 @@ struct ChatListScreen: View {
         let threads = shell.synced.filter(\.opens)
         if !threads.isEmpty { Section { ForEach(threads, id: \.conversationId, content: thread) } header: { header("From Discord") } }
         if shell.synced.contains(where: { !$0.opens }) {
-            Text("Other Discord and Teams chats are on your Mac").font(.footnote).foregroundStyle(Color.dim).listRowBackground(Color.clear).accessibilityIdentifier("synced-footer")
+            Text("Other Discord and Teams chats are on your Mac").font(.footnote).foregroundStyle(Color.dim).fixedSize(horizontal: false, vertical: true).listRowBackground(Color.clear).accessibilityIdentifier("synced-footer")
         }
     }
 

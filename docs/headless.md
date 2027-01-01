@@ -258,6 +258,9 @@ For the container, the command is `docker exec -i bean bean-core attach --key-id
 3. Open the app on the phone and allow notifications: it registers each time it connects. `~/.bean/phones.json` is Bean's own
    list of them, at most 10.
 
+If the app says that notifications from this core are off, the core still has the phone from an earlier setup. Take the old entry, whose
+`shellId` is `key:<uuid>` with a UUID that the phone's line in `authorized_keys` doesn't have, out of `~/.bean/phones.json` (keep the file at 0600; no restart needed). The phone registers again the next time it connects.
+
 Only apps installed from Xcode get them (Apple's sandbox), not ones from TestFlight or the App Store.
 
 ### Shut a device out

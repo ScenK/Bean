@@ -9,6 +9,7 @@ struct NoteChip: View {
     let cards: CardActs
     let open: (String) -> Void
     let unlink: () -> Void
+    @Environment(\.dynamicTypeSize) private var size
 
     /// `saved` = a card may have changed it.
     private struct Asked: Equatable { let slug: String, isLive: Bool, saved: Int }
@@ -18,7 +19,7 @@ struct NoteChip: View {
         let isLive = shell.isCurrent(chat)
         HStack(spacing: 8) {
             Button { open(slug) } label: {
-                Label { Text(verbatim: title).lineLimit(2).foregroundStyle(Color.ink) } icon: { Image(systemName: "note.text").foregroundStyle(Color.dim) }
+                Label { Text(verbatim: title).lineLimit(size.isAccessibilitySize ? 4 : 2).foregroundStyle(Color.ink) } icon: { Image(systemName: "note.text").foregroundStyle(Color.dim) }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain).accessibilityHint("The note of this chat").accessibilityIdentifier("note-chip")
@@ -36,11 +37,12 @@ struct NoteChip: View {
 /// The note a new chat will be about, once something is said in it.
 struct NoteToBe: View {
     let talk: Talk
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         if let note = talk.note {
             HStack(spacing: 8) {
-                Label { Text(verbatim: note.title).lineLimit(2).foregroundStyle(Color.ink) } icon: { Image(systemName: "note.text").foregroundStyle(Color.dim) }
+                Label { Text(verbatim: note.title).lineLimit(size.isAccessibilitySize ? 4 : 2).foregroundStyle(Color.ink) } icon: { Image(systemName: "note.text").foregroundStyle(Color.dim) }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).accessibilityIdentifier("note-to-be")
                 Button { talk.note = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect) }
                     .buttonStyle(.plain).foregroundStyle(talk.start == nil ? Color.accentInk : .dim).disabled(talk.start != nil).accessibilityLabel("Unlink the note")

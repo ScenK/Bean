@@ -136,7 +136,7 @@ struct MacForm: View {
                 Section {
                     Button(mac == nil ? "Connect" : "Save", action: submit).disabled(busy || typed == nil).accessibilityIdentifier("submit")
                     if let mac { Button("Remove \(mac.name)", role: .destructive) { asking = true }.foregroundStyle(Color.problem).disabled(busy).accessibilityIdentifier("remove") }
-                    if busy { ProgressView().frame(maxWidth: .infinity) }
+                    if busy { ProgressView().accessibilityLabel(mac == nil ? "Connecting" : "Removing").frame(maxWidth: .infinity) }
                 }
                 .frame(minHeight: 44)
             }

@@ -88,8 +88,8 @@ struct NoteBlocks: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Button { tick?(line) } label: { Image(systemName: isDone ? "checkmark.square.fill" : "square").font(.title3).frame(width: 44, height: 44).contentShape(.rect) }
                         .buttonStyle(.plain).foregroundStyle(tick == nil ? Color.dim : .accentInk).disabled(tick == nil)
-                        .accessibilityLabel(text.isEmpty ? "Item" : text).accessibilityValue(isDone ? "Done" : "Not done").accessibilityIdentifier("task-\(line)")
-                    MarkdownText(text).foregroundStyle(isDone ? Color.dim : .ink)
+                        .accessibilityLabel(text.isEmpty ? "Item" : Markdown.of(text).words).accessibilityValue(isDone ? "Done" : "Not done").accessibilityIdentifier("task-\(line)")
+                    MarkdownText(text).foregroundStyle(isDone ? Color.dim : .ink).accessibilityHidden(Markdown.of(text).isPlain) // the box says it
                 }
                 .padding(.leading, CGFloat(depth) * 14)
             case .image(let id, let alt): NoteImage(desk: desk, slug: note.slug, id: id, alt: alt, isLive: isLive).id(id)

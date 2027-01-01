@@ -68,7 +68,7 @@ It's a **pnpm-workspace monorepo** with five packages:
 
 `ios/BeanLink` (SwiftPM, outside the pnpm workspace) is the iPhone's side of the remote wire: `swift test --package-path ios/BeanLink`, in CI by `ios.yml`;
 `ios/dev-core.sh` is a throwaway core for it and the app ([`.memory/convention-ios-link.md`](.memory/convention-ios-link.md)).
-`ios/Bean` is the iPhone and iPad app itself, tested by `ios/ui-test.sh` ([`.memory/convention-ios-app.md`](.memory/convention-ios-app.md)).
+`ios/Bean` is the iPhone and iPad app itself: native SwiftUI, iOS 27, tested by `ios/ui-test.sh` (at most 20 UI tests on the iPhone and 8 on the iPad) ([`.memory/convention-ios-app.md`](.memory/convention-ios-app.md)).
 
 Per-user runtime data lives in `~/.bean/` (not in the repo) — see [Runtime config](#runtime-config-bean).
 
