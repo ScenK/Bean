@@ -356,7 +356,8 @@ final class Shell {
     }
 
     private func leave(_ chat: UUID, of mac: UUID) {
-        guard chat != homeChat, let room = sessions[mac]?.rooms[chat], room.replica.view?.isPrivate != true, talks[mac]?[chat]?.start == nil else { return }
+        guard chat != homeChat, let room = sessions[mac]?.rooms[chat], talks[mac]?[chat]?.start == nil else { return }
+        if room.replica.gone == nil, room.replica.view?.isPrivate ?? (talks[mac]?[chat]?.startsPrivate == true) { return } // also before its first rows are here
         let library = store.library(of: mac)
         if room.unsaved, let view = room.replica.view, let pass = library.pass(for: chat) { Task { try? await library.save(view, pass) } }
         sessions[mac]!.rooms[chat] = nil
@@ -830,9 +831,11 @@ final class Shell {
         if !answer.accepted { throw Refused(why: answer.reason ?? "That didn't work.") }
     }
 
-    /// nil takes the one there is off.
-    func pin(_ file: (data: Data, filename: String)?, in chat: UUID) async throws {
-        let talk = talk(in: chat), isNew = room(chat) == nil, mount = room(chat)?.mount ?? talk.mount
+    /// nil takes the one there is off. Reading a file takes a while: by now the chat may be over, or another Mac selected, which must not get it.
+    func pin(_ file: (data: Data, filename: String)?, for talk: Talk) async throws {
+        let chat = talk.chat
+        guard let mac = store.selected?.id, talks[mac]?[chat] === talk else { throw Refused(why: "The PDF wasn't attached: you went to another Mac. Attach it again.") }
+        let isNew = room(chat) == nil, mount = room(chat)?.mount ?? talk.mount
         let answer = try await ask { wire in
             if isNew { try await wire.chatAttach(mountId: mount) }
             return try await wire.roomDocument(chatId: chat, mountId: mount, pin: file)

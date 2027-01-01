@@ -532,13 +532,13 @@ final class ShellTests: XCTestCase {
         meta["document"] = .object(["id": .string("d1"), "name": .string("a.pdf"), "size": .int(5)])
         let wire = FakeWire(meta: .object(meta)), shell = shell(wire)
         try await live(shell)
-        try await shell.pin((Data("%PDF-".utf8), "a.pdf"), in: chat)
+        try await shell.pin((Data("%PDF-".utf8), "a.pdf"), for: shell.talk(in: chat))
         let talk = shell.talk(in: chat)
         talk.text = "first"
         shell.send(in: chat)
         try await until("opened") { shell.blocked(chat) == nil && shell.view(of: chat) != nil }
         XCTAssertEqual(shell.document(in: chat)?.id, "d1")
-        try await shell.pin(nil, in: chat)
+        try await shell.pin(nil, for: shell.talk(in: chat))
         await calls[0].onFrame(.room(try JSON.object([
             "chatId": .string(chat.wire), "incarnation": .string("i"), "rev": .int(2), "ops": .array([.object(["op": .string("meta"), "meta": Sample.saved])]),
         ]).decode(RoomPush.self)))
@@ -548,6 +548,41 @@ final class ShellTests: XCTestCase {
         try await until("sent") { await wire.sent.count == 2 }
         let documents = await wire.sent.map(\.documentId)
         XCTAssertEqual(documents, ["d1", nil])
+    }
+
+    /// Home has the same id on every Mac.
+    func testADocumentNeverGoesToAnotherMacOrAnEndedChat() async throws {
+        let two = Mac(name: "Two", host: "127.0.0.1", user: "ann", fingerprint: "SHA256:two"), first = FakeWire(), second = FakeWire(), shell = shell(first, second)
+        try store.add(two)
+        try store.select(mac.id)
+        try await live(shell)
+        let talk = shell.talk(in: homeChat), file = (data: Data("%PDF-".utf8), filename: "a.pdf") // it is being read
+        try shell.select(two.id)
+        try await until("the other one") { shell.state == .live }
+        _ = shell.talk(in: homeChat)
+        do { try await shell.pin(file, for: talk); XCTFail("not refused") } catch { XCTAssertTrue(error is Shell.Refused) }
+        shell.startPrivate(chat)
+        let over = shell.talk(in: chat)
+        shell.end(chat)
+        do { try await shell.pin(file, for: over); XCTFail("not refused") } catch { XCTAssertTrue(error is Shell.Refused) }
+        let did = await first.did + second.did
+        XCTAssertEqual(did, [])
+    }
+
+    func testAPrivateChatThatIsLeftBeforeItsRowsAreHereStays() async throws {
+        let wire = FakeWire(meta: Sample.incognito, holding: true), shell = shell(wire)
+        try await live(shell)
+        shell.startPrivate(chat)
+        let talk = shell.talk(in: chat)
+        talk.text = "secret"
+        shell.send(in: chat)
+        try await until("taken") { await wire.opened.contains { $0.chat == chat } && talk.start == nil }
+        XCTAssertNil(shell.view(of: chat))
+        shell.leave(chat)
+        await wire.release()
+        try await until("shown") { shell.view(of: chat) != nil }
+        let released = await wire.released
+        XCTAssertTrue(released.isEmpty)
     }
 
     func testAMacHasOnePrivateChat() async throws {
@@ -651,8 +686,8 @@ final class ShellTests: XCTestCase {
         try await shell.queued("u1", .resend, in: chat)
         try await shell.intend(.memoryUndo(rowId: "m1"), in: chat)
         try await shell.intend(.forgotUndo(rowId: "f1"), in: chat)
-        try await shell.pin((Data("%PDF-".utf8), "a.pdf"), in: chat)
-        try await shell.pin(nil, in: chat)
+        try await shell.pin((Data("%PDF-".utf8), "a.pdf"), for: shell.talk(in: chat))
+        try await shell.pin(nil, for: shell.talk(in: chat))
         let did = await wire.did
         XCTAssertEqual(did, ["stop turn(\"t1\")", "cancel u1", "resend u1", "memoryUndo(rowId: \"m1\")", "forgotUndo(rowId: \"f1\")", "pin a.pdf", "pin nothing"])
         await wire.answers(refusing: "Already started.")

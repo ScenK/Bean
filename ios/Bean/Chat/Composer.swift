@@ -26,7 +26,7 @@ struct Composer: View {
             if let skills = Say.menu(talk.text, shell.skills) { menu(skills) }
             if let quote = talk.quote { chip("Replying to \(quote.from == "user" ? "yourself" : Names(bean: shell.bean).of(quote.from)): \(quote.text)", "arrowshape.turn.up.left", remove: "Don't reply to it") { talk.quote = nil } }
             if let document = shell.document(in: chat) {
-                chip(document.name, "doc.text", remove: "Take the document off") { act { try await shell.pin(nil, in: chat) } }.disabled(shell.state != .live).accessibilityIdentifier("document")
+                chip(document.name, "doc.text", remove: "Take the document off") { act { try await shell.pin(nil, for: talk) } }.disabled(shell.state != .live).accessibilityIdentifier("document")
             }
             if !talk.photos.isEmpty || talk.adding > 0 { photos }
             if let problem = talk.problem { line(problem, .problem).accessibilityIdentifier("send-problem") }
@@ -196,7 +196,7 @@ struct Composer: View {
         act {
             let data = try await Self.read(file)
             guard data.count <= Photos.mostBytes else { throw Shell.Refused(why: "That PDF is too large (10 MB at most).") }
-            try await shell.pin((data, file.lastPathComponent), in: chat)
+            try await shell.pin((data, file.lastPathComponent), for: talk)
         }
     }
 

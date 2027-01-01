@@ -71,6 +71,8 @@ SwiftUI over `ios/BeanLink` ([convention-ios-link.md](convention-ios-link.md)). 
 - **One private chat per Mac** (`Shell.privateChat`): "new" opens the one there is, and another chat can't be taken off the record beside it. One the core ended doesn't count.
 - **Once a chat has rows, only the core's `meta` says what is pinned** (`Shell.document`); `Talk.document` is for a chat without a room. A stale id is refused with every message.
 - **What an accessibility audit can't see:** its Dynamic Type and clipped-text parts change the text size, which closes an open menu, and it calls the words of every system alert "partially unsupported". Audit a menu without those two, then compare heights at both text sizes; for an alert leave out only its own words.
+- **What takes a while must come back to the chat it was for:** Home has the same id on every Mac. Hand the `Talk` on, as `Shell.pin` does, and not the chat's id.
+- **An audit that never returns, with the app idle,** was a simulator that had been up for hours of runs: `xcrun simctl shutdown` it and run again before looking for a cause in the app.
 - **Colors are asked for off the main thread too** (`Theme.swift`): a closure given to UIKit from a MainActor type crashes there; make it `nonisolated` and `@Sendable`.
 
 ## The list of chats (`ChatListScreen`, `ChatList`, `Navigator`, #2003)
