@@ -54,7 +54,7 @@ struct ThreadScreen: View {
                 } else if let problem {
                     Page {
                         Text(verbatim: problem).foregroundStyle(Color.problem).accessibilityIdentifier("thread-problem")
-                        Button("Try Again") { tries += 1 }.frame(minHeight: 44)
+                        LinkButton(title: "Try Again") { tries += 1 }
                     }
                 } else { ProgressView().accessibilityLabel("Opening the thread").frame(maxWidth: .infinity, maxHeight: .infinity) }
             }

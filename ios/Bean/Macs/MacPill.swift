@@ -6,6 +6,7 @@ struct MacPill: View {
     let mac: Mac
     let manage: () -> Void
     @State private var problem: String?
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Menu {
@@ -21,7 +22,7 @@ struct MacPill: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: icon).foregroundStyle(shell.state == .live ? Color.good : .dim)
-                Text(mac.name).lineLimit(1)
+                Text(mac.name).lineLimit(size.isAccessibilitySize ? 2 : 1)
                 Image(systemName: "chevron.down").font(.caption)
             }
             .foregroundStyle(Color.ink)

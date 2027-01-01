@@ -116,10 +116,14 @@ nonisolated struct PrivateChat: Identifiable, Equatable {
     let mac: UUID
     /// nil = its Mac is the one that is open.
     let elsewhere: (name: String, left: Duration)?
+    var hasEnded = false
+
+    static func minutes(_ left: Duration) -> Int { max(1, Int((left / .seconds(60)).rounded(.up))) }
 
     var words: String {
+        if hasEnded { return PrivateWords.ended }
         guard let elsewhere else { return "Private chat · still open" }
-        return "Private chat on \(elsewhere.name) · ends in about \(max(1, Int((elsewhere.left / .seconds(60)).rounded(.up)))) min unless you go back"
+        return "Private chat on \(elsewhere.name) · ends in about \(Self.minutes(elsewhere.left)) min unless you go back"
     }
 
     static func == (a: PrivateChat, b: PrivateChat) -> Bool { (a.id, a.mac, a.words) == (b.id, b.mac, b.words) }

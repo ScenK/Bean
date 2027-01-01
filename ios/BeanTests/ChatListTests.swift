@@ -83,7 +83,7 @@ final class ChatListTests: XCTestCase {
         XCTAssertEqual(it.side, .sidebar)
         it.left(because: "gone")
         XCTAssertEqual(it.side, .sidebar)
-        it.moved()
+        it.moved(to: UUID())
         XCTAssertEqual(it.chat, homeChat)
     }
 }

@@ -21,9 +21,13 @@ smoke=SmokeTests/testTheKeyOutlivesTheAppAndTheStubCoresAnswer
 macs=MacsTests/testTwoMacsAtOneAddress
 list=ChatTests/testTheListOfChats
 paging=ChatTests/testHomeFromItsEndToItsStart
+writing=ChatTests/testWritingToBean
+cards=ChatTests/testTheCardsOfBean
 iphone_tests=("$smoke" "$macs" MacsTests/testAChangedHostKeyStopsEverything MacsTests/testWhyAMacCannotBeUsed
-  "$paging" ChatTests/testRowsOfANewerBean ChatTests/testHomeWithoutAConnection "$list")
-ipad_tests=("$smoke" "$macs" "$list" "$paging")
+  "$paging" ChatTests/testRowsOfANewerBean ChatTests/testHomeWithoutAConnection "$list"
+  "$writing" ChatTests/testASkillAndTheMenuOfAMessage ChatTests/testAPrivateChat
+  "$cards" ChatTests/testAnotherDeviceIsFirst)
+ipad_tests=("$smoke" "$macs" "$list" "$paging" "$writing" "$cards")
 iphone_most=20 ipad_most=8
 iphone_only=(-only-testing:BeanTests -only-testing:BeanUITests)
 if [ "${BEAN_FORCE_UI_TEST_FAILURE:-}" = 1 ]; then
@@ -46,14 +50,23 @@ out=.build/ui
 rm -rf "$out"
 mkdir -p "$out"
 cores=""
+# How far each connection got, on both sides, so that one that hung says where (#2018). The bridges' times are UTC, the simulators' local.
+connections() {
+  for n in 1 2; do echo "== .dev/$n/bridge.log"; tail -n 300 ".dev/$n/bridge.log"; done
+  for id in "$iphone" "$ipad"; do
+    echo "== connections of simulator $id"
+    xcrun simctl spawn "$id" log show --last 1h --style compact --predicate 'subsystem == "dev.scenk.bean.link"' | tail -n 300
+  done
+}
 cleanup() {
+  [ "$1" = 0 ] || connections 2>&1 || true
   pkill -P $$ || true # the stub cores, and what a killed run was in the middle of
   wait
   # Only what this run started.
   if [ "$iphone_state" != Booted ]; then xcrun simctl shutdown "$iphone"; fi
   if [ "$ipad_state" != Booted ]; then xcrun simctl shutdown "$ipad"; fi
 }
-trap cleanup EXIT
+trap 'cleanup $?' EXIT
 
 for n in 1 2; do
   rm -f ".dev/$n/ios.env" ".dev/$n/ipad.env" # a killed run's

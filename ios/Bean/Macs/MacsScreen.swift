@@ -20,7 +20,12 @@ struct MacsScreen: View {
                         Section { Text("Bean runs on your Mac. Add it to use it from this \(DeviceKind.here.name).") }
                     }
                     Section("Macs") {
-                        ForEach(store.macs) { mac in row(mac) }
+                        ForEach(store.macs) { mac in
+                            row(mac)
+                            if let trouble = shell.pushTroubles[mac.id] {
+                                Text(verbatim: trouble.words(mac: mac.name, device: DeviceKind.here.name)).font(.footnote).foregroundStyle(Color.problem).accessibilityIdentifier("push-trouble-\(mac.name)")
+                            }
+                        }
                         NavigationLink(value: Edited.new) { Text("Add a Mac").frame(minHeight: 44) }.accessibilityIdentifier("add-mac")
                     }
                     Section("This device") {
@@ -131,7 +136,7 @@ struct MacForm: View {
                 Section {
                     Button(mac == nil ? "Connect" : "Save", action: submit).disabled(busy || typed == nil).accessibilityIdentifier("submit")
                     if let mac { Button("Remove \(mac.name)", role: .destructive) { asking = true }.foregroundStyle(Color.problem).disabled(busy).accessibilityIdentifier("remove") }
-                    if busy { ProgressView().frame(maxWidth: .infinity) }
+                    if busy { ProgressView().accessibilityLabel(mac == nil ? "Connecting" : "Removing").frame(maxWidth: .infinity) }
                 }
                 .frame(minHeight: 44)
             }
