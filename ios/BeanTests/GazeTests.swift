@@ -19,8 +19,12 @@ final class GazeTests: XCTestCase {
         XCTAssertFalse(gaze.touched(at: back + .seconds(3)))
         XCTAssertTrue(gaze.touched(at: back + .seconds(7)))
         gaze.input = now
+        let report = UUID()
+        gaze.report = report
+        XCTAssertNil(gaze.attention(at: now).activeReportId, "the core refuses both at once")
         gaze.chat = nil
         XCTAssertNil(gaze.attention(at: now).activeChatId)
+        XCTAssertEqual(gaze.attention(at: now).activeReportId, report.wire)
     }
 }
 

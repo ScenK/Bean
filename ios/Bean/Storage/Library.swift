@@ -36,6 +36,8 @@ actor Library {
         fileprivate let library: UUID
         fileprivate let chat: UUID?
         fileprivate let turn: Int
+        /// The folder of a note's thumbnails.
+        fileprivate var note: String?
     }
 
     private struct Rules {
@@ -128,6 +130,8 @@ actor Library {
     /// When this device last showed it.
     func markRead(at date: Date, _ pass: Pass) throws { try write(JSONEncoder().encode(date), "read.json", pass) }
     func lastRead(_ chat: UUID) throws -> Date? { try value("read.json", of: chat) }
+    /// Of those that have one.
+    func lastReads(_ chats: [UUID]) throws -> [UUID: Date] { try chats.reduce(into: [:]) { $0[$1] = try lastRead($1) } }
 
     /// The chats here that the core has, or had. A new one whose first message hasn't gone out isn't among them.
     func known() -> Set<UUID> {
@@ -151,17 +155,30 @@ actor Library {
     func save(_ data: Data, on shelf: Shelf) throws { try write(data, "\(shelf.rawValue).json", Pass(library: id, chat: nil, turn: 0)) }
     func data(on shelf: Shelf) throws -> Data? { try data(at: shelves.appending(path: "\(shelf.rawValue).json"), of: nil) }
 
+    /// A note's are in a folder of its own, and go with the note.
+    func save(thumbnail image: Data, _ key: String, ofNote slug: String) throws { try write(image, Self.thumbnail(key), Pass(library: id, chat: nil, turn: 0, note: Self.hash(slug))) }
+    func thumbnail(_ key: String, ofNote slug: String) throws -> Data? { try data(at: noteFolders.appending(path: Self.hash(slug)).appending(path: Self.thumbnail(key)), of: nil) }
+    func forgetNotes(except slugs: Set<String>) {
+        let kept = Set(slugs.map(Self.hash))
+        rules.withLock { rules in
+            guard !rules.shut else { return }
+            for name in names(in: noteFolders) where !kept.contains(name) { try? disk.remove(noteFolders.appending(path: name)) }
+        }
+    }
+
     // MARK: files
 
     private static let rows = "rows.json", known = "known"
 
     private nonisolated var chats: URL { folder.appending(path: "chats") }
     private nonisolated var shelves: URL { folder.appending(path: "shelves") }
+    private nonisolated var noteFolders: URL { folder.appending(path: "notes") }
     private nonisolated var marks: URL { folder.appending(path: "forgotten") }
     nonisolated func folder(of chat: UUID) -> URL { chats.appending(path: chat.uuidString) }
     private nonisolated func mark(of chat: UUID) -> URL { marks.appending(path: chat.uuidString) }
-    private nonisolated func place(of pass: Pass) -> URL { pass.chat.map(folder(of:)) ?? shelves }
-    private static func thumbnail(_ key: String) -> String { "thumbnails/\(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined())" }
+    private nonisolated func place(of pass: Pass) -> URL { pass.chat.map(folder(of:)) ?? pass.note.map { noteFolders.appending(path: $0) } ?? shelves }
+    private static func thumbnail(_ key: String) -> String { "thumbnails/\(hash(key))" }
+    private static func hash(_ key: String) -> String { SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() }
 
     private nonisolated func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
     private nonisolated func names(in folder: URL) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [] }
@@ -210,7 +227,7 @@ actor Library {
         func all(in folder: URL) -> [URL] { names(in: folder).map { folder.appending(path: $0) } }
         let files: [URL]
         switch (file.lastPathComponent, file.deletingLastPathComponent().lastPathComponent) {
-        case (_, "thumbnails"): files = chatFolders.flatMap { all(in: $0.appending(path: "thumbnails")) }
+        case (_, "thumbnails"): files = (chatFolders + all(in: noteFolders)).flatMap { all(in: $0.appending(path: "thumbnails")) }
         case (Self.rows, _), (_, "shelves"): files = chatFolders.map { $0.appending(path: Self.rows) } + all(in: shelves)
         default: return
         }

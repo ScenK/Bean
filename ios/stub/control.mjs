@@ -4,7 +4,7 @@
 // does is closed, and no command of it lets a key in.
 import { execFile, spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -67,6 +67,9 @@ const other = () => {
 };
 const text = (v, what) => { if (typeof v !== "string" || !v) throw new Error(`${what} is missing`); return v; };
 
+/** The card that is named, or else the newest that waits. */
+const cardOf = async (r, chatId, cardId) => cardId ?? r.waiting(chatId);
+
 const COMMANDS = {
   status: async () => ({ state: readState(stateFile), reachable: sshd !== undefined, fingerprint: await fingerprint() }),
   /** Any of `CALM`'s, and they stay until `reset`. `exit` and `shellLimit` are for the next connections. */
@@ -89,9 +92,21 @@ const COMMANDS = {
   },
   /** The other device opens the chat, so its `claim` is quick. */
   open: async ({ chatId }) => { await (await other()).open(text(chatId, "chatId")); },
-  claim: async ({ chatId, cardId, edits }) => ({ reply: await (await other()).claim(text(chatId, "chatId"), text(cardId, "cardId"), edits) }),
-  edit: async ({ chatId, cardId, edits }) => ({ reply: await (await other()).edit(text(chatId, "chatId"), text(cardId, "cardId"), edits) }),
+  claim: async ({ chatId, cardId, edits }) => {
+    const r = await other();
+    return { reply: await r.claim(text(chatId, "chatId"), await cardOf(r, chatId, cardId), edits) };
+  },
+  edit: async ({ chatId, cardId, edits }) => {
+    const r = await other();
+    return { reply: await r.edit(text(chatId, "chatId"), await cardOf(r, chatId, cardId), edits) };
+  },
+  make: async ({ chatId, message }) => ({ reply: await (await other()).make(text(chatId, "chatId"), text(message, "message")) }),
+  remove: async ({ chatId }) => ({ reply: await (await other()).remove(text(chatId, "chatId")) }),
   say: async ({ chatId, message }) => ({ reply: await (await other()).say(text(chatId, "chatId"), text(message, "message")) }),
+  /** The phone's push token (hex) belongs to the other device's key, as after a pairing anew. */
+  takeToken: async ({ push }) => { await (await other()).takeToken(text(push, "push")); },
+  /** Whether the core let go of the last chat a device started off the record. */
+  isFree: async () => ({ free: await (await other()).isFree(readFileSync(join(dev, "private-chat"), "utf8")) }),
   /** A push to a simulator, which the simulator itself can't ask for. */
   push: async ({ device = "booted", bundle = "dev.scenk.bean.ios", payload }) => {
     if (!/^(booted|[0-9A-Fa-f-]{36})$/.test(device) || !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(bundle)) throw new Error("no such simulator or app");
@@ -103,7 +118,7 @@ const COMMANDS = {
 };
 
 // One at a time where sshd or the state changes; the other device's may race.
-const RACES = new Set(["open", "claim", "edit", "say", "push"]);
+const RACES = new Set(["open", "claim", "edit", "make", "remove", "say", "takeToken", "isFree", "push"]);
 let turn = Promise.resolve();
 const handle = async (line) => {
   let ask;
