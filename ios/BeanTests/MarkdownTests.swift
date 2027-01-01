@@ -21,6 +21,14 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(rows.map { $0.map(words) }, [["a", "b"], ["1 x", "2"], ["3", "4"]])
     }
 
+    func testAPreviewIsItsFirstWordsWithoutMarks() {
+        XCTAssertEqual(Markdown("**Yesterday:** a quiet day").preview, "Yesterday: a quiet day")
+        XCTAssertEqual(Markdown("# Title\n\n- a [link](https://example.com)\n- some `code`").preview, "Title\na link\nsome code")
+        XCTAssertEqual(Markdown("| a | b |\n|---|---|\n| **1** |  |\n\nend").preview, "a · b\n1\nend")
+        XCTAssertEqual(Markdown("---\n\nend").preview, "end")
+        XCTAssertEqual(Markdown("ab **" + String(repeating: "x", count: 300) + "**").preview, "ab " + String(repeating: "x", count: 197), "cut inside the bold words")
+    }
+
     /// Shown, an image from the web would tell its owner that it was.
     func testAnImageIsItsWordsAndALink() {
         let blocks = Markdown("See ![a cat](https://example.com/cat.png) and ![](https://example.com/x.png) and ![mine](file:///tmp/a.png)").blocks

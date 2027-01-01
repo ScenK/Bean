@@ -32,7 +32,7 @@ struct ReportPage: View {
                             Button { navigator.read(other.id) } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: line(other)).font(.footnote).foregroundStyle(other.isProblem ? Color.problem : .dim)
-                                    Text(verbatim: String(other.run.digest.prefix(200))).lineLimit(2)
+                                    Text(verbatim: Markdown.of(other.run.digest).preview).lineLimit(2)
                                 }
                                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
                             }
