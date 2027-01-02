@@ -112,7 +112,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "openai": "^7.82.1"
+    "openai": "^7.83.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
