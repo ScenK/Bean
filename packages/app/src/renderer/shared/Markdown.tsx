@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { Marked } from "marked";
+import { Marked, Tokenizer } from "marked";
 import DOMPurify from "dompurify";
 import { CopyButton } from "./CopyButton.js";
 
@@ -39,24 +39,15 @@ if (DOMPurify.isSupported) DOMPurify.addHook("afterSanitizeAttributes", (node) =
 
 // Dedicated Marked instance with GFM autolinks capped at ASCII so bare URLs stop before
 // adjacent CJK prose or fullwidth punctuation (e.g. `https://example.com/1（说明）`).
+// Only marked's public API: its private rules change in patch releases (`_backpedal` went in 18.4.5).
 const md = new Marked({ async: false, gfm: true, breaks: true });
 md.use({
   tokenizer: {
     url(src) {
-      const cap = this.rules.inline.url.exec(src);
-      if (!cap) return undefined;
-      if (cap[2] === "@") return false; // email autolinks already match ASCII-only hosts
-      const nonAscii = /[^\x21-\x7e]/.exec(cap[0]);
-      if (!nonAscii) return false; // pure ASCII: defer to marked's built-in handler
-      let raw = cap[0].slice(0, nonAscii.index);
-      let prev: string;
-      do {
-        prev = raw;
-        raw = this.rules.inline._backpedal.exec(raw)?.[0] ?? "";
-      } while (prev !== raw);
-      if (!raw || /^(?:https?:\/\/|ftp:\/\/|www\.)$/i.test(raw)) return undefined;
-      const href = cap[1] === "www." ? `http://${raw}` : raw;
-      return { type: "link", raw, text: raw, href, tokens: [{ type: "text", raw, text: raw }] };
+      // marked calls this at every inline token, so never scan `src` itself, only a link it found.
+      const link = Tokenizer.prototype.url.call(this, src);
+      const end = link ? link.raw.search(/[^\x21-\x7e]/) : -1;
+      return end < 0 ? link : Tokenizer.prototype.url.call(this, src.slice(0, end));
     },
   },
 });
