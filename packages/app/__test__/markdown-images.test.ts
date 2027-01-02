@@ -82,6 +82,11 @@ test("bare GFM autolinks stop before adjacent CJK text or fullwidth punctuation"
   expect(sentence).toContain('<a href="https://example.com/c">https://example.com/c</a>，');
   expect(sentence).toContain('<a href="https://example.com/d">https://example.com/d</a>的说明');
 
+  // Trailing ASCII punctuation, `www.` and email links keep marked's own handling.
+  expect(renderMarkdown("见https://example.com/a.）")).toContain('<a href="https://example.com/a">https://example.com/a</a>.）');
+  expect(renderMarkdown("www.example.com。好")).toContain('<a href="http://www.example.com">www.example.com</a>。好');
+  expect(renderMarkdown("写信给 a@example.com，谢谢")).toContain('<a href="mailto:a@example.com">a@example.com</a>，');
+
   // Explicit Markdown links with Unicode paths are unaffected.
   expect(renderMarkdown("[维基](https://zh.wikipedia.org/wiki/北京)")).toContain('href="https://zh.wikipedia.org/wiki/');
 });
