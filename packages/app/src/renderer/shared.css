@@ -17,7 +17,10 @@
   height: 32px;
   -webkit-app-region: drag;
 }
-button, input, textarea, select, a {
+/* Only controls that can sit over the drag strip. Never a blanket rule: Chromium also counts boxes
+   scrolled out of sight behind the strip, so a long chat's buttons cut holes in it. */
+.bean-list-fold-toggle,
+:is(dialog, .bean-memory-review, .bean-chip-menu-panel, .bean-slash-menu) :is(button, input, textarea, select, a) {
   -webkit-app-region: no-drag;
 }
 
@@ -184,18 +187,16 @@ button, input, textarea, select, a {
   flex: none;
   margin: 0 0 6px;
   padding: 6px 10px;
-  -webkit-app-region: no-drag;
 }
 .bean-chat-sidebar-new {
   flex: none;
   width: 100%;
-  -webkit-app-region: no-drag;
 }
 /* An unsaved draft held hidden (#1197): a badge + one-line preview inside the button, in its own ink. */
 .bean-chat-sidebar-new-draft { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-width: 0; max-width: 100%; font-weight: 400; }
 .bean-chat-sidebar-new-draft .bean-chat-sidebar-badge { color: inherit; border-color: currentColor; }
 .bean-chat-sidebar-new-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bean-chat-sidebar-bar { flex: none; display: flex; flex-direction: column; gap: 6px; -webkit-app-region: no-drag; }
+.bean-chat-sidebar-bar { flex: none; display: flex; flex-direction: column; gap: 6px; }
 .bean-chat-sidebar-bar .bean-chat-sidebar-rename { flex: none; margin: 0; }
 .bean-chat-sidebar-bar-count { font: 600 11px ui-monospace, SFMono-Regular, monospace; color: var(--bean-text-dim); }
 .bean-chat-sidebar-bar-error { font-size: 12px; color: var(--bean-error); }
@@ -442,7 +443,6 @@ button, input, textarea, select, a {
   text-align: left;
   font: inherit;
   cursor: pointer;
-  -webkit-app-region: no-drag;
 }
 .bean-chat-sidebar-row--active .bean-chat-sidebar-open { padding: 9px 10px; cursor: default; }
 .bean-chat-sidebar-open:disabled { cursor: default; }
@@ -513,7 +513,6 @@ button, input, textarea, select, a {
   background: transparent;
   color: var(--bean-text-dim);
   cursor: pointer;
-  -webkit-app-region: no-drag;
 }
 .bean-chat-sidebar-row:hover .bean-chat-sidebar-row-rename,
 .bean-chat-sidebar-row-rename:focus-visible,
@@ -535,7 +534,6 @@ button, input, textarea, select, a {
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  -webkit-app-region: no-drag;
 }
 .bean-chat-sidebar-rename:focus { outline: 2px solid var(--bean-accent); outline-offset: -1px; }
 /* The row's ★ (the notes star look): hover-revealed like ✕, always shown once starred. */
@@ -545,7 +543,6 @@ button, input, textarea, select, a {
   height: 24px;
   border-radius: 8px;
   font-size: 12px;
-  -webkit-app-region: no-drag;
 }
 .bean-chat-sidebar-row:hover .bean-chat-sidebar-row-star,
 .bean-chat-sidebar-row-star:focus-visible,
@@ -561,7 +558,6 @@ button, input, textarea, select, a {
   height: 24px;
   border-radius: 8px;
   color: var(--bean-text-dim);
-  -webkit-app-region: no-drag;
 }
 .bean-chat-sidebar-row-group {
   position: absolute;

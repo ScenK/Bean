@@ -24,6 +24,12 @@ trust CSS-inheritance reasoning here: set `-webkit-app-region: no-drag` on the a
 with the clickable box, not on an ancestor wrapper, however confident the cascade argument
 seems — verify empirically (a code review alone missed this).
 
+**In component windows, no-drag goes only on what can sit over the 32px drag strip.** Chromium
+subtracts every no-drag box from the drag region, including ones scrolled out of sight behind the
+strip (`overflow` and `contain: paint` don't clip them). A blanket `button, a { no-drag }` made a long
+Home chat's window undraggable. New control or overlay over the strip → add it to the one rule in
+`shared.css` (`drag-strip.test.ts`). Playwright clicks bypass drag regions, so only a native click shows this.
+
 **Component windows do not respawn on close.** Like the old dashboard window, closing any
 component window just clears its entry from `main.ts`'s `componentWindows` map; a later
 `openComponent(kind)` call creates a fresh one. There is intentionally no auto-respawn.
