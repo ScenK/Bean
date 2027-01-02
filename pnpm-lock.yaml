@@ -300,8 +300,8 @@ importers:
         specifier: ^2.3.0
         version: 2.3.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@microsoft/teams.apps':
-        specifier: ^2.2.1
-        version: 2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+        specifier: ^2.3.1
+        version: 2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       express:
         specifier: ^5.3.0
         version: 5.3.0(supports-color@7.2.0)
@@ -639,39 +639,44 @@ packages:
     resolution: {integrity: sha512-9QOtNffcOF/c1seMCDnjckb3R9WHcG34tky+FHpNKKCW0wc/scYLwMtO+ptyGUfMW0/b/n4qRiALlaFHc9Oj7Q==}
     engines: {node: '>= 10.0.0'}
 
-  '@microsoft/signalr@10.0.11':
-    resolution: {integrity: sha512-FulOJ2EEtKvLQcswe/U7v8pzyXyk7Jua5xgWJPPwyQU/2Z9ORvKcVjyO75VvLsem+CJ1ORRexJ+7Bz1FCei2aw==}
-
-  '@microsoft/teams.api@2.2.1':
-    resolution: {integrity: sha512-FfSlXADNzpmsajkIW7TgLiGneFnIzGMvBSXOSxkezX3bnejSnjB2ZUE2BUwvQmbTtbhIaT3hwkW4+ufFHyaxlA==}
-    engines: {node: '>=22.12.0'}
+  '@microsoft/signalr@11.0.0':
+    resolution: {integrity: sha512-NNYwAOYFaVH8HRt3YWUFJYETZ66G8P3K/g3Ch/6Od+Rrdpe/Uafe8iZp81UI7TIM7qRzjDe5DKUAuwsnt391zg==}
 
   '@microsoft/teams.api@2.3.0':
     resolution: {integrity: sha512-uUR76N+oqvK7j0BbxLQh2DlKvhiQZhEeTzYgehU8krwVMjidv8ksMy1coOZpSQNzFpWhkLKPdSzE4imoMWZvtw==}
     engines: {node: '>=22.12.0'}
 
-  '@microsoft/teams.apps@2.2.1':
-    resolution: {integrity: sha512-9Ij2mLBd24eOaGbiNrgSNZnf2dKqwk/Gla7iEYsDe7T+WGaKyA9xACPC/NyIj1zHU9bqDQpzt6kHQa8VK7uCFg==}
+  '@microsoft/teams.api@2.3.1':
+    resolution: {integrity: sha512-IuuMm2wxuojzoQkh2lAuq1cTG3Y+jR4Z4fVYCRu0DZtroUzZyx4kmNqaXZJjxte0+envQbid1PxKeLXRTDc4Iw==}
     engines: {node: '>=22.12.0'}
 
-  '@microsoft/teams.cards@2.2.1':
-    resolution: {integrity: sha512-wuIQ1JPZuAsXsnJ6Xs95bnfOONiFymZxJwJ+oU8M5J3qrFBL0u5rnIugyUfK0Eon9cOv2BmrRbRBJ77FWpJJPA==}
+  '@microsoft/teams.apps@2.3.1':
+    resolution: {integrity: sha512-YmZWZ7Q97ZWGJPffF1ITzs+D1qJXn00QaSTeD35GE2p9Ji3wgKIneMpXT7qLJtLhhofwixeHdqK+zMl6QLVhEQ==}
     engines: {node: '>=22.12.0'}
+    peerDependencies:
+      node-forge: ^1.4.4
+    peerDependenciesMeta:
+      node-forge:
+        optional: true
 
   '@microsoft/teams.cards@2.3.0':
     resolution: {integrity: sha512-t+At4w8dDOtYDYRWHIXzvHWq5IQuFj6Koik9Y/fze0hdqapwdAaN4RKllpsCnFrpdITb0hpMk+pMFDM1f0/nTg==}
     engines: {node: '>=22.12.0'}
 
-  '@microsoft/teams.common@2.2.1':
-    resolution: {integrity: sha512-PpIcLJGxIY9AzVMU7nk3xLzASZXa1WvZ/s4IrN7MyRbYOnf+Sz54MS9PSh2cDJwY4BQcoSEtFUJsSh0y6pHMzg==}
+  '@microsoft/teams.cards@2.3.1':
+    resolution: {integrity: sha512-U6Pp6QcBknje6idEg8tuTtGrEgcSI1VyYBWOtWrnbRejhwEe0Zj1L47OR4EJr7K1rSRpe0AjlHRicxWX4IubCg==}
     engines: {node: '>=22.12.0'}
 
   '@microsoft/teams.common@2.3.0':
     resolution: {integrity: sha512-mSVPyKtsyaY0g5Otzptvq350pqzGwyUpxhvYByu8iqrRf1x8j/4vGCHXymtCffLeZ4ubrw6k4pKfj35go01EZQ==}
     engines: {node: '>=22.12.0'}
 
-  '@microsoft/teams.graph@2.2.1':
-    resolution: {integrity: sha512-8m9VOpi2blj5UfxbkvzCYaJhfUfVdh7lX8fsA85gizk64zr6Jdn9HNR/i7eUlbGAaQCIM6i8Cyu7cvbLI/2VUA==}
+  '@microsoft/teams.common@2.3.1':
+    resolution: {integrity: sha512-6jWd4RjAxteyQvz897Rs640gyc4rn424R7U25Tf8dSGhm6yaYFgn0gEYuw3Rts8dnngooauDx+/7LZytqobDgA==}
+    engines: {node: '>=22.12.0'}
+
+  '@microsoft/teams.graph@2.3.1':
+    resolution: {integrity: sha512-rpYihH9TK/srjJp+io0SKUuIPPzLDqA06uFmlme1YXOcTrAzMME0TUpsZ99s16utcfKaEn6LmMkdNJhL49fDKg==}
     engines: {node: '>=22.12.0'}
 
   '@noble/hashes@1.4.0':
@@ -3122,7 +3127,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@microsoft/signalr@10.0.11':
+  '@microsoft/signalr@11.0.0':
     dependencies:
       abort-controller: 3.0.0
       eventsource: 2.0.2
@@ -3133,17 +3138,6 @@ snapshots:
       - bufferutil
       - encoding
       - utf-8-validate
-
-  '@microsoft/teams.api@2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
-    dependencies:
-      '@microsoft/teams.cards': 2.2.1
-      '@microsoft/teams.common': 2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
-      '@opentelemetry/api': 1.10.0
-      jwt-decode: 4.0.0
-      qs: 6.17.1
-    transitivePeerDependencies:
-      - debug
-      - supports-color
 
   '@microsoft/teams.api@2.3.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
@@ -3156,13 +3150,24 @@ snapshots:
       - debug
       - supports-color
 
-  '@microsoft/teams.apps@2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
+  '@microsoft/teams.api@2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
+    dependencies:
+      '@microsoft/teams.cards': 2.3.1
+      '@microsoft/teams.common': 2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@opentelemetry/api': 1.10.0
+      jwt-decode: 4.0.0
+      qs: 6.17.1
+    transitivePeerDependencies:
+      - debug
+      - supports-color
+
+  '@microsoft/teams.apps@2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
       '@azure/msal-node': 7.2.4
-      '@microsoft/signalr': 10.0.11
-      '@microsoft/teams.api': 2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
-      '@microsoft/teams.common': 2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
-      '@microsoft/teams.graph': 2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@microsoft/signalr': 11.0.0
+      '@microsoft/teams.api': 2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@microsoft/teams.common': 2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@microsoft/teams.graph': 2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       '@opentelemetry/api': 1.10.0
       axios: 1.22.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       cors: 2.8.6
@@ -3177,16 +3182,9 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@microsoft/teams.cards@2.2.1': {}
-
   '@microsoft/teams.cards@2.3.0': {}
 
-  '@microsoft/teams.common@2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
-    dependencies:
-      axios: 1.22.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
-    transitivePeerDependencies:
-      - debug
-      - supports-color
+  '@microsoft/teams.cards@2.3.1': {}
 
   '@microsoft/teams.common@2.3.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
@@ -3195,9 +3193,16 @@ snapshots:
       - debug
       - supports-color
 
-  '@microsoft/teams.graph@2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
+  '@microsoft/teams.common@2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
-      '@microsoft/teams.common': 2.2.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      axios: 1.22.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+    transitivePeerDependencies:
+      - debug
+      - supports-color
+
+  '@microsoft/teams.graph@2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)':
+    dependencies:
+      '@microsoft/teams.common': 2.3.1(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       qs: 6.17.1
     transitivePeerDependencies:
       - debug
